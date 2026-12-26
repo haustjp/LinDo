@@ -824,10 +824,15 @@ class DiscourseApiRepositoryContractTest {
             handler = { url, method, form, _ ->
                 when {
                     url == "https://linux.do/posts.json" && method == "POST" -> {
-                        if (form?.containsKey("category") == true) {
-                            assertEquals("新话题标题", form["title"])
-                            assertEquals("4", form["category"])
-                            assertEquals("kotlin", form["tags[0]"])
+                        val rawJson = form?.get("__lindo_json_body__")
+                        if (rawJson != null) {
+                            val body = kotlinx.serialization.json.Json.parseToJsonElement(rawJson) as kotlinx.serialization.json.JsonObject
+                            assertEquals("新话题标题", (body["title"] as? kotlinx.serialization.json.JsonPrimitive)?.content)
+                            assertEquals("4", (body["category"] as? kotlinx.serialization.json.JsonPrimitive)?.content)
+                            val tagsArr = body["tags"] as? kotlinx.serialization.json.JsonArray
+                            assertNotNull(tagsArr)
+                            val firstTagObj = tagsArr[0] as kotlinx.serialization.json.JsonObject
+                            assertEquals("kotlin", (firstTagObj["name"] as? kotlinx.serialization.json.JsonPrimitive)?.content)
                             200 to """{"id":601,"topic_id":8800,"post_number":1,"cooked":"<p>topic body</p>"}"""
                         } else {
                             assertEquals("8800", form?.get("topic_id"))
@@ -930,9 +935,16 @@ class DiscourseApiRepositoryContractTest {
             assertNotNull(edited)
             assertEquals("更新后的正文", edited.raw)
 
-            assertTrue(LinuxDoRepository.updateTopicMetadata(8800, "修订后话题标题", categoryId = 4, tags = listOf("kotlin", "kmp")))
-            assertEquals("修订后话题标题", lastUpdateTopicParams?.get("title"))
-            assertEquals("kmp", lastUpdateTopicParams?.get("tags[1]"))
+            assertTrue(LinuxDoRepository.updateTopicMetadata(8800, "修订后话题标题", categoryId = 4, tags = listOf("kotlin", "kmp"), tagIds = mapOf("kmp" to 99)))
+            val updJson = kotlinx.serialization.json.Json.parseToJsonElement(
+                requireNotNull(lastUpdateTopicParams?.get("__lindo_json_body__"))
+            ) as kotlinx.serialization.json.JsonObject
+            assertEquals("修订后话题标题", (updJson["title"] as? kotlinx.serialization.json.JsonPrimitive)?.content)
+            val updTags = updJson["tags"] as? kotlinx.serialization.json.JsonArray
+            assertNotNull(updTags)
+            val secondTagObj = updTags[1] as kotlinx.serialization.json.JsonObject
+            assertEquals("kmp", (secondTagObj["name"] as? kotlinx.serialization.json.JsonPrimitive)?.content)
+            assertEquals("99", (secondTagObj["id"] as? kotlinx.serialization.json.JsonPrimitive)?.content)
 
             // deletePost: 200 OK & 422 exact Discourse error preservation
             assertTrue(LinuxDoRepository.deletePost(602))

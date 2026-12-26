@@ -27,7 +27,7 @@
             if (value && Number(value.id) > 0 && typeof value.username === 'string' &&
                 value.username.trim() && value.username !== 'linuxdo_user') user = value;
             // Site settings, CSRF and homepage metadata are present on signed-in pages too.
-            const settled = doc !== document || doc.readyState !== 'loading';
+            const settled = doc !== document || doc.readyState !== 'loading' || (allowEarlyForum && !verificationPage);
             const anonymous = value === null || (value === undefined &&
                 Boolean(doc.querySelector('html.anon, body > form#hidden-login-form')));
             guest = settled && anonymous &&

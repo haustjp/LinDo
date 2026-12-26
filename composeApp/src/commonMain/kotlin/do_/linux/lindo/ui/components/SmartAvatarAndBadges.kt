@@ -590,7 +590,7 @@ fun UniversalBadgeChip(
             )
             .padding(
                 horizontal = if (compact) 7.dp else 9.dp,
-                vertical = if (compact) 3.5.dp else 4.5.dp
+                vertical = if (compact) 5.dp else 5.5.dp
             )
     ) {
         PostGrantedBadgeIcon(badge = badge)

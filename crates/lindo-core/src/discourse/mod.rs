@@ -594,10 +594,16 @@ async fn dispatch_http_via_bridge(
         }
     }
     if let Some(json_body) = req.json_body {
-        // BridgeEngine forwards JSON payloads via the special `__raw_json_body__` form key or Content-Type header.
-        headers
-            .entry("Content-Type".to_string())
-            .or_insert_with(|| "application/json".to_string());
+        // BridgeEngine forwards JSON payloads via the special `__lindo_json_body__` form key + Content-Type header.
+        let has_ct = headers
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case("content-type"));
+        if !has_ct {
+            headers.insert(
+                "Content-Type".to_string(),
+                "application/json; charset=UTF-8".to_string(),
+            );
+        }
         let mut form = HashMap::new();
         form.insert("__lindo_json_body__".to_string(), json_body);
         let resp = engine

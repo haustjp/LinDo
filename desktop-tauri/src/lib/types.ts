@@ -103,6 +103,9 @@ export interface UserPreferences {
   echRoutingMode?: EchRoutingModePref | "smart_bypass" | "direct_only" | "ech_priority";
   echDefaultDirectV71Migrated?: boolean;
   appIcon?: string;
+  appIconV4Migrated?: boolean;
+  appIconV5Migrated?: boolean;
+  appIconV5FullResetMigrated?: boolean;
 }
 
 export interface LocalDraftRecord {
@@ -734,6 +737,7 @@ export interface TagChoiceResult {
   requiredGroup?: string | null;
   forbiddenMessage?: string | null;
   canCreateTag?: boolean;
+  maxTagsPerTopic?: number;
 }
 
 export interface MentionUserCandidate {

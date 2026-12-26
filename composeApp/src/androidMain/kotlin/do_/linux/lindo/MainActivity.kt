@@ -2200,6 +2200,7 @@ class MainActivity : ComponentActivity() {
         )
         // Push persisted ECH routing mode & snapshot into Rust right after host registration.
         do_.linux.lindo.ech.EchGatewayManager.syncCurrentSnapshotToRustCore()
+        AndroidLocalNotificationBridge.install(this, prefs)
 
         // 7. 检查冷启动是否由 discourse://auth_redirect 唤起
         handleIncomingAuthIntent(intent)
@@ -4080,6 +4081,7 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingAuthIntent(intent: Intent?) {
         if (intent == null) return
+        if (AndroidLocalNotificationBridge.handleIntent(intent)) return
         if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("text/") == true) {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
                 ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
@@ -4271,6 +4273,7 @@ class MainActivity : ComponentActivity() {
             PlatformSessionRecovery.checkForumConnection = null
             PlatformSessionRecovery.forumConnection.reset()
             do_.linux.lindo.ui.PlatformSessionRecovery.onExpandVerifyPill = null
+            AndroidLocalNotificationBridge.uninstall(this)
         }
         apiWebView?.let { releaseNativeWebView(it) }
         apiWebView = null

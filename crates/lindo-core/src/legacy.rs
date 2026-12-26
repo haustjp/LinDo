@@ -314,6 +314,10 @@ pub struct UserPreferences {
     pub app_icon: String,
     #[serde(default)]
     pub app_icon_v4_migrated: bool,
+    #[serde(default)]
+    pub app_icon_v5_migrated: bool,
+    #[serde(default)]
+    pub app_icon_v5_full_reset_migrated: bool,
 }
 
 fn default_appearance() -> String {
@@ -344,7 +348,8 @@ pub fn normalize_default_feed_sort(raw: &str) -> String {
         _ => "latest".to_string(),
     }
 }
-pub const VALID_APP_ICONS: [&str; 38] = [
+pub const VALID_APP_ICONS: [&str; 43] = [
+    "emblem_auto", "emblem_amber", "emblem_ceramic", "emblem_sunset", "emblem_champagne",
     "lin_auto", "lin_amber", "lin_ceramic", "lin_sunset", "lin_champagne",
     "happy_system", "happy_white", "happy_black",
     "classic_system", "classic_white", "classic_black", "classic_amber",
@@ -358,7 +363,7 @@ pub const VALID_APP_ICONS: [&str; 38] = [
     "chat_green", "chat_system", "chat_white", "chat_black",
 ];
 pub fn default_app_icon() -> String {
-    "lin_auto".to_string()
+    "emblem_auto".to_string()
 }
 pub fn normalize_app_icon(raw: &str) -> String {
     let clean = raw.trim().to_ascii_lowercase();
@@ -401,6 +406,31 @@ pub fn remove_desktop_app_icon_cache(key: &str) {
     let png_path = desktop_app_icon_cache_path(key);
     let _ = fs::remove_file(&png_path);
     let _ = fs::remove_file(png_path.with_extension("ico"));
+}
+pub fn clear_desktop_app_icon_cache_in_dir(cache_dir: &Path) {
+    let Ok(entries) = fs::read_dir(cache_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let is_icon_artifact = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("png")
+                    || ext.eq_ignore_ascii_case("ico")
+                    || ext.eq_ignore_ascii_case("tmp")
+            });
+        if is_icon_artifact {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+pub fn clear_all_desktop_app_icon_cache() {
+    clear_desktop_app_icon_cache_in_dir(&lindo_home_dir().join("app-icons"));
 }
 fn default_font_scale() -> f32 {
     1.0
@@ -461,18 +491,27 @@ pub fn migrate_default_direct_preference(prefs: &mut UserPreferences) -> bool {
     false
 }
 
-/// One-time migration moving users who stayed on the old hardcoded default (`classic_amber`)
-/// onto the Brand v4 `lin_auto` default, while preserving any custom icon choice and allowing
-/// users to switch back to `classic_amber` afterwards.
+/// One-time full brand reset moving ALL upgrading users (including those who previously
+/// customized their app icon or ran earlier v5 beta builds) onto the new Brand v5 `emblem_auto`
+/// default once, while preserving any subsequent icon choice made after the reset.
 pub fn migrate_default_app_icon_v4_preference(prefs: &mut UserPreferences) -> bool {
-    if !prefs.app_icon_v4_migrated {
-        if prefs.app_icon == "classic_amber" {
-            prefs.app_icon = default_app_icon();
-        }
+    let mut changed = false;
+    if !prefs.app_icon_v5_full_reset_migrated {
+        prefs.app_icon = default_app_icon();
         prefs.app_icon_v4_migrated = true;
+        prefs.app_icon_v5_migrated = true;
+        prefs.app_icon_v5_full_reset_migrated = true;
         return true;
     }
-    false
+    if !prefs.app_icon_v4_migrated {
+        prefs.app_icon_v4_migrated = true;
+        changed = true;
+    }
+    if !prefs.app_icon_v5_migrated {
+        prefs.app_icon_v5_migrated = true;
+        changed = true;
+    }
+    changed
 }
 fn default_reader_font_family() -> String {
     "sans".to_string()
@@ -534,6 +573,8 @@ impl Default for UserPreferences {
             ech_default_direct_v71_migrated: true,
             app_icon: default_app_icon(),
             app_icon_v4_migrated: true,
+            app_icon_v5_migrated: true,
+            app_icon_v5_full_reset_migrated: true,
         }
     }
 }
@@ -863,6 +904,9 @@ pub fn load_or_migrate_state_from_paths(state_file: &Path, legacy_file: &Path) -
         };
         if let Some(ref props) = legacy_props {
             apply_legacy_props(&mut fresh, props);
+            if let Some(parent) = state_file.parent() {
+                clear_desktop_app_icon_cache_in_dir(&parent.join("app-icons"));
+            }
             let _ = fs::rename(legacy_file, legacy_file.with_extension("properties.migrated"));
         }
         save_state_to_path(&fresh, state_file);
@@ -897,7 +941,13 @@ pub fn load_or_migrate_state_from_paths(state_file: &Path, legacy_file: &Path) -
         acct.pinned_topics = normalize_pinned_topics(std::mem::take(&mut acct.pinned_topics));
     }
     let migrated_default_direct = migrate_default_direct_preference(&mut existing.preferences);
+    let needs_v5_full_reset = !existing.preferences.app_icon_v5_full_reset_migrated;
     let migrated_default_icon = migrate_default_app_icon_v4_preference(&mut existing.preferences);
+    if needs_v5_full_reset {
+        if let Some(parent) = state_file.parent() {
+            clear_desktop_app_icon_cache_in_dir(&parent.join("app-icons"));
+        }
+    }
     prune_read_floors_map(&mut existing.read_floors, MAX_PERSISTED_READ_FLOORS);
     if migrated_default_direct || migrated_default_icon {
         save_state_to_path(&existing, state_file);
@@ -1014,9 +1064,8 @@ fn apply_legacy_props(target: &mut PersistedState, props: &HashMap<String, Strin
     if let Some(compact) = props.get("ui_compact_feed").or_else(|| props.get("is_compact_feed")) {
         target.preferences.compact_feed = compact == "true";
     }
-    if let Some(app_icon) = props.get("ui_app_icon") {
-        target.preferences.app_icon = normalize_app_icon(app_icon);
-    }
+    // Legacy Java `ui_app_icon` is intentionally not carried forward so upgraded users start on
+    // the Brand v5 default icon once; subsequent desktop selections persist via `tauri_state.json`.
     if let Some(reads) = props.get("read_topic_posts").filter(|s| !s.is_empty()) {
         for pair in reads.split(',') {
             if let Some((tid, floor)) = pair.split_once(':') {
@@ -1848,42 +1897,56 @@ mod tests {
     }
 
     #[test]
-    fn app_icon_defaults_to_lin_auto_and_normalizes_all_valid_keys_with_v4_migration() {
+    fn app_icon_defaults_to_emblem_auto_and_normalizes_all_valid_keys_with_v5_migration() {
         let parsed: UserPreferences = serde_json::from_str("{}").unwrap();
-        assert_eq!(parsed.app_icon, "lin_auto");
+        assert_eq!(parsed.app_icon, "emblem_auto");
         for valid in VALID_APP_ICONS {
             assert_eq!(normalize_app_icon(valid), valid);
         }
+        assert_eq!(normalize_app_icon(" EMBLEM_AMBER "), "emblem_amber");
+        assert_eq!(normalize_app_icon("emblem_ceramic"), "emblem_ceramic");
         assert_eq!(normalize_app_icon(" LIN_AMBER "), "lin_amber");
         assert_eq!(normalize_app_icon("lin_ceramic"), "lin_ceramic");
         assert_eq!(normalize_app_icon(" CODE_BLACK "), "code_black");
         assert_eq!(normalize_app_icon("BOLT_BLUE"), "bolt_blue");
         assert_eq!(normalize_app_icon("chat_green"), "chat_green");
-        assert_eq!(normalize_app_icon("invalid_key"), "lin_auto");
-        assert_eq!(normalize_app_icon("../classic_amber"), "lin_auto");
+        assert_eq!(normalize_app_icon("invalid_key"), "emblem_auto");
+        assert_eq!(normalize_app_icon("../classic_amber"), "emblem_auto");
 
-        // Legacy users who never customized their icon (`classic_amber`) migrate once to `lin_auto`.
+        // One-time full reset moves ALL pre-reset users (`classic_amber`, `lin_auto`, custom icons,
+        // and earlier `appIconV5Migrated: true` beta users) onto `emblem_auto` once.
         let mut legacy_default: UserPreferences =
             serde_json::from_str(r#"{"appIcon": "classic_amber"}"#).unwrap();
-        assert!(!legacy_default.app_icon_v4_migrated);
+        assert!(!legacy_default.app_icon_v5_full_reset_migrated);
         assert!(migrate_default_app_icon_v4_preference(&mut legacy_default));
-        assert_eq!(legacy_default.app_icon, "lin_auto");
-        assert!(legacy_default.app_icon_v4_migrated);
+        assert_eq!(legacy_default.app_icon, "emblem_auto");
+        assert!(legacy_default.app_icon_v5_migrated);
+        assert!(legacy_default.app_icon_v5_full_reset_migrated);
 
-        // Legacy users who explicitly picked another icon keep their choice untouched.
-        let mut legacy_custom: UserPreferences =
-            serde_json::from_str(r#"{"appIcon": "bolt_blue"}"#).unwrap();
+        let mut v4_default: UserPreferences =
+            serde_json::from_str(r#"{"appIcon": "lin_auto", "appIconV4Migrated": true}"#).unwrap();
+        assert!(!v4_default.app_icon_v5_full_reset_migrated);
+        assert!(migrate_default_app_icon_v4_preference(&mut v4_default));
+        assert_eq!(v4_default.app_icon, "emblem_auto");
+        assert!(v4_default.app_icon_v5_full_reset_migrated);
+
+        let mut legacy_custom: UserPreferences = serde_json::from_str(
+            r#"{"appIcon": "lin_ceramic", "appIconV4Migrated": true, "appIconV5Migrated": true}"#,
+        )
+        .unwrap();
+        assert!(!legacy_custom.app_icon_v5_full_reset_migrated);
         assert!(migrate_default_app_icon_v4_preference(&mut legacy_custom));
-        assert_eq!(legacy_custom.app_icon, "bolt_blue");
+        assert_eq!(legacy_custom.app_icon, "emblem_auto");
+        assert!(legacy_custom.app_icon_v5_full_reset_migrated);
 
-        // Post-migration users can freely choose `classic_amber` again without being reset.
-        let mut chosen_classic = legacy_default.clone();
-        chosen_classic.app_icon = "classic_amber".to_string();
-        let serialized_classic = serde_json::to_string(&chosen_classic).unwrap();
-        let mut reloaded_classic: UserPreferences = serde_json::from_str(&serialized_classic).unwrap();
-        assert!(reloaded_classic.app_icon_v4_migrated);
-        assert!(!migrate_default_app_icon_v4_preference(&mut reloaded_classic));
-        assert_eq!(reloaded_classic.app_icon, "classic_amber");
+        // Post-reset users can freely choose `lin_auto`, `classic_amber`, or any custom icon without being reset again.
+        let mut chosen_lin = v4_default.clone();
+        chosen_lin.app_icon = "lin_auto".to_string();
+        let serialized_lin = serde_json::to_string(&chosen_lin).unwrap();
+        let mut reloaded_lin: UserPreferences = serde_json::from_str(&serialized_lin).unwrap();
+        assert!(reloaded_lin.app_icon_v5_full_reset_migrated);
+        assert!(!migrate_default_app_icon_v4_preference(&mut reloaded_lin));
+        assert_eq!(reloaded_lin.app_icon, "lin_auto");
 
         let mut prefs = UserPreferences::default();
         prefs.app_icon = "feather_system".to_string();
@@ -1896,53 +1959,68 @@ mod tests {
     }
 
     #[test]
-    fn load_or_migrate_state_from_paths_persists_v4_app_icon_migration_once() {
+    fn load_or_migrate_state_from_paths_persists_v5_app_icon_migration_once() {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
         let dir = std::env::temp_dir().join(format!(
-            "lindo_app_icon_v4_mig_{}_{}",
+            "lindo_app_icon_v5_mig_{}_{}",
             std::process::id(),
             nanos
         ));
-        fs::create_dir_all(&dir).unwrap();
+        let icon_cache_dir = dir.join("app-icons");
+        fs::create_dir_all(&icon_cache_dir).unwrap();
         let state_path = dir.join("tauri_state.json");
         let legacy_path = dir.join("legacy.json");
 
-        // 1. Legacy untouched default (`classic_amber`, no `appIconV4Migrated`) migrates to `lin_auto` and persists flag.
+        // Seed stale icon cache files (.png / .ico) from an earlier version.
+        let stale_png = icon_cache_dir.join("bolt_blue.png");
+        let stale_ico = icon_cache_dir.join("bolt_blue.ico");
+        fs::write(&stale_png, b"\x89PNG\r\n\x1a\nstale").unwrap();
+        fs::write(&stale_ico, b"stale-ico").unwrap();
+
+        // 1. Pre-reset user with a custom icon (`bolt_blue`) and even `appIconV5Migrated: true`
+        //    is reset once to `emblem_auto` and stale `app-icons/` cache artifacts are wiped.
         fs::write(
             &state_path,
-            r#"{"preferences":{"appIcon":"classic_amber","echRoutingMode":"ech_force_direct","echDefaultDirectV71Migrated":true}}"#,
+            r#"{"preferences":{"appIcon":"bolt_blue","appIconV4Migrated":true,"appIconV5Migrated":true,"echRoutingMode":"ech_force_direct","echDefaultDirectV71Migrated":true}}"#,
         )
         .unwrap();
         let migrated = load_or_migrate_state_from_paths(&state_path, &legacy_path);
-        assert_eq!(migrated.preferences.app_icon, "lin_auto");
-        assert!(migrated.preferences.app_icon_v4_migrated);
+        assert_eq!(migrated.preferences.app_icon, "emblem_auto");
+        assert!(migrated.preferences.app_icon_v5_migrated);
+        assert!(migrated.preferences.app_icon_v5_full_reset_migrated);
+        assert!(!stale_png.exists(), "one-time full reset must clear stale cached PNGs");
+        assert!(!stale_ico.exists(), "one-time full reset must clear stale cached ICOs");
 
-        // Persisted JSON on disk now records `appIconV4Migrated: true`.
+        // Persisted JSON on disk now records `appIconV5FullResetMigrated: true`.
         let persisted: PersistedState =
             serde_json::from_str(&fs::read_to_string(&state_path).unwrap()).unwrap();
-        assert_eq!(persisted.preferences.app_icon, "lin_auto");
-        assert!(persisted.preferences.app_icon_v4_migrated);
+        assert_eq!(persisted.preferences.app_icon, "emblem_auto");
+        assert!(persisted.preferences.app_icon_v5_full_reset_migrated);
 
-        // 2. Reverting back to `classic_amber` after migration survives reload without bouncing back.
+        // 2. Switching back to `lin_auto` or a custom icon after the one-time reset survives
+        //    reload and preserves freshly written icon cache files.
+        let fresh_png = icon_cache_dir.join("lin_auto.png");
+        fs::write(&fresh_png, b"\x89PNG\r\n\x1a\nfresh").unwrap();
         let mut reverted = migrated.clone();
-        reverted.preferences.app_icon = "classic_amber".to_string();
+        reverted.preferences.app_icon = "lin_auto".to_string();
         fs::write(&state_path, serde_json::to_string(&reverted).unwrap()).unwrap();
         let reloaded = load_or_migrate_state_from_paths(&state_path, &legacy_path);
-        assert_eq!(reloaded.preferences.app_icon, "classic_amber");
-        assert!(reloaded.preferences.app_icon_v4_migrated);
+        assert_eq!(reloaded.preferences.app_icon, "lin_auto");
+        assert!(reloaded.preferences.app_icon_v5_full_reset_migrated);
+        assert!(fresh_png.exists(), "subsequent reloads must keep user's new cached icon");
 
-        // 3. Legacy user with a custom icon (`bolt_blue`) keeps it untouched.
+        // 3. Subsequent custom icon (`bolt_blue`) also persists once flag is set.
         fs::write(
             &state_path,
-            r#"{"preferences":{"appIcon":"bolt_blue","echRoutingMode":"ech_force_direct","echDefaultDirectV71Migrated":true}}"#,
+            r#"{"preferences":{"appIcon":"bolt_blue","appIconV4Migrated":true,"appIconV5Migrated":true,"appIconV5FullResetMigrated":true,"echRoutingMode":"ech_force_direct","echDefaultDirectV71Migrated":true}}"#,
         )
         .unwrap();
         let kept_custom = load_or_migrate_state_from_paths(&state_path, &legacy_path);
         assert_eq!(kept_custom.preferences.app_icon, "bolt_blue");
-        assert!(kept_custom.preferences.app_icon_v4_migrated);
+        assert!(kept_custom.preferences.app_icon_v5_full_reset_migrated);
 
         let _ = fs::remove_dir_all(&dir);
     }

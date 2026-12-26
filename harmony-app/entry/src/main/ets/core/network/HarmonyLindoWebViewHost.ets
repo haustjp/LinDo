@@ -39,6 +39,7 @@ interface CookieEntryPayload {
 export interface HarmonyCorePushHandlers {
   onCfAttentionChanged?: (needed: boolean) => void;
   onReadingSyncVerifyChanged?: (needed: boolean) => void;
+  onReadingSyncRecovered?: () => void;
   onCoreVerified?: () => void;
   onOriginWithoutChallenge?: () => void;
   onAuthNotice?: (message: string) => void;
@@ -926,6 +927,12 @@ export class HarmonyLindoWebViewHost {
       const needed: boolean = HarmonyLindoWebViewHost.parseBooleanPayload(payloadJson);
       if (this.pushHandlers !== null && this.pushHandlers.onReadingSyncVerifyChanged !== undefined) {
         this.pushHandlers.onReadingSyncVerifyChanged(needed);
+      }
+      return;
+    }
+    if (eventName === 'lindo://reading-sync-recovered') {
+      if (this.pushHandlers !== null && this.pushHandlers.onReadingSyncRecovered !== undefined) {
+        this.pushHandlers.onReadingSyncRecovered();
       }
       return;
     }

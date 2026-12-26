@@ -129,6 +129,8 @@ export class RichBlockNode {
   tableRows: string[][] = [];
   tableHeaderRich: Array<RichInlineSpan[]> = [];
   tableRowsRich: Array<Array<RichInlineSpan[]>> = [];
+  tableHeaderBlocks: Array<RichBlockNode[]> = [];
+  tableRowsBlocks: Array<Array<RichBlockNode[]>> = [];
   oneboxDomain: string = '';
   oneboxTitle: string = '';
   oneboxDesc: string = '';
@@ -958,7 +960,11 @@ function friendlyMediaLabel(rawUrl: string, kind: 'audio' | 'video' | 'iframe', 
   return '视频或嵌入内容';
 }
 
-function parseTableBlock(tableHtml: string): RichBlockNode {
+function hasTableCellBlockTags(cellHtml: string): boolean {
+  return /<(?:p|ul|ol|pre|blockquote|details|h[1-6]|hr|div|aside)\b/i.test(cellHtml);
+}
+
+function parseTableBlock(tableHtml: string, depth: number): RichBlockNode {
   const node: RichBlockNode = new RichBlockNode();
   node.kind = 'table';
   const rowPattern: RegExp = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
@@ -968,6 +974,7 @@ function parseTableBlock(tableHtml: string): RichBlockNode {
     const rowInner: string = rm[1] ?? '';
     const cells: string[] = [];
     const richCells: Array<RichInlineSpan[]> = [];
+    const blockCells: Array<RichBlockNode[]> = [];
     let hasTh: boolean = false;
     const cellPattern: RegExp = /<(th|td)\b[^>]*>([\s\S]*?)<\/\1>/gi;
     let cm: RegExpExecArray | null = cellPattern.exec(rowInner);
@@ -979,6 +986,20 @@ function parseTableBlock(tableHtml: string): RichBlockNode {
       cells.push(stripHtmlToPlainText(cellBody, false));
       const spans: RichInlineSpan[] = parseInlineHtml(cellBody);
       richCells.push(spans.length > 0 ? spans : [new RichInlineSpan('text', stripHtmlToPlainText(cellBody, false))]);
+      if (hasTableCellBlockTags(cellBody)) {
+        const nestedRaw: RichBlockNode[] = depth < MAX_PARSE_DEPTH
+          ? parseDiscourseCookedDepth(cellBody, depth + 1)
+          : [];
+        const filteredNested: RichBlockNode[] = [];
+        for (let nb = 0; nb < nestedRaw.length; nb++) {
+          if (nestedRaw[nb].kind !== 'table') {
+            filteredNested.push(nestedRaw[nb]);
+          }
+        }
+        blockCells.push(filteredNested);
+      } else {
+        blockCells.push([]);
+      }
       if (cellPattern.lastIndex === cm.index) {
         cellPattern.lastIndex += 1;
       }
@@ -988,9 +1009,11 @@ function parseTableBlock(tableHtml: string): RichBlockNode {
       if (hasTh && node.tableHeaders.length === 0 && rowIndex === 0) {
         node.tableHeaders = cells;
         node.tableHeaderRich = richCells;
+        node.tableHeaderBlocks = blockCells;
       } else {
         node.tableRows.push(cells);
         node.tableRowsRich.push(richCells);
+        node.tableRowsBlocks.push(blockCells);
       }
       rowIndex += 1;
     }
@@ -1600,7 +1623,7 @@ function parseDiscourseCookedDepth(cookedHtml: string, depth: number): RichBlock
       dn.innerBlocks = parseDiscourseCookedDepth(restHtml, depth + 1);
       out.push(dn);
     } else if (tagName === 'table') {
-      const tn: RichBlockNode = parseTableBlock(balanced.innerHtml);
+      const tn: RichBlockNode = parseTableBlock(balanced.innerHtml, depth);
       if (tn.tableHeaders.length > 0 || tn.tableRows.length > 0) {
         out.push(tn);
       }
@@ -1722,6 +1745,19 @@ export function extractAllGalleryImages(blocks: RichBlockNode[]): RichImageItem[
         const row: Array<RichInlineSpan[]> = b.tableRowsRich[ri];
         for (let ci = 0; ci < row.length; ci++) {
           collectInlineImageItems(row[ci], seen, imgs);
+        }
+      }
+      for (let hb = 0; hb < b.tableHeaderBlocks.length; hb++) {
+        if (b.tableHeaderBlocks[hb].length > 0) {
+          walk(b.tableHeaderBlocks[hb], depth + 1);
+        }
+      }
+      for (let rbi = 0; rbi < b.tableRowsBlocks.length; rbi++) {
+        const blockRow: Array<RichBlockNode[]> = b.tableRowsBlocks[rbi];
+        for (let cbi = 0; cbi < blockRow.length; cbi++) {
+          if (blockRow[cbi].length > 0) {
+            walk(blockRow[cbi], depth + 1);
+          }
         }
       }
       if (b.innerBlocks.length > 0) {

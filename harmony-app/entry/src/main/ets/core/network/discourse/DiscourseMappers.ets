@@ -505,6 +505,7 @@ export class DiscourseMappers {
       const participants: Object[] = asArray(rec['participantAvatars']);
       let counterparty: TopicUser | null = null;
       let firstParticipant: TopicUser | null = null;
+      const mappedParticipants: TopicUser[] = [];
       for (let i = 0; i < participants.length; i++) {
         const pRec: Record<string, Object> | null = asRecord(participants[i]);
         if (pRec === null) {
@@ -514,6 +515,7 @@ export class DiscourseMappers {
         if (u.username.trim().length === 0) {
           continue;
         }
+        mappedParticipants.push(u);
         if (firstParticipant === null) {
           firstParticipant = u;
         }
@@ -521,6 +523,7 @@ export class DiscourseMappers {
           counterparty = u;
         }
       }
+      t.participantAvatars = mappedParticipants;
       const pmPoster: TopicUser | null = counterparty ?? opUser ?? firstParticipant;
       if (pmPoster !== null) {
         t.originalPoster = pmPoster;

@@ -23,6 +23,7 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=Network");
         println!("cargo:rustc-link-lib=framework=CFNetwork");
         println!("cargo:rustc-link-lib=framework=SystemConfiguration");
+        println!("cargo:rustc-link-lib=framework=UserNotifications");
     } else if target_os == "ios" {
         let ios_bridge = "native/ios_webkit_bridge.m";
         println!("cargo:rerun-if-changed={ios_bridge}");

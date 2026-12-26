@@ -6,8 +6,9 @@ import { discourseMessageBus } from "./messageBus";
 
 import { remainingUnread, type ChatRead, channelRows, chatEventMessage, type Message, type Channel } from "./communityTools";
 
-const CHAT_SNAPSHOT_INTERVAL_MS = 60_000;
-const CHAT_RESUME_AGE_MS = 30_000;
+const CHAT_SNAPSHOT_INTERVAL_MS = 30_000;
+const CHAT_SNAPSHOT_LIVE_INTERVAL_MS = 60_000;
+const CHAT_RESUME_AGE_MS = 10_000;
 
 type LiveHandler = (message: Message, seq: number, previous?: number) => void;
 
@@ -205,6 +206,11 @@ export function useDirectChatUnread(
     let timer: ReturnType<typeof setTimeout>;
     let scheduledAt = Infinity;
     const subscriptions = new Map<string, () => void>();
+    function effectiveSteadyIntervalMs(): number {
+      return discourseMessageBus.topicFallbackNeeded && !busActiveRef.current
+        ? CHAT_SNAPSHOT_INTERVAL_MS
+        : CHAT_SNAPSHOT_LIVE_INTERVAL_MS;
+    }
     function schedule(delay = 300) {
       clearTimeout(timer);
       if (disposed || document.hidden) return;
@@ -320,7 +326,7 @@ export function useDirectChatUnread(
           schedule(localDeferMs);
         } else {
           nextAllowed = Date.now() + cooldown;
-          schedule(dirty ? 300 : CHAT_SNAPSHOT_INTERVAL_MS);
+          schedule(dirty ? 300 : effectiveSteadyIntervalMs());
         }
       }
     }
@@ -365,7 +371,8 @@ export function useDirectChatUnread(
       }
       const age = lastSuccess.current.owner === owner ? Date.now() - lastSuccess.current.at : Infinity;
       // Visibility changes can restore a cancelled timer. Keep the original deadline on quick returns.
-      const delay = age >= CHAT_RESUME_AGE_MS ? 1_000 : CHAT_SNAPSHOT_INTERVAL_MS - age;
+      const interval = effectiveSteadyIntervalMs();
+      const delay = age >= CHAT_RESUME_AGE_MS ? 1_000 : Math.max(1_000, interval - age);
       if (Date.now() + delay < scheduledAt) schedule(delay);
     };
     refreshStale.current = resume;

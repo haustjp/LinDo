@@ -297,7 +297,7 @@ export struct TopicRow {
       Text(this.normalizedCategoryName())
         .fontSize(12.5)
         .lineHeight(14)
-        .fontColor(this.palette.inkSecondary)
+        .fontColor(this.palette.isLightweight ? this.palette.inkTertiary : this.palette.inkSecondary)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .constraintSize({ maxWidth: 124 })
@@ -328,7 +328,7 @@ export struct TopicRow {
       Row()
         .width(7.5)
         .height(7.5)
-        .borderRadius(3.75)
+        .borderRadius(this.palette.isLightweight ? 0 : 3.75)
         .backgroundColor(this.palette.brandGold)
         .flexShrink(0)
         .transition(this.unreadDotTransition())
@@ -342,19 +342,15 @@ export struct TopicRow {
           SmartAvatar({
             avatarTemplate: this.topic.originalPoster.avatarTemplate,
             animatedAvatar: this.topic.originalPoster.animatedAvatar,
-            motionEnabled: this.enableAnimations,
+            motionEnabled: false,
             scrollScope: this.scrollScope,
             username: this.topic.originalPoster.username,
             primaryGroupName: this.topic.originalPoster.primaryGroupName,
             flairUrl: '',
             sizeVp: 38,
-            palette: this.palette,
-            onTap: () => {
-              if (this.topic.originalPoster.username.length > 0) {
-                this.onInspectUser(this.topic.originalPoster.username);
-              }
-            }
+            palette: this.palette
           })
+            .hitTestBehavior(HitTestMode.None)
 
           Column({ space: 6 }) {
             Row({ space: 5 }) {
@@ -448,19 +444,15 @@ export struct TopicRow {
             SmartAvatar({
               avatarTemplate: this.topic.originalPoster.avatarTemplate,
               animatedAvatar: this.topic.originalPoster.animatedAvatar,
-              motionEnabled: this.enableAnimations,
+              motionEnabled: false,
               scrollScope: this.scrollScope,
               username: this.topic.originalPoster.username,
               primaryGroupName: this.topic.originalPoster.primaryGroupName,
               flairUrl: '',
               sizeVp: 46,
-              palette: this.palette,
-              onTap: () => {
-                if (this.topic.originalPoster.username.length > 0) {
-                  this.onInspectUser(this.topic.originalPoster.username);
-                }
-              }
+              palette: this.palette
             })
+              .hitTestBehavior(HitTestMode.None)
           }
           .padding({ top: 2 })
 

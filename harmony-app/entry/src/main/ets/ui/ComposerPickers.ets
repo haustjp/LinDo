@@ -1,6 +1,7 @@
 import { ControlMaterial } from '../core/theme/ImmersiveGlass';
 import { LengthMetrics } from '@kit.ArkUI';
 import { ChartRowSpec, ForumComposerMarkup, ForumMarkupKind } from '../core/compose/ForumComposerMarkup';
+import { NATIVE_FEATURES, NativeFeature } from '../core/links/FeatureLinks';
 import { LinDoCopy } from '../core/copy/LinDoCopy';
 import { CategoryMeta, TopicSummary } from '../core/model/LinuxDoModels';
 import { ApiResult, DiscourseClient, FeedPageResult } from '../core/network/DiscourseClient';
@@ -238,8 +239,8 @@ export struct ComposerCategoryPickerSheet {
     .alignItems(VerticalAlign.Center)
     .onClick(() => {
       if (cat.subcategories.length > 0 && this.focusedParentId !== cat.id) {
+        // Non-destructive preview: expand subcategories first without prematurely wiping tags
         this.focusedParentId = cat.id;
-        this.onSelect(cat.id);
       } else {
         this.onSelect(cat.id);
         this.onDismiss();
@@ -264,60 +265,69 @@ export struct ComposerCategoryPickerSheet {
           .margin({ bottom: 10 })
 
         Row() {
-          Text('选择版块')
+          Text('选择发布版块')
             .fontSize(17)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.palette.inkPrimary)
             .layoutWeight(1)
-          Stack({ alignContent: Alignment.Center }) {
-            LinDoIcon({ name: 'Close', sizeVp: 16, color: this.palette.inkSecondary })
-          }
-          .width(30)
-          .height(30)
-          .borderRadius(15)
-          .onClick(() => {
-            this.onDismiss();
-          })
+          Text('完成')
+            .fontSize(13)
+            .fontWeight(600)
+            .fontColor(this.palette.inkPrimary)
+            .padding({ left: 14, right: 14, top: 6, bottom: 6 })
+            .borderRadius(16)
+            .backgroundColor(this.palette.subtleSurface)
+            .onClick(() => {
+              this.onDismiss();
+            })
         }
         .width('100%')
         .padding({ bottom: 10 })
 
         Divider().color(this.palette.hairline).strokeWidth(0.5)
 
-        // 顶部二级子版块单行内联选择条（对齐 Android ComposerCategoryPickerContent）
+        // 顶部二级子版块单行内联胶囊选择条（预览聚焦不误清标签，点击胶囊确认切版块）
         if (this.focusedParentCategory() !== null && this.focusedSubcategories().length > 0) {
           Scroll() {
-            Row({ space: 16 }) {
+            Row({ space: 8 }) {
               Text((this.focusedParentCategory() as CategoryMeta).name + '：')
                 .fontSize(12)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.inkSecondary)
                 .maxLines(1)
 
-              Column({ space: 2 }) {
-                Row({ space: 3 }) {
-                  if ((this.focusedParentCategory() as CategoryMeta).readRestricted) {
-                    LinDoIcon({
-                      name: 'FaLock',
-                      sizeVp: 10,
-                      color: this.selectedCategoryId === (this.focusedParentCategory() as CategoryMeta).id
-                        ? this.palette.activeChipText
-                        : this.palette.inkTertiary
-                    })
-                  }
-                  Text('主版块')
-                    .fontSize(12.5)
-                    .fontWeight(this.selectedCategoryId === (this.focusedParentCategory() as CategoryMeta).id ? FontWeight.Bold : FontWeight.Medium)
-                    .fontColor(this.selectedCategoryId === (this.focusedParentCategory() as CategoryMeta).id ? this.palette.activeChipText : this.palette.inkPrimary)
+              Row({ space: 4 }) {
+                if ((this.focusedParentCategory() as CategoryMeta).readRestricted) {
+                  LinDoIcon({
+                    name: 'FaLock',
+                    sizeVp: 10,
+                    color: this.selectedCategoryId === (this.focusedParentCategory() as CategoryMeta).id
+                      ? this.palette.activeChipText
+                      : this.palette.inkTertiary
+                  })
                 }
-                Column()
-                  .width(14)
-                  .height(2)
-                  .borderRadius(1)
-                  .backgroundColor(this.selectedCategoryId === (this.focusedParentCategory() as CategoryMeta).id ? this.palette.tabIndicatorColor : Color.Transparent)
+                Text('主版块')
+                  .fontSize(12.5)
+                  .fontWeight(this.selectedCategoryId === (this.focusedParentCategory() as CategoryMeta).id ? FontWeight.Bold : FontWeight.Medium)
+                  .fontColor(this.selectedCategoryId === (this.focusedParentCategory() as CategoryMeta).id ? this.palette.activeChipText : this.palette.inkPrimary)
+                if (this.selectedCategoryId === (this.focusedParentCategory() as CategoryMeta).id) {
+                  LinDoIcon({ name: 'Check', sizeVp: 12, color: this.palette.activeChipText })
+                }
               }
-              .padding({ left: 4, right: 4, top: 2, bottom: 2 })
-              .alignItems(HorizontalAlign.Center)
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .borderRadius(14)
+              .backgroundColor(
+                this.selectedCategoryId === (this.focusedParentCategory() as CategoryMeta).id
+                  ? withHexAlpha(this.palette.brandGold, '22')
+                  : this.palette.subtleSurface
+              )
+              .border({
+                width: 0.5,
+                color: this.selectedCategoryId === (this.focusedParentCategory() as CategoryMeta).id
+                  ? withHexAlpha(this.palette.brandGold, '8C')
+                  : this.palette.hairline
+              })
+              .alignItems(VerticalAlign.Center)
               .onClick(() => {
                 const parent: CategoryMeta | null = this.focusedParentCategory();
                 if (parent !== null) {
@@ -327,33 +337,41 @@ export struct ComposerCategoryPickerSheet {
               })
 
               ForEach(this.focusedSubcategories(), (sub: CategoryMeta) => {
-                Column({ space: 2 }) {
-                  Row({ space: 3 }) {
-                    if (sub.readRestricted) {
-                      LinDoIcon({
-                        name: 'FaLock',
-                        sizeVp: 10,
-                        color: sub.id === this.selectedCategoryId ? this.palette.activeChipText : this.palette.inkTertiary
-                      })
-                    }
-                    Text(this.subShortLabel(sub))
-                      .fontSize(12.5)
-                      .fontWeight(sub.id === this.selectedCategoryId ? FontWeight.Bold : FontWeight.Medium)
-                      .fontColor(sub.id === this.selectedCategoryId ? this.palette.activeChipText : this.palette.inkPrimary)
+                Row({ space: 4 }) {
+                  if (sub.readRestricted) {
+                    LinDoIcon({
+                      name: 'FaLock',
+                      sizeVp: 10,
+                      color: sub.id === this.selectedCategoryId ? this.palette.activeChipText : this.palette.inkTertiary
+                    })
                   }
-                  Column()
-                    .width(14)
-                    .height(2)
-                    .borderRadius(1)
-                    .backgroundColor(sub.id === this.selectedCategoryId ? this.palette.tabIndicatorColor : Color.Transparent)
+                  Text(this.subShortLabel(sub))
+                    .fontSize(12.5)
+                    .fontWeight(sub.id === this.selectedCategoryId ? FontWeight.Bold : FontWeight.Medium)
+                    .fontColor(sub.id === this.selectedCategoryId ? this.palette.activeChipText : this.palette.inkPrimary)
+                  if (sub.id === this.selectedCategoryId) {
+                    LinDoIcon({ name: 'Check', sizeVp: 12, color: this.palette.activeChipText })
+                  }
                 }
-                .padding({ left: 4, right: 4, top: 2, bottom: 2 })
-                .alignItems(HorizontalAlign.Center)
+                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                .borderRadius(14)
+                .backgroundColor(
+                  sub.id === this.selectedCategoryId
+                    ? withHexAlpha(this.palette.brandGold, '22')
+                    : this.palette.subtleSurface
+                )
+                .border({
+                  width: 0.5,
+                  color: sub.id === this.selectedCategoryId
+                    ? withHexAlpha(this.palette.brandGold, '8C')
+                    : this.palette.hairline
+                })
+                .alignItems(VerticalAlign.Center)
                 .onClick(() => {
                   this.onSelect(sub.id);
                   this.onDismiss();
                 })
-              }, (sub: CategoryMeta) => 'sub_' + sub.id.toString())
+              }, (sub: CategoryMeta) => 'sub_' + sub.id.toString() + '_' + (sub.id === this.selectedCategoryId ? '1' : '0'))
             }
             .padding({ left: 2, right: 2, top: 8, bottom: 8 })
             .alignItems(VerticalAlign.Center)
@@ -410,26 +428,28 @@ export struct ComposerCategoryPickerSheet {
 }
 
 /**
- * 1:1 复刻 Android `ComposerTagPicker`（28vp 圆角底部弹层 + 已选置顶 + 官方标签图标 + 搜索清空 + 加载/空态 + 创建标签）。
+ * 小红书/头条式现代流式标签选择器（28vp 圆角底部弹层 + 明确「完成」主按钮 + 固定已选标签托盘与一键「清空」 + `#` 搜索自动清词连选 + 流式胶囊无闪白刷新）。
  */
 @Component
 export struct ComposerTagPickerSheet {
   @Prop browseMode: boolean = false;
   @Prop fontScale: number = 1;
-  @State private optionsWidth: number = 0;
   @Prop maxTags: number = 5;
   @Prop ruleHint: string = '';
   @Prop disabledTags: string[] = [];
+  @Prop tagCounts: Record<string, number> = {};
   @Prop allowCreate: boolean = false;
   @Prop selectedTags: string[] = [];
   @Prop tagSearchText: string = '';
   @Prop suggestions: string[] = [];
   @Prop loading: boolean = false;
+  @Prop refreshing: boolean = false;
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
   @Prop bottomAvoidVp: number = 0;
   @Prop enableAnimations: boolean = true;
   onChangeSearch: (q: string) => void = () => {};
   onToggleTag: (tag: string) => void = () => {};
+  onClearTags: () => void = () => {};
   onDismiss: () => void = () => {};
 
   @StorageProp(APP_STORAGE_KEYBOARD_HEIGHT_VP) private keyboardHeightVp: number = 0;
@@ -461,21 +481,6 @@ export struct ComposerTagPickerSheet {
     return combined;
   }
 
-  private tagColumnCount(): number {
-    return this.optionsWidth >= 3 * 148 * Math.max(1, this.fontScale) ? 3 : 2;
-  }
-
-  private tagRows(): Array<PairItem<string>> {
-    const list: string[] = this.mergedTags();
-    const out: Array<PairItem<string>> = [];
-    const step = this.tagColumnCount();
-    for (let i = 0; i < list.length; i += step) {
-      out.push(new PairItem<string>(list[i], i + 1 < list.length ? list[i + 1] : null,
-        step === 3 && i + 2 < list.length ? list[i + 2] : null));
-    }
-    return out;
-  }
-
   private canOfferCreate(): boolean {
     const clean: string = this.cleanQueryTag();
     if (this.browseMode || !this.allowCreate || clean.length === 0 || this.selectedTags.length >= this.maxTags) {
@@ -500,49 +505,96 @@ export struct ComposerTagPickerSheet {
   }
 
   private isTagSelected(tag: string): boolean {
-    return this.selectedTags.indexOf(tag) >= 0;
+    const lower: string = tag.toLowerCase();
+    for (let i = 0; i < this.selectedTags.length; i++) {
+      if (this.selectedTags[i].toLowerCase() === lower) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private isTagDisabled(tag: string): boolean {
+    const lower: string = tag.toLowerCase();
+    for (let i = 0; i < this.disabledTags.length; i++) {
+      if (this.disabledTags[i].toLowerCase() === lower) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private formatTagCount(tag: string): string {
+    const cnt: number = this.tagCounts[tag] ?? 0;
+    if (cnt <= 0) {
+      return '';
+    }
+    if (cnt >= 10000) {
+      return (cnt / 10000).toFixed(1) + 'w';
+    }
+    if (cnt >= 1000) {
+      return (cnt / 1000).toFixed(1) + 'k';
+    }
+    return cnt.toString();
   }
 
   private tagIconName(tag: string): string {
     return resolveOfficialTagVisual(tag).iconName;
   }
 
-  private tagIconColor(tag: string): string {
+  private tagIconColor(tag: string, unavailable: boolean): string {
     const spec: TagVisualSpec = resolveOfficialTagVisual(tag);
     if (!spec.isFallback && spec.colorHex.length > 0) {
-      return spec.colorHex;
+      return unavailable ? this.palette.inkTertiary : spec.colorHex;
     }
     return this.isTagSelected(tag) ? this.palette.brandGold : this.palette.inkTertiary;
   }
 
   @Builder
-  private tagCell(tag: string) {
-    Row({ space: 6 }) {
+  private tagChip(tag: string) {
+    Row({ space: 5 }) {
       LinDoIcon({
         name: this.tagIconName(tag),
-        sizeVp: 12.5,
-        color: this.tagIconColor(tag)
+        sizeVp: 12,
+        color: this.tagIconColor(tag, !this.isTagSelected(tag) && (this.isTagDisabled(tag) || this.selectedTags.length >= this.maxTags))
       })
       Text(tag)
-        .fontSize(13.5)
+        .fontSize(13)
         .fontWeight(this.isTagSelected(tag) ? FontWeight.Bold : FontWeight.Medium)
         .fontColor(this.isTagSelected(tag) ? this.palette.brandGold : this.palette.inkPrimary)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .layoutWeight(1)
       if (this.isTagSelected(tag)) {
-        LinDoIcon({ name: 'Check', sizeVp: 14.5, color: this.palette.brandGold })
+        LinDoIcon({ name: 'Check', sizeVp: 13.5, color: this.palette.brandGold })
+      } else if (this.formatTagCount(tag).length > 0) {
+        Text(this.formatTagCount(tag))
+          .fontSize(11)
+          .fontColor(this.palette.inkTertiary)
       }
     }
-    .layoutWeight(1)
-    .constraintSize({ minHeight: 46 })
-    .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-    .borderRadius(8)
-    .opacity(this.disabledTags.indexOf(tag) >= 0 && !this.isTagSelected(tag) ? 0.55 : 1)
-    .backgroundColor(this.isTagSelected(tag) ? withHexAlpha(this.palette.brandGold, '1A') : this.palette.cardSurface)
+    .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+    .borderRadius(18)
+    .opacity(!this.isTagSelected(tag) && (this.isTagDisabled(tag) || this.selectedTags.length >= this.maxTags) ? 0.5 : 1)
+    .backgroundColor(
+      this.isTagSelected(tag)
+        ? withHexAlpha(this.palette.brandGold, '22')
+        : this.palette.subtleSurface
+    )
+    .border({
+      width: 0.5,
+      color: this.isTagSelected(tag)
+        ? withHexAlpha(this.palette.brandGold, '8C')
+        : this.palette.hairline
+    })
     .alignItems(VerticalAlign.Center)
+    .margin({ right: 8, bottom: 8 })
     .onClick(() => {
+      const wasSelected: boolean = this.isTagSelected(tag);
+      const blocked: boolean = !wasSelected && (this.isTagDisabled(tag) || this.selectedTags.length >= this.maxTags);
       this.onToggleTag(tag);
+      if (!wasSelected && !blocked && this.cleanQueryTag().length > 0) {
+        this.onChangeSearch('');
+      }
     })
   }
 
@@ -562,33 +614,106 @@ export struct ComposerTagPickerSheet {
           .backgroundColor(this.palette.hairline)
 
         Row({ space: 8 }) {
-          Text(this.browseMode ? '浏览标签' : '选择话题标签')
-            .fontSize(17)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.palette.inkPrimary)
-          Text(this.browseMode ? '' : '已选 ' + this.selectedTags.length.toString() + '/' + this.maxTags.toString())
-            .fontSize(12)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.inkSecondary)
-          Blank()
-          Stack({ alignContent: Alignment.Center }) {
-            LinDoIcon({ name: 'Close', sizeVp: 16, color: this.palette.inkSecondary })
+          Column({ space: 2 }) {
+            Row({ space: 8 }) {
+              Text(this.browseMode ? '浏览标签' : '选择话题标签')
+                .fontSize(17)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.palette.inkPrimary)
+              if (!this.browseMode) {
+                Text('已选 ' + this.selectedTags.length.toString() + '/' + this.maxTags.toString())
+                  .fontSize(12)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.inkSecondary)
+              }
+              if (this.refreshing) {
+                Text('同步规则中…')
+                  .fontSize(11.5)
+                  .fontColor(this.palette.inkTertiary)
+              }
+            }
+            if (this.ruleHint.length > 0) {
+              Text(this.ruleHint)
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.brandGold)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
           }
-          .width(30)
-          .height(30)
-          .borderRadius(15)
-          .onClick(() => {
-            this.onDismiss();
-          })
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+
+          Text('完成')
+            .fontSize(13)
+            .fontWeight(600)
+            .fontColor(this.palette.publishBtnContent)
+            .padding({ left: 16, right: 16, top: 7, bottom: 7 })
+            .borderRadius(18)
+            .backgroundColor(this.palette.publishBtnBg)
+            .onClick(() => {
+              this.onDismiss();
+            })
         }
         .width('100%')
         .alignItems(VerticalAlign.Center)
 
+        // 固定已选标签托盘（搜索时也不消失 + 一键清空）
+        if (!this.browseMode && this.selectedTags.length > 0) {
+          Row({ space: 8 }) {
+            Scroll() {
+              Row({ space: 6 }) {
+                ForEach(this.selectedTags, (tag: string) => {
+                  Row({ space: 4 }) {
+                    LinDoIcon({
+                      name: this.tagIconName(tag),
+                      sizeVp: 11,
+                      color: this.tagIconColor(tag, false)
+                    })
+                    Text(tag)
+                      .fontSize(12.5)
+                      .fontWeight(600)
+                      .fontColor(this.palette.brandGold)
+                      .maxLines(1)
+                    LinDoIcon({ name: 'Close', sizeVp: 10.5, color: this.palette.brandGold })
+                  }
+                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                  .borderRadius(15)
+                  .backgroundColor(withHexAlpha(this.palette.brandGold, '22'))
+                  .border({ width: 0.5, color: withHexAlpha(this.palette.brandGold, '78') })
+                  .alignItems(VerticalAlign.Center)
+                  .onClick(() => {
+                    this.onToggleTag(tag);
+                  })
+                }, (tag: string) => 'tray_' + tag)
+              }
+              .alignItems(VerticalAlign.Center)
+            }
+            .layoutWeight(1)
+            .scrollable(ScrollDirection.Horizontal)
+            .scrollBar(BarState.Off)
+
+            Text('清空')
+              .fontSize(12.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.inkSecondary)
+              .padding({ left: 6, right: 6, top: 4, bottom: 4 })
+              .onClick(() => {
+                this.onClearTags();
+              })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+        }
+
         Divider().color(this.palette.hairline).strokeWidth(0.5)
 
         Row({ space: 8 }) {
-          LinDoIcon({ name: 'Search', sizeVp: 15, color: this.palette.inkTertiary })
-          TextInput({ placeholder: '搜索标签…', text: this.tagSearchText })
+          Text('#')
+            .fontSize(15)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.palette.brandGold)
+          TextInput({ placeholder: '搜索标签，选中后可继续连选…', text: this.tagSearchText })
             .fontSize(13.5)
             .fontColor(this.palette.inkPrimary)
             .placeholderColor(this.palette.inkSecondary)
@@ -599,11 +724,10 @@ export struct ComposerTagPickerSheet {
             })
           if (this.tagSearchText.length > 0) {
             Stack({ alignContent: Alignment.Center }) {
-              LinDoIcon({ name: 'Close', sizeVp: 12, color: this.palette.inkTertiary })
+              LinDoIcon({ name: 'Close', sizeVp: 12.5, color: this.palette.inkTertiary })
             }
-            .width(22)
-            .height(22)
-            .borderRadius(11)
+            .width(24)
+            .height(24)
             .onClick(() => {
               this.onChangeSearch('');
             })
@@ -612,16 +736,13 @@ export struct ComposerTagPickerSheet {
         .width('100%')
         .height(38)
         .padding({ left: 10, right: 10 })
-        .borderRadius(8)
+        .borderRadius(10)
         .backgroundColor(this.palette.subtleSurface)
         .border({ width: 0.5, color: this.palette.hairline })
         .alignItems(VerticalAlign.Center)
 
         Divider().color(this.palette.hairline).strokeWidth(0.5)
 
-        if (this.ruleHint.length > 0) {
-          Text(this.ruleHint).fontSize(13).fontColor(this.palette.dangerText).width('100%')
-        }
         if (this.loading && this.mergedTags().length === 0) {
           Column() {
             LinDoLoadingIndicator({
@@ -637,7 +758,7 @@ export struct ComposerTagPickerSheet {
           .alignItems(HorizontalAlign.Center)
         } else {
           Scroll() {
-            Column({ space: 0 }) {
+            Column({ space: 10 }) {
               if (this.canOfferCreate()) {
                 Row({ space: 8 }) {
                   LinDoIcon({ name: 'Plus', sizeVp: 15, color: this.palette.brandGold })
@@ -648,22 +769,20 @@ export struct ComposerTagPickerSheet {
                     .layoutWeight(1)
                 }
                 .width('100%')
-                .constraintSize({ minHeight: 46 })
-                .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-                .borderRadius(8)
-                .backgroundColor(withHexAlpha(this.palette.brandGold, '14'))
+                .constraintSize({ minHeight: 42 })
+                .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                .borderRadius(10)
+                .backgroundColor(withHexAlpha(this.palette.brandGold, '18'))
                 .onClick(() => {
                   this.onToggleTag(this.cleanQueryTag().slice(0, 20));
                   this.onChangeSearch('');
                 })
-
-                Divider().color(this.palette.hairline).strokeWidth(0.5)
               }
 
-              if (this.tagRows().length === 0 && !this.canOfferCreate()) {
+              if (this.mergedTags().length === 0 && !this.canOfferCreate()) {
                 Column() {
                   LinDoEmptyState({
-                    message: this.cleanQueryTag().length === 0 ? (this.browseMode ? '暂无标签' : '该版块暂无可选标签') : ('未找到包含 "' + this.cleanQueryTag() + '" 的标签'),
+                    message: this.cleanQueryTag().length === 0 ? (this.browseMode ? '暂无标签' : '该版块暂无可选标签') : ('未找到包含 "#' + this.cleanQueryTag() + '" 的标签'),
                     actionLabel: '',
                     palette: this.palette,
                     enableAnimations: this.enableAnimations
@@ -673,43 +792,20 @@ export struct ComposerTagPickerSheet {
                 .padding({ top: 18, bottom: 18 })
                 .alignItems(HorizontalAlign.Center)
               } else {
-                ForEach(this.tagRows(), (pair: PairItem<string>, idx: number) => {
-                  Column() {
-                    Row() {
-                      this.tagCell(pair.left)
-                      Column().width(0.5).height(22).backgroundColor(this.palette.hairline)
-                      if (pair.right !== null) {
-                        this.tagCell(pair.right)
-                      } else {
-                        Blank().layoutWeight(1)
-                      }
-                      if (this.tagColumnCount() === 3) {
-                        Column().width(0.5).height(22).backgroundColor(this.palette.hairline)
-                        if (pair.third !== null) {
-                          this.tagCell(pair.third)
-                        } else {
-                          Blank().layoutWeight(1)
-                        }
-                      }
-                    }
-                    .width('100%')
-                    .alignItems(VerticalAlign.Center)
-
-                    if (idx < this.tagRows().length - 1) {
-                      Divider().color(this.palette.hairline).strokeWidth(0.5)
-                    }
-                  }
-                }, (pair: PairItem<string>, idx: number) => 'tg_' + this.tagColumnCount().toString() + '_' + pair.left + '_' + (pair.right ?? '') + '_' + (pair.third ?? '') + '_' + this.selectedTags.join(',') + '_' + (idx === this.tagRows().length - 1 ? 'l' : 'm'))
+                Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+                  ForEach(this.mergedTags(), (tag: string) => {
+                    this.tagChip(tag)
+                  }, (tag: string) => 'chip_' + tag + '_' + (this.isTagSelected(tag) ? '1' : '0') + '_' + (this.isTagDisabled(tag) ? 'd' : 'e') + '_' + this.selectedTags.length.toString())
+                }
+                .width('100%')
+                .padding({ top: 4 })
               }
             }
             .width('100%')
           }
-          .onAreaChange((_old: Area, area: Area) => {
-            this.optionsWidth = Number(area.width);
-          })
           .constraintSize({
-            minHeight: this.keyboardHeightVp > 0 ? 120 : 160,
-            maxHeight: this.keyboardHeightVp > 0 ? 200 : 360
+            minHeight: this.keyboardHeightVp > 0 ? 120 : 180,
+            maxHeight: this.keyboardHeightVp > 0 ? 220 : 380
           })
           .width('100%')
           .friction(HARMONY_LIST_FRICTION)
@@ -1520,16 +1616,22 @@ export struct ComposerToolsSheet {
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
   @Prop bottomAvoidVp: number = 0;
   @Prop canQuoteOp: boolean = false;
+  @Prop canQuoteRepliedPost: boolean = false;
+  @Prop repliedPostNumber: number = 0;
   @Prop isFirstPost: boolean = true;
   @Prop enableAnimations: boolean = true;
   onInsertSnippet: (snippet: string) => void = () => {};
   onInsertInline: (snippet: string) => void = () => {};
+  onWrapSelection: (prefix: string, suffix: string, placeholder: string) => void = () => {};
+  onToggleLinePrefix: (prefix: string) => void = () => {};
+  onPickAttachment: () => void = () => {};
   onOpenCodeLang: () => void = () => {};
   onFormatPangu: () => void = () => {};
   onQuoteOp: () => void = () => {};
+  onQuoteRepliedPost: () => void = () => {};
   onDismiss: () => void = () => {};
 
-  @State private subPanel: 'menu' | 'table' | 'poll' | 'details' | 'wrap' | 'headings' | 'callout' | 'ai' | 'chart' | 'date' = 'menu';
+  @State private subPanel: 'menu' | 'table' | 'poll' | 'details' | 'wrap' | 'headings' | 'callout' | 'ai' | 'chart' | 'date' | 'feature' = 'menu';
   @StorageProp(APP_STORAGE_KEYBOARD_HEIGHT_VP) private keyboardHeightVp: number = 0;
   @State private tableCols: number = 3;
   @State private tableRows: number = 3;
@@ -1636,6 +1738,9 @@ export struct ComposerToolsSheet {
     }
     if (this.subPanel === 'date') {
       return '插入日期与时间';
+    }
+    if (this.subPanel === 'feature') {
+      return '插入功能直达口令';
     }
     return '更多创作工具';
   }
@@ -1789,6 +1894,28 @@ export struct ComposerToolsSheet {
               .width('100%')
 
               Row({ space: 8 }) {
+                this.toolButton('Paperclip', '上传附件', '文档/压缩包/文件', () => {
+                  this.onDismiss();
+                  this.onPickAttachment();
+                })
+                this.toolButton('Compass', '功能直达', '插入 Lindo 口令链接', () => {
+                  this.subPanel = 'feature';
+                })
+              }
+              .width('100%')
+
+              if (this.canQuoteRepliedPost) {
+                Row({ space: 8 }) {
+                  this.toolButton('Quote', '引用被回复楼层', '拉取 #' + this.repliedPostNumber.toString() + ' 楼原文', () => {
+                    this.onDismiss();
+                    this.onQuoteRepliedPost();
+                  })
+                  Blank().layoutWeight(1)
+                }
+                .width('100%')
+              }
+
+              Row({ space: 8 }) {
                 if (this.canQuoteOp) {
                   this.toolButton('Quote', '引用主楼', '插入 #1 楼摘录', () => {
                     this.onQuoteOp();
@@ -1826,11 +1953,11 @@ export struct ComposerToolsSheet {
 
               Row({ space: 8 }) {
                 this.toolButton('Quote', '引用块', '> 引用内容', () => {
-                  this.onInsertSnippet('> 引用内容');
+                  this.onToggleLinePrefix('> ');
                   this.onDismiss();
                 })
                 this.toolButton('ListBullet', '无序列表', '- 列表条目', () => {
-                  this.onInsertSnippet('- 条目一\n- 条目二');
+                  this.onToggleLinePrefix('- ');
                   this.onDismiss();
                 })
               }
@@ -1838,7 +1965,7 @@ export struct ComposerToolsSheet {
 
               Row({ space: 8 }) {
                 this.toolButton('CheckSquare', '任务列表', '- [ ] 待办项', () => {
-                  this.onInsertSnippet('- [ ] 待办事项一\n- [ ] 待办事项二');
+                  this.onToggleLinePrefix('- [ ] ');
                   this.onDismiss();
                 })
                 this.toolButton('Terminal', '代码块', '选择编程语言', () => {
@@ -1860,7 +1987,7 @@ export struct ComposerToolsSheet {
 
               Row({ space: 8 }) {
                 this.toolButton('EyeOff', '剧透遮罩', '[spoiler] 隐藏', () => {
-                  this.onInsertInline(ForumComposerMarkup.buildSpoilerMarkup());
+                  this.onWrapSelection('[spoiler]', '[/spoiler]', '剧透内容');
                   this.onDismiss();
                 })
                 this.toolButton('Sliders', '分割线', '--- 章节分隔', () => {
@@ -1882,7 +2009,7 @@ export struct ComposerToolsSheet {
                   this.subPanel = 'headings';
                 })
                 this.toolButton('Italic', '斜体文字', '*斜体*', () => {
-                  this.onInsertInline('*斜体文字*');
+                  this.onWrapSelection('*', '*', '斜体文字');
                   this.onDismiss();
                 })
               }
@@ -1890,11 +2017,11 @@ export struct ComposerToolsSheet {
 
               Row({ space: 8 }) {
                 this.toolButton('Code', '行内代码', '`code` 片段', () => {
-                  this.onInsertInline('`code`');
+                  this.onWrapSelection('`', '`', 'code');
                   this.onDismiss();
                 })
                 this.toolButton('Edit', '删除线', '~~删除文字~~', () => {
-                  this.onInsertInline('~~删除文字~~');
+                  this.onWrapSelection('~~', '~~', '删除文字');
                   this.onDismiss();
                 })
               }
@@ -1902,7 +2029,7 @@ export struct ComposerToolsSheet {
 
               Row({ space: 8 }) {
                 this.toolButton('CpuChip', '按键标签', '<kbd>Ctrl</kbd>', () => {
-                  this.onInsertInline(ForumComposerMarkup.buildKbdMarkup('Ctrl + Enter'));
+                  this.onWrapSelection('<kbd>', '</kbd>', 'Ctrl + Enter');
                   this.onDismiss();
                 })
                 this.toolButton('Sparkles', '中英文间距', 'Pangu 自动排版', () => {
@@ -1929,7 +2056,7 @@ export struct ComposerToolsSheet {
               .height(46)
               .padding({ left: 10, right: 10 })
               .onClick(() => {
-                this.onInsertSnippet('# 一级标题');
+                this.onToggleLinePrefix('# ');
                 this.onDismiss();
               })
 
@@ -1943,7 +2070,7 @@ export struct ComposerToolsSheet {
               .height(46)
               .padding({ left: 10, right: 10 })
               .onClick(() => {
-                this.onInsertSnippet('## 二级标题');
+                this.onToggleLinePrefix('## ');
                 this.onDismiss();
               })
             }
@@ -1960,7 +2087,7 @@ export struct ComposerToolsSheet {
               .height(46)
               .padding({ left: 10, right: 10 })
               .onClick(() => {
-                this.onInsertSnippet('### 三级标题');
+                this.onToggleLinePrefix('### ');
                 this.onDismiss();
               })
 
@@ -1974,7 +2101,7 @@ export struct ComposerToolsSheet {
               .height(46)
               .padding({ left: 10, right: 10 })
               .onClick(() => {
-                this.onInsertSnippet('#### 四级标题');
+                this.onToggleLinePrefix('#### ');
                 this.onDismiss();
               })
             }
@@ -2085,9 +2212,9 @@ export struct ComposerToolsSheet {
                 .fontColor(this.palette.inkPrimary)
                 .layoutWeight(1)
               Stack({ alignContent: Alignment.Center }) {
-                LinDoIcon({ name: 'Minus', sizeVp: 15, color: this.tableCols > 2 ? this.palette.inkPrimary : this.palette.inkTertiary })
+                LinDoIcon({ name: 'Minus', sizeVp: 16, color: this.tableCols > 2 ? this.palette.inkPrimary : this.palette.inkTertiary })
               }
-              .width(34).height(34).borderRadius(17).backgroundColor(this.palette.subtleSurface)
+              .width(44).height(44)
               .onClick(() => {
                 this.tableCols = Math.max(2, this.tableCols - 1);
               })
@@ -2098,9 +2225,9 @@ export struct ComposerToolsSheet {
                 .width(28)
                 .textAlign(TextAlign.Center)
               Stack({ alignContent: Alignment.Center }) {
-                LinDoIcon({ name: 'Plus', sizeVp: 15, color: this.tableCols < 6 ? this.palette.inkPrimary : this.palette.inkTertiary })
+                LinDoIcon({ name: 'Plus', sizeVp: 16, color: this.tableCols < 6 ? this.palette.inkPrimary : this.palette.inkTertiary })
               }
-              .width(34).height(34).borderRadius(17).backgroundColor(this.palette.subtleSurface)
+              .width(44).height(44)
               .onClick(() => {
                 this.tableCols = Math.min(6, this.tableCols + 1);
               })
@@ -2118,9 +2245,9 @@ export struct ComposerToolsSheet {
                 .fontColor(this.palette.inkPrimary)
                 .layoutWeight(1)
               Stack({ alignContent: Alignment.Center }) {
-                LinDoIcon({ name: 'Minus', sizeVp: 15, color: this.tableRows > 1 ? this.palette.inkPrimary : this.palette.inkTertiary })
+                LinDoIcon({ name: 'Minus', sizeVp: 16, color: this.tableRows > 1 ? this.palette.inkPrimary : this.palette.inkTertiary })
               }
-              .width(34).height(34).borderRadius(17).backgroundColor(this.palette.subtleSurface)
+              .width(44).height(44)
               .onClick(() => {
                 this.tableRows = Math.max(1, this.tableRows - 1);
               })
@@ -2131,9 +2258,9 @@ export struct ComposerToolsSheet {
                 .width(28)
                 .textAlign(TextAlign.Center)
               Stack({ alignContent: Alignment.Center }) {
-                LinDoIcon({ name: 'Plus', sizeVp: 15, color: this.tableRows < 8 ? this.palette.inkPrimary : this.palette.inkTertiary })
+                LinDoIcon({ name: 'Plus', sizeVp: 16, color: this.tableRows < 8 ? this.palette.inkPrimary : this.palette.inkTertiary })
               }
-              .width(34).height(34).borderRadius(17).backgroundColor(this.palette.subtleSurface)
+              .width(44).height(44)
               .onClick(() => {
                 this.tableRows = Math.min(8, this.tableRows + 1);
               })
@@ -2237,35 +2364,35 @@ export struct ComposerToolsSheet {
                 Row({ space: 6 }) {
                   Text('最少选').fontSize(12).fontColor(this.palette.inkSecondary)
                   Stack({ alignContent: Alignment.Center }) {
-                    LinDoIcon({ name: 'Minus', sizeVp: 12, color: this.palette.inkPrimary })
+                    LinDoIcon({ name: 'Minus', sizeVp: 14, color: this.palette.inkPrimary })
                   }
-                  .width(26).height(26).borderRadius(13).backgroundColor(this.palette.subtleSurface)
+                  .width(36).height(36)
                   .onClick(() => {
                     this.pollMinPick = Math.max(1, this.pollMinPick - 1);
                   })
                   Text(this.pollMinPick.toString()).fontSize(13).fontWeight(FontWeight.Bold).fontColor(this.palette.inkPrimary)
                   Stack({ alignContent: Alignment.Center }) {
-                    LinDoIcon({ name: 'Plus', sizeVp: 12, color: this.palette.inkPrimary })
+                    LinDoIcon({ name: 'Plus', sizeVp: 14, color: this.palette.inkPrimary })
                   }
-                  .width(26).height(26).borderRadius(13).backgroundColor(this.palette.subtleSurface)
+                  .width(36).height(36)
                   .onClick(() => {
                     this.pollMinPick = Math.min(this.pollMaxPick, this.pollMinPick + 1);
                   })
                 }
-                Row({ space: 6 }) {
+                Row({ space: 4 }) {
                   Text('最多选').fontSize(12).fontColor(this.palette.inkSecondary)
                   Stack({ alignContent: Alignment.Center }) {
-                    LinDoIcon({ name: 'Minus', sizeVp: 12, color: this.palette.inkPrimary })
+                    LinDoIcon({ name: 'Minus', sizeVp: 14, color: this.palette.inkPrimary })
                   }
-                  .width(26).height(26).borderRadius(13).backgroundColor(this.palette.subtleSurface)
+                  .width(36).height(36)
                   .onClick(() => {
                     this.pollMaxPick = Math.max(this.pollMinPick, this.pollMaxPick - 1);
                   })
                   Text(this.pollMaxPick.toString()).fontSize(13).fontWeight(FontWeight.Bold).fontColor(this.palette.inkPrimary)
                   Stack({ alignContent: Alignment.Center }) {
-                    LinDoIcon({ name: 'Plus', sizeVp: 12, color: this.palette.inkPrimary })
+                    LinDoIcon({ name: 'Plus', sizeVp: 14, color: this.palette.inkPrimary })
                   }
-                  .width(26).height(26).borderRadius(13).backgroundColor(this.palette.subtleSurface)
+                  .width(36).height(36)
                   .onClick(() => {
                     this.pollMaxPick = Math.min(10, this.pollMaxPick + 1);
                   })
@@ -2472,6 +2599,47 @@ export struct ComposerToolsSheet {
             .width('100%')
           }
           .constraintSize({ maxHeight: this.keyboardHeightVp > 0 ? 190 : 340 })
+          .width('100%')
+          .friction(HARMONY_LIST_FRICTION)
+          .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
+          .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+        } else if (this.subPanel === 'feature') {
+          Scroll() {
+            Column({ space: 0 }) {
+              ForEach(NATIVE_FEATURES, (feat: NativeFeature, fi: number) => {
+                Column() {
+                  Row({ space: 10 }) {
+                    LinDoIcon({ name: 'Compass', sizeVp: 16, color: this.palette.brandGold })
+                    Column({ space: 2 }) {
+                      Text(feat.pathLabel)
+                        .fontSize(14)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.palette.inkPrimary)
+                      Text(feat.url)
+                        .fontSize(11.5)
+                        .fontColor(this.palette.inkTertiary)
+                    }
+                    .layoutWeight(1)
+                    .alignItems(HorizontalAlign.Start)
+                    LinDoIcon({ name: 'ChevronRight', sizeVp: 14, color: this.palette.inkTertiary })
+                  }
+                  .width('100%')
+                  .padding({ left: 8, right: 8, top: 10, bottom: 10 })
+                  .alignItems(VerticalAlign.Center)
+                  .onClick(() => {
+                    this.onInsertInline('[' + feat.pathLabel + '](' + feat.url + ')');
+                    this.onDismiss();
+                  })
+
+                  if (fi < NATIVE_FEATURES.length - 1) {
+                    Divider().color(this.palette.hairline).strokeWidth(0.5)
+                  }
+                }
+              }, (feat: NativeFeature) => 'feat_' + feat.slug)
+            }
+            .width('100%')
+          }
+          .constraintSize({ maxHeight: 340 })
           .width('100%')
           .friction(HARMONY_LIST_FRICTION)
           .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)

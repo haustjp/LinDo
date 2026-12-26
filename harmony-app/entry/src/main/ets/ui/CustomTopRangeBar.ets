@@ -248,7 +248,7 @@ export struct CustomTopRangeBar {
       })
     }
     .padding({ left: 6, right: 6, top: 2.5, bottom: 2.5 })
-    .borderRadius(7)
+    .borderRadius(this.palette.isLightweight ? 0 : 7)
     .backgroundColor(this.palette.cardSurface)
     .border({ width: 0.5, color: this.palette.hairline })
     .alignItems(VerticalAlign.Center)
@@ -293,7 +293,7 @@ export struct CustomTopRangeBar {
                 .fontColor(this.palette.inkSecondary)
                 .maxLines(1)
                 .padding({ left: 7, right: 7, top: 4, bottom: 4 })
-                .borderRadius(7)
+                .borderRadius(this.palette.isLightweight ? 0 : 7)
                 .backgroundColor(this.palette.cardSurface)
                 .border({ width: 0.5, color: this.palette.hairline })
                 .onClick(() => {
@@ -321,7 +321,7 @@ export struct CustomTopRangeBar {
                   .fontColor(this.draftOrder === orderSpec.key ? this.palette.activeChipText : this.palette.inkSecondary)
                   .maxLines(1)
                   .padding({ left: 9, right: 9, top: 4.5, bottom: 4.5 })
-                  .borderRadius(7)
+                  .borderRadius(this.palette.isLightweight ? 0 : 7)
                   .backgroundColor(this.draftOrder === orderSpec.key ? this.palette.activeChipBg : this.palette.cardSurface)
                   .border({
                     width: this.draftOrder === orderSpec.key ? 0.9 : 0.5,
@@ -371,7 +371,7 @@ export struct CustomTopRangeBar {
     .width('100%')
     .margin({ top: 8 })
     .padding({ left: 11, right: 11, top: 9, bottom: 9 })
-    .borderRadius(12)
+    .borderRadius(this.palette.isLightweight ? 0 : 12)
     .backgroundColor(this.palette.subtleSurface)
     .border({ width: 0.6, color: this.palette.hairline })
   }

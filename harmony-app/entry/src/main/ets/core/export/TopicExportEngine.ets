@@ -249,6 +249,27 @@ export class TopicExportEngine {
       .trim();
   }
 
+  static cookedHtmlToPlainText(
+    html: string,
+    baseOrigin: string = TopicExportEngine.DEFAULT_BASE_ORIGIN
+  ): string {
+    if (html.trim().length === 0) {
+      return '';
+    }
+    const cleanBase: string = baseOrigin.replace(/\/+$/, '');
+    const blocks: RichBlockNode[] = parseDiscourseCooked(html);
+    const rawPlain: string = TopicExportEngine.renderBlocksToPlainText(blocks, cleanBase);
+    const lines: string[] = rawPlain.replace(/\r\n/g, '\n').split('\n');
+    const trimmedLines: string[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      trimmedLines.push(lines[i].replace(/[ \t]+$/, ''));
+    }
+    return trimmedLines
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
   static buildTopicMarkdown(
     detail: TopicDetail,
     scope: TopicExportScopeKey,
@@ -668,6 +689,151 @@ export class TopicExportEngine {
       }
     }
     return cleanParts.join('<br>').replace(/\|/g, '\\|');
+  }
+
+  private static renderSpansToPlainText(spans: RichInlineSpan[]): string {
+    const out: string[] = [];
+    for (let i = 0; i < spans.length; i++) {
+      const sp: RichInlineSpan = spans[i];
+      if (sp.kind === 'emoji') {
+        const rawCode: string = sp.text.trim();
+        if (rawCode.startsWith(':') && rawCode.endsWith(':')) {
+          const uni: string = LinuxDoEmojiCatalog.shortcodeToUnicode(rawCode);
+          out.push(uni.length > 0 ? uni : rawCode);
+        } else if (rawCode.length > 0) {
+          out.push(rawCode);
+        }
+        continue;
+      }
+      if (sp.kind === 'mention') {
+        const mText: string = sp.text.trim();
+        out.push(mText.startsWith('@') || mText.startsWith('#') ? mText : ('@' + mText));
+        continue;
+      }
+      if (sp.kind === 'footnote') {
+        const noteBody: string = sp.url.trim();
+        out.push(noteBody.length > 0 ? (sp.text + ' (' + noteBody + ')') : sp.text);
+        continue;
+      }
+      if (sp.text.length > 0) {
+        out.push(sp.text);
+      } else if (sp.url.trim().length > 0) {
+        out.push(sp.url.trim());
+      }
+    }
+    return out.join('');
+  }
+
+  private static renderBlocksToPlainText(blocks: RichBlockNode[], baseOrigin: string): string {
+    const chunks: string[] = [];
+    for (let i = 0; i < blocks.length; i++) {
+      const b: RichBlockNode = blocks[i];
+      if (b.kind === 'heading' || b.kind === 'paragraph') {
+        const t: string = (b.spans.length > 0 ? TopicExportEngine.renderSpansToPlainText(b.spans) : b.text).trim();
+        if (t.length > 0) {
+          chunks.push(t);
+        }
+      } else if (b.kind === 'code') {
+        const code: string = b.text.replace(/\r\n/g, '\n').trim();
+        if (code.length > 0) {
+          chunks.push(code);
+        }
+      } else if (b.kind === 'quote' || b.kind === 'callout') {
+        const inner: string = b.innerBlocks.length > 0
+          ? TopicExportEngine.renderBlocksToPlainText(b.innerBlocks, baseOrigin)
+          : b.text.trim();
+        const header: string = b.quoteTitle.trim().length > 0
+          ? b.quoteTitle.trim()
+          : (b.quoteUser.trim().length > 0 ? (b.quoteUser.trim() + ':') : b.calloutTitle.trim());
+        const combined: string = header.length > 0 && inner.length > 0
+          ? (header + '\n' + inner)
+          : (inner.length > 0 ? inner : header);
+        if (combined.length > 0) {
+          chunks.push(combined);
+        }
+      } else if (b.kind === 'details') {
+        const sum: string = b.summaryTitle.trim();
+        const inner: string = TopicExportEngine.renderBlocksToPlainText(b.innerBlocks, baseOrigin);
+        const combined: string = sum.length > 0 && inner.length > 0
+          ? (sum + '\n' + inner)
+          : (sum.length > 0 ? sum : inner);
+        if (combined.length > 0) {
+          chunks.push(combined);
+        }
+      } else if (b.kind === 'list') {
+        const itemLines: string[] = [];
+        for (let li = 0; li < b.listItems.length; li++) {
+          const itemText: string = TopicExportEngine.renderSpansToPlainText(b.listItems[li]).trim();
+          if (itemText.length > 0) {
+            const prefix: string = b.ordered ? ((b.listStart + li).toString() + '. ') : '- ';
+            itemLines.push(prefix + itemText);
+          }
+        }
+        if (itemLines.length > 0) {
+          chunks.push(itemLines.join('\n'));
+        }
+      } else if (b.kind === 'table') {
+        const rowLines: string[] = [];
+        if (b.tableHeaders.length > 0) {
+          rowLines.push(b.tableHeaders.join('\t'));
+        }
+        for (let r = 0; r < b.tableRows.length; r++) {
+          rowLines.push(b.tableRows[r].join('\t'));
+        }
+        if (rowLines.length > 0) {
+          chunks.push(rowLines.join('\n'));
+        }
+      } else if (b.kind === 'onebox') {
+        const title: string = b.oneboxTitle.trim();
+        const href: string = TopicExportEngine.normalizeExportUrl(b.oneboxUrl, baseOrigin);
+        if (title.length > 0 && href.length > 0) {
+          chunks.push(title + ' ' + href);
+        } else if (href.length > 0) {
+          chunks.push(href);
+        } else if (title.length > 0) {
+          chunks.push(title);
+        }
+      } else if (b.kind === 'image_gallery') {
+        const imgLines: string[] = [];
+        for (let ii = 0; ii < b.images.length; ii++) {
+          const im: RichImageItem = b.images[ii];
+          const url: string = TopicExportEngine.normalizeExportUrl(im.resolvedFullUrl(), baseOrigin);
+          if (url.length > 0) {
+            imgLines.push(url);
+          }
+        }
+        if (imgLines.length > 0) {
+          chunks.push(imgLines.join('\n'));
+        }
+      } else if (b.kind === 'media') {
+        const url: string = TopicExportEngine.normalizeExportUrl(b.mediaUrl, baseOrigin);
+        const label: string = b.mediaLabel.trim();
+        if (label.length > 0 && url.length > 0 && label !== url) {
+          chunks.push(label + ' ' + url);
+        } else if (url.length > 0) {
+          chunks.push(url);
+        } else if (label.length > 0) {
+          chunks.push(label);
+        }
+      } else if (b.kind === 'poll') {
+        const pLines: string[] = [];
+        pLines.push('投票' + (b.pollTitle.trim().length > 0 ? ('：' + b.pollTitle.trim()) : ''));
+        for (let pi = 0; pi < b.pollFallbackOptions.length; pi++) {
+          pLines.push('- ' + b.pollFallbackOptions[pi]);
+        }
+        chunks.push(pLines.join('\n'));
+      } else if (b.kind === 'divider') {
+        chunks.push('---');
+      } else if (b.innerBlocks.length > 0) {
+        const inner: string = TopicExportEngine.renderBlocksToPlainText(b.innerBlocks, baseOrigin);
+        if (inner.length > 0) {
+          chunks.push(inner);
+        }
+      } else if (b.text.trim().length > 0) {
+        chunks.push(b.text.trim());
+      }
+    }
+    return chunks.join('\n\n');
   }
 
   private static renderSpansToMarkdown(spans: RichInlineSpan[], baseOrigin: string): string {

@@ -8,7 +8,8 @@
 ## 一、核心原则（先看这 4 条）
 
 1. **Logo 是唯一视觉主体，不再单独维护全身立绘 PNG**
-   - 无论当前用户选择的是 **零度娘 App Logo 头像（5 款表情）**、**新 Brand v4 光感 `Lin` 图标（4 款）** 还是 **办公图标（`LINUX DO` / 代码 / 飞羽 / 闪讯 / 气泡）**，所有品牌标识、欢迎页主视觉、空态占位、整页加载中心全部直接复用 **同一套 App Logo 组件**。
+   - 默认主标志升级为 **Brand v5「书页托光（书 + 烛 + 咖啡）」**（置顶 4 款日常底板 + `auto` 深浅自动切换），并 **100% 保留**所有历史图标：**Brand v4 光感 `Lin` 字标（4 款）**、**零度娘 App Logo 头像（5 款表情）**、**办公图标（`LINUX DO` / 代码 / 飞羽 / 闪讯 / 气泡）**。
+   - 所有品牌标识、欢迎页主视觉、空态占位、整页加载中心全部直接复用 **同一套 App Logo 组件**（`lindo-ui` 中为 `LindoBrandMark`，默认 `mark="emblem"` / `LindoBrandMarkStyle.EMBLEM`，可选 `mark="lin"` 切回 `Lin` 字标）。
    - **严禁**任何业务页面再直接导入或渲染旧版 `lindo_mascot_{greeting,reading,waiting,rest,retry,success}.png`。
 2. **Loading 采用「主体跟 Logo 走 × 光轨跟主题包走」正交架构**
    - **中心主体**：自动读取当前选中的 App Logo（或 `LindoBrandMark` / `ThemePack.extensions.loadingIcon`）。
@@ -88,8 +89,9 @@ export function AppRoot({ children }: { children: React.ReactNode }) {
   );
 }
 
-// 2) 顶栏 / 侧栏 / 欢迎页 Logo
+// 2) 顶栏 / 侧栏 / 欢迎页 Logo（默认 Brand v5「书页托光」，可选 mark="lin" 保留 Lin 字标）
 <LindoBrandMark size={32} variant="auto" />
+<LindoBrandMark size={32} variant="auto" mark="lin" />
 
 // 3) L1 整页 / 区块居中加载（自动跟随当前 ThemePack 的 loadingStyle）
 <LindoPageLoader label="正在加载话题" description="首次同步可能稍候片刻" />

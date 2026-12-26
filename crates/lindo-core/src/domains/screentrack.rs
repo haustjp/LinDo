@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 pub const TIMINGS_HARD_CHALLENGE_THRESHOLD: i32 = 3;
 pub const READING_SYNC_DISMISS_SNOOZE_MS: i64 = 30 * 60 * 1_000;
 pub const READING_SYNC_UNRESOLVED_VERIFY_SNOOZE_MS: i64 = 15 * 60 * 1_000;
+pub const READING_SYNC_SILENT_REFRESH_COOLDOWN_MS: i64 = 15 * 60 * 1_000;
 
 /// Per-session `POST /topics/timings` backoff (`120s -> 240s -> 300s`, 10 min idle reset, `<4s` dedupe)
 /// so background reading sync yields cleanly without stalling foreground reads or chat.
@@ -84,6 +85,12 @@ pub struct ScreenTrackStateMachine {
     pub reading_sync_snoozed_net_sig: String,
     #[serde(default)]
     pub unresolved_verify_snooze_active: bool,
+    #[serde(default)]
+    pub silent_refresh_in_flight: bool,
+    #[serde(default)]
+    pub last_silent_refresh_at_ms: i64,
+    #[serde(default)]
+    pub last_silent_refresh_net_sig: String,
     pub timing_backoff: ReadingTimingBackoffDomain,
 }
 
@@ -100,6 +107,9 @@ impl Default for ScreenTrackStateMachine {
             reading_sync_snoozed_until_ms: 0,
             reading_sync_snoozed_net_sig: String::new(),
             unresolved_verify_snooze_active: false,
+            silent_refresh_in_flight: false,
+            last_silent_refresh_at_ms: 0,
+            last_silent_refresh_net_sig: String::new(),
             timing_backoff: ReadingTimingBackoffDomain::default(),
         }
     }
@@ -227,17 +237,62 @@ impl ScreenTrackStateMachine {
         value
     }
 
+    /// Claims a strictly single-flight, route-scoped silent clearance refresh slot (at most once
+    /// per 15 minutes on the same network signature) when `POST /topics/timings` hits a hard CF
+    /// challenge. Never runs while the user is typing/verifying/rate-limited or when the reading-sync
+    /// notice is already active or snoozed on the current route.
+    pub fn try_claim_silent_refresh(
+        &mut self,
+        cur_net_sig: &str,
+        now_ms: i64,
+        can_run_now: bool,
+    ) -> bool {
+        if !can_run_now || self.silent_refresh_in_flight || self.reading_sync_verify_needed {
+            return false;
+        }
+        if self.reading_sync_snoozed_until_ms > now_ms
+            && self.reading_sync_snoozed_net_sig == cur_net_sig
+        {
+            return false;
+        }
+        if self.last_silent_refresh_at_ms > 0
+            && self.last_silent_refresh_net_sig == cur_net_sig
+            && now_ms >= self.last_silent_refresh_at_ms
+            && now_ms.saturating_sub(self.last_silent_refresh_at_ms)
+                < READING_SYNC_SILENT_REFRESH_COOLDOWN_MS
+        {
+            return false;
+        }
+        self.silent_refresh_in_flight = true;
+        self.last_silent_refresh_at_ms = now_ms;
+        self.last_silent_refresh_net_sig = cur_net_sig.to_string();
+        true
+    }
+
+    /// Completes an in-flight silent clearance refresh. On success, clears active reading-sync
+    /// challenge streak/notice while retaining the per-route cooldown stamp so an immediately
+    /// repeating edge rejection can never spin a silent refresh loop.
+    pub fn finish_silent_refresh(&mut self, succeeded: bool) {
+        self.silent_refresh_in_flight = false;
+        if succeeded {
+            self.note_timings_healthy();
+        }
+    }
+
     pub fn reset(&mut self, clear_dismiss: bool) {
         self.consecutive_timings_hard_challenges = 0;
         self.force_refresh_clearance_on_next_manual_verify = false;
         self.has_unresolved_timings_challenge = false;
         self.reading_sync_verify_armed_in_flight = false;
+        self.silent_refresh_in_flight = false;
         if clear_dismiss {
             self.dismissed_reading_sync_cf_key = None;
             self.last_non_empty_timings_cf_key = None;
             self.reading_sync_snoozed_until_ms = 0;
             self.reading_sync_snoozed_net_sig.clear();
             self.unresolved_verify_snooze_active = false;
+            self.last_silent_refresh_at_ms = 0;
+            self.last_silent_refresh_net_sig.clear();
         }
         self.reading_sync_verify_needed = false;
     }
@@ -251,6 +306,8 @@ impl ScreenTrackStateMachine {
             "verifyArmedInFlight": self.reading_sync_verify_armed_in_flight,
             "snoozedUntilMs": self.reading_sync_snoozed_until_ms,
             "snoozedNetSig": self.reading_sync_snoozed_net_sig,
+            "silentRefreshInFlight": self.silent_refresh_in_flight,
+            "lastSilentRefreshAtMs": self.last_silent_refresh_at_ms,
         })
     }
 }

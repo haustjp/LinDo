@@ -89,7 +89,7 @@ export struct UniversalBadgeChip {
   }
 
   private vPad(): number {
-    return this.compact ? 3.5 : 4.5;
+    return this.compact ? 5 : 5.5;
   }
 
   build() {
@@ -169,7 +169,14 @@ export struct UserTitleTag {
 
   build() {
     if (this.title.trim().length > 0) {
-      if (this.isHolo()) {
+      if (this.palette.isLightweight) {
+        Text(this.title.trim())
+          .fontSize(this.fontSizeFp)
+          .fontWeight(FontWeight.Normal)
+          .fontColor(this.palette.inkSecondary)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      } else if (this.isHolo()) {
         Row() {
           Text(this.title.trim())
             .fontSize(this.fontSizeFp)
@@ -247,7 +254,12 @@ export struct BadgeDetailBottomSheet {
   }
 
   private cleanDescription(): string {
-    return stripHtmlToPlainText(this.badge.description, false).trim();
+    const longDesc: string = stripHtmlToPlainText(this.badge.longDescription, false).trim();
+    const shortDesc: string = stripHtmlToPlainText(this.badge.description, false).trim();
+    if (longDesc.length > 0 && shortDesc.length > 0 && longDesc !== shortDesc) {
+      return shortDesc + '\n\n' + longDesc;
+    }
+    return longDesc.length > 0 ? longDesc : shortDesc;
   }
 
   build() {
@@ -269,18 +281,11 @@ export struct BadgeDetailBottomSheet {
           .backgroundColor(this.palette.hairline)
 
         Row({ space: 12 }) {
-          Stack({ alignContent: Alignment.Center }) {
-            PostGrantedBadgeIcon({
-              badge: this.badge,
-              sizeVp: 26,
-              tintHex: this.tierColor()
-            })
-          }
-          .width(44)
-          .height(44)
-          .borderRadius(12)
-          .backgroundColor(withHexAlpha(this.tierColor(), this.palette.isDark ? '22' : '16'))
-          .border({ width: 0.6, color: withHexAlpha(this.tierColor(), '55') })
+          PostGrantedBadgeIcon({
+            badge: this.badge,
+            sizeVp: 32,
+            tintHex: this.tierColor()
+          })
 
           Column({ space: 4 }) {
             Row({ space: 6 }) {
@@ -341,9 +346,8 @@ export struct BadgeDetailBottomSheet {
           Stack({ alignContent: Alignment.Center }) {
             LinDoIcon({ name: 'Close', sizeVp: 18, color: this.palette.inkSecondary })
           }
-          .width(40)
-          .height(40)
-          .borderRadius(20)
+          .width(44)
+          .height(44)
           .onClick(() => {
             this.onDismiss();
           })
@@ -360,11 +364,21 @@ export struct BadgeDetailBottomSheet {
           .borderRadius(10)
           .backgroundColor(this.palette.subtleSurface)
 
-        if (this.badge.grantedAtIso.length > 0) {
-          Text(formatRelativeTime(this.badge.grantedAtIso) + ' 获得')
-            .fontSize(12)
-            .fontColor(this.palette.inkTertiary)
-            .width('100%')
+        if (this.badge.grantedAtIso.length > 0 || this.badge.grantCount > 0) {
+          Row({ space: 10 }) {
+            if (this.badge.grantedAtIso.length > 0) {
+              Text(formatRelativeTime(this.badge.grantedAtIso) + ' 获得')
+                .fontSize(12)
+                .fontColor(this.palette.inkTertiary)
+            }
+            if (this.badge.grantCount > 0) {
+              Text('全站共授予 ' + this.badge.grantCount.toString() + ' 人次')
+                .fontSize(12)
+                .fontColor(this.palette.inkTertiary)
+            }
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
         }
 
         if (this.canSetAsTitle && this.badge.allowTitle && this.badge.userBadgeId > 0) {

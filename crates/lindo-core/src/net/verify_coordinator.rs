@@ -25,6 +25,9 @@ pub struct ChallengeLoopDetectorState {
 }
 
 impl ChallengeLoopDetectorState {
+    /// Grace window right after verification passes during which a single `chl429 == 1` burst
+    /// MUST NOT rotate `stickyIp` (preserving freshly-verified same-edge / same-PoP affinity).
+    const POST_PASS_STICKY_SETTLE_GRACE_MS: i64 = 10_000;
     const SHORT_POST_PASS_ROTATE_WINDOW_MS: i64 = 5 * 60_000;
     const STICKY_ROTATE_COOLDOWN_MS: i64 = 60_000;
 
@@ -147,10 +150,28 @@ impl ChallengeLoopDetectorState {
         {
             return false;
         }
-        let short_post_pass = self.last_pass_at_ms > 0
-            && now_ms >= self.last_pass_at_ms
-            && (now_ms - self.last_pass_at_ms) <= Self::SHORT_POST_PASS_ROTATE_WINDOW_MS;
-        let repeated = self.challenge_429_times_ms.len() >= 2;
+        let post_pass_age_ms = if self.last_pass_at_ms > 0 && now_ms >= self.last_pass_at_ms {
+            Some(now_ms - self.last_pass_at_ms)
+        } else {
+            None
+        };
+        let in_post_pass_grace = post_pass_age_ms
+            .is_some_and(|age| age < Self::POST_PASS_STICKY_SETTLE_GRACE_MS);
+        let short_post_pass = post_pass_age_ms.is_some_and(|age| {
+            age >= Self::POST_PASS_STICKY_SETTLE_GRACE_MS
+                && age <= Self::SHORT_POST_PASS_ROTATE_WINDOW_MS
+        });
+        // Inside the 10s post-verify settle grace window, only count hits strictly AFTER
+        // `last_pass_at_ms` so the pre-verify 429 that triggered verification never pierces grace.
+        let repeated = if in_post_pass_grace {
+            self.challenge_429_times_ms
+                .iter()
+                .filter(|&&t| t >= self.last_pass_at_ms)
+                .count()
+                >= 2
+        } else {
+            self.challenge_429_times_ms.len() >= 2
+        };
         if !short_post_pass && !repeated && !self.is_loop_detected(now_ms) {
             return false;
         }

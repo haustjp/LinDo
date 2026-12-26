@@ -59,6 +59,10 @@ import lindo.composeapp.generated.resources.lindo_icon_bolt
 import lindo.composeapp.generated.resources.lindo_icon_chat
 import lindo.composeapp.generated.resources.lindo_icon_code
 import lindo.composeapp.generated.resources.lindo_icon_feather
+import lindo.composeapp.generated.resources.lindo_emblem_amber
+import lindo.composeapp.generated.resources.lindo_emblem_ceramic
+import lindo.composeapp.generated.resources.lindo_emblem_champagne
+import lindo.composeapp.generated.resources.lindo_emblem_sunset
 import lindo.composeapp.generated.resources.lindo_lin_amber
 import lindo.composeapp.generated.resources.lindo_lin_ceramic
 import lindo.composeapp.generated.resources.lindo_lin_champagne
@@ -106,6 +110,52 @@ internal enum class LinDoIconArtwork(
     val isFullBleed: Boolean = false,
     val preferredBackground: LinDoIconBackground = LinDoIconBackground.White
 ) {
+    EmblemAuto(
+        key = "emblem_auto",
+        labelCopy = LinDoMessagesCopy.ICON_ART_EMBLEM_AUTO,
+        baseDrawable = Res.drawable.lindo_emblem_amber,
+        lightBaseDrawable = Res.drawable.lindo_emblem_ceramic,
+        fixedKey = "emblem_auto",
+        isMascot = false,
+        isFullBleed = true,
+        preferredBackground = LinDoIconBackground.System
+    ),
+    EmblemAmber(
+        key = "emblem_amber",
+        labelCopy = LinDoMessagesCopy.ICON_ART_EMBLEM_AMBER,
+        baseDrawable = Res.drawable.lindo_emblem_amber,
+        fixedKey = "emblem_amber",
+        isMascot = false,
+        isFullBleed = true,
+        preferredBackground = LinDoIconBackground.Black
+    ),
+    EmblemCeramic(
+        key = "emblem_ceramic",
+        labelCopy = LinDoMessagesCopy.ICON_ART_EMBLEM_CERAMIC,
+        baseDrawable = Res.drawable.lindo_emblem_ceramic,
+        fixedKey = "emblem_ceramic",
+        isMascot = false,
+        isFullBleed = true,
+        preferredBackground = LinDoIconBackground.White
+    ),
+    EmblemSunset(
+        key = "emblem_sunset",
+        labelCopy = LinDoMessagesCopy.ICON_ART_EMBLEM_SUNSET,
+        baseDrawable = Res.drawable.lindo_emblem_sunset,
+        fixedKey = "emblem_sunset",
+        isMascot = false,
+        isFullBleed = true,
+        preferredBackground = LinDoIconBackground.Black
+    ),
+    EmblemChampagne(
+        key = "emblem_champagne",
+        labelCopy = LinDoMessagesCopy.ICON_ART_EMBLEM_CHAMPAGNE,
+        baseDrawable = Res.drawable.lindo_emblem_champagne,
+        fixedKey = "emblem_champagne",
+        isMascot = false,
+        isFullBleed = true,
+        preferredBackground = LinDoIconBackground.Black
+    ),
     LinAuto(
         key = "lin_auto",
         labelCopy = LinDoMessagesCopy.ICON_ART_LIN_AUTO,
@@ -167,6 +217,7 @@ internal enum class LinDoIconArtwork(
 
     val description: String
         get() = when {
+            key.startsWith("emblem_") -> LinDoMessagesCopy.ICON_DESC_EMBLEM.format(label)
             isFullBleed -> LinDoMessagesCopy.ICON_DESC_LIN.format(label)
             this == Official -> LinDoMessagesCopy.ICON_DESC_LOGO.text
             isMascot -> LinDoMessagesCopy.ICON_DESC_MASCOT.format(label)
@@ -209,7 +260,7 @@ internal data class LinDoAppIcon(val artwork: LinDoIconArtwork, val background: 
     val key: String get() = artwork.fixedKey ?: "${artwork.key}_${background.key}"
 
     companion object {
-        val Default = LinDoAppIcon(LinDoIconArtwork.LinAuto, LinDoIconBackground.System)
+        val Default = LinDoAppIcon(LinDoIconArtwork.EmblemAuto, LinDoIconBackground.System)
         val Classic = LinDoAppIcon(LinDoIconArtwork.Classic, LinDoIconBackground.Amber)
         val Choices = LinDoIconArtwork.entries.flatMap { art -> art.backgrounds.map { LinDoAppIcon(art, it) } }
     }
@@ -274,7 +325,7 @@ internal fun LinDoLauncherIconTile(
             modifier = modifier.clip(shape),
             contentDescription = null,
             respectHideMascot = false,
-            isDarkOverride = if (effective == LinDoIconArtwork.LinAuto) AppAppearance.systemDark else null
+            isDarkOverride = if (effective == LinDoIconArtwork.EmblemAuto || effective == LinDoIconArtwork.LinAuto) AppAppearance.systemDark else null
         )
         return
     }

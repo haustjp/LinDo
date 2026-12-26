@@ -124,6 +124,9 @@ export struct LinDoNotificationRow {
 
   private isBoostNotification(): boolean {
     const t: number = this.item.notificationType;
+    if (t === 40 && this.item.chatChannelId > 0) {
+      return false;
+    }
     if (t === 40 || t === 43 || t === 803) {
       return true;
     }
@@ -141,6 +144,15 @@ export struct LinDoNotificationRow {
       return this.item.customActionLabel.trim();
     }
     const t: number = this.item.notificationType;
+    if (t === 40 && this.item.chatChannelId > 0) {
+      return '关注的聊天串有新回复';
+    }
+    if (t === 35) {
+      return '评论了问答';
+    }
+    if (t === 1000) {
+      return '邀请你加入直播';
+    }
     if (t === 800 || t === 36) {
       return '关注了你';
     }
@@ -205,8 +217,8 @@ export struct LinDoNotificationRow {
     if (t === 24) {
       return '书签提醒';
     }
-    if (t === 35 || t === 41 || t === 42 || t === 44 || t === 45 || t === 1000) {
-      return t === 35 ? '提及了你' : (t === 1000 ? '采纳了你的回答' : '社区通知');
+    if (t === 41 || t === 42 || t === 44 || t === 45) {
+      return '社区通知';
     }
     if (t === 14 || t === 18 || t === 21 || t === 22 || t === 23) {
       return '社区系统更新';
@@ -231,7 +243,16 @@ export struct LinDoNotificationRow {
       }
       return custom !== title ? custom : '';
     }
-    if (t === 1 || t === 15 || t === 35) {
+    if (t === 40 && this.item.chatChannelId > 0) {
+      return '关注聊天串';
+    }
+    if (t === 35) {
+      return '评论了问答';
+    }
+    if (t === 1000) {
+      return '直播邀请';
+    }
+    if (t === 1 || t === 15) {
       return '提及了你';
     }
     if (t === 2) {
@@ -285,9 +306,6 @@ export struct LinDoNotificationRow {
     if (this.isChatNotification()) {
       return '发来聊天';
     }
-    if (t === 1000) {
-      return '采纳了回答';
-    }
     return '';
   }
 
@@ -310,6 +328,9 @@ export struct LinDoNotificationRow {
     }
 
     const t: number = this.item.notificationType;
+    if (t === 40 && this.item.chatChannelId > 0) {
+      return 'MessageCircle';
+    }
     if (t === 40 || t === 43 || t === 803) {
       return 'BoostRocket';
     }
@@ -335,15 +356,15 @@ export struct LinDoNotificationRow {
       return 'Bookmark';
     }
     if (t === 1000) {
-      return 'Check';
+      return 'Sparkles';
     }
-    if (t === 2 || t === 9 || t === 17 || t === 37 || t === 38 || t === 801 || t === 802) {
+    if (t === 2 || t === 9 || t === 17 || t === 35 || t === 37 || t === 38 || t === 801 || t === 802) {
       return 'Reply';
     }
     if (t === 3 || t === 33) {
       return 'Quote';
     }
-    if (t === 1 || t === 15 || t === 29 || t === 32 || t === 35) {
+    if (t === 1 || t === 15 || t === 29 || t === 32) {
       return 'AtSign';
     }
     if (t === 6 || t === 7 || t === 16) {
@@ -464,6 +485,13 @@ export struct LinDoNotificationRow {
         Column({ space: 2.5 }) {
           Row({ space: 8 }) {
             Row({ space: 6 }) {
+              if (!this.isRead()) {
+                Row()
+                  .width(6.5)
+                  .height(6.5)
+                  .borderRadius(this.palette.isLightweight ? 0 : 3.25)
+                  .backgroundColor('#EF4444')
+              }
               Text(this.actorNameLabel())
                 .fontSize(13.8 * this.fontScale)
                 .lineHeight(18.5 * this.fontScale)

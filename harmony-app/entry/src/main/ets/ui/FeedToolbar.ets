@@ -1,6 +1,6 @@
 import { RefreshActionIcon } from './RefreshActionIcon';
 import { LinDoCopy } from '../core/copy/LinDoCopy';
-import { FeedSortKey } from '../core/model/LinuxDoModels';
+import { FeedSortKey, LatestFeedSubFilter } from '../core/model/LinuxDoModels';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette } from '../core/theme/LinDoPalette';
 import { LinDoIcon } from '../components/LinDoIcon';
 
@@ -43,6 +43,7 @@ export struct FeedToolbar {
   @Prop authorized: boolean = false;
   @Prop chromeScale: number = 1;
   @Prop sortKey: FeedSortKey = 'latest';
+  @Prop latestSubFilter: LatestFeedSubFilter = 'activity';
   @Prop categoryOpen: boolean = false;
   @Prop categorySelected: boolean = false;
   @Prop tagOpen: boolean = false;
@@ -52,14 +53,76 @@ export struct FeedToolbar {
   @Prop failed: boolean = false;
   @Prop animate: boolean = true;
   onSort: (key: FeedSortKey) => void = () => {};
+  onSelectSubFilter: (sub: LatestFeedSubFilter) => void = () => {};
   onCategory: () => void = () => {};
   onTag: () => void = () => {};
   onRefresh: () => void = () => {};
   onLayout: () => void = () => {};
 
   @State private available: number = 345;
+  @State private subFilterMenuOpen: boolean = false;
   private targetHeight(): number {
     return Math.max(38, 22 * this.chromeScale + 8);
+  }
+
+  private hasSubFilterMenu(key: FeedSortKey): boolean {
+    return key === 'latest' || key === 'new';
+  }
+
+  private subFilterBadgeSuffix(key: FeedSortKey): string {
+    if (this.sortKey !== key) {
+      return '';
+    }
+    if (key === 'latest') {
+      if (this.latestSubFilter === 'created') {
+        return '·发帖';
+      }
+      if (this.latestSubFilter === 'unanswered') {
+        return '·零回复';
+      }
+    } else if (key === 'new' && this.latestSubFilter === 'unanswered') {
+      return '·零回复';
+    }
+    return '';
+  }
+
+  @Builder
+  private subFilterMenu(key: FeedSortKey) {
+    Menu() {
+      if (key === 'latest') {
+        MenuItem({ content: '按回复排序' })
+          .selected(this.latestSubFilter === 'activity')
+          .onClick(() => {
+            this.subFilterMenuOpen = false;
+            this.onSelectSubFilter('activity');
+          })
+        MenuItem({ content: '按发帖时间' })
+          .selected(this.latestSubFilter === 'created')
+          .onClick(() => {
+            this.subFilterMenuOpen = false;
+            this.onSelectSubFilter('created');
+          })
+        MenuItem({ content: '零回复新帖' })
+          .selected(this.latestSubFilter === 'unanswered')
+          .onClick(() => {
+            this.subFilterMenuOpen = false;
+            this.onSelectSubFilter('unanswered');
+          })
+      } else {
+        MenuItem({ content: '全部新帖' })
+          .selected(this.latestSubFilter !== 'unanswered')
+          .onClick(() => {
+            this.subFilterMenuOpen = false;
+            this.onSelectSubFilter('activity');
+          })
+        MenuItem({ content: '零回复新帖' })
+          .selected(this.latestSubFilter === 'unanswered')
+          .onClick(() => {
+            this.subFilterMenuOpen = false;
+            this.onSelectSubFilter('unanswered');
+          })
+      }
+    }
   }
 
   @Builder
@@ -85,13 +148,20 @@ export struct FeedToolbar {
         Row({ space: feedSortSpacing(this.available, this.wide) }) {
           ForEach(this.authorized ? LOGGED_IN_SORTS : GUEST_SORTS, (spec: SortTabSpec) => {
             Stack({ alignContent: Alignment.Bottom }) {
-              Row() {
-                Text(spec.label)
+              Row({ space: 2 }) {
+                Text(spec.label + this.subFilterBadgeSuffix(spec.key))
                   .fontSize(15.5 * this.chromeScale)
                   .lineHeight(21 * this.chromeScale)
                   .fontWeight(this.sortKey === spec.key ? 600 : FontWeight.Normal)
                   .fontColor(this.sortKey === spec.key ? this.palette.inkPrimary : this.palette.inkSecondary)
                   .maxLines(1)
+                if (this.sortKey === spec.key && this.hasSubFilterMenu(spec.key)) {
+                  LinDoIcon({
+                    name: this.subFilterMenuOpen ? 'ChevronUp' : 'ChevronDown',
+                    sizeVp: 12,
+                    color: this.palette.inkSecondary
+                  })
+                }
               }
               .height(this.targetHeight())
               .alignItems(VerticalAlign.Center)
@@ -102,7 +172,23 @@ export struct FeedToolbar {
             .height(this.targetHeight())
             .id('feed_sort_' + spec.key)
             .accessibilityDescription(this.sortKey === spec.key ? '已选中' : '')
-            .onClick(() => this.onSort(spec.key))
+            .bindMenu(
+              this.sortKey === spec.key && this.hasSubFilterMenu(spec.key) && this.subFilterMenuOpen,
+              this.subFilterMenu(spec.key),
+              {
+                onDisappear: () => {
+                  this.subFilterMenuOpen = false;
+                }
+              }
+            )
+            .onClick(() => {
+              if (this.sortKey === spec.key && this.hasSubFilterMenu(spec.key)) {
+                this.subFilterMenuOpen = !this.subFilterMenuOpen;
+              } else {
+                this.subFilterMenuOpen = false;
+                this.onSort(spec.key);
+              }
+            })
           }, (spec: SortTabSpec) => spec.key)
         }
       }

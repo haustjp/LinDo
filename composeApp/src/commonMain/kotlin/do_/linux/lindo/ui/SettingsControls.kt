@@ -91,11 +91,11 @@ internal fun SettingsGroupEntryRow(
         Row(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = 54.dp)
+                .heightIn(min = 56.dp)
                 .testTag("settings_group_$groupKey")
                 .pointerHoverIcon(PointerIcon.Hand)
                 .rowClickable(role = Role.Button, onClickLabel = "进入$title") { onClick() }
-                .padding(horizontal = LinDoTokens.PageHorizontalPadding, vertical = 12.dp),
+                .padding(horizontal = LinDoTokens.PageHorizontalPadding, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(icon, null, Modifier.size(20.dp), tint = palette.inkSecondary)

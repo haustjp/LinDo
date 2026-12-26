@@ -39,6 +39,12 @@ pub struct SessionAuthStateMachine {
     pub last_post_login_unauth_at_ms: Option<i64>,
     #[serde(default)]
     pub revoked_token_digests: Vec<[u8; 32]>,
+    /// Tokens that received an authoritative unchallenged server denial (e.g. `/session/current.json`
+    /// returning 404/guest while that `_t` was present) before full guest-page confirmation finishes.
+    /// Routine cookie sync / replay MUST NOT resurrect a server-denied `_t`; only a single guarded
+    /// session confirmation probe may re-seed it if needed (and confirmed-revoked tokens are never re-seeded).
+    #[serde(default)]
+    pub server_denied_token_digests: Vec<[u8; 32]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -239,11 +245,17 @@ impl SessionAuthStateMachine {
         self.login_confirmed_at_ms = Some(now_ms);
         self.consecutive_post_login_unauth_hits = 0;
         self.last_post_login_unauth_at_ms = None;
+        self.server_denied_token_digests.clear();
     }
 
     pub fn note_authenticated_evidence(&mut self) {
         self.consecutive_post_login_unauth_hits = 0;
         self.last_post_login_unauth_at_ms = None;
+    }
+
+    pub fn note_authenticated_evidence_for_token(&mut self, token: &str) {
+        self.note_authenticated_evidence();
+        self.clear_token_server_denied(token);
     }
 
     pub fn clear_login_settle(&mut self) {
@@ -289,6 +301,59 @@ impl SessionAuthStateMachine {
     pub fn is_token_revoked(&self, token: &str) -> bool {
         Self::token_digest(token)
             .is_some_and(|d| self.revoked_token_digests.iter().any(|r| r == &d))
+    }
+
+    /// Records a `_t` digest that Discourse denied on `/session/current.json` (unchallenged 404/guest)
+    /// while that token was active. Stops routine cookie sync / replay / verify-open from repeatedly
+    /// re-injecting a dead `_t` and amplifying Cloudflare 429 bursts, while preserving the invariant
+    /// that a missing `_t` alone never logs out the user.
+    pub fn note_token_server_denied_digest(&mut self, digest: &[u8]) {
+        if digest.len() != 32 {
+            return;
+        }
+        let mut arr = [0u8; 32];
+        arr.copy_from_slice(digest);
+        if self.server_denied_token_digests.iter().any(|d| d == &arr) {
+            return;
+        }
+        if self.server_denied_token_digests.len() >= 8 {
+            self.server_denied_token_digests.remove(0);
+        }
+        self.server_denied_token_digests.push(arr);
+    }
+
+    pub fn note_token_server_denied(&mut self, token: &str) {
+        if let Some(d) = Self::token_digest(token) {
+            self.note_token_server_denied_digest(&d);
+        }
+    }
+
+    pub fn is_token_server_denied(&self, token: &str) -> bool {
+        Self::token_digest(token)
+            .is_some_and(|d| self.server_denied_token_digests.iter().any(|r| r == &d))
+    }
+
+    pub fn clear_token_server_denied(&mut self, token: &str) {
+        if let Some(d) = Self::token_digest(token) {
+            self.server_denied_token_digests.retain(|r| r != &d);
+        }
+    }
+
+    /// Single-track reseed gate shared across cookie sync, replay recovery, verify window, and
+    /// passive expiry probes:
+    /// - Confirmed-revoked tokens are NEVER re-seeded (not even for session probes).
+    /// - Server-denied tokens are NEVER re-seeded on routine sync / replay / verify-open; only an
+    ///   authoritative session confirmation probe (`for_session_probe = true`) may seed once so
+    ///   `confirm-session-expiry.js` can verify with `browserHasT=true`.
+    /// - Unproven/healthy tokens MAY always be re-seeded when transiently missing (cold-start / XPC).
+    pub fn can_reseed_token(&self, token: &str, for_session_probe: bool) -> bool {
+        if self.is_token_revoked(token) {
+            return false;
+        }
+        if self.is_token_server_denied(token) {
+            return for_session_probe;
+        }
+        true
     }
 
     /// Authoritative guard for `expire_confirmed_session`:

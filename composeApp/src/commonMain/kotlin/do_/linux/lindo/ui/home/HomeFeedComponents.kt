@@ -2577,96 +2577,25 @@ internal fun CommunityTopicItem(
         showUnreadDotSlot = true
     }
     val uiMotion = LocalLinDoAnimations.current && !palette.isLightweight
-    val topicUnreadDotAlpha by animateFloatAsState(
-        targetValue = if (isTopicUnread) 1f else 0f,
-        animationSpec = tween(
-            durationMillis = if (uiMotion) 850 else 0,
-            easing = FastOutSlowInEasing
-        ),
-        label = "topicUnreadDotAlpha"
-    )
-    LaunchedEffect(isTopicUnread, topicUnreadDotAlpha) {
-        if (!isTopicUnread && topicUnreadDotAlpha <= 0.02f) {
-            showUnreadDotSlot = false
+    val topicUnreadDotAlpha = if (showUnreadDotSlot) {
+        val animatedAlpha by animateFloatAsState(
+            targetValue = if (isTopicUnread) 1f else 0f,
+            animationSpec = tween(
+                durationMillis = if (uiMotion) 850 else 0,
+                easing = FastOutSlowInEasing
+            ),
+            label = "topicUnreadDotAlpha"
+        )
+        LaunchedEffect(isTopicUnread, animatedAlpha) {
+            if (!isTopicUnread && animatedAlpha <= 0.02f) {
+                showUnreadDotSlot = false
+            }
         }
+        animatedAlpha
+    } else {
+        0f
     }
     val unreadDotColor = palette.brandGold
-    val (titleAnnotated, titleEmojiInline) = rememberTopicTitleInlineParts(
-        title = topic.title,
-        fancyTitle = topic.fancyTitle,
-        extraKey = topic.hasAcceptedAnswer to showUnreadDotSlot
-    ) {
-        if (topic.hasAcceptedAnswer) {
-            append(" ")
-            appendInlineContent("solved_check", "✓")
-        }
-        if (showUnreadDotSlot) {
-            append("  ")
-            appendInlineContent("unread_dot", "●")
-        }
-    }
-    val hasRelaxedInlineBadges = topic.hasAcceptedAnswer || showUnreadDotSlot || titleEmojiInline.isNotEmpty()
-    val titleBadgeInlineContent = remember(unreadDotColor, solvedBadgeBg, rowBgColor, topic.id) {
-        mapOf(
-            "solved_check" to InlineTextContent(
-                Placeholder(
-                    width = 16.sp,
-                    height = 16.sp,
-                    placeholderVerticalAlign = PlaceholderVerticalAlign.Center
-                )
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .testTag("topic_solved_icon_${topic.id}"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(13.dp)
-                            .clip(CircleShape)
-                            .background(solvedBadgeBg),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = LinDoIcons.Check,
-                            contentDescription = "已解答",
-                            tint = rowBgColor,
-                            modifier = Modifier.size(8.5.dp)
-                        )
-                    }
-                }
-            },
-            "unread_dot" to InlineTextContent(
-                Placeholder(
-                    width = 12.sp,
-                    height = 12.sp,
-                    placeholderVerticalAlign = PlaceholderVerticalAlign.Center
-                )
-            ) {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.5.dp)
-                            .graphicsLayer {
-                                alpha = topicUnreadDotAlpha
-                                val s = 0.85f + 0.15f * topicUnreadDotAlpha
-                                scaleX = s
-                                scaleY = s
-                            }
-                            .clip(if (palette.isLightweight) RectangleShape else CircleShape)
-                            .background(unreadDotColor)
-                    )
-                }
-            }
-        )
-    }
-    val titleInlineContent = remember(titleBadgeInlineContent, titleEmojiInline) {
-        if (titleEmojiInline.isEmpty()) titleBadgeInlineContent else titleBadgeInlineContent + titleEmojiInline
-    }
     @Composable
     fun TopicStatusLeadingBadges(topPadding: Dp) {
         if (topic.closed || topic.archived) {
@@ -2859,6 +2788,82 @@ internal fun CommunityTopicItem(
         }
     } else {
         // 模式 A：宽松列表模式（Web 端左头像 46dp 独立左列 + 右侧四层：标题+未读蓝点 -> 版块图标+锁+版块名+带图标标签胶囊 -> 2行摘要 -> 作者·时间 | 互动指标）
+        val (titleAnnotated, titleEmojiInline) = rememberTopicTitleInlineParts(
+            title = topic.title,
+            fancyTitle = topic.fancyTitle,
+            extraKey = topic.hasAcceptedAnswer to showUnreadDotSlot
+        ) {
+            if (topic.hasAcceptedAnswer) {
+                append(" ")
+                appendInlineContent("solved_check", "✓")
+            }
+            if (showUnreadDotSlot) {
+                append("  ")
+                appendInlineContent("unread_dot", "●")
+            }
+        }
+        val hasRelaxedInlineBadges = topic.hasAcceptedAnswer || showUnreadDotSlot || titleEmojiInline.isNotEmpty()
+        val titleBadgeInlineContent = remember(unreadDotColor, solvedBadgeBg, rowBgColor, topic.id) {
+            mapOf(
+                "solved_check" to InlineTextContent(
+                    Placeholder(
+                        width = 16.sp,
+                        height = 16.sp,
+                        placeholderVerticalAlign = PlaceholderVerticalAlign.Center
+                    )
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("topic_solved_icon_${topic.id}"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(13.dp)
+                                .clip(CircleShape)
+                                .background(solvedBadgeBg),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = LinDoIcons.Check,
+                                contentDescription = "已解答",
+                                tint = rowBgColor,
+                                modifier = Modifier.size(8.5.dp)
+                            )
+                        }
+                    }
+                },
+                "unread_dot" to InlineTextContent(
+                    Placeholder(
+                        width = 12.sp,
+                        height = 12.sp,
+                        placeholderVerticalAlign = PlaceholderVerticalAlign.Center
+                    )
+                ) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.5.dp)
+                                .graphicsLayer {
+                                    alpha = topicUnreadDotAlpha
+                                    val s = 0.85f + 0.15f * topicUnreadDotAlpha
+                                    scaleX = s
+                                    scaleY = s
+                                }
+                                .clip(if (palette.isLightweight) RectangleShape else CircleShape)
+                                .background(unreadDotColor)
+                        )
+                    }
+                }
+            )
+        }
+        val titleInlineContent = remember(titleBadgeInlineContent, titleEmojiInline) {
+            if (titleEmojiInline.isEmpty()) titleBadgeInlineContent else titleBadgeInlineContent + titleEmojiInline
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()

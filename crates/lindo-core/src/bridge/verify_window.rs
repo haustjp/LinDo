@@ -275,6 +275,12 @@ pub(super) enum FallbackRescueDecision {
     PreserveAndBackoff(&'static str),
 }
 
+pub(super) enum GuestSessionObservation {
+    Authenticated,
+    ConfirmedGuest(ConfirmedGuestSession),
+    Inconclusive,
+}
+
 pub(super) enum SiteWindowResult {
     RateLimited(u64),
     TransportStalled,
@@ -337,6 +343,10 @@ pub(crate) enum ChallengedPathReprobeDecision {
     /// The blocked URL is 429 (rate-rule challenge) or still challenged after `/challenge` was
     /// already attempted: another verification cannot clear it. Cool down instead of looping.
     PathScopedRateLimit,
+    /// Reprobe reached Discourse origin cleanly (not a CF challenge), but Discourse rejected the
+    /// session (`401` or non-challenge `403 not_logged_in`/`invalid_access`). Route into
+    /// guest-session confirmation/rescue instead of pretending verification restored a broken screen.
+    AuthDenied,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -344,23 +354,44 @@ pub(super) enum ReprobeChallengedPathOutcome {
     Complete,
     EscalateToChallengeRoute { status: u16 },
     RateLimited(u64),
+    AuthDenied { status: u16 },
 }
 
+#[cfg(test)]
 pub(crate) fn decide_challenged_path_reprobe(
     probe_status: u16,
     probe_challenged: bool,
     challenge_route_attempted: bool,
 ) -> ChallengedPathReprobeDecision {
-    if probe_status == 429 {
-        ChallengedPathReprobeDecision::PathScopedRateLimit
-    } else if probe_challenged {
-        if !challenge_route_attempted {
+    decide_challenged_path_reprobe_with_auth(
+        probe_status,
+        probe_challenged,
+        probe_status == 401,
+        challenge_route_attempted,
+    )
+}
+
+pub(crate) fn decide_challenged_path_reprobe_with_auth(
+    probe_status: u16,
+    probe_challenged: bool,
+    probe_unauthenticated: bool,
+    challenge_route_attempted: bool,
+) -> ChallengedPathReprobeDecision {
+    use crate::domains::verify_routing::{BlockedPathReprobeDecision, VerifySessionStateMachine};
+    match VerifySessionStateMachine::decide_challenged_path_reprobe_with_auth(
+        probe_status,
+        probe_challenged,
+        probe_unauthenticated,
+        challenge_route_attempted,
+    ) {
+        BlockedPathReprobeDecision::Complete => ChallengedPathReprobeDecision::Complete,
+        BlockedPathReprobeDecision::EscalateToChallengeRoute => {
             ChallengedPathReprobeDecision::EscalateToChallengeRoute
-        } else {
+        }
+        BlockedPathReprobeDecision::PathScopedRateLimit => {
             ChallengedPathReprobeDecision::PathScopedRateLimit
         }
-    } else {
-        ChallengedPathReprobeDecision::Complete
+        BlockedPathReprobeDecision::AuthDenied => ChallengedPathReprobeDecision::AuthDenied,
     }
 }
 
@@ -1280,6 +1311,7 @@ impl BridgeEngine {
         };
         format!(
             r#"(() => {{
+                const mbConfig = ({extract_mb});
                 try {{ sessionStorage.setItem('__lindoUserWindow', {win}); }} catch (_) {{}}
                 try {{
                     const domTok = document.querySelector('meta[name="csrf-token"]')?.content || '';
@@ -1292,8 +1324,9 @@ impl BridgeEngine {
                     window.__lindoCsrfPromise = null;
                 }} catch (_) {{}}
                 {quiet_or_neutralize}
-                return true;
+                return {{ ok: true, mbConfig }};
             }})()"#,
+            extract_mb = super::message_bus::EXTRACT_MESSAGE_BUS_CONFIG_JS,
             win = json!(window_id),
             owner = json!(csrf_owner),
         )
@@ -1328,12 +1361,13 @@ impl BridgeEngine {
                     const txt = await r.text();
                     const bodyChl = /cf-turnstile|challenges\.cloudflare\.com|_cf_chl_opt|Just a moment/i.test(txt);
                     const challenged = cf.includes('challenge') || ((r.status === 403 || r.status === 429 || r.status === 503) && (bodyChl || (r.status !== 429 && ct.includes('text/html'))));
-                    return {{ status: r.status, challenged,
+                    const unauthenticated = !challenged && (r.status === 401 || (r.status === 403 && /not_logged_in|You need to be logged in/i.test(txt)));
+                    return {{ status: r.status, challenged, unauthenticated,
                         retryAfter: r.headers.get('retry-after'),
                         rateLimitReset: r.headers.get('x-ratelimit-reset') || r.headers.get('ratelimit-reset') || r.headers.get('x-rate-limit-reset'),
                         body: r.status === 429 && txt.trim().startsWith('{{') ? txt.slice(0, 4096) : '' }};
                 }} catch (_) {{
-                    return {{ status: 0, challenged: false }};
+                    return {{ status: 0, challenged: false, unauthenticated: false }};
                 }} finally {{
                     clearTimeout(t);
                 }}
@@ -1345,11 +1379,20 @@ impl BridgeEngine {
             .unwrap_or(Value::Null);
         let status = probe["status"].as_u64().unwrap_or(0) as u16;
         let challenged = probe["challenged"] == true;
-        let decision = decide_challenged_path_reprobe(status, challenged, challenge_route_attempted);
+        let unauthenticated = probe["unauthenticated"] == true;
+        let decision = decide_challenged_path_reprobe_with_auth(
+            status,
+            challenged,
+            unauthenticated,
+            challenge_route_attempted,
+        );
         emit_diag(app, "INFO", "NETWORK", "SiteWindow", "验证窗口复测原受阻接口",
-            Some(&format!("status={status} challenged={challenged} challengeAttempted={challenge_route_attempted} decision={decision:?}")));
+            Some(&format!("status={status} challenged={challenged} unauth={unauthenticated} challengeAttempted={challenge_route_attempted} decision={decision:?}")));
         match decision {
             ChallengedPathReprobeDecision::Complete => ReprobeChallengedPathOutcome::Complete,
+            ChallengedPathReprobeDecision::AuthDenied => {
+                ReprobeChallengedPathOutcome::AuthDenied { status }
+            }
             ChallengedPathReprobeDecision::EscalateToChallengeRoute => {
                 ReprobeChallengedPathOutcome::EscalateToChallengeRoute { status }
             }
@@ -1541,6 +1584,7 @@ impl BridgeEngine {
                 .filter(|url| is_reprobeable_challenge_url("GET", url))
         };
         let mut challenged_path_reprobed = false;
+        let mut reprobe_auth_denied = false;
         let pre_verify_cf_for_sm = {
             let raw = self.state.lock().unwrap().raw_cookies.clone();
             Self::parse_cookie_map(&raw).remove("cf_clearance")
@@ -2294,6 +2338,10 @@ impl BridgeEngine {
                                         ReprobeChallengedPathOutcome::Complete => {
                                             challenged_path_reprobed = true;
                                         }
+                                        ReprobeChallengedPathOutcome::AuthDenied { .. } => {
+                                            challenged_path_reprobed = true;
+                                            reprobe_auth_denied = true;
+                                        }
                                         ReprobeChallengedPathOutcome::RateLimited(ms) => {
                                             return Ok(SiteWindowResult::RateLimited(ms));
                                         }
@@ -2349,6 +2397,7 @@ impl BridgeEngine {
                                     verify_sm.pre_verify_cf.as_deref(),
                                     initial_jar_clearances,
                                     Some(fresh_cf.clone()),
+                                    reprobe_auth_denied,
                                 )
                                 .await?
                             {
@@ -2583,6 +2632,10 @@ impl BridgeEngine {
                                     ReprobeChallengedPathOutcome::Complete => {
                                         challenged_path_reprobed = true;
                                     }
+                                    ReprobeChallengedPathOutcome::AuthDenied { .. } => {
+                                        challenged_path_reprobed = true;
+                                        reprobe_auth_denied = true;
+                                    }
                                     ReprobeChallengedPathOutcome::RateLimited(ms) => {
                                         return Ok(SiteWindowResult::RateLimited(ms));
                                     }
@@ -2672,20 +2725,52 @@ impl BridgeEngine {
                 // and skip for pure User-Api-Key sessions where the browser legitimately has no `_t`).
                 if !guest_checked
                     && connection_result == Some(true)
-                    && page["guest"] == true
+                    && (page["guest"] == true || reprobe_auth_denied)
                     && !self.is_pure_host_user_api_key_session()
                 {
                     guest_checked = true;
                     // Never expire on a Turnstile-redirect guest document before ensuring `_t` is actually seeded
                     // and propagated in WKHTTPCookieStore (fixes false logout on cold-start / build switches).
-                    if self.state.lock().unwrap().current_user.is_some() {
-                        let _ = self.seed_session_verified(true).await;
+                    // Only wait 800ms if `setCookies` actually wrote a missing `_t` during this probe.
+                    if self.state.lock().unwrap().current_user.is_some()
+                        && self.seed_session_verified_for_session_probe().await.unwrap_or(false)
+                    {
                         tokio::time::sleep(Duration::from_millis(800)).await;
                     }
                     let generation = self.session_generation.load(Ordering::Acquire);
                     let navigation = self.nav_nonce_seq.load(Ordering::Acquire);
-                    if let Some(guest) = self.observe_guest_session(app, generation, navigation, true).await {
-                        return Ok(SiteWindowResult::SessionExpired(guest));
+                    let mut obs = self
+                        .observe_guest_session_detailed(app, generation, navigation, true, false)
+                        .await;
+                    // Only retry once after 1.2s when `observe_guest_session_detailed` was genuinely
+                    // `Inconclusive` (e.g. transient 429) — NEVER retry or emit `needed: true` when
+                    // `/session/current.json` confirmed `Authenticated`!
+                    if matches!(obs, GuestSessionObservation::Inconclusive)
+                        && reprobe_auth_denied
+                        && self.passive_identity(generation, navigation).is_some()
+                    {
+                        tokio::time::sleep(Duration::from_millis(1200)).await;
+                        if self.passive_identity(generation, navigation).is_some() {
+                            obs = self
+                                .observe_guest_session_detailed(app, generation, navigation, true, false)
+                                .await;
+                        }
+                    }
+                    match obs {
+                        GuestSessionObservation::ConfirmedGuest(guest) => {
+                            return Ok(SiteWindowResult::SessionExpired(guest));
+                        }
+                        GuestSessionObservation::Authenticated => {}
+                        GuestSessionObservation::Inconclusive => {
+                            if reprobe_auth_denied {
+                                if let Some((username, _)) = self.passive_identity(generation, navigation) {
+                                    let _ = app.emit(
+                                        "lindo://session-login-hint",
+                                        json!({ "username": username, "needed": true }),
+                                    );
+                                }
+                            }
+                        }
                     }
                 }
                 verify_sm.challenge_active = poll_step.challenge_active;
@@ -2772,7 +2857,11 @@ impl BridgeEngine {
             let window_id = uuid::Uuid::new_v4().to_string();
             let csrf_owner = self.current_csrf_owner();
             let finalize_js = Self::build_post_verify_finalize_script(&window_id, &csrf_owner, true);
-            let _ = native_call("evaluate", json!({ "script": finalize_js }), 4).await;
+            if let Ok(fin) = native_call("evaluate", json!({ "script": finalize_js }), 4).await {
+                if let Some(mb_cfg) = fin.get("mbConfig").filter(|v| !v.is_null()) {
+                    self.apply_dom_message_bus_config(mb_cfg);
+                }
+            }
             Self::park_hidden_bridge_frame().await;
             let cookies_val = if let Some(store) = login_cookie_store {
                 store
@@ -2792,6 +2881,7 @@ impl BridgeEngine {
                 rt.cf_attention_notified = false;
                 rt.bg_challenge_until = None;
                 rt.last_challenge_url = None;
+                rt.message_bus.on_verify_passed();
                 rt.last_user_window = Some(ReplySessionSnapshot {
                     window: window_id,
                     generation: self.session_generation.load(Ordering::Acquire),
@@ -2834,6 +2924,7 @@ impl BridgeEngine {
             pre_verify_cf,
             initial_jar_clearances,
             None,
+            false,
         )
         .await
     }
@@ -2849,6 +2940,7 @@ impl BridgeEngine {
         pre_verify_cf: Option<&str>,
         initial_jar_clearances: &std::collections::HashSet<String>,
         preconfirmed_fresh_cf: Option<String>,
+        preconfirmed_reprobe_auth_denied: bool,
     ) -> Result<InPlaceSettleOutcome, String> {
         let bypass_challenge_rechallenge_guard = preconfirmed_fresh_cf.is_some();
         let sm = crate::domains::verify_routing::VerifySessionStateMachine::new(
@@ -3244,14 +3336,9 @@ impl BridgeEngine {
         let _ = app.emit("lindo://cf-attention-needed", false);
 
         // 4. Hide modal immediately while challengeOriginReached == YES keeps the 404 completely masked!
-        //    Clear `rt.verifying` right after hiding while `verify_lock` + `nav_lock` remain held so
-        //    foreground clicks during the subsequent reprobe/`/about` restore wait cleanly on `nav_lock`
-        //    instead of failing immediately with "请先完成已打开的站点验证".
+        //    Keep `rt.verifying = true` until `reprobe_challenged_path` finishes so `confirm_passive_expiry`
+        //    cannot race concurrently if reprobe returns `AuthDenied` and enters guest-session confirmation.
         let _ = native_call("hide", json!({}), 5).await;
-        {
-            let mut rt = self.inner.lock().unwrap();
-            rt.verifying = false;
-        }
         emit_diag(
             app,
             "INFO",
@@ -3265,10 +3352,11 @@ impl BridgeEngine {
             )),
         );
 
-        // 5. Optional path-scoped rate-limit guard AFTER hiding and persisting fresh clearance.
+        // 5. Optional path-scoped rate-limit & auth-denial guard AFTER hiding and persisting fresh clearance.
         //    Delay `apply_verified_site_window_cooldown_reset` until reprobe confirms the original
         //    business path is NOT still challenged so the 30s -> 60s escalation ladder is preserved.
         let mut reprobe_rate_limited_ms: Option<u64> = None;
+        let mut reprobe_auth_denied = preconfirmed_reprobe_auth_denied;
         if let Some(blocked_url) = challenged_reprobe_url {
             if let Ok(on_origin) = native_call(
                 "evaluate",
@@ -3278,13 +3366,25 @@ impl BridgeEngine {
             .await
             {
                 if on_origin == Value::Bool(true) {
-                    if let ReprobeChallengedPathOutcome::RateLimited(ms) =
-                        self.reprobe_challenged_path(app, blocked_url, true).await
-                    {
-                        reprobe_rate_limited_ms = Some(ms);
+                    match self.reprobe_challenged_path(app, blocked_url, true).await {
+                        ReprobeChallengedPathOutcome::RateLimited(ms) => {
+                            reprobe_rate_limited_ms = Some(ms);
+                        }
+                        ReprobeChallengedPathOutcome::AuthDenied { .. } => {
+                            reprobe_auth_denied = true;
+                        }
+                        ReprobeChallengedPathOutcome::Complete
+                        | ReprobeChallengedPathOutcome::EscalateToChallengeRoute { .. } => {}
                     }
                 }
             }
+        }
+        if !reprobe_auth_denied {
+            // Only release `rt.verifying` early before `/about` restore on the healthy path;
+            // on `reprobe_auth_denied`, keep `rt.verifying = true` (reset by outer `VerifyingFlagGuard`
+            // after `expire_confirmed_session` completes) to preserve mutual exclusion.
+            let mut rt = self.inner.lock().unwrap();
+            rt.verifying = false;
         }
         if reprobe_rate_limited_ms.is_none() {
             self.apply_verified_site_window_cooldown_reset(false, true);
@@ -3303,7 +3403,50 @@ impl BridgeEngine {
             3,
         )
         .await;
+        // If reprobe saw non-challenge 401/403 `not_logged_in`, confirm guest session immediately
+        // instead of emitting a false `Completed` that sends the user back to a broken UI.
+        let mut expired_guest: Option<ConfirmedGuestSession> = None;
+        if reprobe_auth_denied
+            && !self.is_pure_host_user_api_key_session()
+            && self.state.lock().unwrap().current_user.is_some()
+        {
+            if self.seed_session_verified_for_session_probe().await.unwrap_or(false) {
+                tokio::time::sleep(Duration::from_millis(800)).await;
+            }
+            let generation = self.session_generation.load(Ordering::Acquire);
+            let navigation = self.nav_nonce_seq.load(Ordering::Acquire);
+            let mut obs = self
+                .observe_guest_session_detailed(app, generation, navigation, true, false)
+                .await;
+            if matches!(obs, GuestSessionObservation::Inconclusive)
+                && self.passive_identity(generation, navigation).is_some()
+            {
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+                if self.passive_identity(generation, navigation).is_some() {
+                    obs = self
+                        .observe_guest_session_detailed(app, generation, navigation, true, false)
+                        .await;
+                }
+            }
+            match obs {
+                GuestSessionObservation::ConfirmedGuest(guest) => {
+                    expired_guest = Some(guest);
+                }
+                GuestSessionObservation::Authenticated => {}
+                GuestSessionObservation::Inconclusive => {
+                    if let Some((username, _)) = self.passive_identity(generation, navigation) {
+                        let _ = app.emit(
+                            "lindo://session-login-hint",
+                            json!({ "username": username, "needed": true }),
+                        );
+                    }
+                }
+            }
+        }
         Self::park_hidden_bridge_frame().await;
+        if let Some(guest) = expired_guest {
+            return Ok(InPlaceSettleOutcome::Completed(SiteWindowResult::SessionExpired(guest)));
+        }
         if let Some(ms) = reprobe_rate_limited_ms {
             return Ok(InPlaceSettleOutcome::Completed(SiteWindowResult::RateLimited(ms)));
         }

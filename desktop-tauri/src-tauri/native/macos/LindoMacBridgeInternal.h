@@ -11,6 +11,7 @@
 #import <Network/Network.h>
 #import <CFNetwork/CFNetwork.h>
 #import <SystemConfiguration/SystemConfiguration.h>
+#import <UserNotifications/UserNotifications.h>
 #import <objc/runtime.h>
 #include <ifaddrs.h>
 #include <arpa/inet.h>

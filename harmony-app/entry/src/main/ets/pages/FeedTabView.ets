@@ -64,22 +64,6 @@ const TOP_PERIODS: PeriodSpec[] = [
   new PeriodSpec('custom', LinDoCopy.PERIOD_CUSTOM)
 ];
 
-class LatestSubFilterSpec {
-  key: LatestFeedSubFilter;
-  label: string;
-
-  constructor(key: LatestFeedSubFilter, label: string) {
-    this.key = key;
-    this.label = label;
-  }
-}
-
-const LATEST_SUB_FILTERS: LatestSubFilterSpec[] = [
-  new LatestSubFilterSpec('activity', '最近活跃'),
-  new LatestSubFilterSpec('created', '最新发布'),
-  new LatestSubFilterSpec('unanswered', '待回复')
-];
-
 class FeedBodyRowEntry implements KeyedListEntry {
   readonly renderKey: string;
   readonly topic: TopicSummary;
@@ -119,7 +103,8 @@ export struct FeedTabView {
   @Prop selectedParentCategory: CategoryMeta | null = null;
   @Prop @Watch('onFeedFilterChanged') selectedTag: string = '';
   @Prop showHomeMotto: boolean = false;
-  @Prop appIconArtwork: AppIconArtworkKey = 'lin_auto';
+  @Prop hideMascot: boolean = false;
+  @Prop appIconArtwork: AppIconArtworkKey = 'emblem_auto';
   @Prop keepOpenTopics: boolean = false;
   @Prop openTopics: OpenTopicTabEntry[] = [];
   @Prop activeTopicId: number = 0;
@@ -192,6 +177,7 @@ export struct FeedTabView {
   @State private pullDragPastThreshold: boolean = false;
   @State private localRefreshing: boolean = false;
   @State private rateLimitRemainSecs: number = 0;
+  @State private scrolledRefreshErrorBanner: boolean = false;
 
   private listScroller: ListScroller = new ListScroller();
   private lastFirstVisibleIdx: number = 0;
@@ -199,6 +185,8 @@ export struct FeedTabView {
   @State private paneHeight: number = 800;
   private rateLimitTimerId: number = -1;
   private localRefreshFallbackTimerId: number = -1;
+  private scrolledRefreshErrorTimerId: number = -1;
+  private wasRefreshingForErrorNotice: boolean = false;
   private backInterceptorId: number = 0;
   private pinnedTopicsCache: TopicSummary[] = [];
   private bodyTopicsCache: TopicSummary[] = [];
@@ -225,6 +213,14 @@ export struct FeedTabView {
     this.setFeedScrolling(false);
     this.clearRateLimitTimer();
     this.clearLocalRefreshFallback();
+    this.clearScrolledRefreshErrorTimer();
+  }
+
+  private clearScrolledRefreshErrorTimer(): void {
+    if (this.scrolledRefreshErrorTimerId >= 0) {
+      clearTimeout(this.scrolledRefreshErrorTimerId);
+      this.scrolledRefreshErrorTimerId = -1;
+    }
   }
 
   private setFeedScrolling(scrolling: boolean): void {
@@ -250,11 +246,24 @@ export struct FeedTabView {
   }
 
   private onPropRefreshStateChanged(): void {
+    const prevRefreshing: boolean = this.wasRefreshingForErrorNotice;
+    this.wasRefreshingForErrorNotice = this.refreshing;
     this.localRefreshing = this.refreshing;
-    if (!this.refreshing) {
-      this.pullRefreshStatus = RefreshStatus.Inactive;
-      this.pullDragPastThreshold = false;
-      this.clearLocalRefreshFallback();
+    if (this.refreshing) {
+      this.scrolledRefreshErrorBanner = false;
+      this.clearScrolledRefreshErrorTimer();
+      return;
+    }
+    this.pullRefreshStatus = RefreshStatus.Inactive;
+    this.pullDragPastThreshold = false;
+    this.clearLocalRefreshFallback();
+    if (prevRefreshing && this.errorMessage.length > 0 && this.lastFirstVisibleIdx > 0 && this.topics.length > 0) {
+      this.scrolledRefreshErrorBanner = true;
+      this.clearScrolledRefreshErrorTimer();
+      this.scrolledRefreshErrorTimerId = setTimeout(() => {
+        this.scrolledRefreshErrorBanner = false;
+        this.scrolledRefreshErrorTimerId = -1;
+      }, 3000);
     }
   }
 
@@ -319,8 +328,17 @@ export struct FeedTabView {
     this.scrollFeedToTop(false);
   }
 
+  private feedRebuildScheduled: boolean = false;
+
   private onFeedDataInputsChanged(): void {
-    this.rebuildFeedCaches();
+    if (this.feedRebuildScheduled) {
+      return;
+    }
+    this.feedRebuildScheduled = true;
+    Promise.resolve().then(() => {
+      this.feedRebuildScheduled = false;
+      this.rebuildFeedCaches();
+    });
   }
 
   private rebuildFeedCaches(): void {
@@ -343,15 +361,25 @@ export struct FeedTabView {
     }
     this.pinnedTopicsCache = pinned;
 
+    const unansweredOnly: boolean = (this.sortKey === 'latest' || this.sortKey === 'new') &&
+      this.latestSubFilter === 'unanswered';
     const body: TopicSummary[] = [];
     if (!pureLatest || pinned.length === 0) {
       for (let i = 0; i < this.topics.length; i++) {
-        body.push(this.topics[i]);
+        const t: TopicSummary = this.topics[i];
+        if (unansweredOnly && (t.pinned || t.postsCount > 1)) {
+          continue;
+        }
+        body.push(t);
       }
     } else {
       for (let i = 0; i < this.topics.length; i++) {
-        if (!pinnedIds.has(this.topics[i].id)) {
-          body.push(this.topics[i]);
+        const t: TopicSummary = this.topics[i];
+        if (!pinnedIds.has(t.id)) {
+          if (unansweredOnly && (t.pinned || t.postsCount > 1)) {
+            continue;
+          }
+          body.push(t);
         }
       }
     }
@@ -384,10 +412,8 @@ export struct FeedTabView {
     if (this.scrollToTopSignal <= 0) {
       return;
     }
-    if (this.lastFirstVisibleIdx > 0 && this.topics.length > 0) {
+    if (this.topics.length > 0) {
       this.scrollFeedToTop(this.enableAnimations);
-    } else if (!this.loading && !this.refreshing) {
-      this.onRefresh();
     }
   }
 
@@ -404,7 +430,10 @@ export struct FeedTabView {
   }
 
   private isPureLatest(): boolean {
-    return this.sortKey === 'latest' && this.selectedCategory === null && this.selectedTag.trim().length === 0;
+    return this.sortKey === 'latest' &&
+      this.latestSubFilter === 'activity' &&
+      this.selectedCategory === null &&
+      this.selectedTag.trim().length === 0;
   }
 
   private getAllPinnedTopics(): TopicSummary[] {
@@ -506,8 +535,7 @@ export struct FeedTabView {
   private hasActiveFilterStrip(): boolean {
     return this.selectedCategory !== null ||
       this.selectedTag.trim().length > 0 ||
-      this.sortKey === 'top' ||
-      this.sortKey === 'latest';
+      this.sortKey === 'top';
   }
 
   private isMutedCategoryEmptyHint(): boolean {
@@ -843,7 +871,7 @@ export struct FeedTabView {
               .fontColor(this.palette.inkSecondary)
           }
           .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-          .borderRadius(5)
+          .borderRadius(this.palette.isLightweight ? 0 : 5)
           .backgroundColor(this.palette.subtleSurface)
           .border({ width: 0.5, color: this.palette.hairline })
           .alignItems(VerticalAlign.Center)
@@ -875,7 +903,7 @@ export struct FeedTabView {
               Row()
                 .width(6)
                 .height(6)
-                .borderRadius(3)
+                .borderRadius(this.palette.isLightweight ? 0 : 3)
                 .backgroundColor(this.palette.brandGold)
                 .flexShrink(0)
                 .transition(this.unreadDotTransition())
@@ -935,7 +963,7 @@ export struct FeedTabView {
                     .fontColor(this.palette.inkSecondary)
                 }
                 .padding({ left: 5.5, right: 5.5, top: 1.5, bottom: 1.5 })
-                .borderRadius(4)
+                .borderRadius(this.palette.isLightweight ? 0 : 4)
                 .backgroundColor(this.palette.subtleSurface)
                 .border({ width: 0.5, color: this.palette.hairline })
                 .alignItems(VerticalAlign.Center)
@@ -954,7 +982,7 @@ export struct FeedTabView {
                     Row()
                       .width(6)
                       .height(6)
-                      .borderRadius(3)
+                      .borderRadius(this.palette.isLightweight ? 0 : 3)
                       .backgroundColor(this.palette.brandGold)
                       .flexShrink(0)
                       .transition(this.unreadDotTransition())
@@ -1065,6 +1093,26 @@ export struct FeedTabView {
       .margin({ top: 8 })
       .hitTestBehavior(HitTestMode.None)
       .transition(this.capsuleTransition())
+    } else if (this.scrolledRefreshErrorBanner) {
+      Row({ space: 6 }) {
+        LinDoIcon({ name: 'AlertTriangle', sizeVp: 13.5, color: this.palette.dangerText })
+        Text('刷新失败，已保留原列表')
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.inkPrimary)
+          .maxLines(1)
+      }
+      .height(32)
+      .padding({ left: 13, right: 13 })
+      .borderRadius(this.palette.isLightweight ? 0 : 16)
+      .attributeModifier(new TitleGlass(this.palette, this.glassPillBg(),
+        { width: 0.65, color: this.glassPillBorder() },
+        { radius: 14, color: this.palette.isDark ? '#55000000' : '#1A0F172A', offsetX: 0, offsetY: 4 },
+        false, false))
+      .alignItems(VerticalAlign.Center)
+      .margin({ top: 6 })
+      .hitTestBehavior(HitTestMode.None)
+      .transition(this.capsuleTransition())
     } else if (this.pendingNewCount > 0 && !this.loading && !this.refreshing) {
       Row({ space: 5.5 }) {
         LinDoIcon({ name: 'Refresh', sizeVp: 13, color: this.palette.brandGold })
@@ -1167,7 +1215,6 @@ export struct FeedTabView {
                   }
                 })
               } else if (
-                !this.challengeRequired &&
                 !this.isGuestLoginRequiredError() &&
                 !this.isTrustLevelRestrictedError()
               ) {
@@ -1494,7 +1541,8 @@ export struct FeedTabView {
                   showIcon: true,
                   iconSizeVp: 35,
                   showMotto: this.showHomeMotto,
-                  appIconArtwork: this.appIconArtwork
+                  appIconArtwork: this.appIconArtwork,
+                  hideMascot: this.hideMascot
                 })
               }
               .layoutWeight(1)
@@ -1504,30 +1552,30 @@ export struct FeedTabView {
                 this.onRefresh();
               })
 
-              Column().width(8)
+              Column().width(4)
 
               Stack({ alignContent: Alignment.TopEnd }) {
                 Stack({ alignContent: Alignment.Center }) {
                   LinDoIcon({
-                    name: this.pinnedTopicCount > 0 ? 'PinFilled' : 'Pin',
-                    sizeVp: 18,
+                    name: 'Pin',
+                    sizeVp: 18.5,
                     color: this.pinnedTopicCount > 0 ? this.palette.brandGold : this.palette.inkPrimary
                   })
                 }
-                .width(36)
-                .height(36)
+                .width(40)
+                .height(40)
                 if (this.pinnedTopicCount > 0) {
                   Row()
-                    .width(6.5)
-                    .height(6.5)
-                    .borderRadius(3.25)
+                    .width(5)
+                    .height(5)
+                    .borderRadius(this.palette.isLightweight ? 0 : 2.5)
                     .backgroundColor(this.palette.brandGold)
-                    .margin({ top: 5, right: 5 })
+                    .margin({ top: 8, right: 8 })
                 }
               }
-              .width(36)
-              .height(36)
-              .borderRadius(18)
+              .width(40)
+              .height(40)
+              .borderRadius(this.palette.isLightweight ? 0 : 20)
               .stateStyles({
                 normal: {
                   .opacity(1.0)
@@ -1541,18 +1589,16 @@ export struct FeedTabView {
                 this.onOpenPinnedTopics();
               })
 
-              Column().width(4)
-
               Stack({ alignContent: Alignment.Center }) {
                 LinDoIcon({
                   name: 'Search',
-                  sizeVp: 18,
+                  sizeVp: 18.5,
                   color: this.palette.inkPrimary
                 })
               }
-              .width(32)
-              .height(32)
-              .borderRadius(16)
+              .width(40)
+              .height(40)
+              .borderRadius(this.palette.isLightweight ? 0 : 20)
               .stateStyles({
                 normal: {
                   .opacity(1.0)
@@ -1567,27 +1613,25 @@ export struct FeedTabView {
                 this.onOpenSearch();
               })
 
-              Column().width(4)
-
               if (this.isLoggedIn && this.currentUser !== null) {
                 Stack({ alignContent: Alignment.TopEnd }) {
                   Stack({ alignContent: Alignment.Center }) {
                     LinDoIcon({ name: 'Bell', sizeVp: 18.5, color: this.palette.inkPrimary })
                   }
-                  .width(32)
-                  .height(32)
+                  .width(40)
+                  .height(40)
                   if (this.hasBellUnread()) {
                     Row()
-                      .width(8)
-                      .height(8)
-                      .borderRadius(4)
+                      .width(7.5)
+                      .height(7.5)
+                      .borderRadius(this.palette.isLightweight ? 0 : 3.75)
                       .backgroundColor('#D92D3F')
-                      .margin({ top: 4.5, right: 4.5 })
+                      .margin({ top: 7, right: 7 })
                   }
                 }
-                .width(32)
-                .height(32)
-                .borderRadius(16)
+                .width(40)
+                .height(40)
+                .borderRadius(this.palette.isLightweight ? 0 : 20)
                 .stateStyles({
                   normal: {
                     .opacity(1.0)
@@ -1601,7 +1645,7 @@ export struct FeedTabView {
                   this.onOpenMessages();
                 })
 
-                Column().width(6)
+                Column().width(4)
 
                 SmartAvatar({
                   avatarTemplate: this.currentUser.avatarTemplate,
@@ -1609,7 +1653,6 @@ export struct FeedTabView {
                   motionEnabled: this.enableAnimations,
                   username: this.currentUser.username,
                   primaryGroupName: this.currentUser.primaryGroupName,
-                  flairUrl: this.currentUser.flairUrl,
                   sizeVp: 32,
                   palette: this.palette,
                   onTap: () => {
@@ -1664,6 +1707,7 @@ export struct FeedTabView {
               authorized: this.isLoggedIn,
               chromeScale: this.chromeScale(),
               sortKey: this.sortKey,
+              latestSubFilter: this.latestSubFilter,
               categoryOpen: this.categoryBarExpanded,
               categorySelected: this.selectedCategory !== null,
               tagOpen: this.tagBarExpanded,
@@ -1673,6 +1717,7 @@ export struct FeedTabView {
               failed: this.errorMessage.length > 0 || this.challengeRequired,
               animate: this.enableAnimations,
               onSort: (key: FeedSortKey) => this.onSelectSort(key),
+              onSelectSubFilter: (sub: LatestFeedSubFilter) => this.onSelectLatestSubFilter(sub),
               onCategory: () => this.toggleFilter(false),
               onTag: () => this.toggleFilter(true),
               onRefresh: () => this.onRefresh(),
@@ -1865,23 +1910,6 @@ export struct FeedTabView {
                     .borderRadius(this.palette.isLightweight ? 0 : 6)
                     .border({ width: 0.5, color: this.palette.hairline })
                     .backgroundColor(withHexAlpha(this.palette.subtleSurface, this.palette.isDark ? '8C' : 'B8'))
-                  }
-
-                  if (this.sortKey === 'latest') {
-                    if (this.selectedCategory !== null || this.selectedTag.trim().length > 0) {
-                      Column().width(0.5).height(12).backgroundColor(this.palette.hairline)
-                    }
-                    ForEach(LATEST_SUB_FILTERS, (sub: LatestSubFilterSpec) => {
-                      Text(sub.label)
-                        .fontSize(12)
-                        .fontWeight(this.latestSubFilter === sub.key ? FontWeight.Bold : FontWeight.Normal)
-                        .fontColor(this.latestSubFilter === sub.key ? this.palette.activeChipText : this.palette.inkTertiary)
-                        .padding({ left: 4, right: 4, top: 2, bottom: 2 })
-                        .borderRadius(6)
-                        .onClick(() => {
-                          this.onSelectLatestSubFilter(sub.key);
-                        })
-                    }, (sub: LatestSubFilterSpec) => sub.key)
                   }
 
                   if (this.sortKey === 'top') {

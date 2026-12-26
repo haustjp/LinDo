@@ -153,7 +153,7 @@ fun LinDoMascot(
 
     val isActivelyLoading = state in setOf(LinDoMascotState.Loading, LinDoMascotState.Refreshing)
     val moving = LocalLinDoAnimations.current && animate && isActivelyLoading
-    val effectiveArtwork = selectedArtwork ?: LinDoIconArtwork.LinAuto
+    val effectiveArtwork = selectedArtwork ?: LinDoIconArtwork.EmblemAuto
 
     if (isActivelyLoading) {
         LinDoLogoOrbitLoader(

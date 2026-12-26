@@ -565,7 +565,7 @@ class NetworkPolicyEngineTddTest {
             assertEquals(18_000L, bus.pollOnceInternal())
             assertEquals(0, transportHits, "MessageBus must not hit network while verification is active")
             NetworkPolicyEngine.verifyCoordinator.finishFlight(round, passed = true, finalPresentation = VerifyPresentation.BLOCKING)
-            assertEquals(12_000L, bus.pollOnceInternal())
+            assertEquals(2_000L, bus.pollOnceInternal())
             assertEquals(1, transportHits)
             unsub()
         } finally {

@@ -94,6 +94,9 @@ import {
 } from '../core/theme/LinDoPalette';
 import { AppUpdateManager, UpdateCheckInfo } from '../core/update/AppUpdateManager';
 import { CustomTopRangeConfig } from '../ui/CustomTopRangeBar';
+import { HarmonyLocalNotificationBridge, HarmonyMessagesRouteTab } from '../core/notify/HarmonyLocalNotificationBridge';
+import { HarmonyMessageBusClient } from '../core/network/HarmonyMessageBusClient';
+import { TopicTimingsQueue } from './topic/TopicTimingsQueue';
 import EntryAbility, {
   APP_STORAGE_APP_IN_FOREGROUND,
   APP_STORAGE_BOTTOM_AVOID_VP,
@@ -101,6 +104,7 @@ import EntryAbility, {
   APP_STORAGE_KEYBOARD_HEIGHT_VP,
   APP_STORAGE_LEFT_AVOID_VP,
   APP_STORAGE_PENDING_DEEP_LINK,
+  APP_STORAGE_PENDING_OPEN_MESSAGES_TAB,
   APP_STORAGE_RIGHT_AVOID_VP,
   APP_STORAGE_SYSTEM_DARK,
   APP_STORAGE_TOP_AVOID_VP,
@@ -143,11 +147,19 @@ import {
   AppIconBgKey,
   LinDoAppIconPage,
   normalizeAppIconArtwork,
-  normalizeAppIconBg
+  normalizeAppIconBg,
+  reconcilePendingDesktopIconReset
 } from '../ui/LinDoAppIcon';
 import { LindoAppUpdateDialog, LindoAppUpdateNotice } from '../ui/LindoAppUpdateDialog';
 import { PinnedTopicsSheet } from '../ui/PinnedTopicsDrawer';
 import { QrLoginSheet, QrOverlayMode } from '../ui/QrLoginSheet';
+import {
+  LinDoBottomToastPill,
+  ReadingSyncVerifyFloatingPill,
+  SessionExpiredBannerPill,
+  VerifyAttentionFloatingPill
+} from '../ui/SessionNoticeOverlays';
+import { LinDoFloatingRefreshButton } from '../ui/FloatingRefreshButton';
 import { ExternalLinkSafetyDialog } from '../ui/Wave2RichMediaViews';
 import { DiscoverTabView } from './DiscoverTabView';
 import { FeedTabView } from './FeedTabView';
@@ -185,10 +197,14 @@ struct Index {
   @StorageProp(APP_STORAGE_APP_IN_FOREGROUND) appInForeground: boolean = true;
   @StorageProp(APP_STORAGE_BRIDGE_MODAL_VISIBLE) bridgeModalVisible: boolean = false;
   @StorageLink(APP_STORAGE_PENDING_DEEP_LINK) @Watch('onIncomingDeepLinkChanged') pendingDeepLink: string = '';
+  @StorageLink(APP_STORAGE_PENDING_OPEN_MESSAGES_TAB) @Watch('onPendingOpenMessagesTabChanged') pendingOpenMessagesTab: string = '';
 
   // 外观与交互偏好
   @State private appearanceMode: AppearanceMode = 'system';
   @State private readingSyncVerifyNeeded: boolean = false;
+  @State private verifyAttentionNeeded: boolean = false;
+  @State private sessionExpiredBannerUser: string = '';
+  @State private qrDeepLinkMasked: boolean = false;
   @State private themeKey: BrandThemeKey = 'WARM_ORANGE';
   @State private colorSchemePreset: ColorSchemePreset = 'lindo_default';
   @State private fontScaleIndex: number = 2;
@@ -205,6 +221,7 @@ struct Index {
   private dragStartLeftWidthVp: number = 0;
   private prevWideSplitState: boolean = false;
   private readerManuallyExpanded: boolean = false;
+  private readerManuallyCollapsed: boolean = false;
   private notifPollFailureStreak: number = 0;
   private notifPollNextAllowedMs: number = 0;
   private mediaRecoveryEpochCounter: number = 0;
@@ -212,12 +229,18 @@ struct Index {
   private lightweight: boolean = false;
   @State private enableAnimations: boolean = true;
   @State private heavyEffectsEnabled: boolean = false;
+  @State private hideMascot: boolean = false;
   @State private showHomeMotto: boolean = false;
+  @State private defaultFeedSort: string = 'latest';
   @State private autoOpenFirstTopic: boolean = false;
   @State private keepOpenTopics: boolean = false;
   @State private rememberReadingFloor: boolean = true;
   @State private flatPostStreamLayout: boolean = false;
   @State private expandFloorRepliesByDefault: boolean = false;
+  @State private showExactPostTime: boolean = false;
+  @State private compactAdjacentReplyQuote: boolean = true;
+  @State private quickImmersiveReader: boolean = false;
+  @State private defaultImmersiveReader: boolean = false;
   @State private quickSilentBookmark: boolean = false;
   @State private showPostSignatures: boolean = true;
   @State private playAnimatedSignatures: boolean = true;
@@ -226,12 +249,17 @@ struct Index {
   @State private readerWidthMode: string = 'standard';
   @State private readerPaperMode: string = 'theme';
   @State private lockPhonePortrait: boolean = false;
+  @State private floatingRefreshButton: boolean = false;
+  @State private floatingRefreshOnRight: boolean = true;
+  @State private floatingRefreshYRatio: number = 0.82;
+  @State private verticalFloorScrubber: boolean = true;
+  @State private openExternalLinksInAppTab: boolean = true;
   @State private pendingFeedNewTopicsOnly: boolean = false;
   @State private navOrderCsv: string = 'HOME,DISCOVER,PUBLISH,MESSAGES,PROFILE';
   @State private parsedNavOrder: NavigationItemKey[] = parseNavOrder('HOME,DISCOVER,PUBLISH,MESSAGES,PROFILE');
   @State private discoverSectionOrderCsv: string = 'HOT_TOPICS,CATEGORIES,TAGS,ECOSYSTEM';
   @State private parsedDiscoverSectionOrder: DiscoverSectionKey[] = parseDiscoverSectionOrder('HOT_TOPICS,CATEGORIES,TAGS,ECOSYSTEM');
-  @State private appIconArtwork: AppIconArtworkKey = 'lin_auto';
+  @State private appIconArtwork: AppIconArtworkKey = 'emblem_auto';
   @State private appIconBg: AppIconBgKey = 'system';
   @State private echRoutingMode: string = 'ech_force_direct';
   @State private echActiveRouteLabel: string = '';
@@ -261,11 +289,14 @@ struct Index {
   private previousTab: MainTabKey = 'home';
   @State private notificationsTopSignal: number = 0;
   @State private pmTopSignal: number = 0;
+  @State private chatTopSignal: number = 0;
 
   // 会话与多账号态
   @State private currentUser: CurrentUserProfile | null = null;
   @State private savedAccounts: SavedAccountEntry[] = [];
   @State private userBadges: GrantedBadgeItem[] = [];
+  @State private userBadgesLoading: boolean = false;
+  @State private userBadgesLoaded: boolean = false;
   @State private showAccountSwitcher: boolean = false;
 
   // 首页 Feed 态
@@ -424,11 +455,13 @@ struct Index {
   @State private globalSearchQuery: string = '';
   @State private searchQuerySeq: number = 0;
   @State private searchVerifyRetrySignal: number = 0;
+  @State private userCardRetrySignal: number = 0;
   @State private pendingExternalAssessment: ExternalUrlAssessment | null = null;
   @State private showGuestGuide: boolean = false;
   @State private guestGuideTitle: string = '登录后参与社区互动';
   @State private guestGuideSubtitle: string = '点赞、回复、发帖及查看私有版块需要先登录你的 LINUX DO 账号。';
-  @State private inspectUsername: string = '';
+  @State @Watch('onInspectUsernameChanged') private inspectUsername: string = '';
+  @State private inspectUserHideChatAction: boolean = false;
   @State private userCardPausedForTopic: boolean = false;
   @State private lightboxImages: RichImageItem[] = [];
   @State private lightboxIndex: number = 0;
@@ -494,6 +527,7 @@ struct Index {
     HarmonyLindoWebViewHost.shared().bindPushEventHandlers({
       onCfAttentionChanged: (needed: boolean) => {
         NetworkPolicyEngine.setVerifyAttentionNeeded(needed);
+        this.verifyAttentionNeeded = needed;
       },
       onReadingSyncVerifyChanged: (needed: boolean) => {
         this.readingSyncVerifyNeeded = needed;
@@ -501,6 +535,10 @@ struct Index {
           DiagnosticLogger.warn('NETWORK', 'ReadingSync', 'Rust core reported reading-sync verification needed');
           this.showToast('阅读进度同步受站点验证拦截，可点击下方「去验证」恢复同步');
         }
+      },
+      onReadingSyncRecovered: () => {
+        this.readingSyncVerifyNeeded = false;
+        TopicTimingsQueue.resumeAfterSilentRecovery();
       },
       onCoreVerified: () => {
         this.handleCoreSiteVerifyPassed();
@@ -529,12 +567,19 @@ struct Index {
         this.handlePassiveSessionExpired(liveGen, true);
       },
       onSessionLoginHint: (username: string, needed: boolean) => {
-        if (needed) {
-          const hint: string = username.length > 0
-            ? ('账号 @' + username + ' 可能需要重新登录以恢复完整同步')
-            : '当前登录态需要刷新，请尝试重新登录';
-          DiagnosticLogger.warn('AUTH', 'SessionHint', hint);
+        if (!needed || this.currentUser === null) {
+          return;
         }
+        const cleanUser: string = username.trim();
+        if (cleanUser.length > 0 &&
+          cleanUser.toLowerCase() !== this.currentUser.username.toLowerCase()) {
+          return;
+        }
+        const hint: string = cleanUser.length > 0
+          ? ('账号 @' + cleanUser + ' 登录状态可能已失效，请重新登录')
+          : '当前登录状态可能已失效，请重新登录';
+        DiagnosticLogger.warn('AUTH', 'SessionHint', hint);
+        this.showToast(hint);
       },
     });
     DiagnosticLogger.setUiStateSnapshotProvider(() => {
@@ -611,6 +656,27 @@ struct Index {
 
   private startForegroundPollTimers(): void {
     this.stopForegroundPollTimers();
+    HarmonyMessageBusClient.shared().bindCallbacks({
+      onNotificationEvent: () => {
+        this.refreshUnreadNotificationsQuietly();
+      },
+      onChatEvent: () => {
+        this.refreshDirectChatUnread();
+      },
+      canPollNow: () => {
+        return this.homeReadyForSession &&
+          this.appInForeground &&
+          this.lastHiddenAtMs === 0 &&
+          !this.showWelcome &&
+          this.currentUser !== null &&
+          !this.isAnyWebModalActive() &&
+          !ArkWebApiBridge.shared().isBackgroundChallengeCooldownActive() &&
+          DiscourseClient.getServerRateLimitUntilMs() <= Date.now();
+      }
+    });
+    if (this.currentUser !== null && this.homeReadyForSession) {
+      HarmonyMessageBusClient.shared().syncAccount(this.currentUser.id, this.appInForeground);
+    }
     this.pendingFeedPollTimerId = setInterval(() => {
       this.pollPendingNewTopicsOnce();
     }, 180000);
@@ -620,6 +686,7 @@ struct Index {
   }
 
   private stopForegroundPollTimers(): void {
+    HarmonyMessageBusClient.shared().stop();
     if (this.pendingFeedPollTimerId >= 0) {
       clearInterval(this.pendingFeedPollTimerId);
       this.pendingFeedPollTimerId = -1;
@@ -677,10 +744,16 @@ struct Index {
     ) {
       return;
     }
-    if (nowMs >= this.notifPollNextAllowedMs && (nowMs - this.lastNotifPollMs) >= 60000) {
+    if (this.currentUser !== null) {
+      HarmonyMessageBusClient.shared().syncAccount(this.currentUser.id, true);
+    }
+    const mbLive: boolean = HarmonyMessageBusClient.shared().isLiveConnected;
+    const notifIntervalMs: number = mbLive ? 90000 : 30000;
+    const chatIntervalMs: number = mbLive ? 60000 : 30000;
+    if (nowMs >= this.notifPollNextAllowedMs && (nowMs - this.lastNotifPollMs) >= notifIntervalMs) {
       this.refreshUnreadNotificationsQuietly();
     }
-    if (nowMs >= this.chatPollNextAllowedMs && (nowMs - this.lastChatUnreadPollMs) >= 60000) {
+    if (nowMs >= this.chatPollNextAllowedMs && (nowMs - this.lastChatUnreadPollMs) >= chatIntervalMs) {
       this.refreshDirectChatUnread();
     }
   }
@@ -696,6 +769,173 @@ struct Index {
     await EchGatewayBridge.awaitReconcileAndProxyReady(2500);
     this.refreshEchStatusState();
     this.showToast('已更新网络接入模式');
+  }
+
+  private resolveStartupFeedSort(rawSort: string, isAuthed: boolean): FeedSortKey {
+    if (rawSort === 'hot' || rawSort === 'top') {
+      return rawSort;
+    }
+    if (isAuthed && (rawSort === 'new' || rawSort === 'unread' || rawSort === 'follow')) {
+      return rawSort;
+    }
+    return 'latest';
+  }
+
+  private healPinnedOpMetadataFromFeed(feedList: TopicSummary[]): void {
+    if (this.pinnedTopics.length === 0 || feedList.length === 0) {
+      return;
+    }
+    const byId: Map<number, TopicSummary> = new Map<number, TopicSummary>();
+    for (let i = 0; i < feedList.length; i++) {
+      byId.set(feedList[i].id, feedList[i]);
+    }
+    for (let i = 0; i < this.pinnedTopics.length; i++) {
+      const entry: PinnedTopicEntry = this.pinnedTopics[i];
+      if (entry.opVerified && entry.authorUsername.trim().length > 0 && entry.authorAvatarTemplate.trim().length > 0) {
+        continue;
+      }
+      const topic: TopicSummary | undefined = byId.get(entry.topicId);
+      if (topic === undefined) {
+        continue;
+      }
+      const opAuthor: string = topic.originalPoster.username.trim();
+      const opAvatar: string = topic.originalPoster.avatarTemplate.trim();
+      if (opAuthor.length === 0) {
+        continue;
+      }
+      const cat: CategoryMeta | undefined = topic.categoryId > 0
+        ? DiscourseClient.getCategoryById(topic.categoryId)
+        : undefined;
+      PinnedTopicsStore.updateMetadataIfPinned(
+        topic.id,
+        topic.title.trim().length > 0 ? topic.title : entry.title,
+        topic.categoryName.trim().length > 0 ? topic.categoryName : entry.categoryName,
+        topic.categoryColorHex.trim().length > 0 ? topic.categoryColorHex : entry.categoryColorHex,
+        cat !== undefined ? cat.readRestricted : entry.categoryRestricted,
+        topic.tags.length > 0 ? topic.tags : entry.tags,
+        opAuthor,
+        opAvatar.length > 0 ? opAvatar : entry.authorAvatarTemplate,
+        true
+      );
+    }
+  }
+
+  private async handleSwitchNetworkModeAndRetryDiscover(mode: string): Promise<void> {
+    if (this.echRoutingMode !== mode) {
+      await EchGatewayBridge.setRoutingMode(mode);
+      await EchGatewayBridge.awaitReconcileAndProxyReady(2500);
+      this.refreshEchStatusState();
+    }
+    DiscourseClient.prepareForManualRecovery();
+    this.loadCategories();
+    this.loadHotTopics(true);
+  }
+
+  private async handleSwitchNetworkModeAndRetrySearch(mode: string): Promise<void> {
+    if (this.echRoutingMode !== mode) {
+      await EchGatewayBridge.setRoutingMode(mode);
+      await EchGatewayBridge.awaitReconcileAndProxyReady(2500);
+      this.refreshEchStatusState();
+    }
+    DiscourseClient.prepareForManualRecovery();
+    this.searchVerifyRetrySignal += 1;
+  }
+
+  private async handleSwitchNetworkModeAndRetryUserCard(mode: string): Promise<void> {
+    if (this.echRoutingMode !== mode) {
+      await EchGatewayBridge.setRoutingMode(mode);
+      await EchGatewayBridge.awaitReconcileAndProxyReady(2500);
+      this.refreshEchStatusState();
+    }
+    DiscourseClient.prepareForManualRecovery();
+    this.userCardRetrySignal += 1;
+  }
+
+  private isFloatingRefreshLoading(): boolean {
+    if (!this.isWideSplitLayout() && this.mobileShowingDetail && this.activeTopicId > 0) {
+      return this.topicLoading;
+    }
+    if (this.activeTab === 'home') {
+      return this.feedRefreshing || this.feedLoading;
+    }
+    if (this.activeTab === 'discover') {
+      return this.hotLoading;
+    }
+    if (this.activeTab === 'messages') {
+      return this.messagesSubTab === 'pm' ? this.pmLoading : this.notificationsLoading;
+    }
+    return false;
+  }
+
+  private isFloatingRefreshFailed(): boolean {
+    if (!this.isWideSplitLayout() && this.mobileShowingDetail && this.activeTopicId > 0) {
+      return this.topicError.length > 0 || this.topicChallenge;
+    }
+    if (this.activeTab === 'home') {
+      return this.feedError.length > 0 || this.feedChallenge;
+    }
+    if (this.activeTab === 'discover') {
+      return this.hotError.length > 0 || this.hotChallenge;
+    }
+    return false;
+  }
+
+  private triggerFloatingRefreshAction(): void {
+    if (!this.isWideSplitLayout() && this.mobileShowingDetail && this.activeTopicId > 0) {
+      this.openTopic(this.activeTopicId, this.highlightedPostNumber, true, false, true);
+      return;
+    }
+    if (this.activeTab === 'home') {
+      if (this.isWideSplitLayout() && this.activeTopicId > 0 && !this.readerCollapsed && this.feedCollapsed) {
+        this.openTopic(this.activeTopicId, this.highlightedPostNumber, true, false, true);
+      } else {
+        this.loadFeed(true, true);
+      }
+      return;
+    }
+    if (this.activeTab === 'discover') {
+      this.loadCategories();
+      this.loadHotTopics(true);
+      return;
+    }
+    if (this.activeTab === 'messages' && this.currentUser !== null) {
+      if (this.messagesSubTab === 'pm') {
+        this.loadPrivateMessages(true);
+      } else if (this.messagesSubTab === 'notifications') {
+        this.loadNotifications(true);
+      } else {
+        this.refreshDirectChatUnread();
+      }
+      return;
+    }
+    if (this.activeTab === 'profile' && this.currentUser !== null) {
+      this.loadUserBadges(this.currentUser.username, false);
+    }
+  }
+
+  private openExternalTargetDirect(targetUrl: string, titleHint: string = ''): void {
+    const clean: string = targetUrl.trim();
+    if (clean.length === 0) {
+      return;
+    }
+    const lower: string = clean.toLowerCase();
+    if (this.openExternalLinksInAppTab && !lower.startsWith('mailto:') && !lower.startsWith('tel:')) {
+      this.openWebModal('browse', titleHint.trim().length > 0 ? titleHint.trim() : '网页浏览', clean);
+    } else {
+      this.openSystemBrowserDirect(clean);
+    }
+  }
+
+  private async handleSwitchNetworkModeAndRetryTopic(mode: string): Promise<void> {
+    if (this.echRoutingMode !== mode) {
+      await EchGatewayBridge.setRoutingMode(mode);
+      await EchGatewayBridge.awaitReconcileAndProxyReady(2500);
+      this.refreshEchStatusState();
+    }
+    DiscourseClient.prepareForManualRecovery();
+    if (this.activeTopicId > 0) {
+      this.openTopic(this.activeTopicId, this.highlightedPostNumber, true, false, true);
+    }
   }
 
   private async handleSwitchNetworkModeAndRetryFeed(mode: string): Promise<void> {
@@ -756,20 +996,24 @@ struct Index {
     if (this.currentUser === null) {
       return;
     }
+    if (this.messagesSubTab === 'chat') {
+      this.chatTopSignal += 1;
+      if (!ChatRuntimeStore.hasFreshSnapshot(this.currentUser.username, 30000, nowMs)) {
+        this.refreshDirectChatUnread();
+      }
+      return;
+    }
     if (this.messagesSubTab === 'pm') {
       const stale: boolean = this.leftPmAtMs > 0 && nowMs - this.leftPmAtMs >= 30000;
       this.leftPmAtMs = 0;
       const inboxUnread: number = this.pmBox === 'inbox' ? this.currentUser.unreadPrivateMessages : 0;
       const visibleUnreadPm: number = this.countUnreadPmTopicsInInbox();
       const hasNewUnreadPm: boolean = this.pmBox === 'inbox' && inboxUnread > visibleUnreadPm;
-      const hasAnyUnreadPm: boolean = this.pmBox === 'inbox' && (inboxUnread > 0 || visibleUnreadPm > 0);
-      if (stale || hasNewUnreadPm || hasAnyUnreadPm) {
-        this.pmTopSignal += 1;
-      }
-      if (!this.pmLoading && (stale || !this.pmInitialized || hasNewUnreadPm)) {
-        if (stale || hasNewUnreadPm || hasAnyUnreadPm) {
-          this.pmScrollTopOnReset = true;
-        }
+      this.pmTopSignal += 1;
+      if (this.pmLoading) {
+        this.pmScrollTopOnReset = true;
+      } else if (stale || !this.pmInitialized || hasNewUnreadPm) {
+        this.pmScrollTopOnReset = true;
         this.loadPrivateMessages(true);
       }
       return;
@@ -778,17 +1022,13 @@ struct Index {
     this.leftNotificationsAtMs = 0;
     const visibleUnread: number = this.countVisibleUnreadNotifications();
     const newUnread: boolean = this.currentUser.effectiveUnreadCount > visibleUnread;
-    const hasUnreadToFocus: boolean =
-      this.pendingNotifications || newUnread || this.currentUser.effectiveUnreadCount > 0 || visibleUnread > 0;
-    if (stale || hasUnreadToFocus) {
-      this.notificationsTopSignal += 1;
-      this.notificationsAwayFromTop = false;
-    }
-    if (!this.notificationsLoading && (stale || !this.notificationsInitialized || this.pendingNotifications || newUnread)) {
+    this.notificationsTopSignal += 1;
+    this.notificationsAwayFromTop = false;
+    if (this.notificationsLoading) {
+      this.notificationsScrollTopOnReset = true;
+    } else if (stale || !this.notificationsInitialized || this.pendingNotifications || newUnread) {
       this.pendingNotifications = false;
-      if (stale || hasUnreadToFocus) {
-        this.notificationsScrollTopOnReset = true;
-      }
+      this.notificationsScrollTopOnReset = true;
       this.loadNotifications(true);
     }
   }
@@ -1008,19 +1248,19 @@ struct Index {
       !ArkWebApiBridge.shared().isBackgroundChallengeCooldownActive() &&
       !this.isAnyWebModalActive()
     ) {
-      // 对齐 v1.1.65-beta.3 UNREAD_RESUME_SYNC (30s 阈值 + 2s/2.5s 错峰延后)，杜绝切回前台瞬间 3 路请求齐射撞限流
+      // 切回前台 10s 去重阈值 + 2s/2.5s 错峰延后，既能及时感知新消息，又避免切回瞬间 3 路齐射撞限流
       const sessSeq: number = this.accountSessionSeq;
-      if (nowMs >= this.notifPollNextAllowedMs && (nowMs - this.lastNotifPollMs) >= 30000) {
+      if (nowMs >= this.notifPollNextAllowedMs && (nowMs - this.lastNotifPollMs) >= 10000) {
         this.scheduleWarmupStep(2000, sessSeq, () => {
           const checkNow: number = Date.now();
-          if (checkNow >= this.notifPollNextAllowedMs && (checkNow - this.lastNotifPollMs) >= 30000) {
+          if (checkNow >= this.notifPollNextAllowedMs && (checkNow - this.lastNotifPollMs) >= 10000) {
             this.refreshUnreadNotificationsQuietly();
           }
         });
       }
-      if ((nowMs - this.lastChatUnreadPollMs) >= 30000) {
+      if ((nowMs - this.lastChatUnreadPollMs) >= 10000) {
         this.scheduleWarmupStep(2500, sessSeq, () => {
-          if ((Date.now() - this.lastChatUnreadPollMs) >= 30000) {
+          if ((Date.now() - this.lastChatUnreadPollMs) >= 10000) {
             this.refreshDirectChatUnread();
           }
         });
@@ -1079,6 +1319,9 @@ struct Index {
   onBackPress(): boolean {
     // 严格按屏幕真实 Z-order 从顶到底依次消费返回键，绝不越层误关底层浮层
     if (HarmonyLindoWebViewHost.shared().isBridgeModalVisible()) {
+      if (BackNavigationBridge.tryDispatchAtLayer(110)) {
+        return true;
+      }
       HarmonyLindoWebViewHost.shared().noteModalDismissedByUser();
       return true;
     }
@@ -1224,8 +1467,9 @@ struct Index {
         this.feedCollapsed = false;
         return true;
       }
-      if (this.readerCollapsed && this.activeTopicId > 0) {
+      if (this.readerCollapsed && (this.activeTopicId > 0 || this.readerManuallyCollapsed)) {
         this.readerCollapsed = false;
+        this.readerManuallyCollapsed = false;
         return true;
       }
     }
@@ -1286,6 +1530,7 @@ struct Index {
       if (this.readerCollapsed) {
         this.readerCollapsed = false;
         this.readerManuallyExpanded = true;
+        this.readerManuallyCollapsed = false;
       } else if (this.activeTopicId > 0) {
         this.feedCollapsed = true;
       }
@@ -1295,6 +1540,7 @@ struct Index {
       } else {
         this.readerCollapsed = true;
         this.readerManuallyExpanded = false;
+        this.readerManuallyCollapsed = true;
         this.readerActionsWidthVp = 0;
       }
     } else {
@@ -1395,13 +1641,13 @@ struct Index {
       }
       if (this.searchPausedForTopic && !this.showGlobalSearch) {
         this.searchPausedForTopic = false;
-        this.searchSessionMounted = false;
       }
       if (this.pinnedSheetPausedForTopic && !this.showPinnedTopicsSheet) {
         this.pinnedSheetPausedForTopic = false;
       }
       if (this.activeTopicId > 0) {
         this.readerCollapsed = false;
+        this.readerManuallyCollapsed = false;
       } else if (!this.autoOpenFirstTopic && !this.readerManuallyExpanded) {
         this.readerCollapsed = true;
       }
@@ -1410,6 +1656,7 @@ struct Index {
       // 宽屏 -> 窄屏（如折叠屏合盖或进入分屏）：复位折叠栏态，若当前为主动打开的帖子则保留在全屏阅读器中
       this.feedCollapsed = false;
       this.readerCollapsed = false;
+      this.readerManuallyCollapsed = false;
       this.draggingSplitter = false;
     }
   }
@@ -1545,7 +1792,8 @@ struct Index {
       cat !== undefined && cat.readRestricted,
       detail.tags,
       opAuthor,
-      this.resolveOpAvatarFromDetailOrKnown(detail, detail.id, opAuthor)
+      this.resolveOpAvatarFromDetailOrKnown(detail, detail.id, opAuthor),
+      opAuthor.length > 0
     );
   }
 
@@ -1616,12 +1864,18 @@ struct Index {
     this.splitFraction = snap.splitFraction;
     this.animationPreference = snap.enableAnimations;
     this.lightweight = snap.lightweight;
+    this.hideMascot = snap.hideMascot;
     this.showHomeMotto = snap.showHomeMotto;
+    this.defaultFeedSort = snap.defaultFeedSort;
     this.autoOpenFirstTopic = snap.autoOpenFirstTopic;
     this.keepOpenTopics = false;
     this.rememberReadingFloor = snap.rememberReadingFloor;
     this.flatPostStreamLayout = snap.flatPostStreamLayout;
     this.expandFloorRepliesByDefault = snap.expandFloorRepliesByDefault;
+    this.showExactPostTime = snap.showExactPostTime;
+    this.compactAdjacentReplyQuote = snap.compactAdjacentReplyQuote;
+    this.quickImmersiveReader = snap.quickImmersiveReader;
+    this.defaultImmersiveReader = snap.defaultImmersiveReader;
     this.quickSilentBookmark = snap.quickSilentBookmark;
     this.showPostSignatures = snap.showPostSignatures;
     this.playAnimatedSignatures = snap.playAnimatedSignatures;
@@ -1630,6 +1884,11 @@ struct Index {
     this.readerWidthMode = snap.readerWidthMode;
     this.readerPaperMode = snap.readerPaperMode;
     this.lockPhonePortrait = snap.lockPhonePortrait;
+    this.floatingRefreshButton = snap.floatingRefreshButton;
+    this.floatingRefreshOnRight = snap.floatingRefreshOnRight;
+    this.floatingRefreshYRatio = snap.floatingRefreshYRatio;
+    this.verticalFloorScrubber = snap.verticalFloorScrubber;
+    this.openExternalLinksInAppTab = snap.openExternalLinksInAppTab;
     this.pendingFeedNewTopicsOnly = snap.pendingFeedNewTopicsOnly;
     EntryAbility.syncPreferredOrientation(snap.lockPhonePortrait);
     this.navOrderCsv = snap.navOrder;
@@ -1685,6 +1944,10 @@ struct Index {
       LinuxDoSiteRules.rememberTrustedExternalHost(trustedHosts[i]);
     }
     const snap: StoredPreferencesSnapshot = this.hydrateCachedStateSync();
+    void reconcilePendingDesktopIconReset(
+      () => SessionStore.hasPendingDesktopIconReset(),
+      () => SessionStore.clearPendingDesktopIconReset()
+    );
     this.syncPinnedTopicsOwner(true);
     await EchGatewayBridge.initializeAndApply(ctx);
     if (startupSeq !== this.accountSessionSeq) {
@@ -1731,6 +1994,9 @@ struct Index {
     }
     if (this.pendingDeepLink.length > 0) {
       this.onIncomingDeepLinkChanged();
+    }
+    if (this.topics.length === 0) {
+      this.feedSort = this.resolveStartupFeedSort(this.defaultFeedSort, hasCookie);
     }
     if (hasCookie) {
       // C7: Hydrate Rust BridgeEngine with HUKS-restored cookies before firing initial authenticated requests.
@@ -1869,6 +2135,7 @@ struct Index {
         this.restoreOrClearFloorsForUsername(userRes.data.username);
       }
       this.currentUser = userRes.data;
+      this.sessionExpiredBannerUser = '';
       HarmonyLindoWebViewHost.shared().syncHostSessionAuth(
         true,
         userRes.data.username,
@@ -2026,6 +2293,7 @@ struct Index {
         this.chatPollFailureStreak = 0;
         this.chatPollNextAllowedMs = 0;
         this.chatUnreadCount = ChatRuntimeStore.directUnreadCount();
+        this.evaluateLocalMessageNotifications();
         if (this.isChatViewActive()) {
           this.chatNudgeSignal += 1;
         }
@@ -2094,6 +2362,104 @@ struct Index {
         }
       }
     }
+    this.evaluateLocalMessageNotifications();
+  }
+
+  private onInspectUsernameChanged(): void {
+    if (this.inspectUsername.trim().length === 0) {
+      this.inspectUserHideChatAction = false;
+    }
+  }
+
+  private openInspectUserCard(uname: string, hideChatAction: boolean = false): void {
+    const clean: string = uname.trim();
+    if (clean.length === 0) {
+      return;
+    }
+    this.userCardPausedForTopic = false;
+    this.inspectUserHideChatAction = hideChatAction;
+    this.inspectUsername = clean;
+  }
+
+  private evaluateLocalMessageNotifications(): void {
+    if (this.currentUser === null || !this.homeReadyForSession) {
+      return;
+    }
+    const owner: string = this.currentUser.username.trim();
+    if (owner.length === 0) {
+      return;
+    }
+    const activeSurface: string = this.isChatViewActive()
+      ? 'messages_chat'
+      : this.activeTab !== 'messages'
+        ? 'other'
+        : this.messagesSubTab === 'pm'
+          ? 'messages_pm'
+          : 'messages_notifications';
+    const pmCount: number = Math.max(0, this.currentUser.unreadPrivateMessages);
+    const notifCount: number = Math.max(0, this.currentUser.effectiveUnreadCount - pmCount);
+    let latestNotifId: number = 0;
+    let latestActor: string = '';
+    let latestTitle: string = '';
+    if (notifCount > 0) {
+      for (let i = 0; i < this.notifications.length; i++) {
+        const it: NotificationItem = this.notifications[i];
+        const isPm: boolean = it.notificationType === 6 || it.notificationType === 7 || it.notificationType === 16;
+        if (!it.read && !isPm) {
+          latestNotifId = it.id;
+          latestActor = it.actorUsername;
+          latestTitle = it.fancyTitle.length > 0 ? it.fancyTitle : it.displayExcerpt;
+          break;
+        }
+      }
+    }
+    const chatReady: boolean = ChatRuntimeStore.getOwner() === owner.toLowerCase() &&
+      ChatRuntimeStore.lastSnapshotAtMs > 0;
+    HarmonyLocalNotificationBridge.evaluateAndDeliver({
+      owner: owner,
+      notifications: notifCount,
+      privateMessages: pmCount,
+      chatUnread: Math.max(0, this.chatUnreadCount),
+      appInForeground: this.appInForeground,
+      activeSurface: activeSurface,
+      enabled: true,
+      forumReady: true,
+      chatReady: chatReady,
+      latestNotificationId: latestNotifId,
+      latestActor: latestActor,
+      latestTitle: latestTitle
+    });
+  }
+
+  private onPendingOpenMessagesTabChanged(): void {
+    const raw: string = this.pendingOpenMessagesTab.trim();
+    if (raw.length === 0 || this.currentUser === null) {
+      return;
+    }
+    const routeTab: HarmonyMessagesRouteTab | null = HarmonyLocalNotificationBridge.parsePendingRouteSignal(raw);
+    this.pendingOpenMessagesTab = '';
+    if (routeTab === null) {
+      return;
+    }
+    this.showNativeChatPanel = false;
+    this.nativeChatChannelId = 0;
+    this.nativeChatPeerHint = '';
+    this.chatPausedForTopic = false;
+    this.userCardPausedForTopic = false;
+    this.inspectUsername = '';
+    this.showGlobalSearch = false;
+    this.searchPausedForTopic = false;
+    this.searchSessionMounted = false;
+    this.showPinnedTopicsSheet = false;
+    this.pinnedSheetPausedForTopic = false;
+    this.communityDirectoryMode = 'none';
+    this.lightboxImages = [];
+    this.showAppIconPage = false;
+    this.mobileShowingDetail = false;
+    this.messagesSubTab = routeTab;
+    this.activeTab = 'messages';
+    this.visitedMessagesTab = true;
+    this.resumeMessages(Date.now());
   }
 
   private reconcileUnreadFromPmInbox(): void {
@@ -2349,15 +2715,25 @@ struct Index {
 
   private async loadUserBadges(username: string, isBackground: boolean = false): Promise<void> {
     const sessSeq: number = this.accountSessionSeq;
-    const res: ApiResult<GrantedBadgeItem[]> = await DiscourseClient.fetchUserBadges(username, isBackground);
-    if (
-      sessSeq === this.accountSessionSeq &&
-      this.currentUser !== null &&
-      this.currentUser.username === username &&
-      res.ok &&
-      res.data !== null
-    ) {
-      this.userBadges = res.data;
+    if (this.userBadges.length === 0) {
+      this.userBadgesLoading = true;
+    }
+    try {
+      const res: ApiResult<GrantedBadgeItem[]> = await DiscourseClient.fetchUserBadges(username, isBackground);
+      if (
+        sessSeq === this.accountSessionSeq &&
+        this.currentUser !== null &&
+        this.currentUser.username === username &&
+        res.ok &&
+        res.data !== null
+      ) {
+        this.userBadges = res.data;
+      }
+    } finally {
+      if (sessSeq === this.accountSessionSeq) {
+        this.userBadgesLoading = false;
+        this.userBadgesLoaded = true;
+      }
     }
   }
 
@@ -2379,6 +2755,7 @@ struct Index {
         : '未知账号';
       this.qrOverlayMode = 'scan';
       this.qrInputText = uri;
+      this.qrDeepLinkMasked = true;
       this.qrStatusMsg = '收到来自外部链接的登录口令（目标账号 ' + targetAcct + '），请核对为本人账号后再点击「确认登录」';
       this.qrNeedsVerify = false;
       this.showQrSheet = true;
@@ -2732,6 +3109,7 @@ struct Index {
       this.feedChallenge ||
       (!allowEmpty && this.topics.length === 0) ||
       (this.feedSort !== 'latest' && this.feedSort !== 'new' && this.feedSort !== 'unread') ||
+      this.latestSubFilter !== 'activity' ||
       ArkWebApiBridge.shared().isBackgroundChallengeCooldownActive() ||
       DiscourseClient.getServerRateLimitUntilMs() > Date.now()
     ) {
@@ -3076,10 +3454,18 @@ struct Index {
         this.lastFeedSyncedAtMs = Date.now();
         const becameHomeReady: boolean = !this.homeReadyForSession;
         this.homeReadyForSession = true;
+        if (becameHomeReady && this.currentUser !== null) {
+          HarmonyLocalNotificationBridge.requestPermissionIfNeeded();
+          this.evaluateLocalMessageNotifications();
+          if (this.pendingOpenMessagesTab.length > 0) {
+            this.onPendingOpenMessagesTabChanged();
+          }
+        }
         if (becameHomeReady && this.pendingHomeSessionSeq !== sessSeq && this.warmupTimerIds.length === 0) {
           this.schedulePostHomeWarmup(sessSeq);
         }
         const incoming: TopicSummary[] = this.applyLocalReadFloorsToList(res.data.topics);
+        this.healPinnedOpMetadataFromFeed(incoming);
         if (reset) {
           this.feedMutedCategoryNewFallback = res.data.mutedCategoryNewFallback;
           this.topics = incoming;
@@ -4275,12 +4661,15 @@ struct Index {
     this.hotChallenge = false;
     this.qrNeedsVerify = false;
     this.readingSyncVerifyNeeded = false;
+    this.verifyAttentionNeeded = false;
     NetworkPolicyEngine.setVerifyAttentionNeeded(false);
     // Major 1: Synchronously clear verifying & background challenge cooldown BEFORE
     // `bumpMediaRecoveryEpoch()` so `PostRichContent.canResumePostImage()` is already true.
     ArkWebApiBridge.shared().clearPostVerifyCooldowns();
     ArkWebApiBridge.shared().noteVerifyPassed(true).catch(() => {});
     DiscourseClient.prepareForManualRecovery(false);
+    HarmonyMessageBusClient.shared().onVerifiedOrRecovered();
+    TopicTimingsQueue.resumeAfterSilentRecovery();
     this.bumpMediaRecoveryEpoch();
     this.showToast('安全确认已通过');
     const pendingOAuthUri: string = this.pendingBrowserOAuthUriAfterVerify;
@@ -4669,7 +5058,7 @@ struct Index {
     }
     if (route.kind === 'user') {
       if (route.username.trim().length > 0) {
-        this.inspectUsername = route.username.trim();
+        this.openInspectUserCard(route.username.trim(), false);
       }
       return;
     }
@@ -4792,7 +5181,7 @@ struct Index {
       return;
     }
     if (assessment.tier === ExternalUrlSafetyTier.TRUSTED) {
-      this.openSystemBrowserDirect(assessment.normalizedUrl);
+      this.openExternalTargetDirect(assessment.normalizedUrl, anchorText);
       return;
     }
     this.pendingExternalAssessment = assessment;
@@ -5101,7 +5490,11 @@ struct Index {
     this.hotChallenge = false;
     this.hotInitialized = false;
     this.userBadges = [];
+    this.userBadgesLoading = false;
+    this.userBadgesLoaded = false;
     this.chatUnreadCount = 0;
+    HarmonyLocalNotificationBridge.reset();
+    HarmonyMessageBusClient.shared().resetForSession();
     this.chatPollFailureStreak = 0;
     this.chatPollNextAllowedMs = 0;
     this.chatPollInFlight = false;
@@ -5191,6 +5584,7 @@ struct Index {
     }
     SessionStore.saveGuestChoice('expired');
     this.resetAccountScopedState(true);
+    this.sessionExpiredBannerUser = expiredUsername.length > 0 ? expiredUsername : 'guest';
     this.syncLocalMetrics();
     this.showToast('登录状态已过期，已切换为游客浏览，请重新登录');
     if (preservedPublicTopics.length > 0 && this.feedSort !== 'new' && this.feedSort !== 'unread' && this.feedSort !== 'follow') {
@@ -5481,6 +5875,7 @@ struct Index {
         selectedParentCategory: this.selectedParentCategory,
         selectedTag: this.selectedTag,
         showHomeMotto: this.showHomeMotto,
+        hideMascot: this.hideMascot,
         appIconArtwork: this.appIconArtwork,
         keepOpenTopics: this.keepOpenTopics,
         openTopics: this.openTopics,
@@ -5503,7 +5898,7 @@ struct Index {
         loopHintVisible: this.loopHintVisible,
         notificationUnreadCount: this.currentUser !== null ? messageBadgeTotal(this.currentUser.effectiveUnreadCount, this.chatUnreadCount) : 0,
         refreshUpToDateNotice: this.refreshUpToDateNotice,
-        pendingNewCount: this.pendingNewCount,
+        pendingNewCount: this.latestSubFilter === 'activity' ? this.pendingNewCount : 0,
         pendingNewTopicsOnly: this.feedSort === 'latest' && this.pendingFeedNewTopicsOnly,
         customTopRangeConfig: this.customTopRangeConfig,
         rateLimitUntilMs: this.rateLimitUntilMs,
@@ -5538,6 +5933,7 @@ struct Index {
           const next: boolean = !this.readerCollapsed;
           this.readerCollapsed = next;
           this.readerManuallyExpanded = !next;
+          this.readerManuallyCollapsed = next;
           if (next) {
             this.feedCollapsed = false;
             this.readerActionsWidthVp = 0;
@@ -5566,13 +5962,26 @@ struct Index {
           this.loadFeed(true, false, true);
         },
         onSelectLatestSubFilter: (sub: LatestFeedSubFilter) => {
-          if (sub === this.latestSubFilter && this.feedSort === 'latest') {
+          const targetSort: FeedSortKey = this.feedSort === 'new' ? 'new' : 'latest';
+          if (sub === this.latestSubFilter && this.feedSort === targetSort) {
             return;
           }
-          this.feedSort = 'latest';
+          const prevSub: LatestFeedSubFilter = this.latestSubFilter;
+          const prevSort: FeedSortKey = this.feedSort;
+          this.feedSort = targetSort;
           this.latestSubFilter = sub;
           this.feedMutedCategoryNewFallback = false;
-          this.loadFeed(true, false, true);
+          if (sub !== 'activity') {
+            this.pendingNewCount = 0;
+          }
+          const sameBackendQuery: boolean =
+            (prevSort === 'new' && targetSort === 'new') ||
+            (prevSort === 'latest' && targetSort === 'latest' &&
+              ((prevSub === 'created' && sub === 'unanswered') ||
+                (prevSub === 'unanswered' && sub === 'created')));
+          if (!sameBackendQuery || this.topics.length === 0) {
+            this.loadFeed(true, false, true);
+          }
         },
         onSwitchCategoryToLatestCreated: () => {
           this.feedSort = 'latest';
@@ -5672,8 +6081,7 @@ struct Index {
           this.promptGuestLogin('登录后查看个人关注与未读消息');
         },
         onInspectUser: (uname: string) => {
-          this.userCardPausedForTopic = false;
-          this.inspectUsername = uname;
+          this.openInspectUserCard(uname, false);
         }
       })
         .visibility(this.activeTab === 'home' ? Visibility.Visible : Visibility.None)
@@ -5697,7 +6105,12 @@ struct Index {
           hotChallenge: this.hotChallenge,
           discoverSectionOrder: this.parsedDiscoverSectionOrder,
           enableAnimations: this.enableAnimations,
+          appIconArtwork: this.appIconArtwork,
+          echRoutingMode: this.echRoutingMode,
           scrollToTopSignal: this.discoverScrollToTopSignal,
+          onSwitchNetworkModeAndRetry: (mode: string) => {
+            this.handleSwitchNetworkModeAndRetryDiscover(mode);
+          },
           onSwitchHotPeriod: (period: 'daily' | 'weekly') => {
             if (period !== this.hotPeriod) {
               this.hotPeriod = period;
@@ -5797,6 +6210,7 @@ struct Index {
           pendingNotifications: this.pendingNotifications,
           notificationsTopSignal: this.notificationsTopSignal,
           pmTopSignal: this.pmTopSignal,
+          chatTopSignal: this.chatTopSignal,
           onNotificationPosition: (away: boolean) => { this.notificationsAwayFromTop = away; },
           notificationsInitialized: this.notificationsInitialized,
           notificationsLoadingMore: this.notificationsLoadingMore,
@@ -5809,8 +6223,18 @@ struct Index {
           pmInitialized: this.pmInitialized,
           pmHasMore: this.pmHasMore,
           pmError: this.pmError,
+          echRoutingMode: this.echRoutingMode,
           onRequireLogin: () => {
             this.promptGuestLogin('登录后查看通知、私信与聊天');
+          },
+          onSwitchNetworkModeAndRetry: (nextMode: string) => {
+            this.handleEchRoutingModeChange(nextMode).then(() => {
+              if (this.messagesSubTab === 'pm') {
+                this.loadPrivateMessages(true);
+              } else {
+                this.loadNotifications(true);
+              }
+            });
           },
           onSelectSubTab: (tab: MessagesViewTabKey) => {
             this.messagesSubTab = tab;
@@ -5874,8 +6298,7 @@ struct Index {
             this.reconcileUnreadFromPmInbox();
           },
           onInspectUser: (uname: string) => {
-            this.userCardPausedForTopic = false;
-            this.inspectUsername = uname;
+            this.openInspectUserCard(uname, false);
           },
           onOpenChatWeb: () => {
             this.messagesSubTab = 'chat';
@@ -5887,6 +6310,7 @@ struct Index {
             if (this.currentUser !== null && ChatRuntimeStore.getOwner() === this.currentUser.username.trim().toLowerCase()) {
               this.chatUnreadCount = count;
               this.lastChatUnreadPollMs = ChatRuntimeStore.lastSnapshotAtMs;
+              this.evaluateLocalMessageNotifications();
             }
           },
           onToast: (msg: string) => {
@@ -5912,17 +6336,25 @@ struct Index {
           wideSplitEnabled: this.wideSplitEnabled,
           enableAnimations: this.enableAnimations,
           heavyEffectsEnabled: this.heavyEffectsEnabled,
+          hideMascot: this.hideMascot,
           showHomeMotto: this.showHomeMotto,
+          defaultFeedSort: this.defaultFeedSort,
           autoOpenFirstTopic: this.autoOpenFirstTopic,
           keepOpenTopics: this.keepOpenTopics,
           rememberReadingFloor: this.rememberReadingFloor,
           flatPostStreamLayout: this.flatPostStreamLayout,
           expandFloorRepliesByDefault: this.expandFloorRepliesByDefault,
+          showExactPostTime: this.showExactPostTime,
+          quickImmersiveReader: this.quickImmersiveReader,
+          defaultImmersiveReader: this.defaultImmersiveReader,
           quickSilentBookmark: this.quickSilentBookmark,
           showPostSignatures: this.showPostSignatures,
           playAnimatedSignatures: this.playAnimatedSignatures,
           pendingFeedNewTopicsOnly: this.pendingFeedNewTopicsOnly,
           lockPhonePortrait: this.lockPhonePortrait,
+          floatingRefreshButton: this.floatingRefreshButton,
+          verticalFloorScrubber: this.verticalFloorScrubber,
+          openExternalLinksInAppTab: this.openExternalLinksInAppTab,
           navOrderCsv: this.navOrderCsv,
           discoverSectionOrderCsv: this.discoverSectionOrderCsv,
           appIconArtwork: this.appIconArtwork,
@@ -5947,6 +6379,9 @@ struct Index {
           currentUser: this.currentUser,
           savedAccounts: this.savedAccounts,
           userBadges: this.userBadges,
+          userBadgesLoading: this.currentUser !== null &&
+            this.userBadges.length === 0 &&
+            (this.userBadgesLoading || !this.userBadgesLoaded),
           historyCount: this.historyCount,
           draftCount: this.draftCount,
           openBadgesSignal: this.openBadgesSignal,
@@ -5978,13 +6413,11 @@ struct Index {
           },
           onInspectSelf: () => {
             if (this.currentUser !== null) {
-              this.userCardPausedForTopic = false;
-              this.inspectUsername = this.currentUser.username;
+              this.openInspectUserCard(this.currentUser.username, false);
             }
           },
           onInspectUser: (uname: string) => {
-            this.userCardPausedForTopic = false;
-            this.inspectUsername = uname;
+            this.openInspectUserCard(uname, false);
           },
           onUpdateUserTitle: (nextTitle: string) => {
             if (this.currentUser !== null) {
@@ -6069,6 +6502,17 @@ struct Index {
             AppStorage.setOrCreate<boolean>(HEAVY_EFFECTS_ENABLED_KEY, this.heavyEffectsEnabled);
             SessionStore.saveEnableAnimations(val);
           },
+          onToggleHideMascot: (val: boolean) => {
+            if (this.lightweight) {
+              return;
+            }
+            this.hideMascot = val;
+            SessionStore.saveHideMascot(val);
+          },
+          onSelectDefaultFeedSort: (sort: string) => {
+            this.defaultFeedSort = sort;
+            SessionStore.saveDefaultFeedSort(sort);
+          },
           onToggleShowHomeMotto: (val: boolean) => {
             this.showHomeMotto = val;
             SessionStore.saveShowHomeMotto(val);
@@ -6098,6 +6542,16 @@ struct Index {
             this.expandFloorRepliesByDefault = val;
             SessionStore.saveExpandFloorRepliesByDefault(val);
           },
+          onToggleShowExactPostTime: (val: boolean) => {
+            this.showExactPostTime = val;
+            SessionStore.saveShowExactPostTime(val);
+          },
+          onSelectImmersiveReaderMode: (quick: boolean, defaultOn: boolean) => {
+            this.quickImmersiveReader = quick;
+            this.defaultImmersiveReader = defaultOn;
+            SessionStore.saveQuickImmersiveReader(quick);
+            SessionStore.saveDefaultImmersiveReader(defaultOn);
+          },
           onToggleQuickSilentBookmark: (val: boolean) => {
             this.quickSilentBookmark = val;
             SessionStore.saveQuickSilentBookmark(val);
@@ -6120,6 +6574,18 @@ struct Index {
             this.lockPhonePortrait = val;
             SessionStore.saveLockPhonePortrait(val);
             EntryAbility.syncPreferredOrientation(val);
+          },
+          onToggleFloatingRefreshButton: (val: boolean) => {
+            this.floatingRefreshButton = val;
+            SessionStore.saveFloatingRefreshButton(val);
+          },
+          onToggleVerticalFloorScrubber: (val: boolean) => {
+            this.verticalFloorScrubber = val;
+            SessionStore.saveVerticalFloorScrubber(val);
+          },
+          onToggleOpenExternalLinksInAppTab: (val: boolean) => {
+            this.openExternalLinksInAppTab = val;
+            SessionStore.saveOpenExternalLinksInAppTab(val);
           },
           onUpdateNavOrderCsv: (csv: string) => {
             this.navOrderCsv = csv;
@@ -6213,7 +6679,17 @@ struct Index {
         TapGesture({ count: 2 })
           .onAction(() => {
             this.draggingSplitter = false;
-            this.splitFraction = DEFAULT_MOBILE_SPLIT_FRACTION;
+            if (this.enableAnimations) {
+              try {
+                this.getUIContext().animateTo({ duration: 240, curve: Curve.FastOutSlowIn }, () => {
+                  this.splitFraction = DEFAULT_MOBILE_SPLIT_FRACTION;
+                });
+              } catch (_err) {
+                this.splitFraction = DEFAULT_MOBILE_SPLIT_FRACTION;
+              }
+            } else {
+              this.splitFraction = DEFAULT_MOBILE_SPLIT_FRACTION;
+            }
             SessionStore.saveSplitFraction(DEFAULT_MOBILE_SPLIT_FRACTION);
             this.showToast('已重置为对半分栏');
           }),
@@ -6281,6 +6757,7 @@ struct Index {
       hasUpdate: this.hasAppUpdate,
       navOrder: this.parsedNavOrder,
       appIconArtwork: this.appIconArtwork,
+      hideMascot: this.hideMascot,
       isWideSplit: this.isWideSplitLayout(),
       trailingActionsWidthVp: this.effectiveDockTrailingWidthVp(),
       availableWidthVp: this.usableContentWidthVp(),
@@ -6321,9 +6798,16 @@ struct Index {
         } else if (tab === 'messages') {
           const now: number = Date.now();
           if (this.currentUser !== null) {
-            if (this.messagesSubTab === 'pm') {
+            if (this.messagesSubTab === 'chat') {
+              this.chatTopSignal += 1;
+              if (!ChatRuntimeStore.hasFreshSnapshot(this.currentUser.username, 30000, now)) {
+                this.refreshDirectChatUnread();
+              }
+            } else if (this.messagesSubTab === 'pm') {
               this.pmTopSignal += 1;
-              if (!this.pmLoading && this.pmBox === 'inbox' &&
+              if (this.pmLoading) {
+                this.pmScrollTopOnReset = true;
+              } else if (this.pmBox === 'inbox' &&
                 this.currentUser.unreadPrivateMessages > this.countUnreadPmTopicsInInbox()) {
                 this.pmScrollTopOnReset = true;
                 this.loadPrivateMessages(true);
@@ -6331,9 +6815,10 @@ struct Index {
             } else {
               this.notificationsTopSignal += 1;
               this.notificationsAwayFromTop = false;
-              if (!this.notificationsLoading &&
-                (this.pendingNotifications ||
-                  this.currentUser.effectiveUnreadCount > this.countVisibleUnreadNotifications())) {
+              if (this.notificationsLoading) {
+                this.notificationsScrollTopOnReset = true;
+              } else if (this.pendingNotifications ||
+                  this.currentUser.effectiveUnreadCount > this.countVisibleUnreadNotifications()) {
                 this.pendingNotifications = false;
                 this.notificationsScrollTopOnReset = true;
                 this.loadNotifications(true);
@@ -6374,6 +6859,13 @@ struct Index {
       openTopics: this.openTopics,
       enableAnimations: this.enableAnimations,
       appIconArtwork: this.appIconArtwork,
+      hideMascot: this.hideMascot,
+      showExactPostTime: this.showExactPostTime,
+      compactAdjacentReplyQuote: this.compactAdjacentReplyQuote,
+      quickImmersiveReader: this.quickImmersiveReader,
+      defaultImmersiveReader: this.defaultImmersiveReader,
+      verticalFloorScrubber: this.verticalFloorScrubber,
+      echRoutingMode: this.echRoutingMode,
       isLoggedIn: this.currentUser !== null,
       isStaffUser: this.isStaffUserNow(),
       currentUserId: this.currentUser !== null ? this.currentUser.id : 0,
@@ -6469,6 +6961,15 @@ struct Index {
           this.readerCollapsed = false;
         }
       },
+      onSetFeedCollapsedForImmersive: (collapsed: boolean) => {
+        this.feedCollapsed = collapsed;
+        if (collapsed) {
+          this.readerCollapsed = false;
+        }
+      },
+      onSwitchNetworkModeAndRetry: (mode: string) => {
+        this.handleSwitchNetworkModeAndRetryTopic(mode);
+      },
       onSelectOpenTopic: (entry: OpenTopicTabEntry) => {
         this.openTopic(entry.id, 0);
       },
@@ -6545,8 +7046,7 @@ struct Index {
         this.promptGuestLogin('登录后参与话题回复与互动');
       },
       onInspectUser: (uname: string) => {
-        this.userCardPausedForTopic = false;
-        this.inspectUsername = uname;
+        this.openInspectUserCard(uname, false);
       },
       onOpenTopicFloor: (tid: number, floor: number) => {
         this.openTopic(tid, floor, false, false, false, false, true);
@@ -6672,6 +7172,11 @@ struct Index {
                 .constraintSize({
                   maxWidth: this.isWideSplitLayout() && this.activeTab === 'home' && this.readerCollapsed ? COLLAPSED_FEED_MAX_WIDTH_VP : 10000
                 })
+                .border(
+                  this.isWideSplitLayout() && this.activeTab === 'home' && this.readerCollapsed
+                    ? { width: { left: 0.5, right: 0.5 }, color: this.palette.hairline }
+                    : { width: 0, color: Color.Transparent }
+                )
                 .height('100%')
                 .clip(true)
               }
@@ -6787,6 +7292,40 @@ struct Index {
         .backgroundColor(this.palette.cardSurface)
       }
 
+      // 悬浮刷新球（位于主内容/底栏之上、全部全屏模态与抽屉之下，支持自由拖拽吸附左右边缘并持久化）
+      if (this.floatingRefreshButton && !this.showWelcome && !this.bridgeModalVisible &&
+        this.webModalMode === 'none' && !this.showComposer && !this.showGlobalSearch &&
+        !this.showPinnedTopicsSheet && this.communityDirectoryMode === 'none' &&
+        this.lightboxImages.length === 0 && !this.showNativeChatPanel &&
+        this.inspectUsername.length === 0 && !this.showAccountSwitcher && !this.showQrSheet &&
+        !this.showAppIconPage && !this.showGuestGuide && !this.showUpdateDialog &&
+        !this.showCloseAllTopicsConfirm && this.pendingExternalAssessment === null) {
+        LinDoFloatingRefreshButton({
+          palette: this.palette,
+          containerWidthVp: this.windowWidthVp,
+          containerHeightVp: this.windowHeightVp,
+          leftInsetVp: Math.max(12, this.leftAvoidVp + 10),
+          rightInsetVp: Math.max(12, this.rightAvoidVp + 10),
+          topInsetVp: this.topAvoidVp + 68,
+          bottomInsetVp: this.shouldShowFloatingBottomNav()
+            ? floatingDockClearanceVp(this.bottomAvoidVp, this.palette.isLightweight) + 16
+            : Math.max(24, this.bottomAvoidVp + 18),
+          onRight: this.floatingRefreshOnRight,
+          yRatio: this.floatingRefreshYRatio,
+          isRefreshing: this.isFloatingRefreshLoading(),
+          failed: this.isFloatingRefreshFailed(),
+          enableAnimations: this.enableAnimations,
+          onRefresh: () => {
+            this.triggerFloatingRefreshAction();
+          },
+          onPositionChange: (nextOnRight: boolean, nextYRatio: number) => {
+            this.floatingRefreshOnRight = nextOnRight;
+            this.floatingRefreshYRatio = nextYRatio;
+            SessionStore.saveFloatingRefreshPosition(nextOnRight, nextYRatio);
+          }
+        })
+      }
+
       // 固定帖子底部半屏抽屉（移动端全宽底部半屏，折叠屏/平板宽屏锚定左侧列表列且不压暗右侧阅读区）
       if (this.showPinnedTopicsSheet) {
         Stack() {
@@ -6844,23 +7383,25 @@ struct Index {
             isLoggedIn: this.currentUser !== null,
             visitedTopicIds: this.visitedTopicIds,
             enableAnimations: this.enableAnimations,
+            echRoutingMode: this.echRoutingMode,
+            onSwitchNetworkModeAndRetry: (mode: string) => {
+              this.handleSwitchNetworkModeAndRetrySearch(mode);
+            },
             onClose: () => {
               this.showGlobalSearch = false;
               this.searchPausedForTopic = false;
-              this.searchSessionMounted = false;
             },
             onOpenTopicFloor: (tid: number, pnum: number) => {
               this.showGlobalSearch = false;
               if (this.isWideSplitLayout()) {
                 this.searchPausedForTopic = false;
-                this.searchSessionMounted = false;
               } else {
                 this.searchPausedForTopic = true;
               }
               this.openTopic(tid, pnum);
             },
             onInspectUser: (uname: string) => {
-              this.inspectUsername = uname;
+              this.openInspectUserCard(uname, false);
             },
             onChallengeRequired: () => {
               this.openWebModal('verify', LinDoCopy.WEB_MODAL_VERIFY_TITLE, 'https://linux.do/');
@@ -6871,7 +7412,6 @@ struct Index {
             onSelectTag: (tag: string) => {
               this.showGlobalSearch = false;
               this.searchPausedForTopic = false;
-              this.searchSessionMounted = false;
               if (!this.isWideSplitLayout()) {
                 this.clearActiveTopicReader();
               }
@@ -6962,9 +7502,8 @@ struct Index {
             onTriggerVerify: () => {
               this.openWebModal('verify', LinDoCopy.WEB_MODAL_VERIFY_TITLE, 'https://linux.do/');
             },
-            onInspectUser: (uname: string) => {
-              this.userCardPausedForTopic = false;
-              this.inspectUsername = uname;
+            onInspectUser: (uname: string, hideChatAction?: boolean) => {
+              this.openInspectUserCard(uname, hideChatAction === true);
             },
             onOpenLightbox: (urls: string[], idx: number) => {
               const items: RichImageItem[] = [];
@@ -6990,8 +7529,7 @@ struct Index {
                   return;
                 }
                 if (route.kind === 'user') {
-                  this.userCardPausedForTopic = false;
-                  this.inspectUsername = route.username;
+                  this.openInspectUserCard(route.username, false);
                   return;
                 }
                 if (route.kind === 'topic' || route.kind === 'post') {
@@ -7014,6 +7552,7 @@ struct Index {
               if (this.currentUser !== null && ChatRuntimeStore.getOwner() === this.currentUser.username.trim().toLowerCase()) {
                 this.chatUnreadCount = count;
                 this.lastChatUnreadPollMs = ChatRuntimeStore.lastSnapshotAtMs;
+                this.evaluateLocalMessageNotifications();
               }
             },
             onToast: (msg: string) => {
@@ -7040,6 +7579,12 @@ struct Index {
             topAvoidVp: this.topAvoidVp,
             bottomAvoidVp: this.bottomAvoidVp,
             enableAnimations: this.enableAnimations,
+            echRoutingMode: this.echRoutingMode,
+            retrySignal: this.userCardRetrySignal,
+            showDirectChatAction: !this.inspectUserHideChatAction,
+            onSwitchNetworkModeAndRetry: (nextMode: string) => {
+              this.handleSwitchNetworkModeAndRetryUserCard(nextMode);
+            },
             onClose: () => {
               this.userCardPausedForTopic = false;
               this.inspectUsername = '';
@@ -7050,6 +7595,13 @@ struct Index {
                 this.inspectUsername = '';
               } else {
                 this.userCardPausedForTopic = true;
+              }
+              if (this.showNativeChatPanel) {
+                if (this.isWideSplitLayout()) {
+                  this.showNativeChatPanel = false;
+                } else {
+                  this.chatPausedForTopic = true;
+                }
               }
               if (this.searchSessionMounted && this.showGlobalSearch) {
                 this.showGlobalSearch = false;
@@ -7247,6 +7799,7 @@ struct Index {
             qrBusy: this.qrBusy,
             qrStatusMsg: this.qrStatusMsg,
             qrInputText: this.qrInputText,
+            deepLinkMaskedToken: this.qrDeepLinkMasked,
             needsVerify: this.qrNeedsVerify,
             enableAnimations: this.enableAnimations,
             onChangeOverlayMode: (mode: QrOverlayMode) => {
@@ -7263,9 +7816,15 @@ struct Index {
             },
             onChangeInputText: (val: string) => {
               this.qrInputText = val;
+              this.qrDeepLinkMasked = false;
               if (this.qrStatusMsg.includes('来自外部链接')) {
                 this.qrStatusMsg = '';
               }
+            },
+            onSwitchToManualPaste: () => {
+              this.qrDeepLinkMasked = false;
+              this.qrInputText = '';
+              this.qrStatusMsg = '';
             },
             onRedeemInput: () => {
               this.redeemQrText(this.qrInputText);
@@ -7281,6 +7840,7 @@ struct Index {
             },
             onClose: () => {
               this.showQrSheet = false;
+              this.qrDeepLinkMasked = false;
               this.qrNeedsVerify = false;
               this.pendingQrRawAfterVerify = '';
               this.qrAutoRetriedAfterVerify = false;
@@ -7503,12 +8063,12 @@ struct Index {
             enableAnimations: this.enableAnimations,
             onOpenOnce: (targetUrl: string) => {
               this.pendingExternalAssessment = null;
-              this.openSystemBrowserDirect(targetUrl);
+              this.openExternalTargetDirect(targetUrl);
             },
             onTrustAndOpen: (host: string, targetUrl: string) => {
               SessionStore.addTrustedExternalHost(host);
               this.pendingExternalAssessment = null;
-              this.openSystemBrowserDirect(targetUrl);
+              this.openExternalTargetDirect(targetUrl);
             },
             onCopyUrl: (targetUrl: string) => {
               this.copyPlainTextToClipboard(targetUrl, '已复制链接');
@@ -7523,75 +8083,110 @@ struct Index {
         .transition(this.opacityFadeTransition())
       }
 
-      // LD-197: 常驻非侵入「阅读同步需验证」胶囊入口（对齐 Desktop / Android）
-      if (this.readingSyncVerifyNeeded && this.currentUser !== null && !this.showWelcome &&
-        !this.bridgeModalVisible && this.webModalMode === 'none') {
-        Row({ space: 8 }) {
-          Row({ space: 6 }) {
-            LinDoIcon({ name: 'ShieldCheck', sizeVp: 15, color: this.palette.brandGold })
-            Text('阅读同步需验证')
-              .fontSize(12.5)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.inkPrimary)
-              .maxLines(1)
-            Text('去验证')
-              .fontSize(12)
-              .fontWeight(600)
-              .fontColor(this.palette.onAccent)
-              .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-              .borderRadius(999)
-              .backgroundColor(this.palette.accent)
-              .onClick(() => {
+      // 常驻非侵入「需安全确认」/「阅读计数受阻」悬浮胶囊（1:1 对齐 Android LinDoSessionNoticesOverlay，适配 IME 与宽屏/阅读器左对齐）
+      if ((this.verifyAttentionNeeded || (this.readingSyncVerifyNeeded && this.currentUser !== null)) &&
+        !this.showWelcome && !this.bridgeModalVisible && this.webModalMode === 'none') {
+        Stack({
+          alignContent: (this.isWideSplitLayout() || this.mobileShowingDetail)
+            ? Alignment.BottomStart
+            : Alignment.BottomEnd
+        }) {
+          if (this.verifyAttentionNeeded) {
+            VerifyAttentionFloatingPill({
+              palette: this.palette,
+              label: '需安全确认',
+              showQuickRefresh: true,
+              alignStart: this.isWideSplitLayout() || this.mobileShowingDetail,
+              bottomOffsetVp: this.keyboardHeightVp > 0
+                ? 14
+                : (this.mobileShowingDetail && !this.isWideSplitLayout()
+                  ? this.bottomAvoidVp + 14
+                  : floatingDockClearanceVp(this.bottomAvoidVp, this.palette.isLightweight) + 8),
+              onVerify: () => {
+                this.verifyAttentionNeeded = false;
+                NetworkPolicyEngine.setVerifyAttentionNeeded(false);
+                DiscourseClient.prepareForManualRecovery(false);
+                this.openWebModal('verify', '站点安全验证', 'https://linux.do/challenge');
+              },
+              onQuickRefresh: () => {
+                this.verifyAttentionNeeded = false;
+                NetworkPolicyEngine.setVerifyAttentionNeeded(false);
+                DiscourseClient.prepareForManualRecovery(false);
+                if (this.activeTopicId > 0 && (this.isWideSplitLayout() || this.mobileShowingDetail)) {
+                  this.openTopic(this.activeTopicId, this.highlightedPostNumber, true, false, false);
+                }
+                if (this.isWideSplitLayout() || !this.mobileShowingDetail) {
+                  this.loadFeed(true, true);
+                }
+              }
+            })
+          } else if (this.readingSyncVerifyNeeded && this.currentUser !== null) {
+            ReadingSyncVerifyFloatingPill({
+              palette: this.palette,
+              alignStart: this.isWideSplitLayout() || this.mobileShowingDetail,
+              bottomOffsetVp: this.keyboardHeightVp > 0
+                ? 14
+                : (this.mobileShowingDetail && !this.isWideSplitLayout()
+                  ? this.bottomAvoidVp + 14
+                  : floatingDockClearanceVp(this.bottomAvoidVp, this.palette.isLightweight) + 8),
+              onVerify: () => {
                 this.readingSyncVerifyNeeded = false;
                 NetworkPolicyEngine.armReadingSyncForceVerify();
                 this.openWebModal('verify', '站点安全验证', 'https://linux.do/challenge');
-              })
-            Stack({ alignContent: Alignment.Center }) {
-              LinDoIcon({ name: 'Close', sizeVp: 13, color: this.palette.inkSecondary })
-            }
-            .width(26)
-            .height(26)
-            .borderRadius(13)
-            .accessibilityText('关闭阅读同步提示')
-            .onClick(() => {
-              this.readingSyncVerifyNeeded = false;
-              NetworkPolicyEngine.dismissReadingSyncVerifyNotice();
+              },
+              onDismiss: () => {
+                this.readingSyncVerifyNeeded = false;
+                NetworkPolicyEngine.dismissReadingSyncVerifyNotice();
+              }
             })
           }
-          .padding({ left: 12, right: 8, top: 6, bottom: 6 })
-          .borderRadius(999)
-          .backgroundColor(this.palette.elevatedCardSurface)
-          .border({ width: 0.6, color: this.palette.hairline })
-          .shadow({ radius: 12, color: '#26000000', offsetX: 0, offsetY: 4 })
-          .alignItems(VerticalAlign.Center)
         }
-        .position({ x: 0, y: Math.max(80, this.windowHeightVp - this.bottomAvoidVp - 122) })
         .width('100%')
-        .justifyContent(FlexAlign.End)
-        .padding({ right: 16 })
+        .height('100%')
         .hitTestBehavior(HitTestMode.Transparent)
         .zIndex(950)
       }
 
-      // 顶部轻提示条
-      if (this.toastBanner.length > 0) {
-        Row() {
-          Text(this.toastBanner)
-            .fontSize(13)
-            .fontColor(this.palette.onAccent)
-            .backgroundColor(this.palette.accent)
-            .borderRadius(18)
-            .maxLines(2)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-            .shadow({ radius: 12, color: '#33000000', offsetX: 0, offsetY: 4 })
+      // 常驻底部「登录已过期 · 重新登录 | ×」胶囊（1:1 对齐 Android LinDoSessionNoticesOverlay）
+      if (this.sessionExpiredBannerUser.length > 0 && this.currentUser === null && !this.showWelcome &&
+        !this.bridgeModalVisible && this.webModalMode === 'none') {
+        Stack({ alignContent: Alignment.Bottom }) {
+          SessionExpiredBannerPill({
+            palette: this.palette,
+            bottomOffsetVp: this.keyboardHeightVp > 0
+              ? 14
+              : floatingDockClearanceVp(this.bottomAvoidVp, this.palette.isLightweight) + 8,
+            onRelogin: () => {
+              this.promptGuestLogin('重新登录 LINUX DO', '登录已过期，请选择登录方式。');
+            },
+            onDismiss: () => {
+              this.sessionExpiredBannerUser = '';
+            }
+          })
         }
         .width('100%')
-        .justifyContent(FlexAlign.Center)
-        .padding({ top: this.topAvoidVp + 12, left: 20, right: 20 })
+        .height('100%')
+        .hitTestBehavior(HitTestMode.Transparent)
+        .zIndex(955)
+      }
+
+      // 底部居中轻提示胶囊（1:1 对齐 Android subtle cardSurface + hairline 样式，避让底部导航与键盘）
+      if (this.toastBanner.length > 0) {
+        Stack({ alignContent: Alignment.Bottom }) {
+          LinDoBottomToastPill({
+            palette: this.palette,
+            message: this.toastBanner,
+            bottomOffsetVp: this.keyboardHeightVp > 0
+              ? 14
+              : floatingDockClearanceVp(this.bottomAvoidVp, this.palette.isLightweight) +
+                (this.sessionExpiredBannerUser.length > 0 && this.currentUser === null ? 60 : 8)
+          })
+        }
+        .width('100%')
+        .height('100%')
         .hitTestBehavior(HitTestMode.None)
         .zIndex(1050)
-        .transition(this.toastDropTransition())
+        .transition(this.opacityFadeTransition())
       }
     }
     .width('100%')

@@ -117,7 +117,7 @@ internal fun ReaderEmptyState() {
                     sheet(-84f, 16f, -17f, false)
                     sheet(5f, 12f, 13f, true)
                 }
-                val emptyArtwork = (LocalLinDoAppIcon.current?.artwork ?: LinDoIconArtwork.LinAuto)
+                val emptyArtwork = (LocalLinDoAppIcon.current?.artwork ?: LinDoIconArtwork.EmblemAuto)
                     .resolveDisplayedArtwork(LocalLinDoHideMascot.current)
                 LinDoIconArtworkImage(
                     artwork = emptyArtwork,

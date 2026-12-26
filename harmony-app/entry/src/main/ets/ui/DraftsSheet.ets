@@ -49,6 +49,8 @@ export struct DraftsSheet {
   @State private cloudError: string = '';
   private backInterceptorId: number = 0;
   private disposed: boolean = false;
+  private deletingKey: string = '';
+  private clearingAll: boolean = false;
   private listScroller: ListScroller = new ListScroller();
 
   aboutToAppear(): void {
@@ -158,49 +160,93 @@ export struct DraftsSheet {
     return out;
   }
 
-  private confirmDeleteRow(row: UnifiedDraftRow): void {
-    const cloudItem: CloudDraftItem | null = row.cloud;
-    const localItem: LocalDraftEntry | null = row.local;
-    if (cloudItem !== null) {
-      const token: number = SessionStore.markCloudDraftDiscarded(
-        this.owner,
-        cloudItem.draftKey,
-        cloudItem.sequence,
-        cloudItem.replyToPostNumber
-      );
-      const next: CloudDraftItem[] = [];
-      for (let i = 0; i < this.cloudDrafts.length; i++) {
-        if (this.cloudDrafts[i].draftKey !== cloudItem.draftKey) {
-          next.push(this.cloudDrafts[i]);
+  private async confirmDeleteRow(row: UnifiedDraftRow): Promise<void> {
+    if (this.disposed || this.clearingAll || this.deletingKey === row.canonicalKey) {
+      return;
+    }
+    this.deletingKey = row.canonicalKey;
+    try {
+      const cloudItem: CloudDraftItem | null = row.cloud;
+      const localItem: LocalDraftEntry | null = row.local;
+      if (cloudItem !== null) {
+        const token: number = SessionStore.markCloudDraftDiscarded(
+          this.owner,
+          cloudItem.draftKey,
+          cloudItem.sequence,
+          cloudItem.replyToPostNumber
+        );
+        const ownerSnap: string = this.owner;
+        try {
+          const res: ApiResult<boolean> = await DiscourseClient.deleteCloudDraft(cloudItem.draftKey, cloudItem.sequence, true);
+          if (!res.ok) {
+            SessionStore.clearCloudDraftDiscarded(ownerSnap, cloudItem.draftKey, token);
+            if (!this.disposed) {
+              const detail: string = res.errorMessage.trim().length > 0 ? res.errorMessage.trim() : '云端草稿删除失败（可能已被其他设备更新）';
+              this.cloudError = detail;
+            }
+            return;
+          }
+          SessionStore.clearCloudDraftDiscarded(ownerSnap, cloudItem.draftKey, token);
+          if (!this.disposed) {
+            const next: CloudDraftItem[] = [];
+            for (let i = 0; i < this.cloudDrafts.length; i++) {
+              if (this.cloudDrafts[i].draftKey !== cloudItem.draftKey) {
+                next.push(this.cloudDrafts[i]);
+              }
+            }
+            this.cloudDrafts = next;
+          }
+        } catch (_err) {
+          SessionStore.clearCloudDraftDiscarded(ownerSnap, cloudItem.draftKey, token);
+          if (!this.disposed) {
+            this.cloudError = '云端草稿删除失败，请稍后重试';
+          }
+          return;
         }
       }
-      this.cloudDrafts = next;
-      const ownerSnap: string = this.owner;
-      DiscourseClient.deleteCloudDraft(cloudItem.draftKey, cloudItem.sequence, true).then((res: ApiResult<boolean>) => {
-        if (res.ok) {
-          SessionStore.clearCloudDraftDiscarded(ownerSnap, cloudItem.draftKey, token);
-        }
-      }).catch(() => {});
-    }
-    if (localItem !== null) {
-      this.onDeleteDraft(localItem.draftKey);
+      if (!this.disposed && localItem !== null) {
+        this.onDeleteDraft(localItem.draftKey);
+      }
+    } finally {
+      if (this.deletingKey === row.canonicalKey) {
+        this.deletingKey = '';
+      }
     }
   }
 
-  private confirmClearAllUnified(): void {
-    const cloudSnap: CloudDraftItem[] = this.cloudDrafts.slice();
-    const ownerSnap: string = this.owner;
-    this.cloudDrafts = [];
-    for (let i = 0; i < cloudSnap.length; i++) {
-      const cd: CloudDraftItem = cloudSnap[i];
-      const token: number = SessionStore.markCloudDraftDiscarded(ownerSnap, cd.draftKey, cd.sequence, cd.replyToPostNumber);
-      DiscourseClient.deleteCloudDraft(cd.draftKey, cd.sequence, true).then((res: ApiResult<boolean>) => {
-        if (res.ok) {
-          SessionStore.clearCloudDraftDiscarded(ownerSnap, cd.draftKey, token);
-        }
-      }).catch(() => {});
+  private async confirmClearAllUnified(): Promise<void> {
+    if (this.disposed || this.clearingAll) {
+      return;
     }
-    this.onClearAllDrafts();
+    this.clearingAll = true;
+    try {
+      const cloudSnap: CloudDraftItem[] = this.cloudDrafts.slice();
+      const ownerSnap: string = this.owner;
+      const failedDrafts: CloudDraftItem[] = [];
+      for (let i = 0; i < cloudSnap.length; i++) {
+        const cd: CloudDraftItem = cloudSnap[i];
+        const token: number = SessionStore.markCloudDraftDiscarded(ownerSnap, cd.draftKey, cd.sequence, cd.replyToPostNumber);
+        try {
+          const res: ApiResult<boolean> = await DiscourseClient.deleteCloudDraft(cd.draftKey, cd.sequence, true);
+          SessionStore.clearCloudDraftDiscarded(ownerSnap, cd.draftKey, token);
+          if (!res.ok) {
+            failedDrafts.push(cd);
+          }
+        } catch (_err) {
+          SessionStore.clearCloudDraftDiscarded(ownerSnap, cd.draftKey, token);
+          failedDrafts.push(cd);
+        }
+      }
+      if (!this.disposed) {
+        this.cloudDrafts = failedDrafts;
+        if (failedDrafts.length > 0) {
+          this.cloudError = '有 ' + failedDrafts.length.toString() + ' 条云端草稿未能删除，已保留待重试';
+        }
+        this.onClearAllDrafts();
+      }
+    } finally {
+      this.clearingAll = false;
+    }
   }
 
   private scrimTransition(): TransitionEffect {

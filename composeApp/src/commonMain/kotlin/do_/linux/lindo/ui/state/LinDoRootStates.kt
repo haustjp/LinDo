@@ -33,6 +33,19 @@ internal class LinDoOverlayState {
     var pendingEditDraft by mutableStateOf<CloudDraftItem?>(null)
     var inspectedBadge by mutableStateOf<GrantedBadge?>(null)
     var inspectedUsername by mutableStateOf<String?>(null)
+        private set
+    var inspectedUserHideChatAction by mutableStateOf(false)
+        private set
+
+    fun openUserCard(username: String, hideChatAction: Boolean = false) {
+        inspectedUserHideChatAction = hideChatAction
+        inspectedUsername = username
+    }
+
+    fun clearUserCard() {
+        inspectedUsername = null
+        inspectedUserHideChatAction = false
+    }
     var showBadgesCenterSheet by mutableStateOf(false)
     var badgesCenterUsername by mutableStateOf<String?>(null)
     var showAppIconPage by mutableStateOf(false)
@@ -110,6 +123,7 @@ internal class LinDoOverlayState {
         pendingReplyDraft = null
         pendingEditDraft = null
         inspectedUsername = null
+        inspectedUserHideChatAction = false
         inspectedBadge = null
         qrLoginSheetMode = null
         qrLoginDeepLinkToken = null

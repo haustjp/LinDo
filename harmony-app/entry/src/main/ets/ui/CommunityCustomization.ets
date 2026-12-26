@@ -550,7 +550,7 @@ export struct CustomizationSetting {
   @Prop navOrder: NavigationItemKey[] = DEFAULT_NAV_ORDER;
   @Prop discoverSectionOrder: DiscoverSectionKey[] = DEFAULT_DISCOVER_SECTION_ORDER;
   @Prop isWideSplit: boolean = false;
-  @Prop enableAnimations: boolean = false;
+  @Prop enableAnimations: boolean = true;
   @Prop showDivider: boolean = false;
   @Prop orderOnly: boolean = false;
 

@@ -1,0 +1,162 @@
+use lindo_core::domains::session_auth::{
+    ServerSessionExpiryDecision, SessionAuthStateMachine, SessionTokenSyncDecision,
+};
+use lindo_core::domains::verify_routing::{
+    decide_in_place_network_switch, BlockedPathReprobeDecision, VerifySessionStateMachine,
+};
+use lindo_core::net_policy::ChallengeLoopDetector;
+
+#[test]
+fn bdd_server_denied_token_blocks_routine_reseed_allows_single_probe_and_revoked_never_reseeds() {
+    // Given: a logged-in account whose persisted `_t` has NOT been denied by Discourse
+    let mut auth = SessionAuthStateMachine::default();
+    let dead_tok = "tok_server_expired_4e2825";
+    let fresh_tok = "tok_fresh_rotated_99aa11";
+
+    // Cold-start / XPC transient miss MUST remain restorable for unproven tokens
+    assert!(auth.can_reseed_token(dead_tok, false));
+    assert!(auth.can_reseed_token(dead_tok, true));
+
+    // When: Discourse denies `dead_tok` on `/session/current.json` (unchallenged 404/guest)
+    auth.note_token_server_denied(dead_tok);
+
+    // Then: routine cookie sync / replay / verify-open MUST NOT resurrect `dead_tok`,
+    // while a guarded session confirmation probe (`for_session_probe = true`) is still allowed
+    // so `confirm-session-expiry.js` can verify with `browserHasT=true`.
+    assert!(!auth.can_reseed_token(dead_tok, false));
+    assert!(auth.can_reseed_token(dead_tok, true));
+    // A distinct fresh rotated token is completely unaffected.
+    assert!(auth.can_reseed_token(fresh_tok, false));
+
+    // And When: authoritative session expiry confirms and revokes `dead_tok`
+    auth.note_token_revoked(dead_tok);
+
+    // Then: `dead_tok` can NEVER be re-seeded again, not even for a session probe.
+    assert!(!auth.can_reseed_token(dead_tok, false));
+    assert!(!auth.can_reseed_token(dead_tok, true));
+
+    // And When: another token was only transiently marked `server_denied` and later passes `/session/current.json` 200
+    auth.note_token_server_denied(fresh_tok);
+    assert!(!auth.can_reseed_token(fresh_tok, false));
+    auth.note_authenticated_evidence_for_token(fresh_tok);
+    assert!(auth.can_reseed_token(fresh_tok, false));
+
+    // And a fresh login clears transient `server_denied` entries while keeping confirmed `revoked` blocked
+    auth.note_token_server_denied(fresh_tok);
+    auth.note_login_committed(50_000);
+    assert!(auth.can_reseed_token(fresh_tok, false));
+    assert!(!auth.can_reseed_token(dead_tok, true));
+}
+
+#[test]
+fn bdd_verify_reprobe_non_challenge_auth_denial_routes_to_auth_denied_never_complete() {
+    // Given: `/session/csrf.json` passed (Cloudflare cleared), then reprobe of `/notifications.json`
+    // returns non-challenge HTTP 403 `{"error_type":"not_logged_in"}` (`probe_unauthenticated = true`)
+    // or HTTP 401.
+    // When / Then: decision MUST be `AuthDenied` (NEVER `Complete`!) both before and after `/challenge`.
+    assert_eq!(
+        VerifySessionStateMachine::decide_challenged_path_reprobe_with_auth(403, false, true, false),
+        BlockedPathReprobeDecision::AuthDenied
+    );
+    assert_eq!(
+        VerifySessionStateMachine::decide_challenged_path_reprobe_with_auth(403, false, true, true),
+        BlockedPathReprobeDecision::AuthDenied
+    );
+    assert_eq!(
+        VerifySessionStateMachine::decide_challenged_path_reprobe_with_auth(401, false, false, false),
+        BlockedPathReprobeDecision::AuthDenied
+    );
+
+    // Contrast invariants:
+    // - Challenge 403 still escalates to `/challenge` once, then path-scoped rate limits.
+    assert_eq!(
+        VerifySessionStateMachine::decide_challenged_path_reprobe_with_auth(403, true, false, false),
+        BlockedPathReprobeDecision::EscalateToChallengeRoute
+    );
+    assert_eq!(
+        VerifySessionStateMachine::decide_challenged_path_reprobe_with_auth(403, true, false, true),
+        BlockedPathReprobeDecision::PathScopedRateLimit
+    );
+    // - HTTP 429 always arms path-scoped rate limit.
+    assert_eq!(
+        VerifySessionStateMachine::decide_challenged_path_reprobe_with_auth(429, true, false, false),
+        BlockedPathReprobeDecision::PathScopedRateLimit
+    );
+    // - Non-auth business 403 (e.g. restricted private topic without `not_logged_in`) and 200 still complete.
+    assert_eq!(
+        VerifySessionStateMachine::decide_challenged_path_reprobe_with_auth(403, false, false, false),
+        BlockedPathReprobeDecision::Complete
+    );
+    assert_eq!(
+        VerifySessionStateMachine::decide_challenged_path_reprobe_with_auth(200, false, false, false),
+        BlockedPathReprobeDecision::Complete
+    );
+}
+
+#[test]
+fn bdd_post_verify_immediate_single_429_preserves_sticky_ip_edge_affinity() {
+    let mut det = ChallengeLoopDetector::default();
+    let t0 = 1_798_286_597_000u64;
+
+    // Given: a pre-verify `challenge-429` triggered verification, then verification JUST passed at `t0`
+    det.note_challenge_429(t0 - 8_000);
+    det.note_verify_passed(t0);
+
+    // When: a single transient post-verify `challenge-429` arrives only 2s later (`lastPassAge = 2s`)
+    det.note_challenge_429(t0 + 2_000);
+
+    // Then: Core MUST NOT rotate `stickyIp` inside the 10s post-verify settle grace window
+    // — even though the 10-minute ring holds the pre-verify hit alongside the post-verify hit!
+    assert!(!det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0 + 2_000));
+    assert!(!det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0 + 9_500));
+
+    // When: either challenge persists past the 10s grace window OR 2 distinct POST-PASS hits arrive
+    // Then: sticky IP rotation is allowed (with 60s debounce).
+    assert!(det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0 + 11_000));
+    assert!(!det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0 + 25_000));
+
+    // Inside the 10s window, 2 distinct POST-PASS challenge-429 hits may still escape a bad edge node
+    det.reset_all();
+    det.note_challenge_429(t0 - 8_000);
+    det.note_verify_passed(t0);
+    det.note_challenge_429(t0 + 2_000);
+    assert!(!det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0 + 2_000));
+    det.note_challenge_429(t0 + 4_000);
+    assert!(det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0 + 4_000));
+}
+
+#[test]
+fn bdd_core_invariants_missing_t_never_logs_out_and_auth_403_never_shows_vpn_switch_card() {
+    // Invariant 1: Missing `_t` in browser CookieStore NEVER logs out a logged-in user
+    assert_eq!(
+        SessionAuthStateMachine::evaluate_cookie_jar_t_sync(
+            Some("tok_live_v1"),
+            &[],
+            true,
+            false,
+            false,
+        ),
+        SessionTokenSyncDecision::PreservePersistedToken
+    );
+    let mut auth = SessionAuthStateMachine::default();
+    assert_eq!(
+        auth.evaluate_server_expiry_evidence(true, false, false, 200, false, true, 100_000),
+        ServerSessionExpiryDecision::IgnoreNonAuthoritative
+    );
+
+    // Invariant 2: Non-challenge HTTP 403 `not_logged_in` MUST NEVER suggest switching VPN / network mode
+    let decision = decide_in_place_network_switch(
+        false,
+        false,
+        403,
+        0,
+        false,
+        "登录态已失效，请重新登录",
+        true,
+        "ech_force_direct",
+        true,
+        false,
+    );
+    assert!(!decision.show);
+    assert_eq!(decision.suppress_reason, "auth_or_business_error");
+}

@@ -1,0 +1,517 @@
+// @contract
+// Owned state:    MessageBusPolicyState (pure dynamic endpoint validation, circuit-breaker, CF/429 backoff, wire parser)
+// Inputs/Events:  apply_discovered_config, can_poll_now, record_poll_outcome, on_verify_passed, on_network_changed, on_session_changed
+// Forbidden:      blocking I/O, OS calls, escalating MessageBus challenges to foreground verify modals or sticky-IP rotation
+// Log tag:        [net.message_bus]
+// Targeted test:  cargo test --manifest-path crates/lindo-core/Cargo.toml --locked --test message_bus_bdd
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+pub const MESSAGE_BUS_MIN_EVENT_GAP_MS: i64 = 1_500;
+pub const MESSAGE_BUS_EMPTY_GAP_MS: i64 = 3_000;
+pub const MESSAGE_BUS_CHALLENGE_BACKOFF_STEPS_MS: [i64; 3] = [60_000, 180_000, 600_000];
+pub const MESSAGE_BUS_TRANSPORT_BACKOFF_STEPS_MS: [i64; 3] = [20_000, 60_000, 180_000];
+pub const MESSAGE_BUS_CHALLENGE_SUSPEND_THRESHOLD: u32 = 3;
+pub const MESSAGE_BUS_TRANSPORT_SUSPEND_THRESHOLD: u32 = 3;
+pub const MESSAGE_BUS_DISCOVERY_COOLDOWN_MS: i64 = 30 * 60 * 1_000;
+pub const MESSAGE_BUS_AUTH_REFRESH_COOLDOWN_MS: i64 = 30 * 60 * 1_000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageBusEndpoint {
+    /// Canonical base URL without trailing slash (e.g. `"https://linux.do"` or `"https://ping.linux.do"`).
+    pub base_url: String,
+    /// True when the polling endpoint lives on a separate origin from `https://linux.do`
+    /// and must authenticate via `X-Shared-Session-Key` with `credentials: "omit"` and CORS-safe headers only.
+    pub cross_origin: bool,
+}
+
+/// Validates a host against Lindo's strict Discourse/Linux.do trust boundary
+/// (identical to `native-ech::proxy::should_mitm_host`) to prevent SSRF or credential leakage.
+pub fn is_allowed_message_bus_host(host: &str) -> bool {
+    let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if h.is_empty() || h.contains('/') || h.contains('@') || h.contains(':') || h.contains(' ') {
+        return false;
+    }
+    h == "linux.do"
+        || h.ends_with(".linux.do")
+        || h == "ldstatic.com"
+        || h.ends_with(".ldstatic.com")
+        || h == "idcflare.com"
+        || h.ends_with(".idcflare.com")
+}
+
+/// Validates and normalizes Discourse's `long_polling_base_url` setting / HTML metadata.
+/// Returns `None` for untrusted hosts, non-HTTPS URLs, URLs with userinfo/query/fragment, or malformed values.
+pub fn validate_message_bus_base_url(raw: &str) -> Option<MessageBusEndpoint> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "/" {
+        return Some(MessageBusEndpoint {
+            base_url: "https://linux.do".to_string(),
+            cross_origin: false,
+        });
+    }
+    // Reject protocol-relative or relative paths other than "/"
+    let rest = trimmed.strip_prefix("https://")?;
+    if rest.is_empty() || rest.contains('?') || rest.contains('#') || rest.contains('@') || rest.contains('\\') {
+        return None;
+    }
+    let (host_part, path_part) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+    if !is_allowed_message_bus_host(host_part) {
+        return None;
+    }
+    let host_lower = host_part.trim().to_ascii_lowercase();
+    let canonical_host = if host_lower == "www.linux.do" {
+        "linux.do".to_string()
+    } else {
+        host_lower
+    };
+    let clean_path = path_part.trim_end_matches('/');
+    if clean_path.contains("..") {
+        return None;
+    }
+    let cross_origin = canonical_host != "linux.do";
+    Some(MessageBusEndpoint {
+        base_url: format!("https://{canonical_host}{clean_path}"),
+        cross_origin,
+    })
+}
+
+/// Validates a full MessageBus poll URL (`{allowed_origin}/.../message-bus/{client_id}/poll...`)
+/// so the isolated bridge transport never accepts arbitrary URLs.
+pub fn is_allowed_message_bus_poll_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    let Some(rest) = trimmed.strip_prefix("https://") else {
+        return false;
+    };
+    let Some((host_part, after_host)) = rest.split_once('/') else {
+        return false;
+    };
+    if !is_allowed_message_bus_host(host_part) {
+        return false;
+    }
+    let path_only = after_host
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    path_only.starts_with("message-bus/")
+        || path_only.contains("/message-bus/")
+}
+
+/// Parses Discourse MessageBus responses in EITHER:
+/// 1. Plain JSON array (`[{"channel":...,"message_id":...,"data":...}]`), OR
+/// 2. Chunked MessageBus framing separated by `\r\n|\r\n` or `\n|\n` (when proxies ignore `Dont-Chunk: true`).
+/// Returns `Err` for non-JSON / HTML / Cloudflare interstitial bodies.
+pub fn parse_message_bus_response_body(body: &str) -> Result<Vec<Value>, &'static str> {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    if trimmed.starts_with('<') {
+        return Err("html_response");
+    }
+    if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(trimmed) {
+        return Ok(arr);
+    }
+    // Chunked Discourse MessageBus frames are separated by a line containing only `|`.
+    let normalized = trimmed.replace("\r\n", "\n");
+    let mut out = Vec::new();
+    let mut parsed_any_chunk = false;
+    for chunk in normalized.split("\n|\n") {
+        let part = chunk.trim().trim_matches('|').trim();
+        if part.is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<Value>(part) {
+            Ok(Value::Array(arr)) => {
+                parsed_any_chunk = true;
+                out.extend(arr);
+            }
+            _ => return Err("invalid_chunk_json"),
+        }
+    }
+    if parsed_any_chunk {
+        Ok(out)
+    } else {
+        Err("invalid_json_array")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MessageBusDispatchDecision {
+    Allowed {
+        base_url: String,
+        cross_origin: bool,
+        shared_session_key: Option<String>,
+    },
+    Backoff {
+        wait_ms: i64,
+        reason: &'static str,
+    },
+    Disabled {
+        reason: &'static str,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageBusPollOutcome {
+    /// HTTP 200 valid payload; `had_messages` true when at least one non-status event arrived.
+    Success { had_messages: bool },
+    /// Non-challenge 404 / 405 / 410 (server does not expose MessageBus on this URL).
+    UnsupportedEndpoint,
+    /// Cloudflare challenge (403/429 cf-mitigated or challenge HTML) or 429 rate-limit.
+    ChallengeOrRateLimit { retry_after_ms: Option<i64> },
+    /// 401/403 non-challenge auth denial (e.g., expired `X-Shared-Session-Key`).
+    AuthRejected,
+    /// Network / CORS / DNS / timeout / 5xx failure.
+    TransportError,
+    /// Local pause (verifying / global rate-limit / idle bridge / cancelled by route recycle).
+    LocalDefer { wait_ms: i64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MessageBusNextStep {
+    pub next_delay_ms: i64,
+    pub suspended: bool,
+    pub endpoint_unsupported: bool,
+    pub needs_key_refresh: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MessageBusPolicyState {
+    pub endpoint: Option<MessageBusEndpoint>,
+    pub shared_session_key: Option<String>,
+    pub shared_session_key_owner: String,
+    pub endpoint_unsupported: bool,
+    pub challenge_suspended: bool,
+    pub transport_suspended: bool,
+    pub auth_suspended: bool,
+    pub live_confirmed: bool,
+    pub consecutive_challenges: u32,
+    pub consecutive_transport_errors: u32,
+    pub backoff_until_ms: i64,
+    pub last_discovery_attempt_ms: i64,
+    pub last_auth_refresh_ms: i64,
+}
+
+impl MessageBusPolicyState {
+    /// Applies dynamically discovered Discourse HTML config (`long_polling_base_url` + `<meta name="shared_session_key">`).
+    /// Never overwrites an already-supported endpoint with an untrusted URL.
+    pub fn apply_discovered_config(
+        &mut self,
+        raw_base_url: Option<&str>,
+        raw_shared_key: Option<&str>,
+        owner: &str,
+        now_ms: i64,
+    ) -> bool {
+        let norm_owner = owner.trim().to_ascii_lowercase();
+        if !norm_owner.is_empty()
+            && !self.shared_session_key_owner.is_empty()
+            && self.shared_session_key_owner != norm_owner
+        {
+            self.on_session_changed();
+        }
+        let mut changed = false;
+        if let Some(raw_url) = raw_base_url {
+            if let Some(parsed) = validate_message_bus_base_url(raw_url) {
+                let endpoint_changed = self.endpoint.as_ref() != Some(&parsed);
+                if endpoint_changed {
+                    self.endpoint = Some(parsed);
+                    self.endpoint_unsupported = false;
+                    self.challenge_suspended = false;
+                    self.transport_suspended = false;
+                    self.auth_suspended = false;
+                    self.consecutive_challenges = 0;
+                    self.consecutive_transport_errors = 0;
+                    self.backoff_until_ms = 0;
+                    changed = true;
+                }
+            }
+        }
+        if let Some(key) = raw_shared_key.map(str::trim).filter(|k| !k.is_empty()) {
+            if self.shared_session_key.as_deref() != Some(key)
+                || self.shared_session_key_owner != norm_owner
+            {
+                self.shared_session_key = Some(key.to_string());
+                self.shared_session_key_owner = norm_owner;
+                self.auth_suspended = false;
+                if self.backoff_until_ms > now_ms && self.consecutive_challenges == 0 {
+                    self.backoff_until_ms = 0;
+                }
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub fn can_attempt_discovery(&self, now_ms: i64) -> bool {
+        if self.endpoint.is_some() || self.endpoint_unsupported {
+            return false;
+        }
+        self.last_discovery_attempt_ms == 0
+            || now_ms.saturating_sub(self.last_discovery_attempt_ms)
+                >= MESSAGE_BUS_DISCOVERY_COOLDOWN_MS
+    }
+
+    pub fn mark_discovery_attempted(&mut self, now_ms: i64) {
+        self.last_discovery_attempt_ms = now_ms;
+    }
+
+    pub fn can_poll_now(&self, owner: &str, now_ms: i64) -> MessageBusDispatchDecision {
+        let norm_owner = owner.trim().to_ascii_lowercase();
+        if norm_owner.is_empty() {
+            return MessageBusDispatchDecision::Disabled { reason: "logged_out" };
+        }
+        if self.endpoint_unsupported {
+            return MessageBusDispatchDecision::Disabled {
+                reason: "endpoint_unsupported",
+            };
+        }
+        if self.challenge_suspended {
+            return MessageBusDispatchDecision::Disabled {
+                reason: "challenge_suspended",
+            };
+        }
+        if self.transport_suspended {
+            return MessageBusDispatchDecision::Disabled {
+                reason: "transport_suspended",
+            };
+        }
+        if self.auth_suspended {
+            return MessageBusDispatchDecision::Disabled {
+                reason: "auth_suspended",
+            };
+        }
+        let Some(ep) = self.endpoint.as_ref() else {
+            return MessageBusDispatchDecision::Disabled {
+                reason: "undiscovered",
+            };
+        };
+        if ep.cross_origin {
+            let valid_key = self
+                .shared_session_key
+                .as_ref()
+                .filter(|k| !k.is_empty() && self.shared_session_key_owner == norm_owner);
+            if valid_key.is_none() {
+                return MessageBusDispatchDecision::Disabled {
+                    reason: "missing_shared_session_key",
+                };
+            }
+        }
+        if self.backoff_until_ms > now_ms {
+            return MessageBusDispatchDecision::Backoff {
+                wait_ms: self.backoff_until_ms - now_ms,
+                reason: "backoff_active",
+            };
+        }
+        MessageBusDispatchDecision::Allowed {
+            base_url: ep.base_url.clone(),
+            cross_origin: ep.cross_origin,
+            shared_session_key: if ep.cross_origin {
+                self.shared_session_key.clone()
+            } else {
+                None
+            },
+        }
+    }
+
+    pub fn record_poll_outcome(
+        &mut self,
+        outcome: MessageBusPollOutcome,
+        now_ms: i64,
+    ) -> MessageBusNextStep {
+        match outcome {
+            MessageBusPollOutcome::Success { had_messages } => {
+                self.live_confirmed = true;
+                self.consecutive_challenges = 0;
+                self.consecutive_transport_errors = 0;
+                self.challenge_suspended = false;
+                self.transport_suspended = false;
+                self.auth_suspended = false;
+                self.backoff_until_ms = 0;
+                let gap = if had_messages {
+                    MESSAGE_BUS_MIN_EVENT_GAP_MS
+                } else {
+                    MESSAGE_BUS_EMPTY_GAP_MS
+                };
+                MessageBusNextStep {
+                    next_delay_ms: gap,
+                    suspended: false,
+                    endpoint_unsupported: false,
+                    needs_key_refresh: false,
+                }
+            }
+            MessageBusPollOutcome::UnsupportedEndpoint => {
+                self.live_confirmed = false;
+                self.endpoint_unsupported = true;
+                self.backoff_until_ms = 0;
+                MessageBusNextStep {
+                    next_delay_ms: 0,
+                    suspended: true,
+                    endpoint_unsupported: true,
+                    needs_key_refresh: false,
+                }
+            }
+            MessageBusPollOutcome::ChallengeOrRateLimit { retry_after_ms } => {
+                self.live_confirmed = false;
+                self.consecutive_challenges = self.consecutive_challenges.saturating_add(1);
+                if self.consecutive_challenges >= MESSAGE_BUS_CHALLENGE_SUSPEND_THRESHOLD {
+                    self.challenge_suspended = true;
+                    let wait = retry_after_ms
+                        .unwrap_or(MESSAGE_BUS_CHALLENGE_BACKOFF_STEPS_MS[2])
+                        .max(MESSAGE_BUS_CHALLENGE_BACKOFF_STEPS_MS[2]);
+                    self.backoff_until_ms = now_ms.saturating_add(wait);
+                    return MessageBusNextStep {
+                        next_delay_ms: wait,
+                        suspended: true,
+                        endpoint_unsupported: false,
+                        needs_key_refresh: false,
+                    };
+                }
+                let idx = (self.consecutive_challenges.saturating_sub(1) as usize)
+                    .min(MESSAGE_BUS_CHALLENGE_BACKOFF_STEPS_MS.len() - 1);
+                let wait = retry_after_ms
+                    .unwrap_or(0)
+                    .max(MESSAGE_BUS_CHALLENGE_BACKOFF_STEPS_MS[idx]);
+                self.backoff_until_ms = now_ms.saturating_add(wait);
+                MessageBusNextStep {
+                    next_delay_ms: wait,
+                    suspended: false,
+                    endpoint_unsupported: false,
+                    needs_key_refresh: false,
+                }
+            }
+            MessageBusPollOutcome::AuthRejected => {
+                self.live_confirmed = false;
+                self.shared_session_key = None;
+                let can_refresh = self.last_auth_refresh_ms == 0
+                    || now_ms.saturating_sub(self.last_auth_refresh_ms)
+                        >= MESSAGE_BUS_AUTH_REFRESH_COOLDOWN_MS;
+                if can_refresh {
+                    self.last_auth_refresh_ms = now_ms;
+                    self.backoff_until_ms = now_ms.saturating_add(60_000);
+                    MessageBusNextStep {
+                        next_delay_ms: 60_000,
+                        suspended: false,
+                        endpoint_unsupported: false,
+                        needs_key_refresh: true,
+                    }
+                } else {
+                    self.auth_suspended = true;
+                    MessageBusNextStep {
+                        next_delay_ms: 0,
+                        suspended: true,
+                        endpoint_unsupported: false,
+                        needs_key_refresh: false,
+                    }
+                }
+            }
+            MessageBusPollOutcome::TransportError => {
+                self.live_confirmed = false;
+                self.consecutive_transport_errors =
+                    self.consecutive_transport_errors.saturating_add(1);
+                if self.consecutive_transport_errors >= MESSAGE_BUS_TRANSPORT_SUSPEND_THRESHOLD {
+                    self.transport_suspended = true;
+                    let wait = MESSAGE_BUS_TRANSPORT_BACKOFF_STEPS_MS[2];
+                    self.backoff_until_ms = now_ms.saturating_add(wait);
+                    return MessageBusNextStep {
+                        next_delay_ms: wait,
+                        suspended: true,
+                        endpoint_unsupported: false,
+                        needs_key_refresh: false,
+                    };
+                }
+                let idx = (self.consecutive_transport_errors.saturating_sub(1) as usize)
+                    .min(MESSAGE_BUS_TRANSPORT_BACKOFF_STEPS_MS.len() - 1);
+                let wait = MESSAGE_BUS_TRANSPORT_BACKOFF_STEPS_MS[idx];
+                self.backoff_until_ms = now_ms.saturating_add(wait);
+                MessageBusNextStep {
+                    next_delay_ms: wait,
+                    suspended: false,
+                    endpoint_unsupported: false,
+                    needs_key_refresh: false,
+                }
+            }
+            MessageBusPollOutcome::LocalDefer { wait_ms } => {
+                let clamped = wait_ms.clamp(1_500, 180_000);
+                MessageBusNextStep {
+                    next_delay_ms: clamped,
+                    suspended: false,
+                    endpoint_unsupported: false,
+                    needs_key_refresh: false,
+                }
+            }
+        }
+    }
+
+    pub fn on_verify_passed(&mut self) {
+        self.challenge_suspended = false;
+        self.consecutive_challenges = 0;
+        self.backoff_until_ms = 0;
+    }
+
+    pub fn on_network_changed(&mut self) {
+        self.challenge_suspended = false;
+        self.transport_suspended = false;
+        self.consecutive_challenges = 0;
+        self.consecutive_transport_errors = 0;
+        self.backoff_until_ms = 0;
+        self.live_confirmed = false;
+    }
+
+    pub fn on_session_changed(&mut self) {
+        self.shared_session_key = None;
+        self.shared_session_key_owner.clear();
+        self.endpoint_unsupported = false;
+        self.challenge_suspended = false;
+        self.transport_suspended = false;
+        self.auth_suspended = false;
+        self.live_confirmed = false;
+        self.consecutive_challenges = 0;
+        self.consecutive_transport_errors = 0;
+        self.backoff_until_ms = 0;
+        self.last_discovery_attempt_ms = 0;
+        self.last_auth_refresh_ms = 0;
+    }
+
+    pub fn fallback_polling_needed(&self) -> bool {
+        !self.live_confirmed
+            || self.endpoint_unsupported
+            || self.challenge_suspended
+            || self.transport_suspended
+            || self.auth_suspended
+            || self.consecutive_challenges > 0
+            || self.consecutive_transport_errors >= 2
+    }
+
+    pub fn status_json(&self, owner: &str, now_ms: i64) -> Value {
+        let decision = self.can_poll_now(owner, now_ms);
+        let (enabled, disabled_reason, backoff_remain_ms) = match decision {
+            MessageBusDispatchDecision::Allowed { .. } => (true, "", 0),
+            MessageBusDispatchDecision::Backoff { wait_ms, reason } => (false, reason, wait_ms),
+            MessageBusDispatchDecision::Disabled { reason } => (false, reason, 0),
+        };
+        json!({
+            "discovered": self.endpoint.is_some(),
+            "baseUrl": self.endpoint.as_ref().map(|e| e.base_url.as_str()).unwrap_or(""),
+            "crossOrigin": self.endpoint.as_ref().map(|e| e.cross_origin).unwrap_or(false),
+            "hasSharedKey": self.shared_session_key.as_ref().is_some_and(|k| !k.is_empty()),
+            "enabled": enabled,
+            "liveConfirmed": self.live_confirmed,
+            "fallbackPollingNeeded": self.fallback_polling_needed(),
+            "endpointUnsupported": self.endpoint_unsupported,
+            "challengeSuspended": self.challenge_suspended,
+            "transportSuspended": self.transport_suspended,
+            "authSuspended": self.auth_suspended,
+            "disabledReason": disabled_reason,
+            "backoffRemainingMs": backoff_remain_ms,
+            "consecutiveChallenges": self.consecutive_challenges,
+            "consecutiveTransportErrors": self.consecutive_transport_errors,
+        })
+    }
+}

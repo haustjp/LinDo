@@ -343,19 +343,23 @@ export struct CommunityDirectoryOverlay {
               Text(this.entryInitialLetter(item))
                 .fontSize(16)
                 .fontWeight(FontWeight.Bold)
-                .fontColor(this.entryToneHex(item))
+                .fontColor(this.palette.isLightweight ? this.palette.inkSecondary : this.entryToneHex(item))
             } else {
               LinDoIcon({
                 name: this.entryIconName(item),
                 sizeVp: findWikiGuideByUrl(item.url) !== null ? 17 : 20,
-                color: this.entryToneHex(item)
+                color: this.palette.isLightweight ? this.palette.inkSecondary : this.entryToneHex(item)
               })
             }
           }
           .width(findWikiGuideByUrl(item.url) !== null ? 34 : 38)
           .height(findWikiGuideByUrl(item.url) !== null ? 34 : 38)
-          .borderRadius(12)
-          .backgroundColor(withHexAlpha(this.entryToneHex(item), this.palette.isDark ? '2B' : '1C'))
+          .borderRadius(this.palette.isLightweight ? 0 : 12)
+          .backgroundColor(
+            this.palette.isLightweight
+              ? this.palette.subtleSurface
+              : withHexAlpha(this.entryToneHex(item), this.palette.isDark ? '2B' : '1C')
+          )
 
           Column({ space: 3 }) {
             Text(item.title)
@@ -569,7 +573,7 @@ export struct CommunityDirectoryOverlay {
       .width('100%')
       .padding({ left: 13, right: 6 })
       .margin({ left: 16, right: 16, top: 6 })
-      .borderRadius(20)
+      .borderRadius(this.palette.isLightweight ? 0 : 20)
       .backgroundColor(this.palette.subtleSurface)
       .alignItems(VerticalAlign.Center)
 
@@ -611,12 +615,12 @@ export struct CommunityDirectoryOverlay {
               Column({ space: 0 }) {
                 Row({ space: 12 }) {
                   Stack({ alignContent: Alignment.Center }) {
-                    LinDoIcon({ name: 'AppsGrid', sizeVp: 25, color: this.palette.activeChipText })
+                    LinDoIcon({ name: 'AppsGrid', sizeVp: 25, color: this.palette.isLightweight ? this.palette.inkSecondary : this.palette.activeChipText })
                   }
                   .width(46)
                   .height(46)
-                  .borderRadius(14)
-                  .backgroundColor(this.palette.activeChipBg)
+                  .borderRadius(this.palette.isLightweight ? 0 : 14)
+                  .backgroundColor(this.palette.isLightweight ? this.palette.subtleSurface : this.palette.activeChipBg)
 
                   Column({ space: 3 }) {
                     Text('浏览全部微应用')
@@ -744,7 +748,7 @@ export struct CommunityDirectoryOverlay {
       .width('100%')
       .padding({ left: 13, right: 6 })
       .margin({ left: 16, right: 16, top: 6, bottom: 10 })
-      .borderRadius(12)
+      .borderRadius(this.palette.isLightweight ? 0 : 12)
       .backgroundColor(this.palette.subtleSurface)
       .border({ width: 0.5, color: this.palette.hairline })
       .alignItems(VerticalAlign.Center)
@@ -764,12 +768,16 @@ export struct CommunityDirectoryOverlay {
                 Row({ space: 10 }) {
                   Row({ space: 12 }) {
                     Stack({ alignContent: Alignment.Center }) {
-                      LinDoIcon({ name: g.iconName, sizeVp: 17, color: '#348D81' })
+                      LinDoIcon({ name: g.iconName, sizeVp: 17, color: this.palette.isLightweight ? this.palette.inkSecondary : '#348D81' })
                     }
                     .width(34)
                     .height(34)
-                    .borderRadius(10)
-                    .backgroundColor(withHexAlpha('#348D81', this.palette.isDark ? '2B' : '1C'))
+                    .borderRadius(this.palette.isLightweight ? 0 : 10)
+                    .backgroundColor(
+                      this.palette.isLightweight
+                        ? this.palette.subtleSurface
+                        : withHexAlpha('#348D81', this.palette.isDark ? '2B' : '1C')
+                    )
 
                     Column({ space: 2 }) {
                       Text(g.title)
@@ -910,7 +918,7 @@ export struct CommunityDirectoryOverlay {
                 .fontColor(this.palette.inkPrimary)
                 .placeholderColor(this.palette.inkTertiary)
                 .backgroundColor(this.palette.subtleSurface)
-                .borderRadius(11)
+                .borderRadius(this.palette.isLightweight ? 0 : 11)
                 .padding({ left: 12, right: 12 })
                 .onChange((val: string) => {
                   this.editorUrl = val;
@@ -934,7 +942,7 @@ export struct CommunityDirectoryOverlay {
               .fontColor(this.palette.inkPrimary)
               .placeholderColor(this.palette.inkTertiary)
               .backgroundColor(this.palette.subtleSurface)
-              .borderRadius(11)
+              .borderRadius(this.palette.isLightweight ? 0 : 11)
               .maxLength(64)
               .padding({ left: 12, right: 12 })
               .onChange((val: string) => {
@@ -990,7 +998,7 @@ export struct CommunityDirectoryOverlay {
           .width('86%')
           .constraintSize({ maxWidth: 400 })
           .padding({ left: 20, right: 20, top: 18, bottom: 16 })
-          .borderRadius(20)
+          .borderRadius(this.palette.isLightweight ? 0 : 20)
           .backgroundColor(this.palette.cardSurface)
           .border({ width: 0.7, color: this.palette.hairline })
         }
@@ -1050,7 +1058,7 @@ export struct CommunityDirectoryOverlay {
           .width('84%')
           .constraintSize({ maxWidth: 360 })
           .padding({ left: 20, right: 20, top: 18, bottom: 16 })
-          .borderRadius(18)
+          .borderRadius(this.palette.isLightweight ? 0 : 18)
           .backgroundColor(this.palette.cardSurface)
           .border({ width: 0.7, color: this.palette.hairline })
         }

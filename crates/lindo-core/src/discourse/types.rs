@@ -70,6 +70,31 @@ impl HttpRequestSpec {
         }
     }
 
+    pub fn post_json(
+        url: impl Into<String>,
+        json_body: impl Into<String>,
+        operation_tag: impl Into<String>,
+    ) -> Self {
+        let mut headers = BTreeMap::new();
+        headers.insert(
+            "Content-Type".to_string(),
+            "application/json; charset=UTF-8".to_string(),
+        );
+        Self {
+            method: "POST".to_string(),
+            url: url.into(),
+            form: None,
+            json_body: Some(json_body.into()),
+            headers,
+            is_background: false,
+            is_write: true,
+            allow_unauthenticated: false,
+            preserve_failure: true,
+            referer: None,
+            operation_tag: operation_tag.into(),
+        }
+    }
+
     pub fn put_form(
         url: impl Into<String>,
         form: BTreeMap<String, String>,
@@ -81,6 +106,31 @@ impl HttpRequestSpec {
             form: Some(form),
             json_body: None,
             headers: BTreeMap::new(),
+            is_background: false,
+            is_write: true,
+            allow_unauthenticated: false,
+            preserve_failure: true,
+            referer: None,
+            operation_tag: operation_tag.into(),
+        }
+    }
+
+    pub fn put_json(
+        url: impl Into<String>,
+        json_body: impl Into<String>,
+        operation_tag: impl Into<String>,
+    ) -> Self {
+        let mut headers = BTreeMap::new();
+        headers.insert(
+            "Content-Type".to_string(),
+            "application/json; charset=UTF-8".to_string(),
+        );
+        Self {
+            method: "PUT".to_string(),
+            url: url.into(),
+            form: None,
+            json_body: Some(json_body.into()),
+            headers,
             is_background: false,
             is_write: true,
             allow_unauthenticated: false,

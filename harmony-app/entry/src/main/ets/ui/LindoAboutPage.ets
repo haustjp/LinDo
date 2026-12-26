@@ -47,7 +47,7 @@ export struct LindoAboutPage {
   @Prop hasUpdate: boolean = false;
   @Prop latestVersion: string = '';
   @Prop enableAnimations: boolean = true;
-  @Prop appIconArtwork: AppIconArtworkKey = 'lin_auto';
+  @Prop appIconArtwork: AppIconArtworkKey = 'emblem_auto';
 
   onCheckUpdate: () => void = () => {};
   onOpenWebUrl: (url: string, title: string) => void = () => {};
@@ -303,32 +303,6 @@ export struct LindoAboutPage {
             Divider().color(this.palette.hairline).strokeWidth(0.5)
 
             Row({ space: 12 }) {
-              LinDoIcon({ name: 'Download', sizeVp: 20, color: this.hasUpdate ? this.palette.brandGold : this.palette.inkSecondary })
-              Text('检查更新')
-                .fontSize(15.5)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.inkPrimary)
-                .layoutWeight(1)
-              if (this.hasUpdate && this.latestVersion.length > 0) {
-                Text('发现 v' + this.latestVersion)
-                  .fontSize(12.5)
-                  .fontWeight(600)
-                  .fontColor(this.palette.brandGold)
-                  .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                  .borderRadius(8)
-                  .backgroundColor(withHexAlpha(this.palette.brandGold, '18'))
-              }
-              LinDoIcon({ name: 'ChevronRight', sizeVp: 16, color: this.palette.inkTertiary })
-            }
-            .width('100%')
-            .padding({ left: 16, right: 16, top: 14, bottom: 14 })
-            .onClick(() => {
-              this.onCheckUpdate();
-            })
-
-            Divider().color(this.palette.hairline).strokeWidth(0.5).margin({ left: 50, right: 16 })
-
-            Row({ space: 12 }) {
               LinDoIcon({ name: 'Globe', sizeVp: 20, color: this.palette.inkSecondary })
               Text('项目主页')
                 .fontSize(15.5)
@@ -355,9 +329,6 @@ export struct LindoAboutPage {
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.inkPrimary)
                 .layoutWeight(1)
-              Text('问题反馈')
-                .fontSize(13.5)
-                .fontColor(this.palette.inkTertiary)
               LinDoIcon({ name: 'ChevronRight', sizeVp: 16, color: this.palette.inkTertiary })
             }
             .width('100%')

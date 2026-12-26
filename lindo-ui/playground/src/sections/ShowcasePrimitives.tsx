@@ -198,19 +198,22 @@ export function FoundationsSection({ fontScale }: { fontScale: number }) {
       id="l0"
       title="底座与品牌"
       count={4}
-      subtitle="Brand v4 深浅自动切换、7 档语义字阶（随 5 档缩放非线性联动）与 0.5px 物理细线。"
+      subtitle="Brand v5「书页托光」默认主标志（保留 Lin 字标变体）、7 档语义字阶（随 5 档缩放非线性联动）与 0.5px 物理细线。"
     >
       <DemoRow
-        label="Brand v4 品牌标识"
+        label="Brand v5 书页托光（默认）& 保留 Lin"
         specId="LD-BRAND"
-        keywords="LindoBrandMark logo amber ceramic wordmark"
+        keywords="LindoBrandMark logo emblem lin amber ceramic sunset champagne wordmark"
         note="首页仅顶栏单点出现，底栏 Tab 一律用线性 Home"
         span="half"
       >
-        <div className="flex flex-wrap items-center gap-6 py-2">
+        <div className="flex flex-wrap items-center gap-4 py-2">
           <LindoBrandMark size={36} variant="auto" showWordmark />
           <LindoBrandMark size={36} variant="amber" />
           <LindoBrandMark size={36} variant="ceramic" />
+          <LindoBrandMark size={36} variant="sunset" />
+          <LindoBrandMark size={36} variant="champagne" />
+          <LindoBrandMark size={36} variant="auto" mark="lin" />
         </div>
       </DemoRow>
 

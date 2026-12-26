@@ -31,7 +31,15 @@ import {
 } from '../tokens/LindoIcons';
 import { LindoMetrics } from '../tokens/LindoTokens';
 
-export type LindoBrandVariant = 'auto' | 'amber_dawn' | 'ivory_glass' | 'obsidian_gold' | 'midnight_cobalt';
+export type LindoBrandVariant =
+  | 'auto'
+  | 'amber_dawn'
+  | 'ivory_glass'
+  | 'sunset_gold'
+  | 'champagne_gold'
+  | 'obsidian_gold'
+  | 'midnight_cobalt';
+export type LindoBrandMarkStyle = 'emblem' | 'lin';
 export type LindoPageLoaderVariant = 'auto' | 'brand' | 'spinner';
 export type LindoPageLoaderStyle = 'auto' | 'amber-comet' | 'ink-pulse' | 'hairline-orbit' | 'ember-snow' | 'lantern-glow';
 

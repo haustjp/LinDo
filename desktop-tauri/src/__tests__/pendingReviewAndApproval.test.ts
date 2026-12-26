@@ -724,4 +724,152 @@ describe("Pending review lifecycle, approval notifications, and tag query parity
     expect(profileInner!.className).toContain("w-full");
     expect(profileInner!.className).toContain("max-w-3xl");
   });
+
+  it("revalidates tags on every selection/clear change, forwards tagIds to create_topic, and supports clear-all + Done UX", async () => {
+    const tagCalls: Array<Record<string, any>> = [];
+    const createCalls: Array<Record<string, any>> = [];
+
+    invokeMock.mockImplementation(async (cmd: string, args: any) => {
+      if (cmd === "save_local_draft" || cmd === "delete_local_draft") return null;
+      if (cmd === "discourse_call") {
+        if (args?.op === "fetch_cloud_draft_by_key") {
+          return { sequence: 0, draft: null };
+        }
+        if (args?.op === "fetch_category_allowed_tags") {
+          const p = args?.params ?? {};
+          tagCalls.push(p);
+          const selected: string[] = Array.isArray(p.selectedTags) ? p.selectedTags : [];
+          const hasPure = selected.includes("纯水");
+          return {
+            options: [
+              { id: 77, name: "纯水", count: 520, disabled: false, reason: null },
+              {
+                id: 78,
+                name: "非水",
+                count: 110,
+                disabled: hasPure,
+                reason: hasPure ? "同组标签仅能选一个" : null,
+              },
+            ],
+            requiredGroup: null,
+            forbiddenMessage: null,
+            forbidden: false,
+            maxTagsPerTopic: 5,
+          };
+        }
+        if (args?.op === "create_topic") {
+          createCalls.push(args?.params ?? {});
+          return { enqueued: false, topicId: 8888 };
+        }
+      }
+      return jsonResponse({});
+    });
+
+    const onPublished = vi.fn();
+    const gaoqiCategories: CategoryMeta[] = [
+      ...CATEGORIES,
+      {
+        id: 11,
+        name: "搞七捻三",
+        displayName: "搞七捻三",
+        slug: "gossip",
+        colorHex: "3AB54A",
+        description: "",
+        topicCount: 900,
+        readRestricted: false,
+        canCreateTopic: true,
+      },
+    ];
+    const el = mount(
+      React.createElement(ComposerModal, {
+        request: {
+          action: "NEW_TOPIC",
+          initialCategoryId: 11,
+          initialTitle: "测试标题足够长用于发帖",
+          initialRaw: "测试正文内容足够长用于验证标签状态机",
+        },
+        categories: gaoqiCategories,
+        onTopicEdited: vi.fn(),
+        onPublished,
+        onClose: vi.fn(),
+        onTriggerVerify: vi.fn(),
+      })
+    );
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    await flush(6);
+
+    // Quick recommended tags bar renders "纯水" right on canvas
+    const quickPure = Array.from(el.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "纯水"
+    );
+    expect(quickPure).toBeDefined();
+    await act(async () => {
+      quickPure!.click();
+    });
+    // Wait for 120ms coalesce + fetch revalidation even though requiredGroup is null
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 170));
+    });
+    await flush(6);
+
+    expect(tagCalls.some((c) => Array.isArray(c.selectedTagIds) && c.selectedTagIds.includes(77))).toBe(true);
+
+    // Open tag picker: shows explicit "完成" button, pinned selected tray with "清空", and "非水" disabled
+    const openPickerBtn = Array.from(el.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("管理标签 (1/5)")
+    );
+    expect(openPickerBtn).toBeDefined();
+    await act(async () => {
+      openPickerBtn!.click();
+    });
+    await flush(4);
+
+    const doneBtn = Array.from(el.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "完成"
+    );
+    const clearBtn = Array.from(el.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "清空"
+    );
+    expect(doneBtn).toBeDefined();
+    expect(clearBtn).toBeDefined();
+
+    // Tapping Clear empties all selected tags immediately, then selecting 纯水 again and tapping 完成 closes panel
+    await act(async () => {
+      clearBtn!.click();
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 170));
+    });
+    await flush(4);
+    expect(el.textContent).toContain("已选 0/5");
+
+    const pureChip = Array.from(el.querySelectorAll("button")).find(
+      (b) => b.textContent?.includes("纯水")
+    );
+    await act(async () => {
+      pureChip!.click();
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 170));
+    });
+    await flush(4);
+    await act(async () => {
+      doneBtn!.click();
+    });
+    await flush(4);
+
+    // Publish forwards both tags and resolved tagIds map to Rust create_topic
+    const publishBtn = el.querySelector('button[aria-label="发布"]') as HTMLButtonElement;
+    await act(async () => {
+      publishBtn.click();
+    });
+    await flush(10);
+
+    expect(createCalls.length).toBe(1);
+    expect(createCalls[0].tags).toEqual(["纯水"]);
+    expect(createCalls[0].tagIds?.["纯水"]).toBe(77);
+    expect(onPublished).toHaveBeenCalledWith({ topicId: 8888, pendingReview: false });
+  });
 });

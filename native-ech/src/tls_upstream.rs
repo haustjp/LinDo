@@ -94,6 +94,8 @@ pub fn upstream_send_timeout_for_path(method: &http::Method, path: &str) -> Dura
     let lower_path = path.to_ascii_lowercase();
     if lower_path.contains("/uploads") {
         Duration::from_secs(95)
+    } else if lower_path.contains("/message-bus/") {
+        Duration::from_secs(35)
     } else if matches!(*method, http::Method::GET | http::Method::HEAD | http::Method::OPTIONS) {
         UPSTREAM_GET_HEADER_TIMEOUT
     } else {

@@ -320,8 +320,9 @@ internal fun chatEventMessage(channel: Int, data: JsonElement?): ChatMessage? {
     return parseChatMessage(message, channel)
 }
 
-internal const val CHAT_SNAPSHOT_INTERVAL_MS = 60_000L
-internal const val CHAT_RESUME_AGE_MS = 30_000L
+internal const val CHAT_SNAPSHOT_INTERVAL_MS = 30_000L
+internal const val CHAT_SNAPSHOT_LIVE_INTERVAL_MS = 60_000L
+internal const val CHAT_RESUME_AGE_MS = 10_000L
 
 internal fun directChatUnreadUpdates(
     fetch: suspend () -> DirectChatSnapshot?,
@@ -352,9 +353,10 @@ internal fun directChatUnreadUpdates(
     suspend fun awaitNext(ageMs: Long = 0L) {
         // The event coalescing window is part of the interval. Resuming the app
         // must not restart the entire clock on an already-aged snapshot.
-        val age = ageMs.coerceIn(0, CHAT_SNAPSHOT_INTERVAL_MS)
+        val intervalMs = if (bus.isLiveConnected) CHAT_SNAPSHOT_LIVE_INTERVAL_MS else CHAT_SNAPSHOT_INTERVAL_MS
+        val age = ageMs.coerceIn(0, intervalMs)
         delay((8_000L - age).coerceAtLeast(0L))
-        withTimeoutOrNull(CHAT_SNAPSHOT_INTERVAL_MS - maxOf(8_000L, age)) { changes.receive() }
+        withTimeoutOrNull(intervalMs - maxOf(8_000L, age)) { changes.receive() }
     }
     try {
         if (initialSnapshot != null) {

@@ -123,6 +123,7 @@ export class DiscourseClient {
   public static readonly AUTHOR_FEEDBACK_USERNAME: string = 'jedilus';
   private static categoryCache: Map<number, CategoryMeta> = new Map<number, CategoryMeta>();
   private static followFeedCursors: Map<string, string> = new Map<string, string>();
+  private static userFollowFeedActivityCursors: Map<string, string> = new Map<string, string>();
   private static customRangeTopCache: Map<string, CustomRangeTopCacheEntry> = new Map<string, CustomRangeTopCacheEntry>();
   static get pendingMarkReadQueue(): number[] { return NotificationReadQueue.pendingMarkReadQueue; }
   private static topicReadFloorListener: ((topicId: number, maxFloor: number) => void) | null = null;
@@ -150,6 +151,7 @@ export class DiscourseClient {
     DiscourseClient.searchPostCache.clear();
     DiscourseClient.categoryCache.clear();
     DiscourseClient.followFeedCursors.clear();
+    DiscourseClient.userFollowFeedActivityCursors.clear();
     TopicBookmarkIdCache.clear();
     DiscourseClient.customRangeTopCache.clear();
     AvatarCache.clearNegative();
@@ -1231,13 +1233,17 @@ export class DiscourseClient {
     title: string,
     rawText: string,
     categoryId: number,
-    tags: string[]
+    tags: string[],
+    tagIds?: Record<string, number>
   ): Promise<ApiResult<number>> {
     const params: Record<string, Object> = {};
     params['title'] = title.trim();
     params['raw'] = rawText;
     params['categoryId'] = categoryId;
     params['tags'] = DiscourseClient.normalizeTagList(tags);
+    if (tagIds !== undefined && Object.keys(tagIds).length > 0) {
+      params['tagIds'] = tagIds as Object;
+    }
     params['referer'] = DiscourseClient.BASE_URL + '/';
     const res: DiscourseCallResult = await DiscourseClient.callDiscourse('create_topic', params);
     if (!res.ok) {
@@ -1564,7 +1570,8 @@ export class DiscourseClient {
     topicId: number,
     title: string,
     categoryId: number,
-    tags: string[]
+    tags: string[],
+    tagIds?: Record<string, number>
   ): Promise<ApiResult<boolean>> {
     const cleanTags: string[] = DiscourseClient.normalizeTagList(tags);
     const params: Record<string, Object> = {};
@@ -1574,6 +1581,9 @@ export class DiscourseClient {
     if (categoryId > 0) {
       params['categoryId'] = categoryId;
       params['tags'] = cleanTags as Object;
+      if (tagIds !== undefined && Object.keys(tagIds).length > 0) {
+        params['tagIds'] = tagIds as Object;
+      }
     }
     const res: DiscourseCallResult = await DiscourseClient.callDiscourse('update_topic_metadata', params);
     if (res.ok) {
@@ -2236,8 +2246,15 @@ export class DiscourseClient {
   }
 
   static searchTags(query: string, categoryId: number, selectedTags: string[] = [],
-    browse: boolean = false): Promise<TagChoices | null> {
-    return SearchService.searchTags(query, categoryId, selectedTags, browse, (op: string, params: Record<string, Object>) => DiscourseClient.callDiscourse(op, params));
+    browse: boolean = false, selectedTagIds?: Record<string, number>): Promise<TagChoices | null> {
+    return SearchService.searchTags(
+      query,
+      categoryId,
+      selectedTags,
+      browse,
+      (op: string, params: Record<string, Object>) => DiscourseClient.callDiscourse(op, params),
+      selectedTagIds
+    );
   }
 
   static async fetchPublicUserCard(username: string, viewerUsername: string = ''): Promise<ApiResult<PublicUserCardModel>> {
@@ -2270,6 +2287,9 @@ export class DiscourseClient {
     card.trustLevel = typeof tlVal === 'number' && Number.isFinite(tlVal) ? tlVal : -1;
     card.canChatUser = readBool(data, 'canChatUser', true);
     card.title = readStr(data, 'title', '');
+    const statusObj: Record<string, Object> | null = asRecord(data['status']);
+    card.statusEmoji = readNonEmptyStr(data, 'statusEmoji', readStr(statusObj, 'emoji', ''));
+    card.statusDescription = readNonEmptyStr(data, 'statusDescription', readStr(statusObj, 'description', ''));
     card.bioExcerpt = readStr(data, 'bioExcerptText', '');
     card.location = readStr(data, 'location', '');
     card.website = readStr(data, 'websiteUrl', '');
@@ -2301,6 +2321,28 @@ export class DiscourseClient {
     card.solvedCount = readNum(data, 'solvedCount', 0);
     card.isFollowing = readBool(data, 'isFollowing', false);
     return new ApiResult<PublicUserCardModel>(true, card, res.status);
+  }
+
+  static async fetchBadgeDefinition(badgeId: number): Promise<ApiResult<GrantedBadgeItem>> {
+    if (badgeId <= 0) {
+      return new ApiResult<GrantedBadgeItem>(false, null, 400, '无效徽章编号');
+    }
+    const params: Record<string, Object> = {};
+    params['badgeId'] = badgeId;
+    const res: DiscourseCallResult = await DiscourseClient.callDiscourse('fetch_badge_detail', params);
+    if (!res.ok) {
+      return DiscourseClient.discourseFailureToApiResult<GrantedBadgeItem>(res, '加载徽章详情失败');
+    }
+    const rec: Record<string, Object> | null = asRecord(res.data);
+    if (rec === null) {
+      return new ApiResult<GrantedBadgeItem>(false, null, res.status, '徽章详情响应格式无效');
+    }
+    const badgeRec: Record<string, Object> = asRecord(rec['badge']) ?? rec;
+    const mapped: GrantedBadgeItem | null = DiscourseClient.mapDiscourseBadge(badgeRec);
+    if (mapped === null) {
+      return new ApiResult<GrantedBadgeItem>(false, null, res.status, '无法解析徽章详情');
+    }
+    return new ApiResult<GrantedBadgeItem>(true, mapped, res.status);
   }
 
   static async fetchUserSummaryStats(username: string): Promise<ApiResult<UserSummaryStats>> {
@@ -2603,15 +2645,54 @@ export class DiscourseClient {
     return new ApiResult<UserActivityRow[]>(true, items, res.status);
   }
 
-  static async fetchUserFollowFeed(username: string): Promise<ApiResult<FollowFeedRow[]>> {
+  static async fetchUserFollowFeed(username: string, page: number = 0): Promise<ApiResult<FollowFeedRow[]>> {
+    const cleanPage: number = Math.max(0, Math.floor(page));
+    const gen: number = ArkWebApiBridge.shared().getSessionGen();
+    const cursorPrefix: string = gen.toString() + ':' + username.trim().toLowerCase() + ':';
+    let cursor: string = '';
+    if (cleanPage === 0) {
+      const staleKeys: string[] = [];
+      DiscourseClient.userFollowFeedActivityCursors.forEach((_v: string, k: string) => {
+        if (k.startsWith(cursorPrefix)) {
+          staleKeys.push(k);
+        }
+      });
+      for (let i = 0; i < staleKeys.length; i++) {
+        DiscourseClient.userFollowFeedActivityCursors.delete(staleKeys[i]);
+      }
+    } else {
+      const saved: string | undefined = DiscourseClient.userFollowFeedActivityCursors.get(cursorPrefix + cleanPage.toString());
+      if (saved === '__EXHAUSTED__') {
+        return new ApiResult<FollowFeedRow[]>(true, [], 200);
+      }
+      if (saved !== undefined && saved.trim().length > 0) {
+        cursor = saved.trim();
+      }
+    }
     const params: Record<string, Object> = {};
     params['username'] = username;
+    params['page'] = cleanPage;
     params['limit'] = 30;
+    if (cursor.length > 0) {
+      params['createdBefore'] = cursor;
+    } else if (cleanPage > 0) {
+      params['skipPrimaryPostsEndpoint'] = true;
+    }
     const res: DiscourseCallResult = await DiscourseClient.callDiscourse('fetch_user_follow_feed', params);
     if (!res.ok) {
       return DiscourseClient.discourseFailureToApiResult<FollowFeedRow[]>(res, '加载关注动态失败');
     }
     const root: Record<string, Object> | null = asRecord(res.data);
+    const hasMore: boolean = readBool(root, 'hasMore', false);
+    const nextCursor: string = readStr(root, 'nextCursor', '').trim();
+    if (gen === ArkWebApiBridge.shared().getSessionGen()) {
+      const nextKey: string = cursorPrefix + (cleanPage + 1).toString();
+      if (hasMore && nextCursor.length > 0) {
+        DiscourseClient.userFollowFeedActivityCursors.set(nextKey, nextCursor);
+      } else if (cleanPage === 0 || cursor.length > 0) {
+        DiscourseClient.userFollowFeedActivityCursors.set(nextKey, '__EXHAUSTED__');
+      }
+    }
     const rawPosts: Object[] = asArray(root !== null ? root['items'] : null);
     const out: FollowFeedRow[] = [];
     for (let i = 0; i < rawPosts.length; i++) {

@@ -117,6 +117,22 @@ pub struct HostSessionAuthSync {
 
 impl BridgeEngine {
     pub(super) async fn seed_session_verified(&self, verify_browser_store: bool) -> Result<(), String> {
+        let _ = self.seed_session_verified_inner(verify_browser_store, false).await?;
+        Ok(())
+    }
+
+    pub(super) async fn seed_session_verified_for_session_probe(&self) -> Result<bool, String> {
+        self.seed_session_verified_inner(true, true).await
+    }
+
+    /// Ensures the browser CookieStore carries the authenticated `_t` cookie when allowed by
+    /// `SessionAuthStateMachine::can_reseed_token(token, for_session_probe)`.
+    /// Returns `Ok(true)` ONLY when `setCookies` actually wrote `_t` into the browser during this call.
+    pub(super) async fn seed_session_verified_inner(
+        &self,
+        verify_browser_store: bool,
+        for_session_probe: bool,
+    ) -> Result<bool, String> {
         let _cookie_guard = self.cookie_lock.lock().await;
         let interrupted = {
             let st = self.state.lock().unwrap();
@@ -155,7 +171,7 @@ impl BridgeEngine {
         if !verify_browser_store {
             let rt = self.inner.lock().unwrap();
             if rt.last_seeded_token == app_token.as_deref().unwrap_or("") {
-                return Ok(());
+                return Ok(false);
             }
         }
 
@@ -243,7 +259,7 @@ impl BridgeEngine {
             if !defer_sweep {
                 self.inner.lock().unwrap().last_seeded_token = String::new();
             }
-            return Ok(());
+            return Ok(false);
         }
 
         if t_count > 1 || has_dot_domain_t || fs_count > 1 || has_dot_domain_fs {
@@ -288,11 +304,25 @@ impl BridgeEngine {
                     .sync_cookies_from_webkit_inner(false, false, None, true, true, None)
                     .await;
             }
-            return Ok(());
+            return Ok(false);
+        }
+
+        if let Some(ref tok) = app_token {
+            let allowed = self
+                .inner
+                .lock()
+                .unwrap()
+                .session_auth
+                .can_reseed_token(tok, for_session_probe);
+            if !allowed {
+                return Ok(false);
+            }
         }
 
         let to_set = Self::account_cookies_to_restore(&saved_map, fs_count > 0);
+        let mut seeded_t = false;
         if !to_set.is_empty() {
+            seeded_t = to_set.iter().any(|c| c.get("name").and_then(|n| n.as_str()) == Some("_t"));
             native_call("setCookies", json!({ "cookies": to_set }), 10).await?;
             if verify_browser_store && app_token.is_some() {
                 for _ in 0..2 {
@@ -307,7 +337,7 @@ impl BridgeEngine {
             }
         }
         self.inner.lock().unwrap().last_seeded_token = app_token.unwrap_or_default();
-        Ok(())
+        Ok(seeded_t)
     }
 
 
@@ -587,9 +617,14 @@ impl BridgeEngine {
                 None
             };
             if payload.is_logged_in {
-                rt.session_auth.note_login_committed(now_mono);
+                if auth_identity_or_token_changed {
+                    rt.session_auth.note_login_committed(now_mono);
+                }
             } else {
-                rt.session_auth = crate::domains::session_auth::SessionAuthStateMachine::default();
+                // Preserve `revoked_token_digests` across logout/expiry host sync so a confirmed
+                // dead `_t` can NEVER be re-seeded; only clear transient settle & server-denied state.
+                rt.session_auth.clear_login_settle();
+                rt.session_auth.server_denied_token_digests.clear();
             }
         }
         if session_switched_or_logged_out {
@@ -722,13 +757,37 @@ impl BridgeEngine {
         if self.inner.lock().unwrap().verifying {
             return false;
         }
-        if self.state.lock().unwrap().current_user.is_none() {
-            return false;
+        let saved_t = {
+            let st = self.state.lock().unwrap();
+            if st.current_user.is_none() {
+                return false;
+            }
+            Self::parse_cookie_map(&st.raw_cookies)
+                .remove("_t")
+                .filter(|v| !v.is_empty() && v != "demo_session_token")
+        };
+        if let Some(ref tok) = saved_t {
+            if !self.inner.lock().unwrap().session_auth.can_reseed_token(tok, false) {
+                // Already proven server-denied or confirmed-revoked: never resurrect or storm
+                // `/session/current.json` with redundant probes before `confirm_passive_expiry` runs.
+                return false;
+            }
         }
         // Atomically verify/re-seed `_t` into WKHTTPCookieStore (serialized by `cookie_lock` + XPC read-back barrier)
-        let _ = self.seed_session_verified(true).await;
+        let seeded_now = self.seed_session_verified_inner(true, false).await.unwrap_or(false);
+        let active_browser_digests = Self::browser_session_token().await.flatten().unwrap_or_default();
+        if active_browser_digests.is_empty() {
+            // `probe_current_session_logged_in` sends `credentials: 'include'` without `User-Api-Key`;
+            // never probe without a live browser `_t` or mis-mark an untested persisted `_t` as denied.
+            return false;
+        }
         match self.probe_current_session_logged_in().await {
             Some(true) => {
+                if let Some(ref tok) = saved_t {
+                    self.inner.lock().unwrap().session_auth.note_authenticated_evidence_for_token(tok);
+                } else {
+                    self.inner.lock().unwrap().session_auth.note_authenticated_evidence();
+                }
                 let _ = native_call(
                     "evaluate",
                     json!({ "script": "(() => { window.__lindoCsrf = null; window.__lindoIgnoreDomCsrf = true; return true; })()" }),
@@ -738,19 +797,33 @@ impl BridgeEngine {
                 true
             }
             Some(false) => {
-                // Allow newly-seeded WKHTTPCookieStore cookie a brief 220ms propagation window to Networking XPC and re-check once
-                tokio::time::sleep(Duration::from_millis(220)).await;
-                if self.probe_current_session_logged_in().await == Some(true) {
-                    let _ = native_call(
-                        "evaluate",
-                        json!({ "script": "(() => { window.__lindoCsrf = null; window.__lindoIgnoreDomCsrf = true; return true; })()" }),
-                        4,
-                    )
-                    .await;
-                    true
-                } else {
-                    false
+                // Only run a single 220ms propagation retry when `setCookies` actually wrote `_t`
+                // during this call (macOS WKHTTPCookieStore XPC flush window); when `_t` was already
+                // live in the browser, immediately record server-denial instead of firing a duplicate 404.
+                if seeded_now {
+                    tokio::time::sleep(Duration::from_millis(220)).await;
+                    if self.probe_current_session_logged_in().await == Some(true) {
+                        if let Some(ref tok) = saved_t {
+                            self.inner.lock().unwrap().session_auth.note_authenticated_evidence_for_token(tok);
+                        } else {
+                            self.inner.lock().unwrap().session_auth.note_authenticated_evidence();
+                        }
+                        let _ = native_call(
+                            "evaluate",
+                            json!({ "script": "(() => { window.__lindoCsrf = null; window.__lindoIgnoreDomCsrf = true; return true; })()" }),
+                            4,
+                        )
+                        .await;
+                        return true;
+                    }
                 }
+                // Only mark the exact browser `_t` digests that were actually sent and rejected by
+                // `/session/current.json` — never poison an untested persisted fallback `_t`.
+                let mut rt = self.inner.lock().unwrap();
+                for digest in &active_browser_digests {
+                    rt.session_auth.note_token_server_denied_digest(digest);
+                }
+                false
             }
             None => false,
         }
@@ -947,16 +1020,27 @@ impl BridgeEngine {
         self.inner.lock().unwrap().host_user_api_key.clone()
     }
 
-    pub(super) async fn observe_guest_session(&self, app: &CoreHostHandle, generation: u64, navigation: u64, visible_page: bool) -> Option<ConfirmedGuestSession> {
+    pub(super) async fn observe_guest_session_detailed(
+        &self,
+        app: &CoreHostHandle,
+        generation: u64,
+        navigation: u64,
+        visible_page: bool,
+        from_foreground_unauth: bool,
+    ) -> GuestSessionObservation {
         if self.host_user_api_key_if_no_browser_t("https://linux.do/").is_some() {
             // Pure User-Api-Key sessions intentionally operate without a browser `_t` cookie;
             // never treat missing browser `_t` or guest HTML documents as server-side session expiry.
-            return None;
+            return GuestSessionObservation::Inconclusive;
         }
-        let identity = self.passive_identity(generation, navigation)?;
+        let Some(identity) = self.passive_identity(generation, navigation) else {
+            return GuestSessionObservation::Inconclusive;
+        };
         let source = if visible_page { "site_window" } else { "background" };
-        let key = self.session_recovery_key(generation, navigation)?;
-        let Some(browser_token) = Self::browser_session_token().await?.filter(|v| !v.is_empty()) else {
+        let Some(key) = self.session_recovery_key(generation, navigation) else {
+            return GuestSessionObservation::Inconclusive;
+        };
+        let Some(browser_token) = Self::browser_session_token().await.flatten().filter(|v| !v.is_empty()) else {
             // Browser cookie store has NO `_t` at all — never mistake a client-side cookie miss for an official logout!
             emit_diag(
                 app,
@@ -966,9 +1050,11 @@ impl BridgeEngine {
                 "浏览器 Cookie 存储缺少 _t，已拒绝误判掉登录并保留本机会话",
                 Some(&format!("source={source} browserHasT=false")),
             );
-            return None;
+            return GuestSessionObservation::Inconclusive;
         };
-        if !visible_page && !self.passive_probe_allowed() { return None; }
+        if !visible_page && !self.passive_probe_allowed_for(from_foreground_unauth) {
+            return GuestSessionObservation::Inconclusive;
+        }
         let confirm = include_str!("../confirm-session-expiry.js");
         // Always pass `false` so confirm-session-expiry fetches BOTH a fresh `/session/current.json` AND a fresh `GET /`
         // document while `_t` is verified in the cookie store, never trusting a stale pre-seed Turnstile document.
@@ -977,7 +1063,9 @@ impl BridgeEngine {
         let status = evidence["status"].as_u64().map(|code| code.to_string()).unwrap_or_else(|| "unknown".into());
         let session_guest = evidence["sessionGuest"].as_bool() == Some(true);
         let page_guest = evidence["pageGuest"].as_bool();
-        if self.session_recovery_key(generation, navigation) != Some(key) { return None; }
+        if self.session_recovery_key(generation, navigation) != Some(key) {
+            return GuestSessionObservation::Inconclusive;
+        }
         self.record_probe_outcome(app, key, &evidence);
         let page = match page_guest { Some(true) => "guest", Some(false) => "unconfirmed", None => "unchecked" };
         emit_diag(app, "INFO", "AUTH", "SessionCheck", "核对站点登录状态",
@@ -989,10 +1077,24 @@ impl BridgeEngine {
             );
         }
         if evidence["authenticated"].as_bool() == Some(true) {
-            self.inner.lock().unwrap().session_auth.note_authenticated_evidence();
+            let mut rt = self.inner.lock().unwrap();
+            if let Some(ref tok) = identity.1 {
+                rt.session_auth.note_authenticated_evidence_for_token(tok);
+            } else {
+                rt.session_auth.note_authenticated_evidence();
+            }
+            return GuestSessionObservation::Authenticated;
+        } else if session_guest {
+            // Even when `GET /` was interrupted (e.g. 429), `/session/current.json` already proved
+            // this exact `_t` is guest on Discourse — mark it `server_denied` immediately so routine
+            // cookie syncs never resurrect it back into Chromium/WebKit.
+            let mut rt = self.inner.lock().unwrap();
+            for digest in &browser_token {
+                rt.session_auth.note_token_server_denied_digest(digest);
+            }
         }
         if !Self::can_confirm_official_session_expiry(Some(&browser_token), session_guest, page_guest) {
-            return None;
+            return GuestSessionObservation::Inconclusive;
         }
         {
             let account_change_pending = self.state.lock().unwrap().account_change_pending;
@@ -1020,7 +1122,7 @@ impl BridgeEngine {
             if decision
                 == crate::domains::session_auth::ServerSessionExpiryDecision::IgnoreNonAuthoritative
             {
-                return None;
+                return GuestSessionObservation::Inconclusive;
             }
         }
 
@@ -1043,10 +1145,10 @@ impl BridgeEngine {
                         "备用 _t 写入浏览器失败，已归还备用凭据并保留本机会话",
                         Some(&format!("source={source} err={err}")),
                     );
-                    return None;
+                    return GuestSessionObservation::Inconclusive;
                 }
                 tokio::time::sleep(Duration::from_millis(800)).await;
-                let Some(fb_browser_token) = Self::browser_session_token().await?.filter(|v| !v.is_empty()) else {
+                let Some(fb_browser_token) = Self::browser_session_token().await.flatten().filter(|v| !v.is_empty()) else {
                     emit_diag(
                         app,
                         "WARN",
@@ -1055,7 +1157,7 @@ impl BridgeEngine {
                         "备用 _t 写入后未在 Cookie 存储中读回，保留当前登录态并退避",
                         Some(&format!("source={source} reason=missing_browser_t")),
                     );
-                    return None;
+                    return GuestSessionObservation::Inconclusive;
                 };
                 let fb_evidence = native_call("evaluate", json!({"isolated":true, "script":script}), 20).await.unwrap_or(Value::Null);
                 if let Some(current) = self.session_recovery_key(generation, navigation) {
@@ -1098,7 +1200,11 @@ impl BridgeEngine {
                 );
                 match decision {
                     FallbackRescueDecision::Recovered { username } => {
-                        self.inner.lock().unwrap().session_auth.note_authenticated_evidence();
+                        self.inner
+                            .lock()
+                            .unwrap()
+                            .session_auth
+                            .note_authenticated_evidence_for_token(&fallback_t);
                         let _ = app.emit(
                             "lindo://session-login-hint",
                             json!({ "username": username, "needed": false }),
@@ -1111,7 +1217,7 @@ impl BridgeEngine {
                             "已通过持久化备用 _t 核验身份并同步恢复登录态，避免误掉登录",
                             Some(&format!("source={source} status={fb_status} user={username}")),
                         );
-                        return None;
+                        return GuestSessionObservation::Authenticated;
                     }
                     FallbackRescueDecision::PreserveAndBackoff(reason) => {
                         emit_diag(
@@ -1122,13 +1228,13 @@ impl BridgeEngine {
                             "备用 _t 复核未确认身份或同步未完成，保留当前登录态并退避",
                             Some(&format!("source={source} status={fb_status} reason={reason}")),
                         );
-                        return None;
+                        return GuestSessionObservation::Inconclusive;
                     }
                     FallbackRescueDecision::ConfirmedGuest => {
                         let Some(confirmed_identity) = latest_identity else {
-                            return None;
+                            return GuestSessionObservation::Inconclusive;
                         };
-                        return Some(ConfirmedGuestSession {
+                        return GuestSessionObservation::ConfirmedGuest(ConfirmedGuestSession {
                             generation,
                             navigation,
                             identity: confirmed_identity,
@@ -1139,13 +1245,50 @@ impl BridgeEngine {
             }
         }
 
-        Some(ConfirmedGuestSession { generation, navigation, identity, browser_token })
+        GuestSessionObservation::ConfirmedGuest(ConfirmedGuestSession {
+            generation,
+            navigation,
+            identity,
+            browser_token,
+        })
     }
 
-    pub(super) fn passive_probe_allowed(&self) -> bool {
+    pub(super) async fn observe_guest_session_with_policy(
+        &self,
+        app: &CoreHostHandle,
+        generation: u64,
+        navigation: u64,
+        visible_page: bool,
+        from_foreground_unauth: bool,
+    ) -> Option<ConfirmedGuestSession> {
+        match self
+            .observe_guest_session_detailed(app, generation, navigation, visible_page, from_foreground_unauth)
+            .await
+        {
+            GuestSessionObservation::ConfirmedGuest(guest) => Some(guest),
+            GuestSessionObservation::Authenticated | GuestSessionObservation::Inconclusive => None,
+        }
+    }
+
+    pub(super) fn passive_probe_allowed_for(&self, from_foreground_unauth: bool) -> bool {
         let rt = self.inner.lock().unwrap();
         let now = Instant::now();
-        !rt.verifying && rt.request_backoff_for(now, None).is_none() && rt.background_backoff(now).is_none()
+        if rt.verifying {
+            return false;
+        }
+        // Always respect genuine server `Retry-After` / rate-limit waits.
+        if rt.rate_limit_response(now).is_some()
+            || rt.background_read_wait_until.is_some_and(|u| now < u)
+        {
+            return false;
+        }
+        if from_foreground_unauth {
+            // An active foreground `403 not_logged_in` reached Discourse origin cleanly; do not
+            // let a stale background-only challenge cooldown starve session expiry confirmation.
+            true
+        } else {
+            rt.request_backoff_for(now, None).is_none() && rt.background_backoff(now).is_none()
+        }
     }
 
     pub(super) fn record_probe_outcome(&self, app: &CoreHostHandle, key: [u8; 32], evidence: &Value) {
@@ -1161,7 +1304,14 @@ impl BridgeEngine {
         let fault = &evidence["fault"];
         let stage = if fault["stage"] == "home" { "home" } else { "session" };
         let status = fault["status"].as_u64().unwrap_or_default();
-        if status == 429 { self.api_pacer.lock().unwrap().on_rate_limit(now); }
+        // When `/session/current.json` already passed CF cleanly and returned guest (`sessionGuest=true`),
+        // a Cloudflare 429 on the secondary `GET /` HTML cross-check must still pause background probes
+        // (`note_probe_fault` above) but should NOT throttle the foreground API pacer.
+        let secondary_home_after_session_guest =
+            stage == "home" && evidence["sessionGuest"] == true;
+        if status == 429 && !secondary_home_after_session_guest {
+            self.api_pacer.lock().unwrap().on_rate_limit(now);
+        }
         let header = fault["challenge"].as_str().is_some_and(|v| v.eq_ignore_ascii_case("challenge"));
         let html = fault["htmlChallenge"] == true;
         let wait = server_wait_hint(fault, (now_epoch_ms() / 1000) as i64);
@@ -1170,37 +1320,46 @@ impl BridgeEngine {
     }
 
     pub(super) async fn confirm_passive_expiry(
-        &self, app: &CoreHostHandle, generation: u64, navigation: u64, key: [u8; 32], restore: bool,
+        &self,
+        app: &CoreHostHandle,
+        generation: u64,
+        navigation: u64,
+        key: [u8; 32],
+        restore: bool,
+        from_foreground_unauth: bool,
     ) {
         let current = || self.session_recovery_key(generation, navigation) == Some(key)
             && !self.inner.lock().unwrap().verifying;
-        if !current() || !self.passive_probe_allowed() { return; }
+        if !current() || !self.passive_probe_allowed_for(from_foreground_unauth) { return; }
         let needs_seed = restore
             || Self::browser_session_token()
                 .await
                 .is_none_or(|opt| opt.is_none_or(|v| v.is_empty()));
         if needs_seed {
-            let saved_t_revoked = {
+            let can_probe_seed = {
                 let raw_cookies = self.state.lock().unwrap().raw_cookies.clone();
                 let saved_t = Self::parse_cookie_map(&raw_cookies).remove("_t");
                 saved_t.as_deref().is_some_and(|t| {
-                    self.inner.lock().unwrap().session_auth.is_token_revoked(t)
+                    self.inner.lock().unwrap().session_auth.can_reseed_token(t, true)
                 })
             };
-            if !saved_t_revoked {
+            if can_probe_seed {
                 // Preserve the browser cookie barrier while avoiding a replay of the background read.
-                if self.seed_session_verified(true).await.is_err() || !current() { return; }
-                // Match Android's confirmation interval, outside all locks.
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                if !current() || !self.passive_probe_allowed() {
-                    return;
+                let Ok(seeded_now) = self.seed_session_verified_for_session_probe().await else { return };
+                if !current() { return; }
+                if seeded_now {
+                    // Match Android's confirmation interval, outside all locks.
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    if !current() || !self.passive_probe_allowed_for(from_foreground_unauth) {
+                        return;
+                    }
                 }
             }
         }
         let allow_expiry = self.inner.lock().unwrap().last_login_at
             .is_none_or(|t| t.elapsed() >= Duration::from_secs(20));
         if !allow_expiry && !restore { return; }
-        let Some(guest) = self.observe_guest_session(app, generation, navigation, false).await else { return };
+        let Some(guest) = self.observe_guest_session_with_policy(app, generation, navigation, false, from_foreground_unauth).await else { return };
         if !allow_expiry || !current() { return; }
         // Give an interactive window priority. It checks its own guest document in the new navigation.
         let Ok(_verify) = self.verify_lock.try_lock() else { return };
@@ -1224,13 +1383,18 @@ impl BridgeEngine {
         ) {
             return;
         }
+        // Strict lock order (`state` -> `inner`): extract `saved_t` before locking `inner`.
+        let saved_t = {
+            let raw = self.state.lock().unwrap().raw_cookies.clone();
+            Self::parse_cookie_map(&raw).remove("_t")
+        };
         {
             let mut rt = self.inner.lock().unwrap();
             for digest in &guest.browser_token {
                 rt.session_auth.note_token_revoked_digest(digest);
             }
-            if let Some(saved_t) = Self::parse_cookie_map(&self.state.lock().unwrap().raw_cookies).remove("_t") {
-                rt.session_auth.note_token_revoked(&saved_t);
+            if let Some(ref tok) = saved_t {
+                rt.session_auth.note_token_revoked(tok);
             }
         }
         if let Err(error) = native_call("resetAccountBrowser", json!({}), 10).await {

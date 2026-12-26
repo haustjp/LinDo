@@ -469,8 +469,37 @@ export class LindoDiscourseClient {
   static pollMessageBus(params: {
     clientId: string;
     channels: Record<string, string | number>;
-  }): Promise<{ messages: Array<Record<string, unknown>> }> {
+    foreground?: boolean;
+    disableLongPolling?: boolean;
+  }): Promise<{
+    messages: Array<Record<string, unknown>>;
+    deferred?: boolean;
+    nextDelayMs?: number;
+    liveConfirmed?: boolean;
+    fallbackPollingNeeded?: boolean;
+    unsupported?: boolean;
+    suspended?: boolean;
+    disabledReason?: string;
+  }> {
     return LindoDiscourseClient.call("poll_message_bus", params);
+  }
+
+  static getMessageBusStatus(): Promise<{
+    discovered: boolean;
+    baseUrl: string;
+    crossOrigin: boolean;
+    hasSharedKey: boolean;
+    enabled: boolean;
+    liveConfirmed: boolean;
+    fallbackPollingNeeded: boolean;
+    endpointUnsupported: boolean;
+    challengeSuspended: boolean;
+    transportSuspended: boolean;
+    authSuspended: boolean;
+    disabledReason: string;
+    backoffRemainingMs: number;
+  }> {
+    return LindoDiscourseClient.call("message_bus_status", {});
   }
 
   static fetchDirectLinkPreview(params: {
@@ -708,6 +737,7 @@ export class LindoDiscourseClient {
     title?: string;
     categoryId?: number | null;
     tags?: string[];
+    tagIds?: Record<string, number>;
     includeCategoryAndTags?: boolean;
   }): Promise<{ ok: boolean; title?: string }> {
     return LindoDiscourseClient.call("update_topic_metadata", params);
@@ -722,6 +752,7 @@ export class LindoDiscourseClient {
     raw: string;
     categoryId: number;
     tags: string[];
+    tagIds?: Record<string, number>;
     archetype?: string;
     isWarning?: boolean;
     draftKey?: string;

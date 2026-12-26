@@ -44,6 +44,7 @@ mod cookie_jar;
 mod diagnostics;
 mod js_transport;
 mod media_clipboard;
+mod message_bus;
 mod qr_login;
 mod route_recycle;
 mod session;
@@ -99,6 +100,7 @@ pub struct BridgeEngine {
     pub(crate) account_lock: RwLock<()>,
     nav_lock: RwLock<()>,
     priority_gate: PriorityGate,
+    message_bus_sem: Semaphore,
     total_media_sem: Semaphore,
     avatar_sem: Semaphore,
     emoji_sem: Semaphore,
@@ -173,6 +175,8 @@ pub struct BridgeRuntime {
     challenge_429_streak: u32,
     screentrack: Arc<StdMutex<crate::domains::screentrack::ScreenTrackStateMachine>>,
     session_auth: crate::domains::session_auth::SessionAuthStateMachine,
+    pub(super) message_bus: crate::net::message_bus_policy::MessageBusPolicyState,
+    pub(super) active_message_bus_req_key: Option<String>,
     cf_attention_notified: bool,
     pub verifying: bool,
     login_window_open: bool,
@@ -411,6 +415,7 @@ impl BridgeEngine {
             account_lock: RwLock::new(()),
             nav_lock: RwLock::new(()),
             priority_gate: PriorityGate::new(3, 1),
+            message_bus_sem: Semaphore::new(1),
             // Conservative 3-lane media concurrency (max 3 total in-flight) + AIMD media pacer so same-origin `/uploads/` never 429 JSON APIs
             total_media_sem: Semaphore::new(3),
             avatar_sem: Semaphore::new(1),
@@ -465,6 +470,8 @@ impl BridgeEngine {
                 challenge_429_streak: 0,
                 screentrack,
                 session_auth: crate::domains::session_auth::SessionAuthStateMachine::default(),
+                message_bus: crate::net::message_bus_policy::MessageBusPolicyState::default(),
+                active_message_bus_req_key: None,
                 cf_attention_notified: false,
                 verifying: false,
                 login_window_open: false,

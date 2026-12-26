@@ -290,6 +290,9 @@ export function buildLinDoPalette(isDark: boolean, themeKey: BrandThemeKey, ligh
     palette.inkSecondary = isDark ? '#9A9A9A' : '#646464';
     palette.inkTertiary = isDark ? '#7E7E7E' : '#7A7A7A';
     palette.hairline = isDark ? '#383838' : '#E5E7EB';
+    if (isDark) {
+      palette.onAccent = palette.canvas;
+    }
   } else if (preset === 'soft_charcoal') {
     palette.canvas = isDark ? '#1C2128' : '#F2F4F7';
     palette.groupedCanvas = isDark ? '#191E24' : '#EAECEF';
@@ -305,6 +308,9 @@ export function buildLinDoPalette(isDark: boolean, themeKey: BrandThemeKey, ligh
     palette.inkSecondary = isDark ? '#909DAB' : '#545E6D';
     palette.inkTertiary = isDark ? '#768390' : '#6B7585';
     palette.hairline = isDark ? '#373E47' : '#D5DAE2';
+    if (isDark) {
+      palette.onAccent = palette.canvas;
+    }
   }
   return palette;
 }

@@ -83,12 +83,18 @@ export class StoredPreferencesSnapshot {
   wideSplitEnabled: boolean = true;
   splitFraction: number = 0.5;
   enableAnimations: boolean = false;
+  hideMascot: boolean = false;
   showHomeMotto: boolean = false;
+  defaultFeedSort: string = 'latest';
   autoOpenFirstTopic: boolean = false;
   keepOpenTopics: boolean = false;
   rememberReadingFloor: boolean = true;
   expandFloorRepliesByDefault: boolean = false;
   flatPostStreamLayout: boolean = false;
+  showExactPostTime: boolean = false;
+  compactAdjacentReplyQuote: boolean = true;
+  quickImmersiveReader: boolean = false;
+  defaultImmersiveReader: boolean = false;
   quickSilentBookmark: boolean = false;
   showPostSignatures: boolean = true;
   playAnimatedSignatures: boolean = true;
@@ -97,11 +103,17 @@ export class StoredPreferencesSnapshot {
   readerWidthMode: string = 'standard';
   readerPaperMode: string = 'theme';
   lockPhonePortrait: boolean = false;
+  floatingRefreshButton: boolean = false;
+  floatingRefreshOnRight: boolean = true;
+  floatingRefreshYRatio: number = 0.82;
+  verticalFloorScrubber: boolean = true;
+  openExternalLinksInAppTab: boolean = true;
   pendingFeedNewTopicsOnly: boolean = false;
+  chatRich: boolean = true;
   navOrder: string = 'HOME,DISCOVER,PUBLISH,MESSAGES,PROFILE';
   discoverSectionOrder: string = 'HOT_TOPICS,CATEGORIES,TAGS,ECOSYSTEM';
   echRoutingMode: string = 'ech_force_direct';
-  appIconArtwork: string = 'lin_auto';
+  appIconArtwork: string = 'emblem_auto';
   appIconBg: string = 'system';
 }
 

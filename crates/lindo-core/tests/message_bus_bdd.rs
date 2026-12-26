@@ -1,0 +1,238 @@
+//! BDD behavioral contracts for single-track Discourse MessageBus long-polling:
+//! - Strict SSRF host allowlist & Discourse wire parsing (JSON array + chunked `|` frames)
+//! - Zero blind cold-start probing before config discovery
+//! - Cross-origin `X-Shared-Session-Key` account isolation
+//! - Instant 404 circuit-breaker & 3-hit Cloudflare challenge suspension (never poisons browsing)
+//! - Subdomain telemetry URL classification across `*.linux.do`, `*.ldstatic.com`, `*.idcflare.com`
+
+use lindo_core::net::challenge_classify::{
+    is_passive_background_poll_url, is_telemetry_poll_url,
+};
+use lindo_core::net::message_bus_policy::{
+    is_allowed_message_bus_poll_url, parse_message_bus_response_body,
+    validate_message_bus_base_url, MessageBusDispatchDecision, MessageBusEndpoint,
+    MessageBusPolicyState, MessageBusPollOutcome, MESSAGE_BUS_CHALLENGE_BACKOFF_STEPS_MS,
+    MESSAGE_BUS_EMPTY_GAP_MS, MESSAGE_BUS_MIN_EVENT_GAP_MS,
+};
+
+#[test]
+fn bdd_message_bus_url_validation_rejects_untrusted_hosts_and_accepts_discourse_origins() {
+    // Given: canonical same-origin and trusted Discourse/Linux.do polling origins
+    assert_eq!(
+        validate_message_bus_base_url("/"),
+        Some(MessageBusEndpoint {
+            base_url: "https://linux.do".to_string(),
+            cross_origin: false,
+        })
+    );
+    assert_eq!(
+        validate_message_bus_base_url("https://www.linux.do/"),
+        Some(MessageBusEndpoint {
+            base_url: "https://linux.do".to_string(),
+            cross_origin: false,
+        })
+    );
+    assert_eq!(
+        validate_message_bus_base_url("https://ping.linux.do/"),
+        Some(MessageBusEndpoint {
+            base_url: "https://ping.linux.do".to_string(),
+            cross_origin: true,
+        })
+    );
+    assert_eq!(
+        validate_message_bus_base_url("https://mb.idcflare.com"),
+        Some(MessageBusEndpoint {
+            base_url: "https://mb.idcflare.com".to_string(),
+            cross_origin: true,
+        })
+    );
+    assert_eq!(
+        validate_message_bus_base_url("https://bus.ldstatic.com/sub/"),
+        Some(MessageBusEndpoint {
+            base_url: "https://bus.ldstatic.com/sub".to_string(),
+            cross_origin: true,
+        })
+    );
+
+    // Then: untrusted domains, HTTP downgrade, userinfo, query/fragment, and path traversal MUST be rejected
+    for bad in [
+        "http://ping.linux.do",
+        "https://evil.example.com",
+        "https://linux.do.evil.com",
+        "https://user:pass@ping.linux.do",
+        "https://ping.linux.do/?a=1",
+        "https://ping.linux.do/#frag",
+        "https://ping.linux.do/../secret",
+        "https://ping.linux.do:8443",
+    ] {
+        assert_eq!(
+            validate_message_bus_base_url(bad),
+            None,
+            "Untrusted or malformed base URL must be rejected: {bad}"
+        );
+    }
+
+    assert!(is_allowed_message_bus_poll_url(
+        "https://ping.linux.do/message-bus/abc123/poll"
+    ));
+    assert!(is_allowed_message_bus_poll_url(
+        "https://linux.do/message-bus/abc123/poll?dlp=t"
+    ));
+    assert!(!is_allowed_message_bus_poll_url(
+        "https://evil.com/message-bus/abc123/poll"
+    ));
+    assert!(!is_allowed_message_bus_poll_url(
+        "https://linux.do/admin/users.json"
+    ));
+}
+
+#[test]
+fn bdd_message_bus_parses_both_json_arrays_and_chunked_pipe_frames_and_rejects_cf_html() {
+    // 1. Standard JSON array (Dont-Chunk: true)
+    let plain = r#"[{"channel":"/notification/42","message_id":9,"data":{"unread_notifications":1}}]"#;
+    let parsed_plain = parse_message_bus_response_body(plain).unwrap();
+    assert_eq!(parsed_plain.len(), 1);
+    assert_eq!(parsed_plain[0]["channel"], "/notification/42");
+
+    // 2. Chunked MessageBus response separated by `\r\n|\r\n`
+    let chunked = "[{\"channel\":\"/__status\",\"message_id\":-1,\"data\":{\"/notification/42\":9}}]\r\n|\r\n[{\"channel\":\"/notification/42\",\"message_id\":10,\"data\":{\"unread_notifications\":2}}]\r\n|\r\n";
+    let parsed_chunked = parse_message_bus_response_body(chunked).unwrap();
+    assert_eq!(parsed_chunked.len(), 2);
+    assert_eq!(parsed_chunked[1]["message_id"], 10);
+
+    // 3. Empty body -> empty array; Cloudflare HTML interstitial -> Err
+    assert!(parse_message_bus_response_body("   ").unwrap().is_empty());
+    assert!(parse_message_bus_response_body("<html><title>Just a moment...</title></html>").is_err());
+    assert!(parse_message_bus_response_body("{\"error\":\"not array\"}").is_err());
+}
+
+#[test]
+fn bdd_message_bus_circuit_breaks_404_immediately_and_suspends_after_3_cf_challenges_with_account_isolation() {
+    let mut policy = MessageBusPolicyState::default();
+    let t0: i64 = 1_770_000_000_000;
+
+    // Given: cold start before HTML config discovery
+    // Then: MUST NOT blindly dispatch requests
+    assert_eq!(
+        policy.can_poll_now("jedilus", t0),
+        MessageBusDispatchDecision::Disabled {
+            reason: "undiscovered"
+        }
+    );
+    assert!(policy.fallback_polling_needed());
+
+    // When: cross-origin MessageBus discovered WITHOUT shared_session_key
+    policy.apply_discovered_config(Some("https://ping.linux.do"), None, "jedilus", t0);
+    assert_eq!(
+        policy.can_poll_now("jedilus", t0),
+        MessageBusDispatchDecision::Disabled {
+            reason: "missing_shared_session_key"
+        }
+    );
+
+    // When: shared_session_key arrives for @jedilus
+    policy.apply_discovered_config(
+        Some("https://ping.linux.do"),
+        Some("sk_jedilus_abc"),
+        "jedilus",
+        t0 + 100,
+    );
+    assert_eq!(
+        policy.can_poll_now("jedilus", t0 + 100),
+        MessageBusDispatchDecision::Allowed {
+            base_url: "https://ping.linux.do".to_string(),
+            cross_origin: true,
+            shared_session_key: Some("sk_jedilus_abc".to_string()),
+        }
+    );
+    // Another account MUST NEVER inherit @jedilus's shared_session_key!
+    assert_eq!(
+        policy.can_poll_now("other_user", t0 + 100),
+        MessageBusDispatchDecision::Disabled {
+            reason: "missing_shared_session_key"
+        }
+    );
+
+    // When: long-poll succeeds with live events -> confirms live, relaxes fallback polling, enforces >=1.5s floor
+    let ok_step = policy.record_poll_outcome(MessageBusPollOutcome::Success { had_messages: true }, t0 + 5_000);
+    assert_eq!(ok_step.next_delay_ms, MESSAGE_BUS_MIN_EVENT_GAP_MS);
+    assert!(!ok_step.suspended);
+    assert!(!policy.fallback_polling_needed());
+
+    let empty_step = policy.record_poll_outcome(MessageBusPollOutcome::Success { had_messages: false }, t0 + 30_000);
+    assert_eq!(empty_step.next_delay_ms, MESSAGE_BUS_EMPTY_GAP_MS);
+
+    // When: 3 consecutive Cloudflare challenges hit MessageBus -> escalates 60s -> 180s -> suspends on #3
+    let c1 = policy.record_poll_outcome(
+        MessageBusPollOutcome::ChallengeOrRateLimit { retry_after_ms: None },
+        t0 + 40_000,
+    );
+    assert_eq!(c1.next_delay_ms, MESSAGE_BUS_CHALLENGE_BACKOFF_STEPS_MS[0]);
+    assert!(!c1.suspended);
+    assert!(policy.fallback_polling_needed());
+
+    let c2 = policy.record_poll_outcome(
+        MessageBusPollOutcome::ChallengeOrRateLimit { retry_after_ms: None },
+        t0 + 110_000,
+    );
+    assert_eq!(c2.next_delay_ms, MESSAGE_BUS_CHALLENGE_BACKOFF_STEPS_MS[1]);
+    assert!(!c2.suspended);
+
+    let c3 = policy.record_poll_outcome(
+        MessageBusPollOutcome::ChallengeOrRateLimit { retry_after_ms: None },
+        t0 + 300_000,
+    );
+    assert!(c3.suspended);
+    assert_eq!(
+        policy.can_poll_now("jedilus", t0 + 301_000),
+        MessageBusDispatchDecision::Disabled {
+            reason: "challenge_suspended"
+        }
+    );
+
+    // When: verification passes -> challenge suspension clears cleanly
+    policy.on_verify_passed();
+    assert!(matches!(
+        policy.can_poll_now("jedilus", t0 + 302_000),
+        MessageBusDispatchDecision::Allowed { .. }
+    ));
+
+    // When: non-challenge 404 arrives -> permanently circuit-breaks for this session (survives verify/network change!)
+    let u = policy.record_poll_outcome(MessageBusPollOutcome::UnsupportedEndpoint, t0 + 303_000);
+    assert!(u.endpoint_unsupported);
+    assert!(u.suspended);
+    policy.on_verify_passed();
+    policy.on_network_changed();
+    assert_eq!(
+        policy.can_poll_now("jedilus", t0 + 304_000),
+        MessageBusDispatchDecision::Disabled {
+            reason: "endpoint_unsupported"
+        }
+    );
+
+    // When: session changes (new login / account switch) -> clears old key and unsupported flag cleanly
+    policy.on_session_changed();
+    assert!(policy.shared_session_key.is_none());
+    assert!(!policy.endpoint_unsupported);
+}
+
+#[test]
+fn bdd_message_bus_subdomain_urls_stay_strictly_classified_as_isolated_telemetry() {
+    for url in [
+        "https://linux.do/message-bus/cid123/poll",
+        "https://ping.linux.do/message-bus/cid123/poll",
+        "https://mb.idcflare.com/message-bus/cid123/poll",
+        "https://bus.ldstatic.com/message-bus/cid123/poll",
+    ] {
+        assert!(
+            is_telemetry_poll_url(url),
+            "MessageBus poll URL must be classified as isolated telemetry: {url}"
+        );
+        assert!(
+            is_passive_background_poll_url("POST", url),
+            "MessageBus POST must be classified as passive background poll: {url}"
+        );
+    }
+    assert!(!is_telemetry_poll_url("https://evil.com/message-bus/cid123/poll"));
+    assert!(!is_telemetry_poll_url("https://linux.do/posts.json?q=/message-bus/"));
+}

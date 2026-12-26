@@ -49,9 +49,14 @@ describe("Desktop app icon switching & office remix icons", () => {
     document.documentElement.removeAttribute("style");
   });
 
-  it("validates all 15 artworks (5 Brand v4 Lin + 10 legacy), 38 icon keys, and hideMascot fallback rules", () => {
-    expect(DEFAULT_DESKTOP_APP_ICON).toBe("lin_auto");
+  it("validates all 20 artworks (5 Brand v5 Emblem + 5 Brand v4 Lin + 10 legacy), 43 icon keys, and hideMascot fallback rules", () => {
+    expect(DEFAULT_DESKTOP_APP_ICON).toBe("emblem_auto");
     expect(DESKTOP_ICON_ARTWORKS.map((a) => a.id)).toEqual([
+      "emblem_auto",
+      "emblem_amber",
+      "emblem_ceramic",
+      "emblem_sunset",
+      "emblem_champagne",
       "lin_auto",
       "lin_amber",
       "lin_ceramic",
@@ -68,8 +73,9 @@ describe("Desktop app icon switching & office remix icons", () => {
       "bolt",
       "chat",
     ]);
-    expect(VALID_DESKTOP_APP_ICONS).toHaveLength(38);
+    expect(VALID_DESKTOP_APP_ICONS).toHaveLength(43);
     expect(normalizeDesktopAppIcon(undefined)).toBe(DEFAULT_DESKTOP_APP_ICON);
+    expect(normalizeDesktopAppIcon(" EMBLEM_CERAMIC ")).toBe("emblem_ceramic");
     expect(normalizeDesktopAppIcon(" LIN_CERAMIC ")).toBe("lin_ceramic");
     expect(normalizeDesktopAppIcon(" BOLT_BLUE ")).toBe("bolt_blue");
     expect(normalizeDesktopAppIcon("bad_value")).toBe(DEFAULT_DESKTOP_APP_ICON);
@@ -78,7 +84,10 @@ describe("Desktop app icon switching & office remix icons", () => {
     expect(resolveDesktopIconBackgroundHex("green", true)).toBe("#07C160");
     expect(resolveDesktopIconBackgroundHex("system", true)).toBe("#121212");
 
-    // Brand v4 Lin icons are non-mascot; mascot artwork falls back to official under hideMascot=true; office remix icons stay intact.
+    // Brand v5 Emblem & Brand v4 Lin icons are non-mascot; mascot artwork falls back to official under hideMascot=true; office remix icons stay intact.
+    expect(
+      resolveDisplayedDesktopArtwork(parseDesktopAppIcon("emblem_auto").artwork, true).id
+    ).toBe("emblem_auto");
     expect(
       resolveDisplayedDesktopArtwork(parseDesktopAppIcon("lin_auto").artwork, true).id
     ).toBe("lin_auto");
@@ -107,7 +116,7 @@ describe("Desktop app icon switching & office remix icons", () => {
       autoOpenFirstTopic: false,
       keepOpenTopics: false,
       hideMascot: false,
-      appIcon: "lin_auto",
+      appIcon: "emblem_auto",
       discoverSectionOrder: ["hot-topics", "categories", "tags", "ecosystem"],
     };
 
@@ -187,18 +196,27 @@ describe("Desktop app icon switching & office remix icons", () => {
       appIconRowBtn!.click();
     });
 
-    // All 15 artwork radios must be present (5 Brand v4 Lin placed first + 10 legacy artworks kept)
+    // All 20 artwork radios must be present (5 Brand v5 Emblem first + 5 preserved Brand v4 Lin + 10 legacy artworks kept)
     for (const label of [
-      "Lin 自动", "朝阳琥珀", "曦白琉璃", "霞光暮金", "清朗香槟",
+      "书页自动", "朝阳琥珀", "曦白琉璃", "霞光暮金", "清朗香槟",
+      "Lin 自动", "Lin 琥珀", "Lin 琉璃", "Lin 暮金", "Lin 香槟",
       "开心", "经典", "眨眼", "惊讶", "困困", "LINUX DO", "代码", "飞羽", "闪讯", "气泡",
     ]) {
       expect(el.querySelector(`button[role="radio"][aria-label="${label}"]`)).not.toBeNull();
     }
 
-    // Select 曦白琉璃 -> picks lin_ceramic
+    // Select 曦白琉璃 -> picks emblem_ceramic
     const ceramicBtn = el.querySelector<HTMLButtonElement>('button[role="radio"][aria-label="曦白琉璃"]');
     await act(async () => {
       ceramicBtn!.click();
+    });
+    expect(iconCalls.at(-1)?.key).toBe("emblem_ceramic");
+    expect(el.querySelector('img[src="/brand/emblem-ceramic.svg"]')).not.toBeNull();
+
+    // Select preserved Lin 琉璃 -> picks lin_ceramic
+    const linCeramicBtn = el.querySelector<HTMLButtonElement>('button[role="radio"][aria-label="Lin 琉璃"]');
+    await act(async () => {
+      linCeramicBtn!.click();
     });
     expect(iconCalls.at(-1)?.key).toBe("lin_ceramic");
     expect(el.querySelector('img[src="/brand/lin-ceramic.svg"]')).not.toBeNull();

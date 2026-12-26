@@ -785,6 +785,10 @@ async fn test_upstream_send_timeout_and_notify_network_changed_bump_gen() {
         std::time::Duration::from_secs(95)
     );
     assert_eq!(
+        tls_upstream::upstream_send_timeout_for_path(&http::Method::POST, "/message-bus/abc123/poll"),
+        std::time::Duration::from_secs(35)
+    );
+    assert_eq!(
         tls_upstream::upstream_send_timeout_for_path(&http::Method::POST, "/posts.json"),
         std::time::Duration::from_secs(25)
     );

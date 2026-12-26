@@ -992,6 +992,61 @@
     }
 
     #[test]
+    fn secondary_home_429_after_session_guest_does_not_throttle_foreground_api_pacer() {
+        struct NoopPacerHost;
+        impl crate::host::CoreHostBackend for NoopPacerHost {
+            fn emit_json(&self, _event: &str, _payload: Value) {}
+            fn open_external_url(&self, _url: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn bridge_engine(&self) -> Option<Arc<BridgeEngine>> {
+                None
+            }
+        }
+        let host = CoreHostHandle::from_arc(Arc::new(NoopPacerHost));
+        let engine = BridgeEngine::new(PersistedState::default());
+        let initial_rate = engine.api_pacer.lock().unwrap().current_rate();
+
+        // 1. Secondary `stage=home` CF 429 after `/session/current.json` already confirmed guest (404)
+        //    must still pause background probes without throttling the foreground API pacer.
+        engine.record_probe_outcome(
+            &host,
+            [9; 32],
+            &json!({
+                "status": 404,
+                "sessionGuest": true,
+                "pageGuest": null,
+                "fault": { "stage": "home", "status": 429, "challenge": "challenge" }
+            }),
+        );
+        assert_eq!(
+            engine.api_pacer.lock().unwrap().current_rate(),
+            initial_rate,
+            "secondary stage=home 429 after sessionGuest=true must not throttle foreground api_pacer"
+        );
+        assert!(
+            engine.inner.lock().unwrap().background_backoff(Instant::now()).is_some(),
+            "secondary stage=home challenge must still pause background probes"
+        );
+
+        // 2. Genuine `stage=session` 429 MUST still throttle the API pacer.
+        engine.record_probe_outcome(
+            &host,
+            [9; 32],
+            &json!({
+                "status": 429,
+                "sessionGuest": false,
+                "pageGuest": null,
+                "fault": { "stage": "session", "status": 429, "challenge": "challenge" }
+            }),
+        );
+        assert!(
+            engine.api_pacer.lock().unwrap().current_rate() < initial_rate,
+            "genuine stage=session 429 must still slow down api_pacer"
+        );
+    }
+
+    #[test]
     fn first_matching_explicit_retry_only_per_challenge() {
         let engine = BridgeEngine::new(PersistedState::default());
         let now = Instant::now();
@@ -3312,6 +3367,7 @@
                         Some("cf_old"),
                         &initial_jar,
                         None,
+                        false,
                     )
                     .await
             }))
@@ -3333,6 +3389,7 @@
                         Some("cf_old"),
                         &initial_jar,
                         Some("cf_fresh_live".to_string()),
+                        false,
                     )
                     .await
             }))
@@ -3344,5 +3401,359 @@
         assert_eq!(
             engine_some.cf_authority.lock().unwrap().incumbent.as_deref(),
             Some("cf_fresh_live")
+        );
+    }
+
+    #[test]
+    fn bridge_engine_dead_token_stops_zombie_reseed_and_reprobe_auth_denied_expires_session() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        struct RecordingHost {
+            events: std::sync::Mutex<Vec<(String, Value)>>,
+        }
+        impl crate::host::CoreHostBackend for RecordingHost {
+            fn emit_json(&self, event: &str, payload: Value) {
+                self.events.lock().unwrap().push((event.to_string(), payload));
+            }
+            fn open_external_url(&self, _url: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn bridge_engine(&self) -> Option<Arc<BridgeEngine>> {
+                None
+            }
+        }
+        let rec_host = Arc::new(RecordingHost {
+            events: std::sync::Mutex::new(Vec::new()),
+        });
+        let host = CoreHostHandle::from_arc(rec_host.clone());
+
+        let mut st = PersistedState::default();
+        st.current_user = Some(
+            serde_json::from_value(json!({
+                "userId": 42, "username": "jedilus", "displayName": "Jedilus", "avatarTemplate": ""
+            }))
+            .unwrap(),
+        );
+        st.raw_cookies = "_t=tok_dead_4e2825; cf_clearance=cf_old".to_string();
+        let engine = BridgeEngine::new(st);
+
+        // 1. Simulate server `setT=expire` leaving browser `_t` absent, then `recover_session_for_replay`:
+        //    First replay seeds `tok_dead_4e2825` once and probes `/session/current.json` -> 404.
+        //    It MUST mark `tok_dead_4e2825` as `server_denied`.
+        let set_cookie_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let session_probe_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let browser_has_t = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let hook_dead: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> = {
+            let set_c = Arc::clone(&set_cookie_calls);
+            let probe_c = Arc::clone(&session_probe_calls);
+            let has_t = Arc::clone(&browser_has_t);
+            Arc::new(move |method, params| match method {
+                "cookies" => {
+                    if has_t.load(Ordering::SeqCst) {
+                        Ok(json!({
+                            "cookies": [
+                                { "name": "_t", "value": "tok_dead_4e2825", "domain": "linux.do", "hostOnly": true },
+                                { "name": "cf_clearance", "value": "cf_fresh_live", "domain": ".linux.do", "hostOnly": false }
+                            ]
+                        }))
+                    } else {
+                        Ok(json!({
+                            "cookies": [
+                                { "name": "cf_clearance", "value": "cf_fresh_live", "domain": ".linux.do", "hostOnly": false }
+                            ]
+                        }))
+                    }
+                }
+                "setCookies" => {
+                    set_c.fetch_add(1, Ordering::SeqCst);
+                    has_t.store(true, Ordering::SeqCst);
+                    Ok(json!(true))
+                }
+                "evaluate" => {
+                    let script = params["script"].as_str().unwrap_or("");
+                    if script.contains("/session/current.json") {
+                        probe_c.fetch_add(1, Ordering::SeqCst);
+                        // Discourse responds 404 and clears `_t` via `Set-Cookie: _t=; Max-Age=0`
+                        has_t.store(false, Ordering::SeqCst);
+                        return Ok(json!({
+                            "status": 404,
+                            "body": "",
+                            "challenge": "",
+                            "contentType": "text/plain"
+                        }));
+                    }
+                    Ok(json!(true))
+                }
+                _ => Ok(json!(true)),
+            })
+        };
+        let recovered_first = rt.block_on(TEST_NATIVE_CALL_HOOK.scope(hook_dead.clone(), async {
+            engine.recover_session_for_replay().await
+        }));
+        assert!(!recovered_first);
+        assert!(
+            engine
+                .inner
+                .lock()
+                .unwrap()
+                .session_auth
+                .is_token_server_denied("tok_dead_4e2825"),
+            "authoritative 404 on /session/current.json must mark token server_denied"
+        );
+        let sets_after_first = set_cookie_calls.load(Ordering::SeqCst);
+        let probes_after_first = session_probe_calls.load(Ordering::SeqCst);
+        assert_eq!(sets_after_first, 1);
+
+        // 2. Subsequent routine `sync_cookies_from_webkit` AND second `recover_session_for_replay`
+        //    MUST NOT resurrect `tok_dead_4e2825` or fire redundant `/session/current.json` probes!
+        rt.block_on(TEST_NATIVE_CALL_HOOK.scope(hook_dead.clone(), async {
+            let _ = engine.sync_cookies_from_webkit(false).await;
+            assert!(!engine.recover_session_for_replay().await);
+        }));
+        assert_eq!(
+            set_cookie_calls.load(Ordering::SeqCst),
+            sets_after_first,
+            "routine cookie sync & replay must NEVER resurrect a server_denied `_t`"
+        );
+        assert_eq!(
+            session_probe_calls.load(Ordering::SeqCst),
+            probes_after_first,
+            "already server_denied `_t` must NOT storm /session/current.json again"
+        );
+
+        // 2b. Routine same-token `sync_host_session_auth(is_logged_in=true)` MUST NOT clear
+        //     `server_denied_token_digests`, and logout sync (`is_logged_in=false`) MUST preserve
+        //     confirmed `revoked_token_digests`.
+        engine.sync_host_session_auth(HostSessionAuthSync {
+            is_logged_in: true,
+            username: Some("jedilus".to_string()),
+            user_id: Some(42),
+            raw_cookies: Some("_t=tok_dead_4e2825; cf_clearance=cf_old".to_string()),
+            user_api_key: None,
+            user_api_client_id: None,
+            session_generation: Some(0),
+            defer_browser_t_sweep: false,
+            cf_clearance_updated_at_ms: None,
+            scope: None,
+        });
+        assert!(
+            engine
+                .inner
+                .lock()
+                .unwrap()
+                .session_auth
+                .is_token_server_denied("tok_dead_4e2825"),
+            "same-token sync_host_session_auth must NOT clear server_denied_token_digests"
+        );
+        {
+            let mut inner = engine.inner.lock().unwrap();
+            inner.session_auth.note_token_revoked("tok_confirmed_revoked_1");
+        }
+        engine.sync_host_session_auth(HostSessionAuthSync {
+            is_logged_in: false,
+            username: None,
+            user_id: None,
+            raw_cookies: Some(String::new()),
+            user_api_key: None,
+            user_api_client_id: None,
+            session_generation: Some(1),
+            defer_browser_t_sweep: false,
+            cf_clearance_updated_at_ms: None,
+            scope: None,
+        });
+        assert!(
+            engine
+                .inner
+                .lock()
+                .unwrap()
+                .session_auth
+                .is_token_revoked("tok_confirmed_revoked_1"),
+            "logout sync_host_session_auth must preserve revoked_token_digests"
+        );
+        // Restore logged-in state for subsequent steps
+        engine.sync_host_session_auth(HostSessionAuthSync {
+            is_logged_in: true,
+            username: Some("jedilus".to_string()),
+            user_id: Some(42),
+            raw_cookies: Some("_t=tok_dead_4e2825; cf_clearance=cf_old".to_string()),
+            user_api_key: None,
+            user_api_client_id: None,
+            session_generation: Some(2),
+            defer_browser_t_sweep: false,
+            cf_clearance_updated_at_ms: None,
+            scope: None,
+        });
+        engine
+            .inner
+            .lock()
+            .unwrap()
+            .session_auth
+            .clear_login_settle();
+
+        // 3. Active foreground `403 not_logged_in` confirmation probe MUST NOT be starved by
+        //    stale background challenge cooldown (`bg_challenge_until`), while STILL honoring
+        //    a genuine server `Retry-After` (`rate_limit_until`).
+        {
+            let mut inner = engine.inner.lock().unwrap();
+            inner.pause_background(Instant::now() + Duration::from_secs(30));
+        }
+        assert!(!engine.passive_probe_allowed_for(false));
+        assert!(engine.passive_probe_allowed_for(true));
+        {
+            let mut inner = engine.inner.lock().unwrap();
+            inner.record_wait(Instant::now(), 15_000, false, false);
+        }
+        assert!(!engine.passive_probe_allowed_for(true));
+        {
+            let mut inner = engine.inner.lock().unwrap();
+            inner.rate_limit_until = None;
+            inner.bg_challenge_until = None;
+        }
+
+        // 4. Verify-window reprobe hitting non-challenge `403 not_logged_in` MUST route into
+        //    guest-session confirmation, keep `rt.verifying = true` during handoff, and return
+        //    `SiteWindowResult::SessionExpired` (never `Completed`).
+        let initial_jar: std::collections::HashSet<String> =
+            ["cf_old".to_string()].into_iter().collect();
+        let hook_reprobe_unauth: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> = {
+            let has_t = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            Arc::new(move |method, params| match method {
+                "cookies" => {
+                    if has_t.load(Ordering::SeqCst) {
+                        Ok(json!({
+                            "cookies": [
+                                { "name": "_t", "value": "tok_dead_4e2825", "domain": "linux.do", "hostOnly": true },
+                                { "name": "cf_clearance", "value": "cf_fresh_live", "domain": ".linux.do", "hostOnly": false }
+                            ]
+                        }))
+                    } else {
+                        Ok(json!({
+                            "cookies": [
+                                { "name": "cf_clearance", "value": "cf_fresh_live", "domain": ".linux.do", "hostOnly": false }
+                            ]
+                        }))
+                    }
+                }
+                "setCookies" => {
+                    has_t.store(true, Ordering::SeqCst);
+                    Ok(json!(true))
+                }
+                "evaluate" => {
+                    let script = params["script"].as_str().unwrap_or("");
+                    if script.contains("/notifications.json") {
+                        return Ok(json!({
+                            "status": 403,
+                            "challenged": false,
+                            "unauthenticated": true,
+                            "body": ""
+                        }));
+                    }
+                    if script.contains("sessionGuest") {
+                        // confirm-session-expiry.js result: authoritative guest on both session API & forum page
+                        return Ok(json!({
+                            "status": 404,
+                            "authenticated": false,
+                            "sessionGuest": true,
+                            "pageGuest": true
+                        }));
+                    }
+                    Ok(json!(true))
+                }
+                _ => Ok(json!(true)),
+            })
+        };
+        engine.inner.lock().unwrap().verifying = true;
+        let out_unauth = rt
+            .block_on(TEST_NATIVE_CALL_HOOK.scope(hook_reprobe_unauth, async {
+                engine
+                    .settle_post_challenge_origin_404_in_place_with_preconfirmed(
+                        &host,
+                        true,
+                        true,
+                        Instant::now(),
+                        Some("https://linux.do/notifications.json"),
+                        Some("cf_old"),
+                        &initial_jar,
+                        Some("cf_fresh_live".to_string()),
+                        false,
+                    )
+                    .await
+            }))
+            .unwrap();
+        assert!(
+            matches!(
+                out_unauth,
+                InPlaceSettleOutcome::Completed(SiteWindowResult::SessionExpired(_))
+            ),
+            "reprobe 403 not_logged_in MUST resolve to SessionExpired, never lie as Completed"
+        );
+        assert!(
+            engine.inner.lock().unwrap().verifying,
+            "rt.verifying must stay true on reprobe_auth_denied until outer expire_confirmed_session handoff finishes"
+        );
+
+        // 5. Contrast: if reprobe returned `AuthDenied` (e.g. before `_t` re-seeded) and
+        //    `observe_guest_session_detailed` confirms `authenticated: true`, MUST return `Completed`
+        //    and NEVER emit a false `lindo://session-login-hint { needed: true }`!
+        rec_host.events.lock().unwrap().clear();
+        let hook_reprobe_recovered: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
+            Arc::new(move |method, params| match method {
+                "cookies" => Ok(json!({
+                    "cookies": [
+                        { "name": "_t", "value": "tok_dead_4e2825", "domain": "linux.do", "hostOnly": true },
+                        { "name": "cf_clearance", "value": "cf_fresh_live", "domain": ".linux.do", "hostOnly": false }
+                    ]
+                })),
+                "evaluate" => {
+                    let script = params["script"].as_str().unwrap_or("");
+                    if script.contains("/notifications.json") {
+                        return Ok(json!({
+                            "status": 403,
+                            "challenged": false,
+                            "unauthenticated": true,
+                            "body": ""
+                        }));
+                    }
+                    if script.contains("sessionGuest") {
+                        return Ok(json!({
+                            "status": 200,
+                            "authenticated": true,
+                            "username": "jedilus",
+                            "sessionGuest": false,
+                            "pageGuest": false
+                        }));
+                    }
+                    Ok(json!(true))
+                }
+                _ => Ok(json!(true)),
+            });
+        let out_recovered = rt
+            .block_on(TEST_NATIVE_CALL_HOOK.scope(hook_reprobe_recovered, async {
+                engine
+                    .settle_post_challenge_origin_404_in_place_with_preconfirmed(
+                        &host,
+                        true,
+                        true,
+                        Instant::now(),
+                        Some("https://linux.do/notifications.json"),
+                        Some("cf_old"),
+                        &initial_jar,
+                        Some("cf_fresh_live".to_string()),
+                        false,
+                    )
+                    .await
+            }))
+            .unwrap();
+        assert!(matches!(
+            out_recovered,
+            InPlaceSettleOutcome::Completed(SiteWindowResult::Completed)
+        ));
+        assert!(
+            !rec_host.events.lock().unwrap().iter().any(|(ev, payload)| {
+                ev == "lindo://session-login-hint" && payload["needed"] == true
+            }),
+            "authenticated session check MUST NEVER emit a false session-login-hint needed=true"
         );
     }

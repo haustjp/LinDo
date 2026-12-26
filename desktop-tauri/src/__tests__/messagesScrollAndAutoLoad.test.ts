@@ -336,7 +336,8 @@ describe("AutoLoadMoreSentinel & Messages scroll-to-new / infinite-scroll contra
     });
     expect(host.textContent).toContain("第二页更早通知");
 
-    // 3. Switch to PM tab -> scrolls to top, then reaching bottom auto-loads PM page 1 without clicking button
+    // 3. Switch to PM tab from scrolled notifications -> snaps scrollTop back to 0, then reaching bottom auto-loads PM page 1
+    scrollEl.scrollTop = 360;
     const pmTabBtn = Array.from(host.querySelectorAll("button")).find((b) =>
       b.textContent?.includes("私信")
     )!;
@@ -345,6 +346,7 @@ describe("AutoLoadMoreSentinel & Messages scroll-to-new / infinite-scroll contra
       await flushMicrotasks();
     });
     expect(pmPagesRequested).toEqual([0]);
+    expect(scrollEl.scrollTop).toBe(0);
 
     scrollEl.scrollTop = 360;
     await act(async () => {
@@ -367,5 +369,47 @@ describe("AutoLoadMoreSentinel & Messages scroll-to-new / infinite-scroll contra
     });
     expect(pmPagesRequested).toEqual([0, 1]);
     expect(host.textContent).toContain("第二页私信记录");
+
+    // 4. Arriving via notification requestedSubTab (WITHOUT bumping tabActivateNonce) snaps to top and consumes once
+    scrollEl.scrollTop = 510;
+    const activeSubs: string[] = [];
+    const consumed = vi.fn();
+    await act(async () => {
+      root!.render(
+        React.createElement(MessagesView, {
+          ...baseProps,
+          unreadCount: 1,
+          pmUnreadCount: 1,
+          tabActivateNonce: 2,
+          requestedSubTab: "NOTIFICATIONS",
+          onConsumeRequestedSubTab: consumed,
+          onActiveSubTabChange: (sub) => activeSubs.push(sub),
+        })
+      );
+      await flushMicrotasks();
+    });
+    expect(consumed).toHaveBeenCalledTimes(1);
+    expect(activeSubs[activeSubs.length - 1]).toBe("NOTIFICATIONS");
+    expect(scrollEl.scrollTop).toBe(0);
+
+    // 5. requestedSubTab="CHAT" opens chat subtab and consumes once
+    const openChatSpy = vi.fn();
+    const consumedChat = vi.fn();
+    await act(async () => {
+      root!.render(
+        React.createElement(MessagesView, {
+          ...baseProps,
+          onOpenChat: openChatSpy,
+          unreadCount: 1,
+          pmUnreadCount: 1,
+          tabActivateNonce: 2,
+          requestedSubTab: "CHAT",
+          onConsumeRequestedSubTab: consumedChat,
+        })
+      );
+      await flushMicrotasks();
+    });
+    expect(openChatSpy).toHaveBeenCalledTimes(1);
+    expect(consumedChat).toHaveBeenCalledTimes(1);
   });
 });

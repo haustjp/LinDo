@@ -218,6 +218,10 @@ export struct SettingsToggleRow {
             right: this.iconName.length === 0 && !this.indentNoIcon ? 0 : 16,
             bottom: 10
           })
+          .transition(this.palette.isLightweight
+            ? TransitionEffect.IDENTITY.animation({ duration: 0 })
+            : TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: -4 }))
+              .animation({ duration: 150, curve: Curve.EaseOut }))
       }
 
       if (this.showDivider) {
@@ -381,6 +385,7 @@ export struct ExpandableSettingRow {
           .fontColor(this.palette.inkSecondary)
           .width('100%')
           .padding({ left: 50, right: 16, bottom: 10 })
+          .transition(this.expandTransition())
       }
 
       if (this.expanded) {
@@ -450,7 +455,11 @@ export struct SettingsChoices {
           .width('100%')
           .height(36)
           .padding({ left: 6, right: 6 })
-          .borderRadius(7)
+          .borderRadius(this.palette.isLightweight ? 0 : 7)
+          .border({
+            width: this.palette.isLightweight ? 0.5 : 0,
+            color: this.selectedKey === opt.key ? this.palette.activeChipText : this.palette.hairline
+          })
           .justifyContent(FlexAlign.Center)
           .alignItems(VerticalAlign.Center)
           .backgroundColor(
@@ -526,20 +535,20 @@ export struct SettingsThemeChoices {
               }
               .width(22)
               .height(22)
-              .borderRadius(11)
+              .borderRadius(this.palette.isLightweight ? 0 : 11)
               .backgroundColor(theme.swatchColor)
             }
             .width(30)
             .height(30)
-            .borderRadius(15)
+            .borderRadius(this.palette.isLightweight ? 0 : 15)
             .border({
-              width: this.selected === theme.key ? 1 : 0,
-              color: this.selected === theme.key ? this.palette.activeChipText : Color.Transparent
+              width: this.selected === theme.key ? 1 : (this.palette.isLightweight ? 0.5 : 0),
+              color: this.selected === theme.key ? this.palette.activeChipText : (this.palette.isLightweight ? this.palette.hairline : Color.Transparent)
             })
           }
           .width(48)
           .height(48)
-          .borderRadius(24)
+          .borderRadius(this.palette.isLightweight ? 0 : 24)
           .onClick(() => {
             this.onSelect(theme.key);
           })
@@ -688,8 +697,8 @@ export struct SettingsGroupEntryRow {
       }
       .id('settings_group_' + this.groupKey)
       .width('100%')
-      .constraintSize({ minHeight: 54 })
-      .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+      .constraintSize({ minHeight: 56 })
+      .padding({ left: 16, right: 16, top: 14, bottom: 14 })
       .alignItems(VerticalAlign.Center)
       .backgroundColor(this.pressed ? this.palette.subtleSurface : this.palette.cardSurface)
       .scale(

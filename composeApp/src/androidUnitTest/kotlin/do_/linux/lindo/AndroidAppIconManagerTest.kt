@@ -109,4 +109,93 @@ class AndroidAppIconManagerTest {
             )
         )
     }
+
+    @Test
+    fun oneTimeV5FullResetOverridesCustomAliasAndDefersWhenLaunchedFromOldAlias() {
+        val oldCustom = happyDark
+        val enabled = listOf(LinDoAppIcon.Default, oldCustom)
+        val explicitlyEnabled = listOf(oldCustom)
+        val oldLaunchAlias = launcherIconComponentClassName(oldCustom)
+
+        val plan = planLauncherIconOnLaunch(
+            enabled = enabled,
+            explicitlyEnabled = explicitlyEnabled,
+            launchComponent = oldLaunchAlias,
+            v5FullResetDone = false,
+            componentOf = ::launcherIconComponentClassName
+        )
+        assertEquals(LinDoAppIcon.Default, plan.selected)
+        assertTrue(plan.shouldReconcile)
+        assertTrue(
+            plan.shouldDeferReconcile,
+            "Launching via old custom alias must defer disable to onStop() to avoid One UI task kill"
+        )
+    }
+
+    @Test
+    fun oneTimeV5FullResetOverridesSingleExplicitOldAliasWithoutDefaultEnabled() {
+        // Even if EmblemAuto was somehow explicitly disabled earlier and only HappySystem is enabled,
+        // the one-time full reset must still switch to EmblemAuto (deferred if launched from HappySystem).
+        val enabled = listOf(happySystem)
+        val explicitlyEnabled = listOf(happySystem)
+        val plan = planLauncherIconOnLaunch(
+            enabled = enabled,
+            explicitlyEnabled = explicitlyEnabled,
+            launchComponent = launcherIconComponentClassName(happySystem),
+            v5FullResetDone = false,
+            componentOf = ::launcherIconComponentClassName
+        )
+        assertEquals(LinDoAppIcon.Default, plan.selected)
+        assertTrue(plan.shouldReconcile)
+        assertTrue(plan.shouldDeferReconcile)
+    }
+
+    @Test
+    fun oneTimeV5FullResetReconcilesImmediatelyWhenLaunchedFromNewDefaultAlias() {
+        val enabled = listOf(LinDoAppIcon.Default, happyDark)
+        val explicitlyEnabled = listOf(happyDark)
+        val newLaunchAlias = launcherIconComponentClassName(LinDoAppIcon.Default)
+
+        val plan = planLauncherIconOnLaunch(
+            enabled = enabled,
+            explicitlyEnabled = explicitlyEnabled,
+            launchComponent = newLaunchAlias,
+            v5FullResetDone = false,
+            componentOf = ::launcherIconComponentClassName
+        )
+        assertEquals(LinDoAppIcon.Default, plan.selected)
+        assertTrue(plan.shouldReconcile)
+        assertFalse(plan.shouldDeferReconcile)
+    }
+
+    @Test
+    fun freshInstallV5FullResetNeedsZeroPackageManagerWrites() {
+        val enabled = listOf(LinDoAppIcon.Default)
+        val plan = planLauncherIconOnLaunch(
+            enabled = enabled,
+            explicitlyEnabled = emptyList(),
+            launchComponent = launcherIconComponentClassName(LinDoAppIcon.Default),
+            v5FullResetDone = false,
+            componentOf = ::launcherIconComponentClassName
+        )
+        assertEquals(LinDoAppIcon.Default, plan.selected)
+        assertFalse(plan.shouldReconcile)
+        assertFalse(plan.shouldDeferReconcile)
+    }
+
+    @Test
+    fun afterV5FullResetSubsequentCustomSelectionPersistsNormally() {
+        val enabled = listOf(happyDark)
+        val explicitlyEnabled = listOf(happyDark)
+        val plan = planLauncherIconOnLaunch(
+            enabled = enabled,
+            explicitlyEnabled = explicitlyEnabled,
+            launchComponent = launcherIconComponentClassName(happyDark),
+            v5FullResetDone = true,
+            componentOf = ::launcherIconComponentClassName
+        )
+        assertEquals(happyDark, plan.selected)
+        assertFalse(plan.shouldReconcile)
+        assertFalse(plan.shouldDeferReconcile)
+    }
 }

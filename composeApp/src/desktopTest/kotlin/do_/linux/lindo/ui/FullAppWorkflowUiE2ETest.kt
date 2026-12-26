@@ -157,6 +157,10 @@ class FullAppWorkflowUiE2ETest {
         LinuxDoRepository.clearChallengeCooldown()
         ScreenTrackEngine.resetSessionState()
         UserPresenceService.setAppForeground(true)
+        do_.linux.lindo.core.notify.LocalMessageNotificationBridge.onDeliver = null
+        do_.linux.lindo.core.notify.LocalMessageNotificationBridge.onRequestPermissionIfNeeded = null
+        do_.linux.lindo.core.notify.LocalMessageNotificationBridge.consumeOpenMessagesRoute()
+        do_.linux.lindo.core.notify.LocalMessageNotificationBridge.reset()
 
         var safety = 0
         while (BackNavigationBridge.hasActiveInterceptors && safety++ < 20) {
@@ -1405,9 +1409,15 @@ class FullAppWorkflowUiE2ETest {
                 // 9. Create Reply / New Topic (POST /posts.json)
                 upperMethod == "POST" && path == "/posts.json" -> {
                     val params = formParams.orEmpty()
-                    val raw = params["raw"].orEmpty()
-                    val replyTopicId = params["topic_id"]?.toIntOrNull()
-                    val newTitle = params["title"]?.trim()
+                    val jsonBodyObj = params["__lindo_json_body__"]?.let {
+                        runCatching { kotlinx.serialization.json.Json.parseToJsonElement(it) as? kotlinx.serialization.json.JsonObject }.getOrNull()
+                    }
+                    val raw = jsonBodyObj?.get("raw")?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+                        ?: params["raw"].orEmpty()
+                    val replyTopicId = jsonBodyObj?.get("topic_id")?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() }
+                        ?: params["topic_id"]?.toIntOrNull()
+                    val newTitle = (jsonBodyObj?.get("title")?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+                        ?: params["title"])?.trim()
                     if (replyTopicId != null && replyTopicId > 0) {
                         val postId = nextPostId.incrementAndGet()
                         val postNum = 3 + createdReplies.count { it.topicId == replyTopicId }
@@ -1421,7 +1431,8 @@ class FullAppWorkflowUiE2ETest {
                     } else {
                         val topicId = nextTopicId.getAndIncrement()
                         val postId = nextPostId.incrementAndGet()
-                        val catId = params["category"]?.toIntOrNull() ?: 4
+                        val catId = jsonBodyObj?.get("category")?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() }
+                            ?: params["category"]?.toIntOrNull() ?: 4
                         val safeTitle = newTitle.takeUnless { it.isNullOrBlank() } ?: "新建测试话题 #$topicId"
                         createdTopics.add(CreatedTopic(topicId, safeTitle, catId, raw))
                         200 to buildSinglePostResponseJson(

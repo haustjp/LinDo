@@ -2151,18 +2151,43 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
 
       let bestFloor = floorNumbers[0] ?? 1;
       const visibleNow: number[] = [];
-      for (let i = 0; i < floorNodes.length; i++) {
-        const node = floorNodes[i];
-        const top = node.offsetTop;
-        const f = floorNumbers[i];
-        if (top <= readingLine) {
-          bestFloor = f;
+      // O(log N) binary search for the last floor starting at or above `readingLine`
+      // avoids reading offsetTop/offsetHeight across all 200+ floors on every scroll tick.
+      const totalFloors = floorNodes.length;
+      if (totalFloors > 0) {
+        let lo = 0;
+        let hi = totalFloors - 1;
+        let readingIdx = 0;
+        while (lo <= hi) {
+          const mid = (lo + hi) >>> 1;
+          if (floorNodes[mid].offsetTop <= readingLine) {
+            readingIdx = mid;
+            lo = mid + 1;
+          } else {
+            hi = mid - 1;
+          }
         }
-        const bottom = top + node.offsetHeight;
-        if (top < viewBottom - 16 && bottom > viewTop + 16) {
-          visibleNow.push(f);
-          if (commitReactState) {
-            pendingDwell.add(f);
+        if (floorNodes[readingIdx].offsetTop <= readingLine) {
+          bestFloor = floorNumbers[readingIdx];
+        }
+        // Scan a small window around readingIdx to collect only actually visible floors.
+        let startIdx = readingIdx;
+        while (startIdx > 0) {
+          const prevNode = floorNodes[startIdx - 1];
+          if (prevNode.offsetTop + prevNode.offsetHeight <= viewTop + 16) break;
+          startIdx--;
+        }
+        for (let i = startIdx; i < totalFloors; i++) {
+          const node = floorNodes[i];
+          const top = node.offsetTop;
+          if (top >= viewBottom - 16) break;
+          const bottom = top + node.offsetHeight;
+          if (bottom > viewTop + 16) {
+            const f = floorNumbers[i];
+            visibleNow.push(f);
+            if (commitReactState) {
+              pendingDwell.add(f);
+            }
           }
         }
       }
@@ -2173,11 +2198,6 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         desktopScreenTrack.updateVisiblePosts(visibleNow, confirmedReadFloorRef.current);
       }
 
-      if (visibleNow.length && bestFloor > 0 && container.clientHeight > 0) {
-        const isRegularView = !onlyOpFilter && !summaryFilter;
-        const explicitTop = bestFloor <= 1 && userScrolledInTopic;
-        viewportFloorCallback.current?.(curDetail.id, bestFloor, isRegularView, explicitTop);
-      }
       if (bestFloor !== visibleFloorRef.current) {
         visibleFloorRef.current = bestFloor;
         if (floorBadgeTextRef.current && !floorScrubDragRef.current.moved) {
@@ -2186,6 +2206,11 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
       }
 
       if (commitReactState) {
+        if (visibleNow.length && bestFloor > 0 && container.clientHeight > 0) {
+          const isRegularView = !onlyOpFilter && !summaryFilter;
+          const explicitTop = bestFloor <= 1 && userScrolledInTopic;
+          viewportFloorCallback.current?.(curDetail.id, bestFloor, isRegularView, explicitTop);
+        }
         waitingAtEdge.current = atEdge && document.documentElement.dataset.platform === "windows" &&
           !pendingScrollRef.current && performance.now() >= jumpSettlingUntilRef.current
           ? { posts: curDetail.posts, scrollTop: container.scrollTop, floor: bestFloor, jump: jumpSequence.current }

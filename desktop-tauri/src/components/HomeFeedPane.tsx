@@ -591,6 +591,7 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
   }, [tagDraftEditedSinceOpen, cleanSelectedTag, cleanCommittedTagQuery]);
 
   const localTagSuggestions = useMemo<string[]>(() => {
+    if (!tagDrawerOpen) return [];
     const counts = new Map<string, { name: string; freq: number; order: number }>();
     let order = 0;
     for (const topic of topics) {
@@ -620,7 +621,7 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
       }
     }
     return combined;
-  }, [topics]);
+  }, [topics, tagDrawerOpen]);
 
   const mergedTagSuggestions = useMemo<BrowseTagSuggestion[]>(() => {
     const qLower = effectiveTagSearchQuery.toLowerCase();

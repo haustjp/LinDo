@@ -337,34 +337,168 @@ fn bdd_wired_write_ops_never_retry_5xx_reject_2xx_business_errors_and_preserve_t
         assert!(!err_2xx.retryable, "{op} 2xx business error must not be retryable");
     }
 
-    // update_topic_metadata: omitted tags must NOT wipe tags; explicit empty tags: [] sends tags=""
-    let mut captured_omit = None;
+    // update_topic_metadata: sends JSON body; omitted tags must NOT wipe tags; explicit empty tags: [] sends `"tags": []`
+    let mut captured_omit_req = None;
     run_sans_io_script(
         scope,
         "update_topic_metadata",
         json!({ "topicId": 12, "title": "Renamed Title" }),
         |req| {
-            captured_omit = req.form.clone();
+            captured_omit_req = Some(req.clone());
             HttpResponseInput { status: 200, body: "{}".into(), ..Default::default() }
         },
     )
     .unwrap();
-    assert!(!captured_omit.as_ref().unwrap().contains_key("tags"));
-    assert!(!captured_omit.as_ref().unwrap().contains_key("tags[0]"));
+    let omit_req = captured_omit_req.unwrap();
+    assert!(omit_req.form.is_none(), "update_topic_metadata must use JSON body, not form params");
+    let omit_json: Value = serde_json::from_str(omit_req.json_body.as_deref().unwrap()).unwrap();
+    assert_eq!(omit_json["title"], "Renamed Title");
+    assert!(omit_json.get("tags").is_none(), "omitted tags must not appear in JSON payload");
 
-    let mut captured_clear = None;
+    let mut captured_clear_req = None;
     run_sans_io_script(
         scope,
         "update_topic_metadata",
         json!({ "topicId": 12, "title": "Renamed Title", "tags": [] }),
         |req| {
-            captured_clear = req.form.clone();
+            captured_clear_req = Some(req.clone());
             HttpResponseInput { status: 200, body: "{}".into(), ..Default::default() }
         },
     )
     .unwrap();
-    assert_eq!(captured_clear.as_ref().unwrap().get("tags").map(String::as_str), Some(""));
-    assert!(!captured_clear.as_ref().unwrap().contains_key("tags[0]"));
+    let clear_req = captured_clear_req.unwrap();
+    let clear_json: Value = serde_json::from_str(clear_req.json_body.as_deref().unwrap()).unwrap();
+    assert_eq!(clear_json["tags"], json!([]), "explicit empty tags must serialize as JSON array []");
+}
+
+#[test]
+fn bdd_topic_create_and_update_serialize_discourse_json_tags_never_hash_or_scalar() {
+    let scope = "bdd_topic_tags_json";
+
+    // Given a new topic with category + tags (including leading #, duplicate case, known ID + unknown ID)
+    // When create_topic dispatches POST /posts.json
+    // Then it sends Content-Type: application/json with `tags` as a real JSON array of `{id?, name}` objects
+    let mut create_req = None;
+    let created = run_sans_io_script(
+        scope,
+        "create_topic",
+        json!({
+            "title": "  纪念帖子标题  ",
+            "raw": "正文内容足够长用于测试发布",
+            "categoryId": 11,
+            "tags": [" #纯水 ", "纯水", "Rust", "rust", "  "],
+            "tagIds": { "纯水": 77 },
+            "draftKey": "new_topic",
+            "typingDurationMs": 2100,
+            "composerOpenDurationMs": 3200
+        }),
+        |req| {
+            create_req = Some(req.clone());
+            HttpResponseInput {
+                status: 200,
+                body: r#"{"topic_id":9912,"id":1001}"#.into(),
+                ..Default::default()
+            }
+        },
+    )
+    .expect("create_topic must succeed");
+    assert_eq!(created["topicId"], 9912);
+    let req = create_req.expect("POST /posts.json request must be captured");
+    assert_eq!(req.method, "POST");
+    assert_eq!(req.url, "https://linux.do/posts.json");
+    assert!(req.form.is_none(), "create_topic must not use legacy form-encoded tags[0]");
+    assert!(
+        req.headers
+            .get("Content-Type")
+            .is_some_and(|v| v.starts_with("application/json")),
+        "create_topic must declare application/json Content-Type"
+    );
+    let body: Value = serde_json::from_str(req.json_body.as_deref().unwrap()).unwrap();
+    assert_eq!(body["title"], "纪念帖子标题");
+    assert_eq!(body["category"], 11);
+    assert_eq!(body["nested_post"], true);
+    assert_eq!(body["tags"], json!([{ "id": 77, "name": "纯水" }, { "name": "Rust" }]));
+
+    // Given a new topic with empty tags -> `tags` field is omitted so tag-disabled categories never reject it
+    let mut no_tag_req = None;
+    run_sans_io_script(
+        scope,
+        "create_topic",
+        json!({
+            "title": "无标签话题标题",
+            "raw": "无标签话题正文内容",
+            "categoryId": 4,
+            "tags": []
+        }),
+        |req| {
+            no_tag_req = Some(req.clone());
+            HttpResponseInput {
+                status: 200,
+                body: r#"{"topic_id":9913}"#.into(),
+                ..Default::default()
+            }
+        },
+    )
+    .expect("tagless create_topic must succeed");
+    let no_tag_body: Value =
+        serde_json::from_str(no_tag_req.unwrap().json_body.as_deref().unwrap()).unwrap();
+    assert!(no_tag_body.get("tags").is_none());
+
+    // Given update_topic_metadata with known tagIds -> sends JSON `{id, name}` array
+    let mut update_req = None;
+    run_sans_io_script(
+        scope,
+        "update_topic_metadata",
+        json!({
+            "topicId": 9912,
+            "title": "编辑后的标题",
+            "categoryId": 14,
+            "tags": ["纯水", "新标签"],
+            "tagIds": { "纯水": 77 }
+        }),
+        |req| {
+            update_req = Some(req.clone());
+            HttpResponseInput {
+                status: 200,
+                body: r#"{"basic_topic":{"title":"编辑后的标题"}}"#.into(),
+                ..Default::default()
+            }
+        },
+    )
+    .expect("update_topic_metadata must succeed");
+    let upd_body: Value =
+        serde_json::from_str(update_req.unwrap().json_body.as_deref().unwrap()).unwrap();
+    assert_eq!(upd_body["category_id"], 14);
+    assert_eq!(
+        upd_body["tags"],
+        json!([{ "id": 77, "name": "纯水" }, { "name": "新标签" }])
+    );
+
+    // Given fetch_category_allowed_tags with duplicate / #-prefixed tags -> query params are clean & deduped
+    let mut search_url = String::new();
+    run_sans_io_script(
+        scope,
+        "fetch_category_allowed_tags",
+        json!({
+            "categoryId": 11,
+            "query": "",
+            "selectedTags": ["#纯水", "纯水", "Rust"],
+            "selectedTagIds": [77, 77, 88]
+        }),
+        |req| {
+            search_url = req.url.clone();
+            HttpResponseInput {
+                status: 200,
+                body: r#"{"results":[{"id":77,"name":"纯水","count":50}]}"#.into(),
+                ..Default::default()
+            }
+        },
+    )
+    .expect("fetch_category_allowed_tags must succeed");
+    assert!(search_url.contains("selected_tag_ids%5B%5D=77"));
+    assert!(search_url.contains("selected_tag_ids%5B%5D=88"));
+    assert_eq!(search_url.matches("selected_tag_ids%5B%5D=77").count(), 1);
+    assert!(!search_url.contains("selected_tags%5B%5D="));
 }
 
 #[test]

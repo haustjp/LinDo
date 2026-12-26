@@ -13,7 +13,8 @@ export struct LinDoBrandWordmark {
   @Prop showIcon: boolean = true;
   @Prop iconSizeVp: number = 35;
   @Prop showMotto: boolean = true;
-  @Prop appIconArtwork: AppIconArtworkKey = 'lin_auto';
+  @Prop appIconArtwork: AppIconArtworkKey = 'emblem_auto';
+  @Prop hideMascot: boolean = false;
 
   private mottoColorHex(): string {
     return this.palette.isDark ? '#9CA3AF' : '#4F5665';
@@ -25,7 +26,8 @@ export struct LinDoBrandWordmark {
         LinDoIconArtworkView({
           artwork: this.palette.isLightweight ? 'official' : this.appIconArtwork,
           sizeVp: this.iconSizeVp,
-          isDark: this.palette.isDark
+          isDark: this.palette.isDark,
+          hideMascot: this.hideMascot
         })
         Column().width(9)
       }
@@ -34,7 +36,7 @@ export struct LinDoBrandWordmark {
         Span(LinDoCopy.BRAND_WORD_LIN)
           .fontColor(this.palette.inkPrimary)
         Span(LinDoCopy.BRAND_WORD_DO)
-          .fontColor('#F59E0B')
+          .fontColor(this.palette.logoDoColor)
       }
       .fontSize(this.fontSizeVp)
       .fontWeight(800)

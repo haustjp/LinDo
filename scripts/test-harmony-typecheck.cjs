@@ -61,7 +61,75 @@ declare module '@kit.AbilityKit' {
     onConfigurationUpdate(newConfig: Configuration): void;
   }
   export type Want = any;
+  export type WantAgent = any;
+  export namespace wantAgent {
+    export enum OperationType {
+      UNKNOWN_TYPE = 0,
+      START_ABILITY = 1,
+      START_ABILITIES = 2,
+      START_SERVICE = 3,
+      SEND_COMMON_EVENT = 4
+    }
+    export enum WantAgentFlags {
+      ONE_TIME_FLAG = 0,
+      NO_BUILD_FLAG = 1,
+      CANCEL_PRESENT_FLAG = 2,
+      UPDATE_PRESENT_FLAG = 3,
+      CONSTANT_FLAG = 4,
+      REPLACE_ELEMENT = 5,
+      REPLACE_ACTION = 6,
+      REPLACE_URI = 7,
+      REPLACE_ENTITIES = 8,
+      REPLACE_BUNDLE = 9
+    }
+    export interface WantAgentInfo {
+      wants: Array<Want>;
+      actionType?: OperationType;
+      requestCode: number;
+      actionFlags?: Array<WantAgentFlags>;
+    }
+    export function getWantAgent(info: WantAgentInfo): Promise<WantAgent>;
+  }
   export type Configuration = any;
+}
+declare module '@kit.NotificationKit' {
+  export namespace notificationManager {
+    export enum SlotType {
+      UNKNOWN_TYPE = 0,
+      SOCIAL_COMMUNICATION = 1,
+      SERVICE_INFORMATION = 2,
+      CONTENT_INFORMATION = 3,
+      LIVE_VIEW = 4,
+      CUSTOMER_SERVICE = 5,
+      OTHER_TYPES = 0xFFFF
+    }
+    export enum ContentType {
+      NOTIFICATION_CONTENT_BASIC_TEXT = 0,
+      NOTIFICATION_CONTENT_LONG_TEXT = 1,
+      NOTIFICATION_CONTENT_PICTURE = 2,
+      NOTIFICATION_CONTENT_CONVERSATION = 3,
+      NOTIFICATION_CONTENT_MULTILINE = 4
+    }
+    export interface NotificationBasicContent {
+      title: string;
+      text: string;
+      additionalText?: string;
+    }
+    export interface NotificationContent {
+      notificationContentType?: ContentType;
+      normal?: NotificationBasicContent;
+    }
+    export interface NotificationRequest {
+      id?: number;
+      notificationSlotType?: SlotType;
+      tapDismissed?: boolean;
+      wantAgent?: any;
+      content: NotificationContent;
+    }
+    export function isNotificationEnabled(): Promise<boolean>;
+    export function requestEnableNotification(context: any): Promise<void>;
+    export function publish(request: NotificationRequest): Promise<void>;
+  }
 }
 declare module '@kit.ArkData' {
   export namespace preferences {
@@ -390,7 +458,7 @@ declare class ListScroller extends Scroller { closeAllSwipeActions(): void; }
 declare class VideoController { start(): void; pause(): void; stop(): void; setCurrentTime(v: number, mode?: any): void; requestFullscreen(v: boolean): void; exitFullscreen(): void; reset(): void; }
 declare class TabsController { changeIndex(i: number): void; }
 declare class TextController { setStyledString(s: any): void; closeSelectionMenu(): void; }
-declare class TextAreaController { caretPosition(v: number): void; stopEditing(): void; }
+declare class TextAreaController { caretPosition(v: number): void; setTextSelection(selectionStart: number, selectionEnd: number, options?: any): void; stopEditing(): void; }
 declare class TextInputController { caretPosition(v: number): void; stopEditing(): void; }
 declare class SearchController { caretPosition(v: number): void; stopEditing(): void; }
 declare class SwiperController { showNext(): void; showPrevious(): void; changeIndex(i: number, anim?: boolean): void; }
@@ -503,6 +571,33 @@ declare function fp2px(v: number): number;
 declare function px2fp(v: number): number;
 declare function animateTo(param: any, event: () => void): void;
 declare function getContext(component?: any): any;
+declare interface TimePickerResult { hour: number; minute: number; second: number; }
+declare interface DatePickerDialogOptions {
+  start?: Date;
+  end?: Date;
+  selected?: Date;
+  lunar?: boolean;
+  showTime?: boolean;
+  useMilitaryTime?: boolean;
+  onDateAccept?: (value: Date) => void;
+  onCancel?: () => void;
+  [k: string]: any;
+}
+declare interface TimePickerDialogOptions {
+  selected?: Date;
+  useMilitaryTime?: boolean;
+  onAccept?: (value: TimePickerResult) => void;
+  onCancel?: () => void;
+  [k: string]: any;
+}
+declare interface UIContext {
+  animateTo(param: any, event: () => void): void;
+  getFocusController(): { requestFocus(id: string): void; clearFocus(): void; [k: string]: any };
+  setKeyboardAvoidMode(mode: any): void;
+  showDatePickerDialog(options: DatePickerDialogOptions): void;
+  showTimePickerDialog(options: TimePickerDialogOptions): void;
+  [k: string]: any;
+}
 declare interface IDataSource { totalCount(): number; getData(index: number): any; registerDataChangeListener(listener: DataChangeListener): void; unregisterDataChangeListener(listener: DataChangeListener): void; }
 declare interface DataChangeListener { onDataReloaded(): void; onDataAdd(index: number): void; onDataChange(index: number): void; onDataDelete(index: number): void; onDataMove(from: number, to: number): void; onDatasetChange?(ops: any[]): void; }
 declare function setTimeout(handler: (...args: any[]) => void, timeout?: number, ...args: any[]): number;
@@ -535,7 +630,7 @@ function main() {
     tsSrc = tsSrc.replace(/\b(export class [A-Za-z0-9_]+)\s*\{/g, (m, head) => {
       // Only add ArkTS Component base helper method on files that originally declared `struct`
       if (new RegExp(`\\bstruct\\s+${head.split(' ').pop()}\\b`).test(raw)) {
-        return `${head} { getUIContext(): any { return {}; }`;
+        return `${head} { getUIContext(): UIContext { return {} as UIContext; }`;
       }
       return m;
     });

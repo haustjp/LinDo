@@ -994,7 +994,7 @@ internal fun LinDoSecondaryBrowseSheets(
             onInspectUser = { uname ->
                 overlays.showGlobalSearchSheet = false
                 overlays.returnToGlobalSearchAfterInspect = true
-                overlays.inspectedUsername = uname
+                overlays.openUserCard(uname)
             },
             onSelectTag = { tag ->
                 overlays.showGlobalSearchSheet = false
@@ -1026,7 +1026,7 @@ internal fun LinDoSecondaryBrowseSheets(
                 )
             },
             onInspectUser = { uname ->
-                overlays.inspectedUsername = uname
+                overlays.openUserCard(uname)
             },
             onInspectBadge = { badge ->
                 overlays.inspectedBadge = badge
@@ -1181,7 +1181,11 @@ internal fun LinDoSecondaryBrowseSheets(
         }
     }
 
-    CommunityPanel(community, onOpenWebPage)
+    CommunityPanel(
+        state = community,
+        onInspectUser = { uname, hideChat -> overlays.openUserCard(uname, hideChat) },
+        web = onOpenWebPage
+    )
 
     if (overlays.showEditProfileSheet) {
         val uname = currentUser?.username.orEmpty()
@@ -1206,7 +1210,7 @@ internal fun LinDoSecondaryBrowseSheets(
                 browse = browse,
                 username = uname,
                 onDismiss = { overlays.showFollowSheet = false },
-                onInspectUser = { targetUser -> overlays.inspectedUsername = targetUser },
+                onInspectUser = { targetUser -> overlays.openUserCard(targetUser) },
                 onSelectActivity = { tid, title, postNum ->
                     overlays.showFollowSheet = false
                     onOpenTopicById(tid, title, postNum, false, MobileDetailReturnSheet.Follow, false, null)
@@ -1259,7 +1263,7 @@ internal fun LinDoSecondaryBrowseSheets(
                 overlays.pmStart = null
                 overlays.pmInitialRecipient = null
                 overlays.pmInitialDraft = null
-                overlays.inspectedUsername = null
+                overlays.clearUserCard()
                 onOpenTopic(topic, MobileDetailReturnSheet.PrivateMessages(uname, box))
             }
         )
@@ -1430,7 +1434,7 @@ internal fun LinDoDetailAndConfirmOverlays(
             username = uname,
             currentUsername = fullUserProfile?.username ?: currentUser?.username.orEmpty(),
             onDismiss = {
-                overlays.inspectedUsername = null
+                overlays.clearUserCard()
                 if (overlays.returnToGlobalSearchAfterInspect) {
                     overlays.returnToGlobalSearchAfterInspect = false
                     overlays.showGlobalSearchSheet = true
@@ -1438,7 +1442,7 @@ internal fun LinDoDetailAndConfirmOverlays(
             },
             onSendPrivateMessage = { targetUser ->
                 if (isAuthorized) {
-                    overlays.inspectedUsername = null
+                    overlays.clearUserCard()
                     overlays.returnToGlobalSearchAfterInspect = false
                     overlays.pmInitialDraft = null
                     overlays.pmInitialRecipient = targetUser
@@ -1451,7 +1455,7 @@ internal fun LinDoDetailAndConfirmOverlays(
                     )
                 }
             },
-            onStartDirectChat = { targetUser ->
+            onStartDirectChat = if (overlays.inspectedUserHideChatAction) null else ({ targetUser ->
                 if (!isAuthorized) {
                     guestReturn.directChatRecipient = targetUser
                     onRequestGuestLogin(
@@ -1464,22 +1468,22 @@ internal fun LinDoDetailAndConfirmOverlays(
                         it.direct && it.peer.equals(targetUser, ignoreCase = true)
                     }
                     if (cached != null) {
-                        overlays.inspectedUsername = null
+                        overlays.clearUserCard()
                         overlays.returnToGlobalSearchAfterInspect = false
                         community.openDirectChannel(cached)
                         Result.success(Unit)
                     } else {
                         runCatching { LinuxDoRepository.openOrCreateDirectChatChannel(targetUser) }
                             .map { created ->
-                                overlays.inspectedUsername = null
+                                overlays.clearUserCard()
                                 overlays.returnToGlobalSearchAfterInspect = false
                                 community.openDirectChannel(created)
                             }
                     }
                 }
-            },
+            }),
             onSelectTopicId = { tid, title, postNum ->
-                overlays.inspectedUsername = null
+                overlays.clearUserCard()
                 overlays.returnToGlobalSearchAfterInspect = false
                 onOpenTopicById(tid, title, postNum, MobileDetailReturnSheet.UserProfile(uname))
             },
@@ -1487,7 +1491,7 @@ internal fun LinDoDetailAndConfirmOverlays(
                 overlays.inspectedBadge = badge
             },
             onOpenUserBadges = { targetUser ->
-                overlays.inspectedUsername = null
+                overlays.clearUserCard()
                 overlays.returnToGlobalSearchAfterInspect = false
                 overlays.badgesCenterUsername = targetUser
                 overlays.showBadgesCenterSheet = true

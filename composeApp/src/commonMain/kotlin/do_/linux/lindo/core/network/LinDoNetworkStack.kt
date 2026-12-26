@@ -1508,8 +1508,25 @@ object LinuxDoRepository {
         if (isBrowserSessionPending()) scheduleAuthVerificationIfNeeded(afterVerification = afterVerification)
     }
 
+    internal var rustBridgeOwnsSessionExpiryOverrideForTest: Boolean? = null
+
+    /**
+     * Returns `true` when Rust `BridgeEngine` is active AND owns cookie-session expiry confirmation
+     * (`confirm_passive_expiry` -> `expire_confirmed_session` -> `lindo://state-updated`).
+     * Pure `User-Api-Key` sessions (`!hasValidWebSessionCookie()`) intentionally bypass Rust's
+     * cookie-based `observe_guest_session` and continue using Kotlin's `/session/current.json` check.
+     */
+    internal fun rustBridgeOwnsSessionExpiry(): Boolean {
+        if (!UserApiKeyAuthManager.hasValidWebSessionCookie()) return false
+        rustBridgeOwnsSessionExpiryOverrideForTest?.let { return it }
+        return UserApiKeyAuthManager.webViewHttpExecutor != null &&
+            do_.linux.lindo.core.NativeLindoCoreBridge.isAsyncCoreStarted() &&
+            do_.linux.lindo.core.NativeLindoCoreBridge.isWebViewHostRegistered()
+    }
+
     @Synchronized
     internal fun scheduleAuthVerificationIfNeeded(passive: Boolean = false, afterVerification: Boolean = false) {
+        if (rustBridgeOwnsSessionExpiry()) return
         if (!UserApiKeyAuthManager.isAuthorized() || NetworkRecoveryPolicy.androidSigningIn ||
             (NetworkRecoveryPolicy.enabled && NetworkRecoveryPolicy.verifying)) return
         val expectedGen = UserApiKeyAuthManager.sessionGeneration
@@ -2263,10 +2280,41 @@ object LinuxDoRepository {
     }
 
     /**
-     * 克制的 Discourse MessageBus 轮询 (`POST /message-bus/{clientId}/poll?dlp=t`)
+     * 克制的 Discourse MessageBus 长轮询：
+     * - 生产态统一经 Rust `BridgeEngine::poll_message_bus_isolated` 执行（独立单飞通道，不占 `nav_lock` / `priority_gate`，
+     *   自动从真实 Discourse HTML 动态发现 `long_polling_base_url` 与 `X-Shared-Session-Key`，404 秒熔断，3 次 CF 挑战静默暂停）。
+     * - 纯 JVM 单测未启动异步 Rust Core 时保留原受控回落。
      */
     suspend fun pollMessageBus(clientId: String, cursors: Map<String, Long>): Pair<Int, String>? = withContext(Dispatchers.IO) {
         if (clientId.isBlank() || cursors.isEmpty()) return@withContext null
+        if (do_.linux.lindo.core.NativeLindoCoreBridge.isAsyncCoreStarted() &&
+            do_.linux.lindo.core.NativeLindoCoreBridge.isWebViewHostRegistered()
+        ) {
+            val channelsJson = buildJsonObject {
+                cursors.forEach { (ch, cur) -> put(ch, cur) }
+            }
+            val args = buildJsonObject {
+                put("op", "poll_message_bus")
+                put(
+                    "params",
+                    buildJsonObject {
+                        put("clientId", clientId)
+                        put("channels", channelsJson)
+                        put("foreground", UserPresenceService.isForeground)
+                    }
+                )
+            }
+            val coreRes = do_.linux.lindo.core.NativeLindoCoreBridge.invokeAsync(
+                cmd = "discourse_call",
+                args = args,
+                isBackground = true,
+                isRead = false
+            )
+            return@withContext coreRes.fold(
+                onSuccess = { elem -> 200 to elem.toString() },
+                onFailure = { null }
+            )
+        }
         if (isBackgroundChallengeCooldownActive()) {
             return@withContext 403 to "${CF_MITIGATED_CHALLENGE_PREFIX}cooldown"
         }
@@ -2370,6 +2418,11 @@ object LinuxDoRepository {
 
     internal fun clearChallengeCooldown() {
         challengeBlockedUntilMs.set(0L)
+        ScreenTrackEngine.clearSendBlock()
+    }
+
+    internal fun clearReadingTimingsBackoff() {
+        timingBackoff.reset()
         ScreenTrackEngine.clearSendBlock()
     }
 
@@ -5430,7 +5483,8 @@ object LinuxDoRepository {
         title: String,
         categoryId: Int?,
         tags: List<String> = emptyList(),
-        includeCategoryAndTags: Boolean = true
+        includeCategoryAndTags: Boolean = true,
+        tagIds: Map<String, Int> = emptyMap()
     ): Boolean = withContext(Dispatchers.IO) {
         val cleanTags = tags.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         val res = callDiscourse(
@@ -5442,6 +5496,12 @@ object LinuxDoRepository {
                 if (includeCategoryAndTags) {
                     categoryId?.takeIf { it > 0 }?.let { put("categoryId", it) }
                     put("tags", buildJsonArray { cleanTags.forEach { add(JsonPrimitive(it)) } })
+                    val validTagIds = tagIds.filterValues { it > 0 }
+                    if (validTagIds.isNotEmpty()) {
+                        put("tagIds", buildJsonObject {
+                            validTagIds.forEach { (name, id) -> put(name, JsonPrimitive(id)) }
+                        })
+                    }
                 }
             }
         )
@@ -6411,7 +6471,8 @@ object LinuxDoRepository {
         ComposerTagChoices(
             options = options,
             forbiddenMessage = root["forbiddenMessage"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
-            requiredGroup = root["requiredGroup"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull
+            requiredGroup = root["requiredGroup"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
+            maxTagsPerTopic = (root["maxTagsPerTopic"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.intOrNull ?: 5).coerceAtLeast(0)
         )
     }
 
@@ -6481,13 +6542,20 @@ object LinuxDoRepository {
         raw: String,
         categoryId: Int,
         tags: List<String> = emptyList(),
-        draftKey: String? = null
+        draftKey: String? = null,
+        tagIds: Map<String, Int> = emptyMap()
     ): PostSubmission<Int> = withContext(Dispatchers.IO) {
         val params = buildJsonObject {
             put("title", title.trim())
             put("raw", raw)
             put("categoryId", categoryId)
             put("tags", buildJsonArray { tags.filter { it.isNotBlank() }.forEach { add(it.trim()) } })
+            val validTagIds = tagIds.filterValues { it > 0 }
+            if (validTagIds.isNotEmpty()) {
+                put("tagIds", buildJsonObject {
+                    validTagIds.forEach { (name, id) -> put(name, JsonPrimitive(id)) }
+                })
+            }
             draftKey?.takeIf { it.isNotBlank() }?.let { put("draftKey", it) }
         }
         submitDiscoursePostOp("create_topic", params, isReply = false) { root ->

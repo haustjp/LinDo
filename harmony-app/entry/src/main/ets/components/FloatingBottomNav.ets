@@ -16,7 +16,8 @@ struct BottomNavSlot {
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
   @Prop unreadCount: number = 0;
   @Prop hasUpdate: boolean = false;
-  @Prop appIconArtwork: AppIconArtworkKey = 'lin_auto';
+  @Prop appIconArtwork: AppIconArtworkKey = 'emblem_auto';
+  @Prop hideMascot: boolean = false;
   @Prop enableAnimations: boolean = true;
   onTap: () => void = () => {};
 
@@ -97,11 +98,12 @@ struct BottomNavSlot {
       Column({ space: 3 }) {
         Stack({ alignContent: Alignment.TopEnd }) {
           Stack({ alignContent: Alignment.Center }) {
-            if (this.item === 'HOME' && !this.palette.isLightweight) {
+            if (this.item === 'HOME' && !this.palette.isLightweight && !this.hideMascot) {
               LinDoIconArtworkView({
                 artwork: this.appIconArtwork,
                 sizeVp: 26,
-                isDark: this.palette.isDark
+                isDark: this.palette.isDark,
+                hideMascot: this.hideMascot
               })
             } else {
               LinDoIcon({
@@ -113,7 +115,7 @@ struct BottomNavSlot {
           }
           .width('100%')
           .height('100%')
-          .opacity(this.item === 'HOME' && !this.palette.isLightweight ? (this.selected ? 1.0 : 0.84) : 1.0)
+          .opacity(this.item === 'HOME' && !this.palette.isLightweight && !this.hideMascot ? (this.selected ? 1.0 : 0.84) : 1.0)
           .animation({
             duration: this.enableAnimations ? 180 : 0,
             curve: Curve.FastOutSlowIn
@@ -190,7 +192,8 @@ export struct FloatingBottomNav {
   @Prop unreadCount: number = 0;
   @Prop hasUpdate: boolean = false;
   @Prop @Watch('syncIndicator') navOrder: NavigationItemKey[] = DEFAULT_NAV_ORDER;
-  @Prop appIconArtwork: AppIconArtworkKey = 'lin_auto';
+  @Prop appIconArtwork: AppIconArtworkKey = 'emblem_auto';
+  @Prop hideMascot: boolean = false;
   @Prop isWideSplit: boolean = false;
   @Prop trailingActionsWidthVp: number = 0;
   @Prop availableWidthVp: number = 0;
@@ -435,6 +438,7 @@ export struct FloatingBottomNav {
             unreadCount: this.unreadCount,
             hasUpdate: this.hasUpdate,
             appIconArtwork: this.appIconArtwork,
+            hideMascot: this.hideMascot,
             enableAnimations: this.enableAnimations,
             onTap: () => {
               this.handleSlotTap(item);

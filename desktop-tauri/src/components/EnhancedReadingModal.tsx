@@ -2502,11 +2502,20 @@ export function EnhancedReadingModal({
     return () => window.clearTimeout(timer);
   }, [flashingFloor]);
 
+  const scrollLastMeasureAtRef = useRef<number>(0);
+  const scrollSettleTimerRef = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (scrollSettleTimerRef.current != null) {
+      window.clearTimeout(scrollSettleTimerRef.current);
+      scrollSettleTimerRef.current = null;
+    }
+  }, []);
+
   /**
-   * 滚动监听（rAF 节流）：
-   * - 若用户把滚动位置从程序化目标拉走，立即取消跳楼后的布局校准，防止自动跳回
-   * - 根据楼层头部位置计算当前可见楼层并同步滑轨/徽章
-   * - 接近底部时自动加载更多评论与可见楼层的楼中楼
+   * 滚动监听（节流 + 停顿结算）：
+   * - 立即取消程序化跳楼校准，防止抢回滚动权
+   * - 活跃滚动期间按 ~120ms 节流测量，避免 120Hz 逐帧 querySelectorAll + getBoundingClientRect + 全树重渲染
+   * - 滚动停顿 150ms 后结算楼层与折叠楼中楼预加载
    */
   const handleScroll = useCallback(() => {
     const immediateRoot = scrollRef.current;
@@ -2516,21 +2525,20 @@ export function EnhancedReadingModal({
       if (nextTop < prevTop - 1) scrollDirectionRef.current = "up";
       else if (nextTop > prevTop + 1) scrollDirectionRef.current = "down";
       lastScrollTopRef.current = nextTop;
-    }
-    if (scrollRafRef.current != null) return;
-    /** 实际在下一帧执行的滚动测量逻辑。 */
-    const run = () => {
-      scrollRafRef.current = null;
-      const root = scrollRef.current;
-      if (!root) return;
-      // 程序化滚动目标被用户滚动改变时，说明用户接管了滚动，立刻停止校准。
+      // 程序化滚动目标被用户滚动改变时，立刻停止校准。
       if (
         activeJumpWatchCleanupRef.current &&
         programmaticScrollTargetRef.current != null &&
-        Math.abs(root.scrollTop - programmaticScrollTargetRef.current) > 2
+        Math.abs(nextTop - programmaticScrollTargetRef.current) > 2
       ) {
         cancelActiveJumpWatch();
       }
+    }
+
+    const measureAndSync = (isSettle: boolean) => {
+      scrollLastMeasureAtRef.current = performance.now();
+      const root = scrollRef.current;
+      if (!root) return;
       // 贴近顶部时直接认定为第 1 楼；否则取顶部阅读线以上最后一个楼层头。
       if (root.scrollTop <= 2) {
         applyCurrentFloor(1);
@@ -2541,31 +2549,23 @@ export function EnhancedReadingModal({
           Math.min(36, rootRect.height * 0.2)
         );
         const probeY = rootRect.top + probeOffset;
-        const heads = Array.from(
-          root.querySelectorAll<HTMLElement>("[data-enhanced-floor-head]")
-        )
-          .map((head) => {
-            const wrapper = head.closest<HTMLElement>("[data-enhanced-floor]");
-            return {
-              top: head.getBoundingClientRect().top,
-              floor: Number(wrapper?.dataset.enhancedFloor || 0),
-            };
-          })
-          .filter((item) => item.floor > 0)
-          .sort((a, b) => a.top - b.top);
+        const headEls = root.querySelectorAll<HTMLElement>("[data-enhanced-floor-head]");
         let floor = 1;
-        for (const item of heads) {
-          if (item.top <= probeY) floor = item.floor;
-        }
-        // 滚到底部时，当前楼层应为最后一个可见楼层，而不是顶部阅读线对应的楼层。
+        let lastVisibleFloor = 0;
         const atBottom =
           root.scrollTop > 0 &&
           root.scrollHeight - root.scrollTop - root.clientHeight <= 2;
-        if (atBottom) {
-          const visible = heads.filter((item) => item.top < rootRect.bottom - 8);
-          if (visible.length > 0) {
-            floor = visible[visible.length - 1].floor;
-          }
+        for (let i = 0; i < headEls.length; i++) {
+          const head = headEls[i];
+          const wrapper = head.closest<HTMLElement>("[data-enhanced-floor]");
+          const f = Number(wrapper?.dataset.enhancedFloor || 0);
+          if (!(f > 0)) continue;
+          const top = head.getBoundingClientRect().top;
+          if (top <= probeY) floor = f;
+          if (atBottom && top < rootRect.bottom - 8) lastVisibleFloor = f;
+        }
+        if (atBottom && lastVisibleFloor > 0) {
+          floor = lastVisibleFloor;
         }
         applyCurrentFloor(floor);
       }
@@ -2584,8 +2584,26 @@ export function EnhancedReadingModal({
       ) {
         void loadMoreBottom();
       }
-      // 预加载视口附近楼层的折叠楼中楼。
-      checkAutoLoadVisible();
+      // 预加载视口附近楼层的折叠楼中楼（仅在停顿结算时执行，避免活跃滚动期间批量 DOM 查询）。
+      if (isSettle) {
+        checkAutoLoadVisible();
+      }
+    };
+
+    if (scrollSettleTimerRef.current != null) {
+      window.clearTimeout(scrollSettleTimerRef.current);
+    }
+    scrollSettleTimerRef.current = window.setTimeout(() => {
+      scrollSettleTimerRef.current = null;
+      measureAndSync(true);
+    }, 150);
+
+    const now = performance.now();
+    if (now - scrollLastMeasureAtRef.current < 120) return;
+    if (scrollRafRef.current != null) return;
+    const run = () => {
+      scrollRafRef.current = null;
+      measureAndSync(false);
     };
     if (typeof window.requestAnimationFrame === "function") {
       scrollRafRef.current = window.requestAnimationFrame(run);

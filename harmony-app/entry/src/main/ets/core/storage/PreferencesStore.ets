@@ -24,12 +24,18 @@ export class PreferencesStore {
   private static readonly KEY_WIDE_SPLIT: string = 'wide_split_enabled';
   private static readonly KEY_SPLIT_FRACTION: string = 'ui_split_fraction';
   private static readonly KEY_ENABLE_ANIMATIONS: string = 'enable_animations';
+  private static readonly KEY_HIDE_MASCOT: string = 'ui_hide_mascot_v1';
   private static readonly KEY_SHOW_HOME_MOTTO: string = 'show_home_motto_v1';
+  private static readonly KEY_DEFAULT_FEED_SORT: string = 'ui_default_feed_sort_v1';
   private static readonly KEY_AUTO_OPEN_FIRST_TOPIC: string = 'auto_open_first_topic_v1';
   private static readonly KEY_KEEP_OPEN_TOPICS: string = 'keep_open_topics_v1';
   private static readonly KEY_REMEMBER_READING_FLOOR: string = 'ui_remember_reading_floor';
   private static readonly KEY_EXPAND_FLOOR_REPLIES_BY_DEFAULT: string = 'ui_expand_floor_replies_by_default';
   private static readonly KEY_FLAT_POST_STREAM_LAYOUT: string = 'ui_flat_post_stream_layout';
+  private static readonly KEY_SHOW_EXACT_POST_TIME: string = 'ui_show_exact_post_time_v1';
+  private static readonly KEY_COMPACT_ADJACENT_REPLY_QUOTE: string = 'ui_compact_adjacent_reply_quote_v1';
+  private static readonly KEY_QUICK_IMMERSIVE_READER: string = 'ui_quick_immersive_reader_v1';
+  private static readonly KEY_DEFAULT_IMMERSIVE_READER: string = 'ui_default_immersive_reader_v1';
   private static readonly KEY_QUICK_SILENT_BOOKMARK: string = 'ui_quick_silent_bookmark';
   private static readonly KEY_SHOW_POST_SIGNATURES: string = 'ui_show_post_signatures';
   private static readonly KEY_PLAY_ANIMATED_SIGNATURES: string = 'ui_play_animated_signatures';
@@ -38,7 +44,13 @@ export class PreferencesStore {
   private static readonly KEY_READER_WIDTH_MODE: string = 'ui_reader_width_mode';
   private static readonly KEY_READER_PAPER_MODE: string = 'ui_reader_paper_mode';
   private static readonly KEY_LOCK_PHONE_PORTRAIT: string = 'ui_lock_phone_portrait';
+  private static readonly KEY_FLOATING_REFRESH_BUTTON: string = 'ui_floating_refresh_button_v1';
+  private static readonly KEY_FLOATING_REFRESH_ON_RIGHT: string = 'ui_floating_refresh_on_right_v1';
+  private static readonly KEY_FLOATING_REFRESH_Y_RATIO: string = 'ui_floating_refresh_y_ratio_v1';
+  private static readonly KEY_VERTICAL_FLOOR_SCRUBBER: string = 'ui_vertical_floor_scrubber_v1';
+  private static readonly KEY_OPEN_EXTERNAL_LINKS_IN_APP_TAB: string = 'ui_open_external_links_in_app_tab_v1';
   private static readonly KEY_PENDING_FEED_NEW_TOPICS_ONLY: string = 'ui_pending_feed_new_topics_only';
+  private static readonly KEY_CHAT_RICH: string = 'ui_chat_rich_v1';
   private static readonly KEY_MINI_APPS_PREFIX: string = 'lindo_mini_apps_v1_';
   private static readonly KEY_BOOKMARK_TAGS_PREFIX: string = 'lindo_bookmark_tags_';
   private static readonly KEY_LAST_VIEWED_FLOORS: string = 'topic_last_viewed_floors';
@@ -52,6 +64,9 @@ export class PreferencesStore {
   private static readonly KEY_APP_ICON_ARTWORK: string = 'app_icon_artwork_v1';
   private static readonly KEY_APP_ICON_BG: string = 'app_icon_bg_v1';
   private static readonly KEY_APP_ICON_V4_MIGRATED: string = 'app_icon_v4_migrated_v1';
+  private static readonly KEY_APP_ICON_V5_MIGRATED: string = 'app_icon_v5_migrated_v1';
+  private static readonly KEY_APP_ICON_V5_FULL_RESET_MIGRATED: string = 'app_icon_v5_full_reset_v1';
+  private static readonly KEY_APP_ICON_V5_PENDING_DESKTOP_RESET: string = 'app_icon_v5_pending_desktop_reset_v1';
   private static readonly KEY_LAST_PROMPTED_RELEASE: string = 'last_prompted_release_v1';
   private static readonly KEY_CHALLENGE_LOOP_DISMISS: string = 'challenge_loop_dismiss_v1';
   private static readonly KEY_CACHED_CATEGORIES: string = 'cached_categories_v1';
@@ -102,12 +117,19 @@ export class PreferencesStore {
     const rawSplit: number = PreferenceBackend.readPart<number>('splitFraction', () => p.getSync(PreferencesStore.KEY_SPLIT_FRACTION, 0.5) as number, 0.5);
     snap.splitFraction = (Number.isFinite(rawSplit) && rawSplit >= 0.28 && rawSplit <= 0.62) ? rawSplit : 0.5;
     snap.enableAnimations = PreferenceBackend.readPart<boolean>('enableAnimations', () => p.getSync(PreferencesStore.KEY_ENABLE_ANIMATIONS, false) as boolean, false);
+    snap.hideMascot = PreferenceBackend.readPart<boolean>('hideMascot', () => p.getSync(PreferencesStore.KEY_HIDE_MASCOT, false) as boolean, false);
     snap.showHomeMotto = PreferenceBackend.readPart<boolean>('showHomeMotto', () => p.getSync(PreferencesStore.KEY_SHOW_HOME_MOTTO, false) as boolean, false);
+    const rawDefaultSort: string = PreferenceBackend.readPart<string>('defaultFeedSort', () => p.getSync(PreferencesStore.KEY_DEFAULT_FEED_SORT, 'latest') as string, 'latest').trim().toLowerCase();
+    snap.defaultFeedSort = (rawDefaultSort === 'hot' || rawDefaultSort === 'top' || rawDefaultSort === 'new' || rawDefaultSort === 'unread' || rawDefaultSort === 'follow') ? rawDefaultSort : 'latest';
     snap.autoOpenFirstTopic = PreferenceBackend.readPart<boolean>('autoOpenFirstTopic', () => p.getSync(PreferencesStore.KEY_AUTO_OPEN_FIRST_TOPIC, false) as boolean, false);
     snap.keepOpenTopics = false;
     snap.rememberReadingFloor = PreferenceBackend.readPart<boolean>('rememberReadingFloor', () => p.getSync(PreferencesStore.KEY_REMEMBER_READING_FLOOR, true) as boolean, true);
     snap.expandFloorRepliesByDefault = PreferenceBackend.readPart<boolean>('expandFloorRepliesByDefault', () => p.getSync(PreferencesStore.KEY_EXPAND_FLOOR_REPLIES_BY_DEFAULT, false) as boolean, false);
     snap.flatPostStreamLayout = PreferenceBackend.readPart<boolean>('flatPostStreamLayout', () => p.getSync(PreferencesStore.KEY_FLAT_POST_STREAM_LAYOUT, false) as boolean, false);
+    snap.showExactPostTime = PreferenceBackend.readPart<boolean>('showExactPostTime', () => p.getSync(PreferencesStore.KEY_SHOW_EXACT_POST_TIME, false) as boolean, false);
+    snap.compactAdjacentReplyQuote = PreferenceBackend.readPart<boolean>('compactAdjacentReplyQuote', () => p.getSync(PreferencesStore.KEY_COMPACT_ADJACENT_REPLY_QUOTE, true) as boolean, true);
+    snap.quickImmersiveReader = PreferenceBackend.readPart<boolean>('quickImmersiveReader', () => p.getSync(PreferencesStore.KEY_QUICK_IMMERSIVE_READER, false) as boolean, false);
+    snap.defaultImmersiveReader = PreferenceBackend.readPart<boolean>('defaultImmersiveReader', () => p.getSync(PreferencesStore.KEY_DEFAULT_IMMERSIVE_READER, false) as boolean, false);
     snap.quickSilentBookmark = PreferenceBackend.readPart<boolean>('quickSilentBookmark', () => p.getSync(PreferencesStore.KEY_QUICK_SILENT_BOOKMARK, false) as boolean, false);
     snap.showPostSignatures = PreferenceBackend.readPart<boolean>('showPostSignatures', () => p.getSync(PreferencesStore.KEY_SHOW_POST_SIGNATURES, true) as boolean, true);
     snap.playAnimatedSignatures = PreferenceBackend.readPart<boolean>('playAnimatedSignatures', () => p.getSync(PreferencesStore.KEY_PLAY_ANIMATED_SIGNATURES, true) as boolean, true);
@@ -120,24 +142,36 @@ export class PreferencesStore {
     const rawPaperMode: string = PreferenceBackend.readPart<string>('readerPaperMode', () => p.getSync(PreferencesStore.KEY_READER_PAPER_MODE, 'theme') as string, 'theme').trim().toLowerCase();
     snap.readerPaperMode = (rawPaperMode === 'light' || rawPaperMode === 'sepia' || rawPaperMode === 'dark') ? rawPaperMode : 'theme';
     snap.lockPhonePortrait = PreferenceBackend.readPart<boolean>('lockPhonePortrait', () => p.getSync(PreferencesStore.KEY_LOCK_PHONE_PORTRAIT, false) as boolean, false);
+    snap.floatingRefreshButton = PreferenceBackend.readPart<boolean>('floatingRefreshButton', () => p.getSync(PreferencesStore.KEY_FLOATING_REFRESH_BUTTON, false) as boolean, false);
+    snap.floatingRefreshOnRight = PreferenceBackend.readPart<boolean>('floatingRefreshOnRight', () => p.getSync(PreferencesStore.KEY_FLOATING_REFRESH_ON_RIGHT, true) as boolean, true);
+    const rawFloatY: number = PreferenceBackend.readPart<number>('floatingRefreshYRatio', () => p.getSync(PreferencesStore.KEY_FLOATING_REFRESH_Y_RATIO, 0.82) as number, 0.82);
+    snap.floatingRefreshYRatio = Number.isFinite(rawFloatY) ? Math.max(0.08, Math.min(0.92, rawFloatY)) : 0.82;
+    snap.verticalFloorScrubber = PreferenceBackend.readPart<boolean>('verticalFloorScrubber', () => p.getSync(PreferencesStore.KEY_VERTICAL_FLOOR_SCRUBBER, true) as boolean, true);
+    snap.openExternalLinksInAppTab = PreferenceBackend.readPart<boolean>('openExternalLinksInAppTab', () => p.getSync(PreferencesStore.KEY_OPEN_EXTERNAL_LINKS_IN_APP_TAB, true) as boolean, true);
     snap.pendingFeedNewTopicsOnly = PreferenceBackend.readPart<boolean>('pendingFeedNewTopicsOnly', () => p.getSync(PreferencesStore.KEY_PENDING_FEED_NEW_TOPICS_ONLY, false) as boolean, false);
+    snap.chatRich = PreferenceBackend.readPart<boolean>('chatRich', () => p.getSync(PreferencesStore.KEY_CHAT_RICH, true) as boolean, true);
     snap.navOrder = PreferenceBackend.readPart<string>('navOrder', () => p.getSync(PreferencesStore.KEY_NAV_ORDER, 'HOME,DISCOVER,PUBLISH,MESSAGES,PROFILE') as string, 'HOME,DISCOVER,PUBLISH,MESSAGES,PROFILE');
     snap.discoverSectionOrder = PreferenceBackend.readPart<string>('discoverSectionOrder', () => p.getSync(PreferencesStore.KEY_DISCOVER_SECTION_ORDER, 'HOT_TOPICS,CATEGORIES,TAGS,ECOSYSTEM') as string, 'HOT_TOPICS,CATEGORIES,TAGS,ECOSYSTEM');
     snap.echRoutingMode = PreferencesStore.loadEchRoutingMode();
     const rawIconArtwork: string = PreferenceBackend.readPart<string>('appIconArtwork', () => p.getSync(PreferencesStore.KEY_APP_ICON_ARTWORK, '') as string, '');
     const rawIconBg: string = PreferenceBackend.readPart<string>('appIconBg', () => p.getSync(PreferencesStore.KEY_APP_ICON_BG, 'system') as string, 'system');
-    const iconV4Migrated: boolean = PreferenceBackend.readPart<boolean>('appIconV4Migrated', () => p.getSync(PreferencesStore.KEY_APP_ICON_V4_MIGRATED, false) as boolean, false);
-    if (!iconV4Migrated) {
-      const wasUntouchedLegacyDefault: boolean = rawIconArtwork.length === 0 || (rawIconArtwork === 'happy' && rawIconBg === 'system');
-      snap.appIconArtwork = wasUntouchedLegacyDefault ? 'lin_auto' : rawIconArtwork;
-      snap.appIconBg = wasUntouchedLegacyDefault ? 'system' : rawIconBg;
-      PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_APP_ICON_ARTWORK, snap.appIconArtwork);
-      PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_APP_ICON_BG, snap.appIconBg);
+    const iconV5FullResetMigrated: boolean = PreferenceBackend.readPart<boolean>('appIconV5FullResetMigrated', () => p.getSync(PreferencesStore.KEY_APP_ICON_V5_FULL_RESET_MIGRATED, false) as boolean, false);
+    let resolvedArtwork: string = rawIconArtwork;
+    let resolvedBg: string = rawIconBg;
+    if (!iconV5FullResetMigrated) {
+      // One-time Brand v5 full reset: switch every upgrading user (including custom icons and earlier v5 betas)
+      // to `emblem_auto` once and stage a one-time OS alternate-icon reset; later user picks persist normally.
+      resolvedArtwork = 'emblem_auto';
+      resolvedBg = 'system';
+      PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_APP_ICON_ARTWORK, resolvedArtwork);
+      PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_APP_ICON_BG, resolvedBg);
       PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_APP_ICON_V4_MIGRATED, true);
-    } else {
-      snap.appIconArtwork = rawIconArtwork.length > 0 ? rawIconArtwork : 'lin_auto';
-      snap.appIconBg = rawIconBg;
+      PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_APP_ICON_V5_MIGRATED, true);
+      PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_APP_ICON_V5_FULL_RESET_MIGRATED, true);
+      PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_APP_ICON_V5_PENDING_DESKTOP_RESET, true);
     }
+    snap.appIconArtwork = resolvedArtwork.length > 0 ? resolvedArtwork : 'emblem_auto';
+    snap.appIconBg = resolvedBg;
     return snap;
   }
 
@@ -262,6 +296,54 @@ export class PreferencesStore {
 
   static saveLockPhonePortrait(locked: boolean): void {
     PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_LOCK_PHONE_PORTRAIT, locked);
+  }
+
+  static saveHideMascot(hide: boolean): void {
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_HIDE_MASCOT, hide);
+  }
+
+  static saveDefaultFeedSort(sort: string): void {
+    const clean: string = sort.trim().toLowerCase();
+    const norm: string = (clean === 'hot' || clean === 'top' || clean === 'new' || clean === 'unread' || clean === 'follow') ? clean : 'latest';
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_DEFAULT_FEED_SORT, norm);
+  }
+
+  static saveShowExactPostTime(show: boolean): void {
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_SHOW_EXACT_POST_TIME, show);
+  }
+
+  static saveCompactAdjacentReplyQuote(compact: boolean): void {
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_COMPACT_ADJACENT_REPLY_QUOTE, compact);
+  }
+
+  static saveQuickImmersiveReader(enabled: boolean): void {
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_QUICK_IMMERSIVE_READER, enabled);
+  }
+
+  static saveDefaultImmersiveReader(enabled: boolean): void {
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_DEFAULT_IMMERSIVE_READER, enabled);
+  }
+
+  static saveFloatingRefreshButton(enabled: boolean): void {
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_FLOATING_REFRESH_BUTTON, enabled);
+  }
+
+  static saveFloatingRefreshPosition(onRight: boolean, yRatio: number): void {
+    const safeY: number = Number.isFinite(yRatio) ? Math.max(0.08, Math.min(0.92, yRatio)) : 0.82;
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_FLOATING_REFRESH_ON_RIGHT, onRight);
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_FLOATING_REFRESH_Y_RATIO, safeY);
+  }
+
+  static saveVerticalFloorScrubber(enabled: boolean): void {
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_VERTICAL_FLOOR_SCRUBBER, enabled);
+  }
+
+  static saveOpenExternalLinksInAppTab(enabled: boolean): void {
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_OPEN_EXTERNAL_LINKS_IN_APP_TAB, enabled);
+  }
+
+  static saveChatRich(enabled: boolean): void {
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_CHAT_RICH, enabled);
   }
 
   static savePendingFeedNewTopicsOnly(onlyNew: boolean): void {
@@ -445,11 +527,33 @@ export class PreferencesStore {
   static saveAppIconArtwork(artwork: string): void {
     PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_APP_ICON_ARTWORK, artwork);
     PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_APP_ICON_V4_MIGRATED, true);
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_APP_ICON_V5_MIGRATED, true);
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_APP_ICON_V5_FULL_RESET_MIGRATED, true);
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_APP_ICON_V5_PENDING_DESKTOP_RESET, false);
   }
 
   static saveAppIconBg(bg: string): void {
     PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_APP_ICON_BG, bg);
     PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_APP_ICON_V4_MIGRATED, true);
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_APP_ICON_V5_MIGRATED, true);
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_APP_ICON_V5_FULL_RESET_MIGRATED, true);
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_APP_ICON_V5_PENDING_DESKTOP_RESET, false);
+  }
+
+  static hasPendingDesktopIconReset(): boolean {
+    const p: preferences.Preferences | null = PreferenceBackend.pref;
+    if (p === null) {
+      return false;
+    }
+    return PreferenceBackend.readPart<boolean>(
+      'appIconV5PendingDesktopReset',
+      () => p.getSync(PreferencesStore.KEY_APP_ICON_V5_PENDING_DESKTOP_RESET, false) as boolean,
+      false
+    );
+  }
+
+  static clearPendingDesktopIconReset(): void {
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_APP_ICON_V5_PENDING_DESKTOP_RESET, false);
   }
 
   static saveCategoriesSnapshot(json: string): void {

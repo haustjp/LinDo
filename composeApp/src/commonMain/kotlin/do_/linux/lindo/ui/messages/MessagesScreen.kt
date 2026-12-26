@@ -298,18 +298,10 @@ internal fun CommunityMessagesScreen(
         }
         if (!manualRecoveryRequested && reloadToken == 0 && canResume) {
             loadError = null
-            if (fromCrossTab) {
-                if (subTab == MessagesSubTab.NOTIFICATIONS &&
-                    (globalUnreadCount > 0 || visibleUnreadNotifs > 0) &&
-                    !notifListState.isAtStart()
-                ) {
-                    notifListState.scrollToItem(0)
-                } else if (subTab == MessagesSubTab.PRIVATE_MESSAGES &&
-                    (pmUnreadCount > 0 || visibleUnreadPm > 0) &&
-                    !pmListState.isAtStart()
-                ) {
-                    pmListState.scrollToItem(0)
-                }
+            if (subTab == MessagesSubTab.NOTIFICATIONS && !notifListState.isAtStart()) {
+                notifListState.scrollToItem(0)
+            } else if (subTab == MessagesSubTab.PRIVATE_MESSAGES && !pmListState.isAtStart()) {
+                pmListState.scrollToItem(0)
             }
             return@LaunchedEffect
         }
@@ -406,7 +398,7 @@ internal fun CommunityMessagesScreen(
     LaunchedEffect(lists.reselectNonce) {
         if (lists.reselectNonce != lastHandledReselectNonce) {
             lastHandledReselectNonce = lists.reselectNonce
-            if (isAuthorized && !isLoading && subTab != MessagesSubTab.CHAT) {
+            if (isAuthorized && subTab != MessagesSubTab.CHAT) {
                 val hasMissingUnread = when (subTab) {
                     MessagesSubTab.NOTIFICATIONS ->
                         hasPendingNewNotifications ||
@@ -422,10 +414,10 @@ internal fun CommunityMessagesScreen(
                     } else {
                         activeListState.scrollToItem(0)
                     }
-                    if (hasMissingUnread) {
+                    if (!isLoading && hasMissingUnread) {
                         triggerRefreshCurrentSubTab()
                     }
-                } else if (hasMissingUnread || System.currentTimeMillis() - lastScrollToTopAtMs >= 420L) {
+                } else if (!isLoading && (hasMissingUnread || System.currentTimeMillis() - lastScrollToTopAtMs >= 420L)) {
                     triggerRefreshCurrentSubTab()
                 }
             }
@@ -555,6 +547,8 @@ internal fun CommunityMessagesScreen(
                         val target = subTabs.getOrElse(idx) { MessagesSubTab.NOTIFICATIONS }
                         if (target == MessagesSubTab.CHAT && community == null) {
                             onOpenWebUrl("https://linux.do/chat")
+                        } else if (target == subTab) {
+                            lists.reselectNonce++
                         } else {
                             updateSubTab(target)
                         }

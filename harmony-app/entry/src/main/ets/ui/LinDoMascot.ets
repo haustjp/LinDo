@@ -18,7 +18,7 @@ export struct LinDoMascot {
   @Prop @Watch('onMotionPropsChanged') compact: boolean = false;
   @Prop @Watch('onMotionPropsChanged') animate: boolean = true;
   @Prop @Watch('onMotionPropsChanged') enableAnimations: boolean = true;
-  @Prop appIconArtwork: AppIconArtworkKey = 'lin_auto';
+  @Prop appIconArtwork: AppIconArtworkKey = 'emblem_auto';
   @Prop isDark: boolean = false;
   @Prop spinnerColorHex: string = '';
 
@@ -174,9 +174,22 @@ export struct LinDoMascot {
         }
         .width(this.resolvedRingSize())
         .height(this.resolvedRingSize())
+      } else if (this.lightweight) {
+        if (this.state === 'error') {
+          LinDoIcon({ name: 'AlertTriangle', sizeVp: Math.min(28, this.sizeVp), color: this.resolvedAccentHex() })
+        } else if (this.state === 'end' || this.state === 'success') {
+          LinDoIcon({ name: 'Check', sizeVp: Math.min(22, this.sizeVp), color: this.resolvedAccentHex() })
+        } else if (this.state === 'empty') {
+          LinDoIcon({ name: 'Inbox', sizeVp: Math.min(28, this.sizeVp), color: this.resolvedAccentHex() })
+        } else {
+          Row()
+            .width(Math.max(8, Math.min(12, Math.round(this.sizeVp * 0.28))))
+            .height(Math.max(8, Math.min(12, Math.round(this.sizeVp * 0.28))))
+            .backgroundColor(this.resolvedAccentHex())
+        }
       } else {
         LinDoIconArtworkView({
-          artwork: this.lightweight ? 'official' : this.appIconArtwork,
+          artwork: this.appIconArtwork,
           sizeVp: this.sizeVp,
           isDark: this.isDark
         })
@@ -363,7 +376,7 @@ export struct LinDoLoadingIndicator {
   @Prop enableAnimations: boolean = true;
   @Prop compact: boolean = false;
   @Prop state: LinDoMascotState = 'loading';
-  @Prop appIconArtwork: AppIconArtworkKey = 'lin_auto';
+  @Prop appIconArtwork: AppIconArtworkKey = 'emblem_auto';
   @Prop spinnerColorHex: string = '';
 
   private cleanLabel(): string {
@@ -889,7 +902,7 @@ export struct LinDoLoadFailure {
     .padding({ left: 12, right: 12, top: 6, bottom: 6 })
     .alignItems(VerticalAlign.Center)
 
-    if (this.enableNetworkSwitch && !this.isGuestLogin && !this.challengeRequired) {
+    if (this.enableNetworkSwitch && !this.isGuestLogin) {
       Row() {
         InPlaceNetworkSwitchStrip({
           errorMessage: this.message,
@@ -930,7 +943,7 @@ export struct LinearPulseLoadingFooter {
   @Prop endStatusText: string = '';
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
   @Prop @Watch('onTailRefreshChanged') enableAnimations: boolean = true;
-  @Prop appIconArtwork: AppIconArtworkKey = 'lin_auto';
+  @Prop appIconArtwork: AppIconArtworkKey = 'emblem_auto';
   @Prop spinnerColorHex: string = '';
   onLoadMore: () => void = () => {};
   onVerify: () => void = () => {};
@@ -969,19 +982,19 @@ export struct LinearPulseLoadingFooter {
     this.runSafeSpinAnimateTo({ duration: 0, iterations: 1 }, () => {
       this.tailSpinAngle = 0;
     });
-    if (this.isRefreshingAtEnd && this.enableAnimations) {
+    if (this.isRefreshingAtEnd) {
       this.scheduleTailSpin();
     }
   }
 
   private scheduleTailSpin(): void {
     this.clearTailSpinTimer();
-    if (!this.isSpinMounted || !this.isRefreshingAtEnd || !this.enableAnimations) {
+    if (!this.isSpinMounted || !this.isRefreshingAtEnd) {
       return;
     }
     this.tailSpinTimerId = setTimeout(() => {
       this.tailSpinTimerId = -1;
-      if (!this.isSpinMounted || !this.isRefreshingAtEnd || !this.enableAnimations) {
+      if (!this.isSpinMounted || !this.isRefreshingAtEnd) {
         return;
       }
       this.runSafeSpinAnimateTo(
@@ -1108,14 +1121,11 @@ export struct LinearPulseLoadingFooter {
             .fontColor(this.palette.inkSecondary)
           if (this.showRefreshAtEnd) {
             Stack({ alignContent: Alignment.Center }) {
-              LinDoIcon({ name: 'Refresh', sizeVp: 13, color: this.palette.inkSecondary })
+              LinDoIcon({ name: 'Refresh', sizeVp: 15, color: this.palette.inkSecondary })
                 .rotate({ angle: this.tailSpinAngle })
             }
-            .width(26)
-            .height(26)
-            .borderRadius(13)
-            .backgroundColor(this.palette.subtleSurface)
-            .border({ width: 0.5, color: this.palette.hairline })
+            .width(36)
+            .height(36)
             .stateStyles({
               normal: {
                 .opacity(1.0)
@@ -1131,7 +1141,7 @@ export struct LinearPulseLoadingFooter {
                   this.tailSpinAngle = 0;
                 });
               }
-              if (this.isRefreshingAtEnd && this.enableAnimations) {
+              if (this.isRefreshingAtEnd) {
                 this.scheduleTailSpin();
               }
             })

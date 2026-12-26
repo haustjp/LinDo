@@ -24,9 +24,13 @@ internal suspend fun executeApiRequest(
     headers: Map<String, String>
 ): HttpResponse = client.request(url) {
     this.method = HttpMethod.parse(method.uppercase())
-    headers.forEach { (key, value) -> header(key, value) }
+    val rawJson = if (formParams != null && formParams.size == 1) formParams["__lindo_json_body__"] else null
+    headers.forEach { (key, value) ->
+        if (rawJson == null || !key.equals("Content-Type", ignoreCase = true)) {
+            header(key, value)
+        }
+    }
     if (formParams != null) {
-        val rawJson = if (formParams.size == 1) formParams["__lindo_json_body__"] else null
         if (rawJson != null) {
             setBody(TextContent(rawJson, ContentType.Application.Json))
         } else {

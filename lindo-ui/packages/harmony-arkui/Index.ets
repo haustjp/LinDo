@@ -153,6 +153,7 @@ export {
 export {
   LindoIcon,
   LindoBrandMark,
+  LindoBrandMarkStyle,
   LindoDividerOrientation,
   LindoDivider
 } from './src/main/ets/foundations/LindoFoundations';

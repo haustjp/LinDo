@@ -403,6 +403,11 @@ internal fun CommunityTopicReaderPane(
     }
     val streamIds = detail?.streamIds.orEmpty()
     val loadedIds = remember(posts) { posts.map { it.id }.toSet() }
+    val streamIndexById = remember(streamIds) {
+        HashMap<Int, Int>(streamIds.size * 2).apply {
+            streamIds.forEachIndexed { idx, id -> put(id, idx) }
+        }
+    }
 
     // 最佳解答 (discourse-solved) 与私信归档/参与者管理状态
     val readerGuestLoginGate = LocalRequestGuestLogin.current
@@ -917,11 +922,16 @@ internal fun CommunityTopicReaderPane(
 
     LaunchedEffect(summary.id, isAuthorized, readerListState, posts) {
         if (!isAuthorized || !UserApiKeyAuthManager.isAuthorized() || posts.isEmpty()) return@LaunchedEffect
+        // Track visible item index bounds first so pixel-level scroll offset changes don't allocate List+Set 120x/sec.
         androidx.compose.runtime.snapshotFlow {
-            readerListState.layoutInfo.visibleItemsInfo.mapNotNull { item ->
+            val info = readerListState.layoutInfo.visibleItemsInfo
+            val firstIdx = info.firstOrNull()?.index ?: -1
+            val lastIdx = info.lastOrNull()?.index ?: -1
+            Triple(firstIdx, lastIdx, info.size)
+        }.collect {
+            val visiblePostNums = readerListState.layoutInfo.visibleItemsInfo.mapNotNull { item ->
                 latestFloorByPostId[item.key as? Int]
             }.toSet()
-        }.collect { visiblePostNums ->
             ScreenTrackEngine.updateVisiblePosts(visiblePostNums, System.currentTimeMillis())
         }
     }
@@ -1566,8 +1576,9 @@ internal fun CommunityTopicReaderPane(
             ?: posts.firstOrNull { it.postNumber > 1 }?.postNumber
             ?: 2
     }
+    val isAtFloorOne by remember { derivedStateOf { visibleFloorState.value == 1 } }
     val showJumpToFirstComment = !isDetailInitialLoading &&
-        visibleFloorState.value == 1 &&
+        isAtFloorOne &&
         floorJumpState.replyReturnFloor == null &&
         resumedFloorBanner == null &&
         (posts.any { it.postNumber > 1 } || postCount >= 2)
@@ -1764,10 +1775,13 @@ internal fun CommunityTopicReaderPane(
             .then(if (isReaderComposerOverlayOpen) Modifier else Modifier.windowInsetsPadding(WindowInsets.ime))
     ) {
         val floorSelectionOwner = remember(summary.id) { mutableStateOf<Any?>(null) }
-        LaunchedEffect(readerListState.isScrollInProgress) {
-            if (readerListState.isScrollInProgress && floorSelectionOwner.value != null) {
-                floorSelectionOwner.value = null
-            }
+        LaunchedEffect(readerListState) {
+            androidx.compose.runtime.snapshotFlow { readerListState.isScrollInProgress }
+                .collect { scrolling ->
+                    if (scrolling && floorSelectionOwner.value != null) {
+                        floorSelectionOwner.value = null
+                    }
+                }
         }
         Box(
             modifier = Modifier
@@ -2101,9 +2115,26 @@ internal fun CommunityTopicReaderPane(
                 val repliedPost = postsByNumber[post.replyToPostNumber]
                 val childReplies = repliesByParent[post.postNumber].orEmpty()
                 val prevVisiblePost = if (index > 0) posts[index - 1] else null
-                val prevHasGap = prevVisiblePost != null && !changingReaderFilter &&
-                    filterMode == TopicRepliesFilterMode.ALL &&
-                    middleGapStreamIdsBetween(streamIds, prevVisiblePost.id, post.id, loadedIds).isNotEmpty()
+                val prevHasGap = remember(prevVisiblePost?.id, post.id, changingReaderFilter, filterMode, streamIndexById, loadedIds) {
+                    if (prevVisiblePost == null || changingReaderFilter || filterMode != TopicRepliesFilterMode.ALL) {
+                        false
+                    } else {
+                        val a = streamIndexById[prevVisiblePost.id]
+                        val b = streamIndexById[post.id]
+                        if (a != null && b != null && b > a + 1) {
+                            var hasMissing = false
+                            for (k in (a + 1) until b) {
+                                if (streamIds[k] !in loadedIds) {
+                                    hasMissing = true
+                                    break
+                                }
+                            }
+                            hasMissing
+                        } else {
+                            false
+                        }
+                    }
+                }
                 val isCompactAdjacentReply = CommunityCustomization.preferences.compactAdjacentReplyQuote &&
                     post.replyToPostNumber != null &&
                     post.replyToPostNumber > 0 &&
@@ -2496,11 +2527,12 @@ internal fun CommunityTopicReaderPane(
                 }
             }
         }
+        val scrubberEnabled = CommunityCustomization.preferences.verticalFloorScrubber &&
+            !showFloorNavigator &&
+            !isDetailInitialLoading && posts.isNotEmpty() && !changingReaderFilter
         VerticalFloorScrubber(
-            enabled = CommunityCustomization.preferences.verticalFloorScrubber &&
-                !showFloorNavigator &&
-                !isDetailInitialLoading && posts.isNotEmpty() && !changingReaderFilter,
-            currentFloor = visibleFloorState.value,
+            enabled = scrubberEnabled,
+            currentFloor = if (scrubberEnabled) visibleFloorState.value else 1,
             totalFloors = totalFloorCount,
             onJump = { target -> jumpToFloor(target, exact = target <= 1) },
             modifier = Modifier.align(Alignment.CenterEnd)
@@ -2657,7 +2689,7 @@ internal fun CommunityTopicReaderPane(
         }
         TopicVerticalGlassFloorRail(
             visible = showFloorNavigator,
-            currentFloor = visibleFloorState.value,
+            currentFloor = if (showFloorNavigator) visibleFloorState.value else 1,
             lastFloor = totalFloorCount,
             topClearance = readerTopClearance,
             bottomClearance = if (showReaderActions) controlsBottom + floatingActionsHeight + 10.dp else controlsBottom + 8.dp,

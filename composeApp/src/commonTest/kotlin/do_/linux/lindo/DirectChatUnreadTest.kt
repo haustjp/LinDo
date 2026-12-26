@@ -123,14 +123,14 @@ class DirectChatUnreadTest {
                 locallyDeferred = { blocked }
             ).collect {}
         }
-        advanceTimeBy(34_999)
+        advanceTimeBy(4_999)
         assertEquals(0, reads)
         advanceTimeBy(1_001)
         assertEquals(0, reads)
         blocked = false
         advanceTimeBy(4_001)
         assertEquals(1, reads)
-        advanceTimeBy(60_000)
+        advanceTimeBy(30_000)
         assertEquals(2, reads)
         job.cancelAndJoin()
         advanceTimeBy(120_000)
@@ -144,7 +144,7 @@ class DirectChatUnreadTest {
             directChatUnreadUpdates(fetch = { reads++; if (reads == 1) snapshot(2) else null })
                 .collect { values.add(it) }
         }
-        advanceTimeBy(61_501)
+        advanceTimeBy(31_501)
         assertEquals(2, reads)
         advanceTimeBy(60_000)
         assertEquals(3, reads)

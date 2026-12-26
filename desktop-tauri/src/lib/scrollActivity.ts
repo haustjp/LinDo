@@ -48,6 +48,10 @@ export function setWindowFocusedState(focused: boolean): void {
   syncWindowActivityClassAndNotify();
 }
 
+export function isWindowActive(): boolean {
+  return computeWindowActive();
+}
+
 export function setModalMotionPaused(paused: boolean, source = "default"): void {
   const key = source || "default";
   if (paused) modalMotionPauseSources.add(key);

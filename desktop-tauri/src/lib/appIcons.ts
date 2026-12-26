@@ -7,6 +7,11 @@ export type DesktopIconBackgroundId =
   | "green";
 
 export type DesktopIconArtworkId =
+  | "emblem_auto"
+  | "emblem_amber"
+  | "emblem_ceramic"
+  | "emblem_sunset"
+  | "emblem_champagne"
   | "lin_auto"
   | "lin_amber"
   | "lin_ceramic"
@@ -48,7 +53,7 @@ export interface DesktopIconArtworkSpec {
   backgrounds: readonly DesktopIconBackgroundId[];
 }
 
-export const DEFAULT_DESKTOP_APP_ICON = "lin_auto";
+export const DEFAULT_DESKTOP_APP_ICON = "emblem_auto";
 
 export const DESKTOP_ICON_BACKGROUNDS: Record<
   DesktopIconBackgroundId,
@@ -70,6 +75,62 @@ const STANDARD_BACKGROUNDS: readonly DesktopIconBackgroundId[] = [
 
 export const DESKTOP_ICON_ARTWORKS: readonly DesktopIconArtworkSpec[] = [
   {
+    id: "emblem_auto",
+    fixedKey: "emblem_auto",
+    label: "书页自动",
+    description: "书页托光（跟随深浅色）",
+    baseUrl: "/brand/emblem-amber.svg",
+    lightBaseUrl: "/brand/emblem-ceramic.svg",
+    isMascot: false,
+    fullBleed: true,
+    preferredBackground: "system",
+    backgrounds: [],
+  },
+  {
+    id: "emblem_amber",
+    fixedKey: "emblem_amber",
+    label: "朝阳琥珀",
+    description: "书页托光 · 朝阳琥珀",
+    baseUrl: "/brand/emblem-amber.svg",
+    isMascot: false,
+    fullBleed: true,
+    preferredBackground: "black",
+    backgrounds: [],
+  },
+  {
+    id: "emblem_ceramic",
+    fixedKey: "emblem_ceramic",
+    label: "曦白琉璃",
+    description: "书页托光 · 曦白琉璃",
+    baseUrl: "/brand/emblem-ceramic.svg",
+    isMascot: false,
+    fullBleed: true,
+    preferredBackground: "white",
+    backgrounds: [],
+  },
+  {
+    id: "emblem_sunset",
+    fixedKey: "emblem_sunset",
+    label: "霞光暮金",
+    description: "书页托光 · 霞光暮金",
+    baseUrl: "/brand/emblem-sunset.svg",
+    isMascot: false,
+    fullBleed: true,
+    preferredBackground: "black",
+    backgrounds: [],
+  },
+  {
+    id: "emblem_champagne",
+    fixedKey: "emblem_champagne",
+    label: "清朗香槟",
+    description: "书页托光 · 清朗香槟",
+    baseUrl: "/brand/emblem-champagne.svg",
+    isMascot: false,
+    fullBleed: true,
+    preferredBackground: "black",
+    backgrounds: [],
+  },
+  {
     id: "lin_auto",
     fixedKey: "lin_auto",
     label: "Lin 自动",
@@ -84,7 +145,7 @@ export const DESKTOP_ICON_ARTWORKS: readonly DesktopIconArtworkSpec[] = [
   {
     id: "lin_amber",
     fixedKey: "lin_amber",
-    label: "朝阳琥珀",
+    label: "Lin 琥珀",
     description: "Lin · 朝阳琥珀",
     baseUrl: "/brand/lin-amber.svg",
     isMascot: false,
@@ -95,7 +156,7 @@ export const DESKTOP_ICON_ARTWORKS: readonly DesktopIconArtworkSpec[] = [
   {
     id: "lin_ceramic",
     fixedKey: "lin_ceramic",
-    label: "曦白琉璃",
+    label: "Lin 琉璃",
     description: "Lin · 曦白琉璃",
     baseUrl: "/brand/lin-ceramic.svg",
     isMascot: false,
@@ -106,7 +167,7 @@ export const DESKTOP_ICON_ARTWORKS: readonly DesktopIconArtworkSpec[] = [
   {
     id: "lin_sunset",
     fixedKey: "lin_sunset",
-    label: "霞光暮金",
+    label: "Lin 暮金",
     description: "Lin · 霞光暮金",
     baseUrl: "/brand/lin-sunset.svg",
     isMascot: false,
@@ -117,7 +178,7 @@ export const DESKTOP_ICON_ARTWORKS: readonly DesktopIconArtworkSpec[] = [
   {
     id: "lin_champagne",
     fixedKey: "lin_champagne",
-    label: "清朗香槟",
+    label: "Lin 香槟",
     description: "Lin · 清朗香槟",
     baseUrl: "/brand/lin-champagne.svg",
     isMascot: false,
@@ -275,7 +336,7 @@ export function parseDesktopAppIcon(raw?: string | null): {
     };
   }
   const idx = key.indexOf("_");
-  const artId = (idx > 0 ? key.slice(0, idx) : "lin_auto") as DesktopIconArtworkId;
+  const artId = (idx > 0 ? key.slice(0, idx) : "emblem_auto") as DesktopIconArtworkId;
   const bgId = (
     idx > 0 ? key.slice(idx + 1) : "system"
   ) as DesktopIconBackgroundId;
@@ -386,8 +447,9 @@ export async function renderDesktopAppIconPngBase64(
     const resolvedBaseUrl = resolveDesktopArtworkBaseUrl(parsed.artwork, opts.systemDark);
     const baseImg = await loadSvgImage(resolvedBaseUrl);
     const isLightPlate =
+      parsed.artwork.id === "emblem_ceramic" ||
       parsed.artwork.id === "lin_ceramic" ||
-      (parsed.artwork.id === "lin_auto" && !opts.systemDark);
+      ((parsed.artwork.id === "emblem_auto" || parsed.artwork.id === "lin_auto") && !opts.systemDark);
     ctx.save();
     if (isMacos) {
       ctx.shadowColor = "rgba(0, 0, 0, 0.22)";

@@ -12,6 +12,7 @@ import do_.linux.lindo.ui.MessageTabTaps
 import do_.linux.lindo.ui.NotificationList
 import do_.linux.lindo.ui.navigation.UNREAD_BACKOFF_BASE_MS
 import do_.linux.lindo.ui.navigation.UNREAD_BACKOFF_MAX_MS
+import do_.linux.lindo.ui.navigation.UNREAD_FOREGROUND_LIVE_FALLBACK_POLL_INTERVAL_MS
 import do_.linux.lindo.ui.navigation.UNREAD_FOREGROUND_POLL_INTERVAL_MS
 import do_.linux.lindo.ui.navigation.UNREAD_RESUME_SYNC_DELAY_MS
 import do_.linux.lindo.ui.navigation.UNREAD_RESUME_SYNC_MIN_AGE_MS
@@ -97,12 +98,16 @@ class NotificationUnreadLiveSyncTest {
     @Test
     fun foregroundUnreadPollingCadenceIsDisciplinedAgainst429() {
         assertTrue(
-            UNREAD_FOREGROUND_POLL_INTERVAL_MS == 60_000L,
-            "Foreground unread poll cadence should be 60s, got $UNREAD_FOREGROUND_POLL_INTERVAL_MS"
+            UNREAD_FOREGROUND_POLL_INTERVAL_MS == 30_000L,
+            "Foreground fallback unread poll cadence should be 30s, got $UNREAD_FOREGROUND_POLL_INTERVAL_MS"
         )
         assertTrue(
-            UNREAD_RESUME_SYNC_MIN_AGE_MS == 30_000L,
-            "Resume unread sync threshold should stay >= 30s, got $UNREAD_RESUME_SYNC_MIN_AGE_MS"
+            UNREAD_FOREGROUND_LIVE_FALLBACK_POLL_INTERVAL_MS == 90_000L,
+            "Live MessageBus fallback unread poll cadence should relax to 90s, got $UNREAD_FOREGROUND_LIVE_FALLBACK_POLL_INTERVAL_MS"
+        )
+        assertTrue(
+            UNREAD_RESUME_SYNC_MIN_AGE_MS == 10_000L,
+            "Resume unread sync threshold should stay >= 10s, got $UNREAD_RESUME_SYNC_MIN_AGE_MS"
         )
         assertTrue(
             UNREAD_RESUME_SYNC_DELAY_MS >= 2_000L,

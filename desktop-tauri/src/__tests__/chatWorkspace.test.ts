@@ -1080,3 +1080,78 @@ it("clears visible unread badge immediately when markChatRead hits Cloudflare 40
     await act(async () => root.unmount());
   }
 });
+
+it("opens shared user card on avatar/header click with hideChatAction=true for current DM peer and false in group channels, and snaps directory to top", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  mockWindows("main");
+  mockIPC((command, args: any) => {
+    if (command !== "discourse_call") return {};
+    if (args?.op === "fetch_chat_history") {
+      const id = Number(args?.params?.channelId || 0);
+      return {
+        rawRoot: {
+          messages: [
+            {
+              id: id * 100 + 1,
+              message: "hello from chat",
+              user: { username: id === 10 ? "alice" : "bob", name: id === 10 ? "Alice" : "Bob" },
+            },
+          ],
+        },
+      };
+    }
+    return { ok: true };
+  });
+
+  const inspected: Array<{ username: string; hideChatAction: boolean }> = [];
+  const channels = [
+    { id: 10, title: "Alice", peer: "alice", direct: true, unread: 0 },
+    { id: 20, title: "大厅频道", direct: false, unread: 0 },
+  ];
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  const renderWithNonce = (nonce: number, initial = 10) =>
+    act(async () =>
+      root.render(
+        createElement(TestChatWorkspace, {
+          initial,
+          username: "reader",
+          channels,
+          directoryTopNonce: nonce,
+          onInspectUser: (username, opts) =>
+            inspected.push({ username, hideChatAction: Boolean(opts?.hideChatAction) }),
+          onWeb: vi.fn(),
+        })
+      )
+    );
+
+  try {
+    await renderWithNonce(0, 10);
+
+    // Clicking message avatar in 1-on-1 DM with alice hides direct chat shortcut
+    const avatarBtn = document.querySelector<HTMLButtonElement>(".chat-avatar-btn")!;
+    expect(avatarBtn).toBeTruthy();
+    await act(async () => avatarBtn.click());
+    expect(inspected[inspected.length - 1]).toEqual({ username: "alice", hideChatAction: true });
+
+    // Clicking 1-on-1 DM header avatar/title also opens alice's card with hideChatAction=true
+    const headerPeerBtn = document.querySelector<HTMLButtonElement>(".chat-header-person")!;
+    expect(headerPeerBtn).toBeTruthy();
+    await act(async () => headerPeerBtn.click());
+    expect(inspected[inspected.length - 1]).toEqual({ username: "alice", hideChatAction: true });
+
+    // Switching to group channel and clicking bob's avatar keeps direct chat shortcut visible (hideChatAction=false)
+    await act(async () => document.querySelector<HTMLButtonElement>(".chat-room:nth-of-type(2)")!.click());
+    const groupAvatarBtn = document.querySelector<HTMLButtonElement>(".chat-avatar-btn")!;
+    expect(groupAvatarBtn).toBeTruthy();
+    await act(async () => groupAvatarBtn.click());
+    expect(inspected[inspected.length - 1]).toEqual({ username: "bob", hideChatAction: false });
+
+    // Bumping directoryTopNonce snaps scrolled chat directory back to top
+    const dir = document.querySelector<HTMLDivElement>(".chat-channels")!;
+    dir.scrollTop = 280;
+    await renderWithNonce(1, 10);
+    expect(dir.scrollTop).toBe(0);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

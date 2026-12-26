@@ -1428,6 +1428,8 @@ __attribute__((visibility("default"))) void lindo_macos_pick_save_path(
     });
 }
 
+static uint64_t gAppIconApplySeq = 0;
+
 __attribute__((visibility("default"))) bool lindo_macos_set_application_icon_png(
     const unsigned char *bytes,
     size_t len
@@ -1441,6 +1443,7 @@ __attribute__((visibility("default"))) bool lindo_macos_set_application_icon_png
         return false;
     }
     dispatch_block_t applyBlock = ^{
+        ++gAppIconApplySeq;
         [NSApp setApplicationIconImage:img];
         [[NSApp dockTile] display];
     };
@@ -1454,12 +1457,182 @@ __attribute__((visibility("default"))) bool lindo_macos_set_application_icon_png
 
 __attribute__((visibility("default"))) void lindo_macos_reset_application_icon(void) {
     dispatch_block_t resetBlock = ^{
-        [NSApp setApplicationIconImage:nil];
+        uint64_t seq = ++gAppIconApplySeq;
+        NSBundle *bundle = [NSBundle mainBundle];
+        NSString *iconPath = [bundle pathForResource:@"icon" ofType:@"icns"];
+        // Load `Resources/icon.icns` directly from the running bundle so macOS Dock renders the
+        // upgraded Brand v5 icon immediately instead of falling back to iconservicesd's stale
+        // per-path cached thumbnail from an older `/Applications/Lindo.app`.
+        NSImage *bundledIcon = iconPath.length ? [[NSImage alloc] initWithContentsOfFile:iconPath] : nil;
+        [NSApp setApplicationIconImage:bundledIcon];
         [[NSApp dockTile] display];
+
+        if (bundledIcon != nil) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(500 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+                if (gAppIconApplySeq == seq) {
+                    [NSApp setApplicationIconImage:bundledIcon];
+                    [[NSApp dockTile] display];
+                }
+            });
+        }
+
+        static dispatch_once_t lsRefreshOnce;
+        dispatch_once(&lsRefreshOnce, ^{
+            NSString *bundlePath = bundle.bundlePath;
+            if (bundlePath.length > 0 && [bundlePath hasSuffix:@".app"]) {
+                [[NSWorkspace sharedWorkspace] noteFileSystemChanged:bundlePath];
+                dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                    NSString *lsregister = @"/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+                    if ([[NSFileManager defaultManager] isExecutableFileAtPath:lsregister]) {
+                        NSTask *task = [[NSTask alloc] init];
+                        task.executableURL = [NSURL fileURLWithPath:lsregister];
+                        task.arguments = @[@"-f", bundlePath];
+                        NSFileHandle *devNull = [NSFileHandle fileHandleWithNullDevice];
+                        task.standardOutput = devNull;
+                        task.standardError = devNull;
+                        NSError *err = nil;
+                        if ([task launchAndReturnError:&err]) {
+                            [task waitUntilExit];
+                        }
+                    }
+                });
+            }
+        });
     };
     if ([NSThread isMainThread]) {
         resetBlock();
     } else {
         dispatch_async(dispatch_get_main_queue(), resetBlock);
     }
+}
+
+typedef void (*LindoNotificationClickCallback)(const char * _Nullable route_tab);
+static LindoNotificationClickCallback gNotificationClickCb = NULL;
+
+@interface LindoMacNotificationDelegate : NSObject <UNUserNotificationCenterDelegate>
+@end
+
+@implementation LindoMacNotificationDelegate
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+       willPresentNotification:(UNNotification *)notification
+         withCompletionHandler:(void (^)(UNNotificationPresentationOptions options))completionHandler {
+    (void)center;
+    (void)notification;
+    if (@available(macOS 11.0, *)) {
+        completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList | UNNotificationPresentationOptionSound);
+    } else {
+        completionHandler(UNNotificationPresentationOptionAlert | UNNotificationPresentationOptionSound);
+    }
+}
+
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+didReceiveNotificationResponse:(UNNotificationResponse *)response
+         withCompletionHandler:(void (^)(void))completionHandler {
+    (void)center;
+    if (![response.actionIdentifier isEqualToString:UNNotificationDefaultActionIdentifier]) {
+        completionHandler();
+        return;
+    }
+    NSString *routeTab = @"notifications";
+    id rawRoute = response.notification.request.content.userInfo[@"routeTab"];
+    if ([rawRoute isKindOfClass:[NSString class]] && ((NSString *)rawRoute).length > 0) {
+        routeTab = (NSString *)rawRoute;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        // Never call makeKeyAndOrderFront on NSApp.windows.firstObject (which can surface hidden
+        // LindoBridgePanel / NSPanel when the main window is hidden in tray). Activate the app and
+        // delegate exact "main" window restoration to Rust's focus_main_window callback.
+        [NSApp activateIgnoringOtherApps:YES];
+        LindoNotificationClickCallback cb = gNotificationClickCb;
+        if (cb != NULL) {
+            cb(routeTab.UTF8String);
+        }
+        completionHandler();
+    });
+}
+@end
+
+static LindoMacNotificationDelegate * _Nullable gNotifDelegate = nil;
+
+static bool lindo_macos_is_bundled_app(void) {
+    NSString *bundleId = NSBundle.mainBundle.bundleIdentifier;
+    NSString *bundlePath = NSBundle.mainBundle.bundleURL.path;
+    return bundleId != nil && bundleId.length > 0 && bundlePath != nil && [bundlePath hasSuffix:@".app"];
+}
+
+static void lindo_macos_ensure_notification_delegate_on_main(void) {
+    if (!lindo_macos_is_bundled_app()) {
+        return;
+    }
+    @try {
+        UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
+        if (!gNotifDelegate) {
+            gNotifDelegate = [[LindoMacNotificationDelegate alloc] init];
+        }
+        if (center.delegate == nil) {
+            center.delegate = gNotifDelegate;
+        }
+    } @catch (NSException * _Nullable ex) {
+        (void)ex;
+    }
+}
+
+__attribute__((visibility("default"))) void lindo_macos_set_notification_click_callback(
+    LindoNotificationClickCallback _Nullable callback
+) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        gNotificationClickCb = callback;
+        if (callback != NULL) {
+            lindo_macos_ensure_notification_delegate_on_main();
+        }
+    });
+}
+
+__attribute__((visibility("default"))) bool lindo_macos_show_local_notification(
+    const char * _Nullable title_utf8,
+    const char * _Nullable body_utf8,
+    const char * _Nullable route_tab_utf8
+) {
+    if (!lindo_macos_is_bundled_app()) {
+        return false;
+    }
+    NSString *title = title_utf8 ? [NSString stringWithUTF8String:title_utf8] : @"Lindo";
+    NSString *body = body_utf8 ? [NSString stringWithUTF8String:body_utf8] : @"";
+    NSString *routeTab = route_tab_utf8 ? [NSString stringWithUTF8String:route_tab_utf8] : @"notifications";
+    if (!title || title.length == 0) title = @"Lindo";
+    if (!body) body = @"";
+    if (!routeTab || routeTab.length == 0) routeTab = @"notifications";
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try {
+            lindo_macos_ensure_notification_delegate_on_main();
+            UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
+            void (^deliver)(void) = ^{
+                UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
+                content.title = title;
+                content.body = body;
+                content.sound = [UNNotificationSound defaultSound];
+                content.userInfo = @{ @"routeTab": routeTab };
+                NSString *reqId = [NSString stringWithFormat:@"lindo.msg.%@", routeTab];
+                UNNotificationRequest *req = [UNNotificationRequest requestWithIdentifier:reqId content:content trigger:nil];
+                [center addNotificationRequest:req withCompletionHandler:nil];
+            };
+            [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+                if (settings.authorizationStatus == UNAuthorizationStatusAuthorized) {
+                    deliver();
+                } else if (settings.authorizationStatus == UNAuthorizationStatusNotDetermined) {
+                    [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge)
+                                          completionHandler:^(BOOL granted, NSError * _Nullable err) {
+                        (void)err;
+                        if (granted) {
+                            deliver();
+                        }
+                    }];
+                }
+            }];
+        } @catch (NSException * _Nullable ex) {
+            (void)ex;
+        }
+    });
+    return true;
 }

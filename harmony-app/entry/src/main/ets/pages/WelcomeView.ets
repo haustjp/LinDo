@@ -1,13 +1,15 @@
 import { EchGatewayBridge } from '../core/network/EchGatewayBridge';
 import { ExpandableSettingRow, SettingsChoiceItem, SettingsChoices } from '../ui/SettingsControls';
 import { LinDoCopy } from '../core/copy/LinDoCopy';
-import { SavedAccountEntry, SessionStore } from '../core/storage/SessionStore';
+import { SavedAccountEntry } from '../core/storage/SessionStore';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
 import { HARMONY_LIST_FLING_SPEED_LIMIT, HARMONY_LIST_FRICTION } from '../ui/layout/LayoutMetrics';
 import { LinDoIcon } from '../components/LinDoIcon';
 import { SmartAvatar } from '../ui/components/SmartAvatarAndBadges';
 import { AppIconArtworkKey, AppIconBgKey, isBrandV4Artwork, LinDoIconArtworkView, LinDoLauncherIconTile } from '../ui/LinDoAppIcon';
 import { LinDoBrandWordmark } from '../ui/LinDoBrand';
+import { VpnBypassAssistantCard } from '../ui/VpnBypassAssistantControls';
+import { VerificationFaqCollapsibleCard } from '../ui/VerificationFaqControls';
 
 // Keep the three sections of Android LinDoWelcomeScreen in a single scroll
 // container. Only surplus viewport height is shared around the greeting.
@@ -26,7 +28,7 @@ export struct WelcomeView {
   onEchRoutingModeChange: (mode: string) => void = () => {};
   onTestConnection: () => void = () => {};
   onClearNetworkMemory: () => void = () => {};
-  @Prop appIconArtwork: AppIconArtworkKey = 'lin_auto';
+  @Prop appIconArtwork: AppIconArtworkKey = 'emblem_auto';
   @Prop statusMessage: string = '';
   onToggleThemeMode: () => void = () => {};
   onOpenIconPicker: () => void = () => {};
@@ -405,8 +407,12 @@ struct WelcomeNetworkControls {
       Row({ space: 8 }) {
         Button() {
           Row({ space: 7 }) {
-            LinDoIcon({ name: 'WifiSpeed', sizeVp: 16, color: this.palette.accent })
-            Text(this.confirming ? '取消' : (this.testing ? '测试中' : '测试连接'))
+            if (this.testing && !this.confirming) {
+              LoadingProgress().width(16).height(16).color(this.palette.accent)
+            } else {
+              LinDoIcon({ name: 'WifiSpeed', sizeVp: 16, color: this.palette.accent })
+            }
+            Text(this.confirming ? '取消' : (this.testing ? '测试中…' : '测试连接'))
               .fontSize(13)
               .fontColor(this.palette.accent)
           }
@@ -451,6 +457,16 @@ struct WelcomeNetworkControls {
       }
       .width('100%')
       .enabled(!this.testing)
+
+      VpnBypassAssistantCard({
+        palette: this.palette,
+        enableAnimations: this.enableAnimations
+      })
+
+      VerificationFaqCollapsibleCard({
+        palette: this.palette,
+        enableAnimations: this.enableAnimations
+      })
     }
     .width('100%')
     .constraintSize({ maxWidth: 360 })
@@ -466,7 +482,7 @@ export struct GuestLoginGuideSheet {
   @Prop title: string = '登录后参与社区互动';
   @Prop subtitle: string = '点赞、回复、发帖及查看私有版块需要先登录你的 LINUX DO 账号。';
   @Prop bottomAvoidVp: number = 0;
-  @Prop appIconArtwork: AppIconArtworkKey = 'lin_auto';
+  @Prop appIconArtwork: AppIconArtworkKey = 'emblem_auto';
   @Prop appIconBg: AppIconBgKey = 'system';
   @Prop enableAnimations: boolean = true;
   @Prop savedAccounts: SavedAccountEntry[] = [];
@@ -477,12 +493,6 @@ export struct GuestLoginGuideSheet {
   onSwitchSavedAccount: ((username: string) => void) | null = null;
   onOpenSavedAccounts: (() => void) | null = null;
   onContinueGuest: () => void = () => {};
-
-  @State private storedAnimationsEnabled: boolean = true;
-
-  aboutToAppear(): void {
-    this.storedAnimationsEnabled = SessionStore.loadPreferences().enableAnimations;
-  }
 
   private hasSavedAccountSwitcher(): boolean {
     return this.savedAccounts.length > 0 &&

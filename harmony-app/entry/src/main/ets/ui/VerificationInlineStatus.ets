@@ -1,6 +1,7 @@
+import { inputMethod } from '@kit.IMEKit';
 import { ArkWebApiBridge, ChallengeLoopNetworkEnv, VERIFY_LOOP_GUIDE_URL } from '../core/network/ArkWebApiBridge';
 import { EchGatewayBridge } from '../core/network/EchGatewayBridge';
-import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
+import { DEFAULT_LIGHT_PALETTE, LinDoPalette } from '../core/theme/LinDoPalette';
 import { LinDoIcon } from '../components/LinDoIcon';
 
 /**
@@ -97,9 +98,18 @@ export struct VerificationInlineStatus {
   @Prop enableAnimations: boolean = true;
 
   onVerify: () => void = () => {};
+  onCancelVerify: (() => void) | null = null;
   onRetry: () => void = () => {};
   onOpenGuideUrl: (url: string) => void = () => {};
   onDismissLoopHint: () => void = () => {};
+
+  private hideKeyboard(): void {
+    try {
+      inputMethod.getController().stopInputSession();
+    } catch (_err) {
+      // ignore
+    }
+  }
 
   private hintTransition(): TransitionEffect {
     if (!this.enableAnimations) {
@@ -125,46 +135,57 @@ export struct VerificationInlineStatus {
         Text(this.message.length > 0 ? this.message : '需要完成站点安全确认')
           .fontSize(12.5)
           .lineHeight(17)
-          .fontColor(this.palette.inkPrimary)
+          .fontColor(this.palette.inkSecondary)
           .layoutWeight(1)
           .maxLines(2)
 
-        if (this.showRetry) {
-          Text('重试')
-            .fontSize(12)
+        if (this.verifying && this.onCancelVerify !== null) {
+          Text('取消')
+            .fontSize(12.5)
+            .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.inkSecondary)
-            .padding({ left: 8, right: 8, top: 5, bottom: 5 })
-            .borderRadius(12)
-            .backgroundColor(this.palette.subtleSurface)
+            .padding({ left: 8, right: 8, top: 6, bottom: 6 })
             .onClick(() => {
-              this.onRetry();
+              this.hideKeyboard();
+              if (this.onCancelVerify !== null) {
+                this.onCancelVerify();
+              }
             })
-        }
-
-        Row({ space: 2 }) {
-          Text(this.verifying ? '验证中' : '去验证')
-            .fontSize(12)
-            .fontWeight(600)
-            .fontColor(this.palette.onAccent)
-          if (!this.verifying) {
-            Text('›')
-              .fontSize(13.5)
-              .fontColor(this.palette.onAccent)
+        } else {
+          if (this.showRetry) {
+            Text('重试')
+              .fontSize(12.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.inkSecondary)
+              .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+              .onClick(() => {
+                this.hideKeyboard();
+                this.onRetry();
+              })
           }
+
+          Row({ space: 2 }) {
+            Text(this.verifying ? '验证中' : '去验证')
+              .fontSize(12.5)
+              .fontWeight(600)
+              .fontColor(this.palette.brandGold)
+            if (!this.verifying) {
+              LinDoIcon({ name: 'ChevronRight', sizeVp: 13, color: this.palette.brandGold })
+            }
+          }
+          .padding({ left: 8, right: 4, top: 6, bottom: 6 })
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => {
+            this.hideKeyboard();
+            this.onVerify();
+          })
         }
-        .padding({ left: 10, right: 9, top: 5, bottom: 5 })
-        .borderRadius(12)
-        .backgroundColor(this.palette.brandGold)
-        .alignItems(VerticalAlign.Center)
-        .onClick(() => {
-          this.onVerify();
-        })
       }
       .width('100%')
-      .padding({ left: 12, right: 12, top: 10, bottom: 10 })
-      .borderRadius(12)
-      .backgroundColor(withHexAlpha(this.palette.brandGold, this.palette.isDark ? '1C' : '12'))
-      .border({ width: 0.6, color: withHexAlpha(this.palette.brandGold, '4D') })
+      .constraintSize({ minHeight: 40 })
+      .padding({ left: 16, right: 12, top: 6, bottom: 6 })
+      .backgroundColor(this.palette.canvas)
+      .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
       .alignItems(VerticalAlign.Center)
 
       if (this.showLoopHint) {

@@ -1258,6 +1258,31 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                     .mark_notification_read(fallback)
             }
         }
+        "ug_local_notify_evaluate" => {
+            let obs: LocalNotificationObservation = match serde_json::from_value(args.clone()) {
+                Ok(parsed) => parsed,
+                Err(_) => {
+                    return Some(
+                        serde_json::to_value(
+                            crate::stores::local_notify::LocalNotificationDecision::suppressed(
+                                "invalid_payload",
+                            ),
+                        )
+                        .unwrap_or(Value::Null),
+                    );
+                }
+            };
+            let scope = reg.scope(args);
+            let Ok(mut state) = scope.local_notify.lock();
+            let decision = state.evaluate(&obs);
+            serde_json::to_value(decision).unwrap_or(Value::Null)
+        }
+        "ug_local_notify_reset" => {
+            let scope = reg.scope(args);
+            let Ok(mut state) = scope.local_notify.lock();
+            state.reset();
+            json!({ "ok": true })
+        }
         "ug_forum_unread_mark_all_read" => {
             if let Some(h) = arg_handle(args) {
                 reg.forum_unreads

@@ -637,9 +637,9 @@ export function resolveAvatarUrl(template?: string | null, size = 96): string {
         return resolveDesktopArtworkBaseUrl(parsed.artwork, isDarkDoc);
       }
       if (hideMascot) return "/brand/linuxdo-mark.svg";
-      return isDarkDoc ? "/brand/lin-amber.svg" : "/brand/lin-ceramic.svg";
+      return isDarkDoc ? "/brand/emblem-amber.svg" : "/brand/emblem-ceramic.svg";
     }
-    return "/brand/lin-amber.svg";
+    return "/brand/emblem-amber.svg";
   })();
   if (!template) return defaultFallback;
   const trimmed = template.trim();

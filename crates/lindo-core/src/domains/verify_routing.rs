@@ -493,6 +493,10 @@ pub enum BlockedPathReprobeDecision {
     Complete,
     EscalateToChallengeRoute,
     PathScopedRateLimit,
+    /// Reprobe reached Discourse origin cleanly (not a CF challenge), but Discourse rejected the
+    /// session (`401` or non-challenge `403 not_logged_in` / `invalid_access`). Never report a
+    /// healthy `Complete` back to a broken UI; route into guest-session confirmation/rescue.
+    AuthDenied,
 }
 
 /// Pure Light-DDD state machine governing cross-platform verification modal navigation,
@@ -708,6 +712,20 @@ impl VerifySessionStateMachine {
         probe_challenged: bool,
         challenge_route_attempted: bool,
     ) -> BlockedPathReprobeDecision {
+        Self::decide_challenged_path_reprobe_with_auth(
+            probe_status,
+            probe_challenged,
+            probe_status == 401,
+            challenge_route_attempted,
+        )
+    }
+
+    pub fn decide_challenged_path_reprobe_with_auth(
+        probe_status: u16,
+        probe_challenged: bool,
+        probe_unauthenticated: bool,
+        challenge_route_attempted: bool,
+    ) -> BlockedPathReprobeDecision {
         if probe_status == 429 {
             BlockedPathReprobeDecision::PathScopedRateLimit
         } else if probe_challenged {
@@ -716,6 +734,8 @@ impl VerifySessionStateMachine {
             } else {
                 BlockedPathReprobeDecision::PathScopedRateLimit
             }
+        } else if probe_unauthenticated || probe_status == 401 {
+            BlockedPathReprobeDecision::AuthDenied
         } else {
             BlockedPathReprobeDecision::Complete
         }

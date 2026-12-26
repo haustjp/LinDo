@@ -103,12 +103,18 @@ class ChatPanelUiTest {
                         429 to """{"errors":["请求过于频繁"]}"""
                     }
                 }
+                val inspectedUsers = mutableListOf<Pair<String, Boolean>>()
                 setContent {
                     CompositionLocalProvider(LocalPalette provides palette, LocalLinDoAnimations provides false,
                         androidx.compose.ui.platform.LocalInspectionMode provides true,
                         coil3.compose.LocalAsyncImagePreviewHandler provides fixturePortraits,
                         LocalDensity provides Density(1f, scale)) {
-                        MaterialTheme(colorScheme = buildMaterialSchemeFromPalette(palette)) { CommunityPanel(state) {} }
+                        MaterialTheme(colorScheme = buildMaterialSchemeFromPalette(palette)) {
+                            CommunityPanel(
+                                state = state,
+                                onInspectUser = { uname, hideChat -> inspectedUsers.add(uname to hideChat) }
+                            ) {}
+                        }
                     }
                 }
                 runOnIdle { state.channels = listOf(
@@ -133,8 +139,8 @@ class ChatPanelUiTest {
                 waitUntil(timeoutMillis = 2500) { state.pendingReads[7] == null }
                 assertEquals(5L, state.readThrough[7], "calls=$requests attempted=${state.attempted} pending=${state.pendingReads}")
                 onNodeWithText("下周去山里看看吗？").performClick()
-                onAllNodesWithContentDescription("lin").onFirst().performClick()
-                onNodeWithText("复制用户名").performClick()
+                onAllNodesWithContentDescription("查看 @lin").onFirst().performClick()
+                assertEquals("lin" to true, inspectedUsers.last())
                 onNodeWithText("复制用户名").assertDoesNotExist()
                 mainClock.advanceTimeBy(1200)
                 onNodeWithContentDescription("输入消息").performTextInput("早上八点出发？")

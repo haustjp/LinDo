@@ -44,7 +44,7 @@ export const SettingsGroupEntryRow: React.FC<{
       type="button"
       data-testid={`settings-group-toggle-${groupKey}`}
       onClick={onClick}
-      className="lindo-interactive lindo-menu-entry-row flex min-h-[54px] w-full items-center justify-between gap-3 px-5 py-3 text-left cursor-pointer"
+      className="lindo-interactive lindo-menu-entry-row flex min-h-[56px] w-full items-center justify-between gap-3 px-5 py-3.5 text-left cursor-pointer"
     >
       <span
         className="flex min-w-0 flex-1 items-center gap-3.5 text-[15px] font-semibold"

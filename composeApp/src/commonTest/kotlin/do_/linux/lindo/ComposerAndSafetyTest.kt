@@ -414,7 +414,12 @@ class ComposerAndSafetyTest {
         withTransport({ url, method, form ->
             assertTrue(url.endsWith("/posts.json"))
             assertEquals("POST", method)
-            assertEquals("true", form?.get("nested_post"))
+            val rawJson = form?.get("__lindo_json_body__")
+            if (rawJson != null) {
+                assertTrue(rawJson.contains("\"nested_post\":true"), "JSON create_topic must carry nested_post:true, got=$rawJson")
+            } else {
+                assertEquals("true", form?.get("nested_post"))
+            }
             when (++calls) {
                 1 -> {
                     assertEquals("topic_11", form?.get("draft_key"))

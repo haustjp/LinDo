@@ -134,6 +134,16 @@ export class TopicTimingsQueue {
     }
   }
 
+  static resumeAfterSilentRecovery(): void {
+    TopicTimingsQueue.blockUntilMs = 0;
+    TopicTimingsQueue.consecutiveVerificationBlocks = 0;
+    TopicTimingsQueue.lastPacedDispatchAtMs = 0;
+    NetworkPolicyEngine.noteTimingsHealthy();
+    if (TopicTimingsQueue.queue.size > 0) {
+      TopicTimingsQueue.scheduleDeferredDrain(2000);
+    }
+  }
+
   static syncOwner(isLoggedIn: boolean, username: string): boolean {
     const nextOwner: string = isLoggedIn ? username.trim().toLowerCase() : '';
     if (!isLoggedIn || nextOwner.length === 0) {

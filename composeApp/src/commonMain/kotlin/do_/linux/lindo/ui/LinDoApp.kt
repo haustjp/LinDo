@@ -969,8 +969,10 @@ internal fun LinDoApp(
         overlays.qrLoginDeepLinkToken = null
         overlays.pmInitialRecipient = null
         overlays.pmInitialDraft = null
-        overlays.inspectedUsername = null
+        overlays.clearUserCard()
         overlays.inspectedBadge = null
+        community.page = null
+        community.channel = null
     }
 
     fun closeMobileTopicDetail() {
@@ -999,7 +1001,7 @@ internal fun LinDoApp(
                 overlays.showPrivateMessagesSheet = true
             }
             is MobileDetailReturnSheet.UserProfile -> {
-                overlays.inspectedUsername = returnTarget.username
+                overlays.openUserCard(returnTarget.username)
             }
             null -> Unit
         }
@@ -1833,9 +1835,7 @@ internal fun LinDoApp(
             feed.mobileDetailReturnSheet = null
             feed.returnOriginTab = null
         }
-        if (fromNavigation && isAuthorized && targetTab == MainTab.MESSAGES &&
-            feed.currentTab == MainTab.MESSAGES && (isWideLayout || !feed.mobileShowingDetail)
-        ) {
+        if (fromNavigation && isAuthorized && targetTab == MainTab.MESSAGES) {
             messageLists.reselectNonce++
         }
         if (feed.currentTab == targetTab) {
@@ -2299,14 +2299,14 @@ internal fun LinDoApp(
             val recipient = guestReturn.resumeRecipient(nowUsername, switchedUser)
             val chatTarget = guestReturn.resumeDirectChatRecipient(nowUsername, switchedUser)
             if (recipient != null) {
-                overlays.inspectedUsername = null
+                overlays.clearUserCard()
                 overlays.returnToGlobalSearchAfterInspect = false
                 overlays.pmInitialDraft = null
                 overlays.pmStart = null
                 overlays.pmInitialRecipient = recipient
                 overlays.showPrivateMessagesSheet = true
             } else if (chatTarget != null) {
-                overlays.inspectedUsername = null
+                overlays.clearUserCard()
                 overlays.returnToGlobalSearchAfterInspect = false
                 scope.launch {
                     runCatching { LinuxDoRepository.openOrCreateDirectChatChannel(chatTarget) }
@@ -2473,6 +2473,7 @@ internal fun LinDoApp(
         if (!homeReady || !isAuthorized || msgBusUserId == null) {
             onDispose { }
         } else {
+            do_.linux.lindo.core.network.discourseMessageBus.resetForSession()
             val unsub = do_.linux.lindo.core.network.discourseMessageBus.subscribe(
                 channel = "/notification/$msgBusUserId"
             ) { _, _ ->
@@ -2853,7 +2854,7 @@ internal fun LinDoApp(
         if (userMatch != null) {
             val uname = userMatch.groupValues[1]
             if (uname.isNotBlank() && !uname.equals("account-created", ignoreCase = true)) {
-                overlays.inspectedUsername = uname
+                overlays.openUserCard(uname)
                 return
             }
         }
@@ -2983,7 +2984,13 @@ internal fun LinDoApp(
         val resumedFromBackground = !wasAppForegroundForUnread
         wasAppForegroundForUnread = true
         if (resumedFromBackground) delay(UNREAD_RESUME_SYNC_DELAY_MS)
-        var maxAge = if (resumedFromBackground) UNREAD_RESUME_SYNC_MIN_AGE_MS else UNREAD_FOREGROUND_POLL_INTERVAL_MS
+        fun steadyUnreadIntervalMs(): Long =
+            if (do_.linux.lindo.core.network.discourseMessageBus.isLiveConnected) {
+                UNREAD_FOREGROUND_LIVE_FALLBACK_POLL_INTERVAL_MS
+            } else {
+                UNREAD_FOREGROUND_POLL_INTERVAL_MS
+            }
+        var maxAge = if (resumedFromBackground) UNREAD_RESUME_SYNC_MIN_AGE_MS else steadyUnreadIntervalMs()
         while (isActive && UserPresenceService.isForeground) {
             val now = System.currentTimeMillis()
             val age = now - lastUnreadSyncedAtMs
@@ -2998,7 +3005,7 @@ internal fun LinDoApp(
                 delay(5_000L)
                 continue
             }
-            maxAge = UNREAD_FOREGROUND_POLL_INTERVAL_MS
+            maxAge = steadyUnreadIntervalMs()
             syncUnreadNotificationsNow(background = true)
             delay(8_000L)
         }
@@ -3150,7 +3157,7 @@ internal fun LinDoApp(
                     true
                 }
                 overlays.inspectedUsername != null -> {
-                    overlays.inspectedUsername = null
+                    overlays.clearUserCard()
                     if (overlays.returnToGlobalSearchAfterInspect) {
                         overlays.returnToGlobalSearchAfterInspect = false
                         overlays.showGlobalSearchSheet = true
@@ -3319,6 +3326,28 @@ internal fun LinDoApp(
     LaunchedEffect(effectiveUnreadCount, currentUser?.username, isAuthorized) {
         onUnreadStateChanged(effectiveUnreadCount, currentUser?.username?.takeIf { isAuthorized && it.isNotBlank() })
     }
+    do_.linux.lindo.ui.messages.LinDoLocalMessageNotificationEffect(
+        isAuthorized = isAuthorized,
+        homeReady = homeReady,
+        username = fullUserProfile?.username ?: currentUser?.username.orEmpty(),
+        notificationCount = notificationCount,
+        pmUnreadCount = pmUnreadCount,
+        chatUnreadCount = chatUnreadCount,
+        forumReady = forumCounts != null,
+        chatReady = community.channels != null,
+        unreadSyncGeneration = forumUnread.version.toLong(),
+        currentTab = feed.currentTab,
+        messagesSubTab = feed.messagesSubTab,
+        communityPage = community.page,
+        onOpenMessagesRoute = { targetSubTab ->
+            dismissCoveringSheets()
+            feed.mobileShowingDetail = false
+            feed.mobileDetailReturnSheet = null
+            feed.messagesSubTab = targetSubTab
+            feed.currentTab = MainTab.MESSAGES
+            messageLists.reselectNonce++
+        }
+    )
 
     val verificationActive = overlays.showSiteVerifySheet ||
         overlays.activeWebLoginUrl?.endsWith("#lindo-verify", ignoreCase = true) == true ||
@@ -3477,7 +3506,7 @@ internal fun LinDoApp(
                                     if (switchHomeBeforeOpen) feed.currentTab = MainTab.HOME
                                     openTopic(topic)
                                 },
-                                onInspectUser = { uname -> overlays.inspectedUsername = uname },
+                                onInspectUser = { uname -> overlays.openUserCard(uname) },
                                 onInspectBadge = { badge -> overlays.inspectedBadge = badge },
                                 onUnreadCountSynced = { unread ->
                                     liveUnreadNotificationCount = unread
@@ -4033,7 +4062,7 @@ internal fun LinDoApp(
                                                             onUnavailable = ::returnFromUnavailableTopic,
                                                             onDetailUpdated = ::syncUpdatedTopicDetail,
                                                             onInspectBadge = { overlays.inspectedBadge = it },
-                                                            onInspectUser = { overlays.inspectedUsername = it },
+                                                            onInspectUser = { overlays.openUserCard(it) },
                                                             onSelectTag = { tag -> selectTagExternally(tag) },
                                                             onOpenWebUrl = { openSmartUrl(it, fromInReaderLink = true) },
                                                             onRequestLogin = ::showLoginOptions
@@ -4174,7 +4203,7 @@ internal fun LinDoApp(
                                 onUnavailable = ::returnFromUnavailableTopic,
                                 onDetailUpdated = ::syncUpdatedTopicDetail,
                                 onInspectBadge = { overlays.inspectedBadge = it },
-                                onInspectUser = { overlays.inspectedUsername = it },
+                                onInspectUser = { overlays.openUserCard(it) },
                                 onSelectTag = { tag -> selectTagExternally(tag) },
                                 onOpenWebUrl = { openSmartUrl(it, fromInReaderLink = true) },
                                 onRequestLogin = ::showLoginOptions

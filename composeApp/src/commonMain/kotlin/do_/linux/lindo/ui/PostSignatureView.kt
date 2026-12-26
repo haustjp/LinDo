@@ -501,7 +501,6 @@ internal fun PostSignatureSection(
 
     val palette = LocalPalette.current
     val isWindowFocused = LocalWindowInfo.current.isWindowFocused
-    val isListScrolling = LocalLinDoListScrolling.current
     // 动态签名独立于「界面动态效果（动态头像/装饰光环）」，仅受「播放动态签名」开关、轻量主题与窗口焦点控制
     val allowAnimated = prefs.playAnimatedSignatures &&
         !palette.isLightweight &&
@@ -518,23 +517,29 @@ internal fun PostSignatureSection(
     val fallbackUrl = imgUrl?.takeUnless { imageFailed }
     if (!canAnimate && fallbackUrl == null && normalized.plainTextFallback.isBlank()) return
 
+    val viewportTrackMod = if (canAnimate) {
+        Modifier.onGloballyPositioned { coords ->
+            if (!coords.isAttached) {
+                if (isInViewport) isInViewport = false
+                return@onGloballyPositioned
+            }
+            val rootBounds = coords.boundsInRoot()
+            val visible = rootBounds.width > 4f && rootBounds.height > 4f
+            if (visible != isInViewport) {
+                isInViewport = visible
+            }
+        }
+    } else {
+        Modifier
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(top = 10.dp)
             .heightIn(max = 68.dp)
             .clipToBounds()
-            .onGloballyPositioned { coords ->
-                if (!coords.isAttached) {
-                    if (isInViewport) isInViewport = false
-                    return@onGloballyPositioned
-                }
-                val rootBounds = coords.boundsInRoot()
-                val visible = rootBounds.width > 4f && rootBounds.height > 4f
-                if (visible != isInViewport) {
-                    isInViewport = visible
-                }
-            }
+            .then(viewportTrackMod)
             .testTag("post_signature_${post.postNumber}")
     ) {
         HorizontalDivider(
@@ -543,8 +548,11 @@ internal fun PostSignatureSection(
             modifier = Modifier.padding(bottom = 7.dp)
         )
 
-        val shouldPlay = canAnimate && isInViewport && !isListScrolling
+        val isListScrolling = if (canAnimate) LocalLinDoListScrolling.current else false
         var acquired by remember(post.id, rawSig) { mutableStateOf(false) }
+        // Keep an already-mounted animated signature WebView alive during active fling until scrolled offscreen,
+        // and only defer acquiring NEW slots while scrolling (prevents expensive WebView destroy/recreate churn).
+        val shouldPlay = canAnimate && isInViewport && (!isListScrolling || acquired)
         LaunchedEffect(post.id, rawSig, shouldPlay) {
             if (!shouldPlay) return@LaunchedEffect
             kotlinx.coroutines.delay(240L)

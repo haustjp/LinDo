@@ -142,6 +142,17 @@ export class SessionStore {
   static saveReaderWidthMode(mode: string): void { PreferencesStore.saveReaderWidthMode(mode); }
   static saveReaderPaperMode(mode: string): void { PreferencesStore.saveReaderPaperMode(mode); }
   static saveLockPhonePortrait(locked: boolean): void { PreferencesStore.saveLockPhonePortrait(locked); }
+  static saveHideMascot(hide: boolean): void { PreferencesStore.saveHideMascot(hide); }
+  static saveDefaultFeedSort(sort: string): void { PreferencesStore.saveDefaultFeedSort(sort); }
+  static saveShowExactPostTime(show: boolean): void { PreferencesStore.saveShowExactPostTime(show); }
+  static saveCompactAdjacentReplyQuote(compact: boolean): void { PreferencesStore.saveCompactAdjacentReplyQuote(compact); }
+  static saveQuickImmersiveReader(enabled: boolean): void { PreferencesStore.saveQuickImmersiveReader(enabled); }
+  static saveDefaultImmersiveReader(enabled: boolean): void { PreferencesStore.saveDefaultImmersiveReader(enabled); }
+  static saveFloatingRefreshButton(enabled: boolean): void { PreferencesStore.saveFloatingRefreshButton(enabled); }
+  static saveFloatingRefreshPosition(onRight: boolean, yRatio: number): void { PreferencesStore.saveFloatingRefreshPosition(onRight, yRatio); }
+  static saveVerticalFloorScrubber(enabled: boolean): void { PreferencesStore.saveVerticalFloorScrubber(enabled); }
+  static saveOpenExternalLinksInAppTab(enabled: boolean): void { PreferencesStore.saveOpenExternalLinksInAppTab(enabled); }
+  static saveChatRich(enabled: boolean): void { PreferencesStore.saveChatRich(enabled); }
   static savePendingFeedNewTopicsOnly(onlyNew: boolean): void { PreferencesStore.savePendingFeedNewTopicsOnly(onlyNew); }
   static loadMiniAppsRaw(ownerKey: string): string { return PreferencesStore.loadMiniAppsRaw(ownerKey); }
   static saveMiniAppsRaw(ownerKey: string, jsonStr: string): void { PreferencesStore.saveMiniAppsRaw(ownerKey, jsonStr); }
@@ -161,6 +172,8 @@ export class SessionStore {
   static saveEchRoutingMode(mode: string): void { PreferencesStore.saveEchRoutingMode(mode); }
   static saveAppIconArtwork(artwork: string): void { PreferencesStore.saveAppIconArtwork(artwork); }
   static saveAppIconBg(bg: string): void { PreferencesStore.saveAppIconBg(bg); }
+  static hasPendingDesktopIconReset(): boolean { return PreferencesStore.hasPendingDesktopIconReset(); }
+  static clearPendingDesktopIconReset(): void { PreferencesStore.clearPendingDesktopIconReset(); }
   static saveCategoriesSnapshot(json: string): void { PreferencesStore.saveCategoriesSnapshot(json); }
   static loadCategoriesSnapshot(): string { return PreferencesStore.loadCategoriesSnapshot(); }
   static clearCachedCategories(): Promise<void> { return PreferencesStore.clearCachedCategories(); }

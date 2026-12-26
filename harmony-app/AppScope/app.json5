@@ -8,6 +8,26 @@
     "label": "$string:app_name",
     "alternateIcons": [
       {
+        "name": "emblem_amber",
+        "icon": "$media:launcher_emblem_amber"
+      },
+      {
+        "name": "emblem_ceramic",
+        "icon": "$media:launcher_emblem_ceramic"
+      },
+      {
+        "name": "emblem_sunset",
+        "icon": "$media:launcher_emblem_sunset"
+      },
+      {
+        "name": "emblem_champagne",
+        "icon": "$media:launcher_emblem_champagne"
+      },
+      {
+        "name": "lin_auto",
+        "icon": "$media:launcher_lin_auto"
+      },
+      {
         "name": "lin_amber",
         "icon": "$media:launcher_lin_amber"
       },

@@ -15,6 +15,7 @@ ComposerLaunchRequest,
 LocalDraftRecord,
 MentionUserCandidate,
 PostItemModel,
+TagChoiceOption,
 UserProfile
 } from "../../lib/types";
 import {
@@ -1122,19 +1123,29 @@ export const ComposerMetaRow = React.memo<{
   activeCategory: CategoryMeta | undefined;
   catDotColor: string;
   tags: string[];
+  maxTags?: number;
   showTagError: boolean;
   tagErrorMsg: string | null;
+  quickTagOptions?: TagChoiceOption[];
+  showQuickTags?: boolean;
+  categorySwitchNotice?: string | null;
   onToggleCategoryPicker: () => void;
   onRemoveTag: (tag: string) => void;
+  onQuickAddTag?: (opt: TagChoiceOption) => void;
   onToggleTagPicker: () => void;
 }>(function ComposerMetaRow({
   activeCategory,
   catDotColor,
   tags,
+  maxTags = MAX_TAGS,
   showTagError,
   tagErrorMsg,
+  quickTagOptions,
+  showQuickTags = false,
+  categorySwitchNotice,
   onToggleCategoryPicker,
   onRemoveTag,
+  onQuickAddTag,
   onToggleTagPicker,
 }) {
   const activeOffVis = useMemo(
@@ -1148,68 +1159,136 @@ export const ComposerMetaRow = React.memo<{
     [activeCategory?.name, catDotColor, activeCategory?.readRestricted]
   );
   const ActiveCatIcon = activeOffVis.Icon;
+  const canAddMore = tags.length < maxTags;
+  const visibleQuickTags = useMemo(() => {
+    if (!showQuickTags || !canAddMore || !quickTagOptions?.length) return [];
+    const selectedSet = new Set(tags.map((t) => t.toLowerCase()));
+    return quickTagOptions
+      .filter((o) => !o.disabled && !selectedSet.has(o.name.toLowerCase()))
+      .slice(0, 7);
+  }, [showQuickTags, canAddMore, quickTagOptions, tags]);
 
   return (
-    <div className="lindo-hairline-b flex shrink-0 flex-wrap items-center gap-2.5 px-5 py-2.5">
-      <button
-        type="button"
-        onClick={onToggleCategoryPicker}
-        className="lindo-interactive flex items-center gap-1.5 rounded-md px-2 py-1 text-[13.5px] font-semibold"
-        style={{ color: "var(--ink-primary)" }}
-      >
-        <ActiveCatIcon size={13} style={{ color: activeOffVis.color }} />
-        {activeCategory?.readRestricted && (
-          <LinDoIcons.FaLock size={10.5} style={{ color: "var(--ink-secondary)" }} />
-        )}
-        <span>{activeCategory?.displayName || "选择版块"}</span>
-        <LinDoIcons.ChevronDown size={12.5} style={{ color: "var(--ink-secondary)" }} />
-      </button>
+    <div className="lindo-hairline-b flex shrink-0 flex-col">
+      <div className="flex flex-wrap items-center gap-2 px-5 py-2.5">
+        <button
+          type="button"
+          onClick={onToggleCategoryPicker}
+          className="lindo-interactive flex min-w-0 max-w-full items-center gap-1.5 overflow-hidden rounded-full px-2.5 py-1 text-[13.5px] font-semibold"
+          style={{
+            backgroundColor: "var(--subtle-surface)",
+            color: "var(--ink-primary)",
+          }}
+        >
+          <ActiveCatIcon size={13} className="shrink-0" style={{ color: activeOffVis.color }} />
+          {activeCategory?.readRestricted && (
+            <LinDoIcons.FaLock size={10.5} className="shrink-0" style={{ color: "var(--ink-secondary)" }} />
+          )}
+          <span className="truncate">{activeCategory?.displayName || "选择版块"}</span>
+          <LinDoIcons.ChevronDown size={12.5} className="shrink-0" style={{ color: "var(--ink-secondary)" }} />
+        </button>
 
-      <span className="h-3.5 w-[0.5px]" style={{ backgroundColor: "var(--hairline)" }} />
+        <span className="h-3.5 w-[0.5px] shrink-0" style={{ backgroundColor: "var(--hairline)" }} />
 
-      {tags.map((tg) => {
-        const tVis = resolveOfficialTagVisual(tg);
-        const TagIcon = tVis ? tVis.Icon : LinDoIcons.FaTag;
-        return (
-          <button
-            key={tg}
-            type="button"
-            onClick={() => onRemoveTag(tg)}
-            className="lindo-interactive flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[12px] font-medium"
-            style={{
-              backgroundColor: "var(--tonal-pill)",
-              color: "var(--ink-primary)",
-            }}
+        {tags.map((tg) => {
+          const tVis = resolveOfficialTagVisual(tg);
+          const TagIcon = tVis ? tVis.Icon : LinDoIcons.FaTag;
+          return (
+            <button
+              key={tg}
+              type="button"
+              onClick={() => onRemoveTag(tg)}
+              className="lindo-interactive flex min-w-0 max-w-[200px] items-center gap-1.5 overflow-hidden rounded-full px-2.5 py-0.5 text-[12px] font-medium"
+              style={{
+                backgroundColor: "color-mix(in srgb, var(--brand-gold) 12%, transparent)",
+                border: "0.5px solid color-mix(in srgb, var(--brand-gold) 36%, transparent)",
+                color: "var(--ink-primary)",
+              }}
+            >
+              <TagIcon
+                size={10.5}
+                className="shrink-0"
+                style={{ color: tVis ? tVis.color : "var(--brand-gold)" }}
+              />
+              <span className="truncate">{tg}</span>
+              <LinDoIcons.Close size={11} className="shrink-0" style={{ color: "var(--ink-tertiary)" }} />
+            </button>
+          );
+        })}
+
+        <button
+          type="button"
+          onClick={onToggleTagPicker}
+          className="lindo-interactive flex min-w-0 items-center gap-1 overflow-hidden rounded-full px-2.5 py-1 text-[12.5px] font-medium"
+          style={{
+            backgroundColor: showTagError ? "var(--error-bg)" : "transparent",
+            border: showTagError ? "0.5px solid var(--error-border)" : "0.5px dashed var(--hairline)",
+            color: showTagError ? "var(--error-fg)" : "var(--ink-secondary)",
+          }}
+        >
+          <LinDoIcons.Plus size={12.5} className="shrink-0" />
+          <span className="truncate">
+            {showTagError
+              ? tagErrorMsg
+              : tags.length === 0
+                ? "选择标签"
+                : `管理标签 (${tags.length}/${maxTags})`}
+          </span>
+        </button>
+
+        {categorySwitchNotice && (
+          <span
+            role="status"
+            className="text-[11.5px] font-medium"
+            style={{ color: "var(--ink-tertiary)" }}
           >
-            <TagIcon
-              size={10.5}
-              style={{ color: tVis ? tVis.color : "var(--ink-tertiary)" }}
-            />
-            <span>{tg}</span>
-            <LinDoIcons.Close size={11} style={{ color: "var(--ink-tertiary)" }} />
-          </button>
-        );
-      })}
+            {categorySwitchNotice}
+          </span>
+        )}
+      </div>
 
-      <button
-        type="button"
-        onClick={onToggleTagPicker}
-        className="lindo-interactive flex items-center gap-1 rounded-md px-2.5 py-1 text-[13px] font-medium"
-        style={{
-          backgroundColor: showTagError ? "var(--error-bg)" : "transparent",
-          border: showTagError ? "0.5px solid var(--error-border)" : "0.5px solid transparent",
-          color: showTagError ? "var(--error-fg)" : "var(--ink-secondary)",
-        }}
-      >
-        <LinDoIcons.Plus size={13} />
-        <span>
-          {showTagError
-            ? tagErrorMsg
-            : tags.length === 0
-              ? "选择标签"
-              : `管理标签 (${tags.length}/${MAX_TAGS})`}
-        </span>
-      </button>
+      {/* 小红书/头条式快捷推荐标签条：无需打开二级弹窗即可单点选定高频标签 */}
+      {visibleQuickTags.length > 0 && onQuickAddTag && (
+        <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto px-5 pb-2 pt-0.5">
+          <span
+            className="shrink-0 text-[11px] font-medium select-none"
+            style={{ color: "var(--ink-tertiary)" }}
+          >
+            推荐
+          </span>
+          {visibleQuickTags.map((opt) => {
+            const tVis = resolveOfficialTagVisual(opt.name);
+            const TagIcon = tVis ? tVis.Icon : LinDoIcons.FaTag;
+            return (
+              <button
+                key={opt.name}
+                type="button"
+                onClick={() => onQuickAddTag(opt)}
+                className="lindo-interactive inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[11.8px] font-medium"
+                style={{
+                  backgroundColor: "var(--subtle-surface)",
+                  color: "var(--ink-secondary)",
+                }}
+              >
+                <TagIcon
+                  size={10}
+                  className="shrink-0"
+                  style={{ color: tVis ? tVis.color : "var(--ink-tertiary)" }}
+                />
+                <span>{opt.name}</span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={onToggleTagPicker}
+            className="lindo-interactive shrink-0 rounded-full px-2 py-0.5 text-[11.5px] font-medium"
+            style={{ color: "var(--brand-gold)" }}
+          >
+            更多…
+          </button>
+        </div>
+      )}
     </div>
   );
 });

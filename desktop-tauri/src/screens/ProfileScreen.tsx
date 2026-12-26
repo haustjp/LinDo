@@ -146,6 +146,7 @@ export const ProfileSettingsView: React.FC<{
   isDark: boolean;
   currentUser: UserProfile | null;
   profileBadges?: GrantedBadge[];
+  profileBadgesLoading?: boolean;
   savedAccounts: SavedAccountEntry[];
   preferences: UserPreferences;
   readFloors: Record<string, number>;
@@ -215,6 +216,7 @@ export const ProfileSettingsView: React.FC<{
   isDark,
   currentUser,
   profileBadges = [],
+  profileBadgesLoading = false,
   savedAccounts,
   preferences,
   readFloors,
@@ -797,10 +799,10 @@ export const ProfileSettingsView: React.FC<{
         >
           {/* 1. 个人信息 + 4 项线性图标快捷栏（仅一级主页显示） */}
           {!activeSettingsGroup && (
-          <div className="@container lindo-hairline-b px-5 py-4">
-            <div className={isAuthorized ? "grid items-center gap-3.5 @xl:grid-cols-[minmax(0,1fr)_auto]" : "grid gap-3.5"}>
+          <div className="@container lindo-hairline-b px-5 pt-6 pb-6">
+            <div className={isAuthorized ? "grid items-center gap-x-4 gap-y-5 @xl:grid-cols-[minmax(0,1fr)_auto]" : "grid gap-y-5"}>
               <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-3">
+                <div className="flex min-w-0 items-center gap-3.5">
                   {isAuthorized && currentUser ? (
                     <AvatarWithFlair
                       username={currentUser.username}
@@ -848,7 +850,7 @@ export const ProfileSettingsView: React.FC<{
                             </span>
                           )}
                         </div>
-                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-[var(--ink-secondary)]">
+                        <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-[var(--ink-secondary)]">
                           <span className="max-w-full truncate">@{currentUser.username}</span>
                           {currentUser.userTitle?.trim() && (
                             <span
@@ -868,7 +870,7 @@ export const ProfileSettingsView: React.FC<{
                         <div className="text-[18px] font-bold" style={{ color: "var(--ink-primary)" }}>
                           未登录游客
                         </div>
-                        <div className="mt-0.5 text-[12.5px]" style={{ color: "var(--ink-secondary)" }}>
+                        <div className="mt-1 text-[12.5px]" style={{ color: "var(--ink-secondary)" }}>
                           登录后同步个人资料、收藏与通知
                         </div>
                       </>
@@ -901,7 +903,7 @@ export const ProfileSettingsView: React.FC<{
               </div>
 
               {/* 顶部 5 项线性图标快捷栏：我的帖子 | 收藏 | 历史 | 草稿 | 活动 */}
-              <div role="group" aria-label="快捷入口" className="grid grid-cols-5 rounded-xl bg-[var(--subtle-surface)] p-1">
+              <div role="group" aria-label="快捷入口" className="grid grid-cols-5 rounded-xl bg-[var(--subtle-surface)] p-1.5">
                 {[
                   {
                     key: "topics",
@@ -954,7 +956,7 @@ export const ProfileSettingsView: React.FC<{
                         setSubSheet(item.key as any);
                       }
                     }}
-                    className="lindo-interactive flex min-h-11 min-w-0 flex-wrap items-center justify-center gap-x-1.5 overflow-hidden rounded-lg px-1 @xl:px-2.5 cursor-pointer"
+                    className="lindo-interactive flex min-h-12 min-w-0 flex-wrap items-center justify-center gap-x-1.5 gap-y-1 overflow-hidden rounded-lg px-1 py-1.5 @xl:px-2.5 cursor-pointer"
                   >
                     <span className="inline-flex shrink-0" style={{ color: "var(--ink-primary)" }}>{item.icon}</span>
                     <span className="max-w-full truncate whitespace-nowrap text-[12.8px] font-medium" style={{ color: "var(--ink-secondary)" }}>
@@ -966,7 +968,7 @@ export const ProfileSettingsView: React.FC<{
             </div>
 
             {/* 社区资产与成长快捷入口：Connect / Credit 积分 / CDK（复用既有内置链接，零后台请求） */}
-            <div role="group" aria-label="社区资产入口" className="mt-3 grid w-full grid-cols-3 gap-2">
+            <div role="group" aria-label="社区资产入口" className="mt-3.5 grid w-full grid-cols-3 gap-2">
                 {[
                   {
                     key: "connect",
@@ -1001,7 +1003,7 @@ export const ProfileSettingsView: React.FC<{
                       if (isAuthorized) onOpenInAppUrl(asset.url);
                       else onRequestGuestLogin(asset.guestTitle, asset.guestSub);
                     }}
-                    className="lindo-interactive flex min-h-9 min-w-0 items-center justify-center gap-1.5 overflow-hidden rounded-[10px] px-2.5 text-[12px] font-medium whitespace-nowrap cursor-pointer"
+                    className="lindo-interactive flex min-h-10 min-w-0 items-center justify-center gap-1.5 overflow-hidden rounded-[10px] px-2.5 py-2 text-[12px] font-medium whitespace-nowrap cursor-pointer"
                     style={{
                       backgroundColor: "var(--subtle-surface)",
                       border: "0.5px solid var(--hairline)",
@@ -1017,6 +1019,8 @@ export const ProfileSettingsView: React.FC<{
             {isAuthorized && (
               <ProfileBadgesTwoRow
                 badges={profileBadges}
+                loading={profileBadgesLoading}
+                enableAnimations={preferences.enableAnimations === true}
                 onInspectBadge={onInspectBadge}
                 onOpenAll={() => {
                   setBadgeTab("mine");
@@ -1107,7 +1111,7 @@ export const ProfileSettingsView: React.FC<{
             if (!activeSettingsGroup) {
               const logoutColor = isDark ? "#D97979" : "#C45B5B";
               return (
-                <div className="lindo-hairline-b">
+                <div className="lindo-hairline-b py-1.5">
                   <SettingsGroupEntryRow
                     groupKey="appearance"
                     icon={<LinDoIcons.Palette size={19} />}
@@ -1144,7 +1148,7 @@ export const ProfileSettingsView: React.FC<{
                       type="button"
                       data-testid="profile-logout-row"
                       onClick={onRequestLogout}
-                      className="lindo-interactive flex min-h-[54px] w-full items-center gap-3.5 px-5 py-3 text-left text-[15px] font-medium cursor-pointer"
+                      className="lindo-interactive flex min-h-[56px] w-full items-center gap-3.5 px-5 py-3.5 text-left text-[15px] font-medium cursor-pointer"
                       style={{ color: logoutColor }}
                     >
                       <span className="inline-flex shrink-0 items-center justify-center">

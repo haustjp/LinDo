@@ -64,7 +64,7 @@ import { OpenTopicBar, OpenTopicTabEntry } from '../ui/CommunityCustomization';
 import { LinDoIcon } from '../components/LinDoIcon';
 import { BadgeDetailBottomSheet, SmartAvatar } from '../ui/components/SmartAvatarAndBadges';
 import { EarlierRepliesControl, EarlierRepliesLoadingPill } from '../ui/EarlierRepliesControl';
-import { LinDoLoadingIndicator, LinDoMascot, LinDoStatusNotice, LinDoWaveDots } from '../ui/LinDoMascot';
+import { LinDoLoadFailure, LinDoLoadingIndicator, LinDoMascot, LinDoWaveDots } from '../ui/LinDoMascot';
 import { AppIconArtworkKey } from '../ui/LinDoAppIcon';
 import { ReaderEmptyState } from '../ui/ReaderEmptyState';
 import { BookmarkEditorDialog, BookmarkEditorTarget } from '../ui/BookmarkEditorDialog';
@@ -76,14 +76,15 @@ import {
   TocHeadingEntry,
   TopicTocDialog
 } from '../ui/ReaderEnhancementsSheet';
-import { TopicFloorCounterCapsule, TopicFloorNavigator } from '../ui/TopicFloorNavigator';
+import { TopicFloorCounterCapsule } from '../ui/TopicFloorNavigator';
+import { EdgeVerticalFloorScrubber, TopicVerticalGlassFloorRail } from '../ui/VerticalFloorScrubber';
 import { TopicNotificationLevelDialog } from '../ui/Wave2RichMediaViews';
 import { TopicExportSheet } from '../ui/TopicExportSheet';
 import {
   applyImmersivePaperPalette,
   computeImmersiveHorizontalInsetVp,
   JumpToFirstCommentPill,
-  LindoImmersiveReaderActiveBar,
+  LindoImmersiveFloatingTopBar,
   LindoImmersiveTypographySheet,
   LindoReaderMiniTimelinePill,
   LindoTopicMapCard,
@@ -192,7 +193,14 @@ export struct TopicDetailView {
   @Prop keepOpenTopics: boolean = false;
   @Prop openTopics: OpenTopicTabEntry[] = [];
   @Prop @Watch('syncPostDataSource') enableAnimations: boolean = true;
-  @Prop appIconArtwork: AppIconArtworkKey = 'lin_auto';
+  @Prop appIconArtwork: AppIconArtworkKey = 'emblem_auto';
+  @Prop hideMascot: boolean = false;
+  @Prop @Watch('syncPostDataSource') showExactPostTime: boolean = false;
+  @Prop @Watch('syncPostDataSource') compactAdjacentReplyQuote: boolean = true;
+  @Prop quickImmersiveReader: boolean = true;
+  @Prop defaultImmersiveReader: boolean = false;
+  @Prop verticalFloorScrubber: boolean = true;
+  @Prop echRoutingMode: string = 'ech_force_direct';
   @Prop @Watch('onAuthOwnerChanged') isLoggedIn: boolean = false;
   @Prop @Watch('syncPostDataSource') isStaffUser: boolean = false;
   @Prop @Watch('syncPostDataSource') currentUserId: number = 0;
@@ -235,6 +243,8 @@ export struct TopicDetailView {
   onOpenTopicStateChanged: (topicId: number, scrollIndex: number, scrollOffset: number, filterMode: string) => void = () => {};
   onBack: () => void = () => {};
   onToggleFeedPaneCollapse: () => void = () => {};
+  onSetFeedCollapsedForImmersive: (collapsed: boolean) => void = () => {};
+  onSwitchNetworkModeAndRetry: (mode: string) => void = () => {};
   onSelectOpenTopic: (entry: OpenTopicTabEntry) => void = () => {};
   onCloseTopic: (topicId: number) => void = () => {};
   onCloseAllTopics: () => void = () => {};
@@ -319,8 +329,14 @@ export struct TopicDetailView {
   @State @Watch('notifyModalOverlayState') private flagPost: PostItem | null = null;
   @State @Watch('notifyModalOverlayState') private inspectedBadge: GrantedBadgeItem | null = null;
   @State @Watch('syncPostDataSource') private immersiveReaderActive: boolean = false;
+  @State private immersiveChromeVisible: boolean = true;
+  @State @Watch('syncPostDataSource') private inlineExpandedPostIds: number[] = [];
+  private userInlineExpandedIds: Set<number> = new Set<number>();
+  private prevPostNumberByNumber: Map<number, number> = new Map<number, number>();
   @State @Watch('notifyModalOverlayState') private showImmersiveTypographySheet: boolean = false;
   @State @Watch('notifyModalOverlayState') private showTopicExportSheet: boolean = false;
+  private wasFeedCollapsedBeforeImmersive: boolean = false;
+  private immersiveScrollAccumVp: number = 0;
   private listScrolling: boolean = false;
   @State private measuredPaneWidthVp: number = 0;
   @State private measuredPaneHeightVp: number = 0;
@@ -472,7 +488,7 @@ export struct TopicDetailView {
       pSum;
   }
 
-  private postRenderKey(post: PostItem, activePalette: LinDoPalette): string {
+  private postRenderKey(post: PostItem, activePalette: LinDoPalette, previousPostNumber: number): string {
     const live: PostItem = this.resolveLivePostById(post.id, post);
     const replied: PostItem | null = this.findLoadedPostByNumber(live.replyToPostNumber);
     const childLen: number = this.findLocalChildReplies(post.postNumber).length;
@@ -505,6 +521,11 @@ export struct TopicDetailView {
       (this.expandFloorRepliesByDefault ? 'ex1' : 'ex0') + '_' +
       (this.showPostSignatures ? 'sg1' : 'sg0') + '_' +
       (this.playAnimatedSignatures ? 'sa1' : 'sa0') + '_' +
+      (this.showExactPostTime ? 'et1' : 'et0') + '_' +
+      (this.compactAdjacentReplyQuote ? 'cq1' : 'cq0') + '_' +
+      (this.inlineExpandedPostIds.includes(post.id) ? 'ae1' : 'ae0') + '_' +
+      this.paneWidthBucketKey() + '_' +
+      previousPostNumber.toString() + '_' +
       (this.immersiveReaderActive ? 'im1' : 'im0') + '_' +
       this.readerFontFamily + '_' +
       this.readerFontStep.toString() + '_' +
@@ -516,14 +537,112 @@ export struct TopicDetailView {
       opSuffix;
   }
 
+  private effectivePaneWidthVp(): number {
+    if (this.measuredPaneWidthVp > 0) {
+      return this.measuredPaneWidthVp;
+    }
+    return this.paneWidthVp > 0 ? this.paneWidthVp : 390;
+  }
+
+  private paneWidthBucketKey(): string {
+    const w: number = this.effectivePaneWidthVp();
+    if (w < 360) {
+      return 'xs';
+    }
+    if (w < 460) {
+      return 'sm';
+    }
+    if (w < 560) {
+      return 'md';
+    }
+    return 'lg';
+  }
+
+  private previousLoadedPostNumber(postNumber: number): number {
+    const mapped: number | undefined = this.prevPostNumberByNumber.get(postNumber);
+    return mapped !== undefined ? mapped : 0;
+  }
+
+  private recordUserInlineExpanded(postId: number, expanded: boolean): void {
+    if (expanded) {
+      this.userInlineExpandedIds.add(postId);
+    } else {
+      this.userInlineExpandedIds.delete(postId);
+    }
+  }
+
+  private isInlineExpandedForPost(postId: number): boolean {
+    return this.userInlineExpandedIds.has(postId) || this.inlineExpandedPostIds.includes(postId);
+  }
+
+  private setAutoExpandedForPost(postId: number, expanded: boolean): void {
+    this.recordUserInlineExpanded(postId, expanded);
+    const exists: boolean = this.inlineExpandedPostIds.includes(postId);
+    if (expanded && !exists) {
+      this.inlineExpandedPostIds = this.inlineExpandedPostIds.concat([postId]);
+    } else if (!expanded && exists) {
+      this.inlineExpandedPostIds = this.inlineExpandedPostIds.filter((id: number) => id !== postId);
+    }
+  }
+
+  private autoExpandInlineParentForFloor(targetFloor: number): void {
+    if (this.flatPostStreamLayout || this.detail === null || targetFloor <= 1) {
+      return;
+    }
+    const targetPost: PostItem | null = this.findLoadedPostByNumber(targetFloor);
+    if (targetPost === null || targetPost.replyToPostNumber <= 0) {
+      return;
+    }
+    const parentPost: PostItem | null = this.findLoadedPostByNumber(targetPost.replyToPostNumber);
+    if (parentPost !== null && parentPost.id > 0) {
+      this.setAutoExpandedForPost(parentPost.id, true);
+    }
+  }
+
+  private setImmersiveReaderActive(nextActive: boolean): void {
+    if (this.immersiveReaderActive === nextActive) {
+      if (nextActive) {
+        this.immersiveChromeVisible = true;
+      }
+      return;
+    }
+    this.immersiveReaderActive = nextActive;
+    this.immersiveChromeVisible = true;
+    this.immersiveScrollAccumVp = 0;
+    if (nextActive) {
+      this.showSecondaryStrip = false;
+      this.showFloorNavigator = false;
+      if (this.isWideSplit && !this.feedCollapsed) {
+        this.wasFeedCollapsedBeforeImmersive = true;
+        this.onSetFeedCollapsedForImmersive(true);
+      }
+    } else if (this.wasFeedCollapsedBeforeImmersive) {
+      this.wasFeedCollapsedBeforeImmersive = false;
+      if (this.feedCollapsed) {
+        this.onSetFeedCollapsedForImmersive(false);
+      }
+    }
+  }
+
+  private hasLotteryReplyCostHint(): boolean {
+    if (this.detail === null || this.detail.archetype === 'private_message') {
+      return false;
+    }
+    return LinuxDoSiteRules.requiresTopicCostConfirmation(this.detail.tags);
+  }
+
   private syncPostDataSource(): void {
     const posts: PostItem[] = this.filteredDisplayPosts();
     const activePalette: LinDoPalette = this.readerPalette();
+    const nextPrevMap: Map<number, number> = new Map<number, number>();
     const entries: ReaderPostRowEntry[] = [];
     for (let i = 0; i < posts.length; i++) {
       const p: PostItem = posts[i];
-      entries.push(new ReaderPostRowEntry(this.postRenderKey(p, activePalette), p));
+      const prevNum: number = i > 0 ? posts[i - 1].postNumber : 0;
+      nextPrevMap.set(p.postNumber, prevNum);
+      entries.push(new ReaderPostRowEntry(this.postRenderKey(p, activePalette, prevNum), p));
     }
+    this.prevPostNumberByNumber = nextPrevMap;
     this.postDataSource.sync(entries);
   }
 
@@ -1151,6 +1270,7 @@ export struct TopicDetailView {
       }
     }
     this.lastAutoScrolledHighlightKey = this.detail.id.toString() + ':' + targetFloor.toString();
+    this.autoExpandInlineParentForFloor(targetFloor);
     if (this.scrollToLoadedFloor(targetFloor, alignTail, !alignTail && !focusFooter, focusFooter)) {
       this.scheduleHighlightAutoClear(targetFloor);
     } else {
@@ -1323,6 +1443,12 @@ export struct TopicDetailView {
   }
 
   aboutToDisappear(): void {
+    if (this.wasFeedCollapsedBeforeImmersive) {
+      this.wasFeedCollapsedBeforeImmersive = false;
+      if (this.feedCollapsed) {
+        this.onSetFeedCollapsedForImmersive(false);
+      }
+    }
     this.setReaderScrolling(false);
     this.emitOpenTopicStateNow();
     this.disposed = true;
@@ -1481,7 +1607,9 @@ export struct TopicDetailView {
       this.tailFeedbackSeq += 1;
       this.aiSummaryVisible = false;
       this.aiSummaryLoading = false;
-      this.immersiveReaderActive = false;
+      this.inlineExpandedPostIds = [];
+      this.userInlineExpandedIds.clear();
+      this.setImmersiveReaderActive(newId > 0 && this.defaultImmersiveReader);
       this.showImmersiveTypographySheet = false;
       this.showTopicExportSheet = false;
       this.setReaderScrolling(false);
@@ -3825,15 +3953,13 @@ export struct TopicDetailView {
               Stack({ alignContent: Alignment.Center }) {
                 LinDoIcon({
                   name: 'Refresh',
-                  sizeVp: 13,
+                  sizeVp: 14,
                   color: this.tailRefreshing ? this.palette.brandGold : this.palette.inkSecondary
                 })
               }
-              .width(26)
-              .height(26)
-              .borderRadius(13)
-              .backgroundColor(this.palette.subtleSurface)
-              .border({ width: 0.5, color: this.palette.hairline })
+              .width(36)
+              .height(36)
+              .accessibilityText('检查新回复')
               .onClick(() => {
                 this.refreshTailIncremental();
               })
@@ -3927,34 +4053,24 @@ export struct TopicDetailView {
           .alignItems(HorizontalAlign.Center)
         } else if ((this.errorMessage.length > 0 || this.challengeRequired) && this.detail === null) {
           Column({ space: 12 }) {
-            LinDoStatusNotice({
+            LinDoLoadFailure({
               message: this.errorMessage.length > 0 ? this.errorMessage : '需要完成站点安全验证',
-              iconName: this.challengeRequired ? 'ShieldCheck' : 'AlertTriangle',
               actionLabel: this.challengeRequired ? LinDoCopy.GO_VERIFY : LinDoCopy.RETRY,
-              showAction: true,
               palette: this.palette,
               compact: false,
-              onAction: () => {
-                if (this.challengeRequired) {
-                  this.onTriggerVerify();
-                } else {
-                  this.onReload();
-                }
+              challengeRequired: this.challengeRequired,
+              echRoutingMode: this.echRoutingMode,
+              enableNetworkSwitch: true,
+              onRetry: () => {
+                this.onReload();
+              },
+              onVerify: () => {
+                this.onTriggerVerify();
+              },
+              onSwitchModeAndRetry: (nextMode: string) => {
+                this.onSwitchNetworkModeAndRetry(nextMode);
               }
             })
-            if (this.challengeRequired) {
-              Text(LinDoCopy.RETRY)
-                .fontSize(13)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.inkSecondary)
-                .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-                .borderRadius(16)
-                .backgroundColor(this.palette.subtleSurface)
-                .border({ width: 0.6, color: this.palette.hairline })
-                .onClick(() => {
-                  this.onReload();
-                })
-            }
           }
           .layoutWeight(1)
           .width('100%')
@@ -3963,7 +4079,11 @@ export struct TopicDetailView {
           .alignItems(HorizontalAlign.Center)
         } else if (this.detail === null) {
           Stack({ alignContent: Alignment.TopStart }) {
-            ReaderEmptyState({ palette: this.palette, appIconArtwork: this.appIconArtwork })
+            ReaderEmptyState({
+              palette: this.palette,
+              appIconArtwork: this.appIconArtwork,
+              hideMascot: this.hideMascot
+            })
             if (this.isWideSplit && !(this.keepOpenTopics && this.openTopics.length > 0)) {
               Stack() {
                 this.titleCapsuleBackground(42, 21)
@@ -4052,6 +4172,14 @@ export struct TopicDetailView {
                         immersiveReaderActive: this.immersiveReaderActive,
                         bodyFontFamily: resolveImmersiveFontFamilyName(this.immersiveReaderActive, this.readerFontFamily),
                         bodyFontDeltaFp: resolveImmersiveFontDeltaFp(this.immersiveReaderActive, this.readerFontStep),
+                        paneWidthVp: this.effectivePaneWidthVp(),
+                        showExactPostTime: this.showExactPostTime,
+                        compactAdjacentReplyQuote: this.compactAdjacentReplyQuote,
+                        previousPostNumber: this.previousLoadedPostNumber(entry.post.postNumber),
+                        externalChildRepliesExpanded: this.isInlineExpandedForPost(entry.post.id),
+                        onToggleChildRepliesExpanded: (pid: number, expanded: boolean) => {
+                          this.recordUserInlineExpanded(pid, expanded);
+                        },
                         onToggleLike: (p: PostItem, reactionId: string) => {
                           this.handleTogglePostLike(p, reactionId);
                         },
@@ -4258,6 +4386,19 @@ export struct TopicDetailView {
               }
             })
             .onScrollFrameBegin((offset: number, _state: ScrollState) => {
+              if (this.immersiveReaderActive && Math.abs(offset) > 0.5) {
+                if ((offset > 0 && this.immersiveScrollAccumVp < 0) || (offset < 0 && this.immersiveScrollAccumVp > 0)) {
+                  this.immersiveScrollAccumVp = 0;
+                }
+                this.immersiveScrollAccumVp += offset;
+                if (this.immersiveScrollAccumVp > 28 && this.immersiveChromeVisible && this.firstVisibleIdx > 0) {
+                  this.immersiveChromeVisible = false;
+                  this.immersiveScrollAccumVp = 0;
+                } else if (this.immersiveScrollAccumVp < -22 && !this.immersiveChromeVisible) {
+                  this.immersiveChromeVisible = true;
+                  this.immersiveScrollAccumVp = 0;
+                }
+              }
               return { offsetRemain: offset };
             })
             .onScrollIndex((firstIdx: number, lastIdx: number) => {
@@ -4266,6 +4407,9 @@ export struct TopicDetailView {
               }
               this.markUserScrolled();
               this.firstVisibleIdx = firstIdx;
+              if (this.immersiveReaderActive && firstIdx === 0 && !this.immersiveChromeVisible) {
+                this.immersiveChromeVisible = true;
+              }
               const curEarlierLen: number = this.earlierUnloadedIds().length;
               if (
                 firstIdx <= 1 &&
@@ -4361,8 +4505,57 @@ export struct TopicDetailView {
         }
       })
 
-      // Layer 1: 悬浮毛玻璃 42vp 顶栏 + OpenTopicBar + 二级工具条 + 帖内搜索条 + 顶部新回复/刷新反馈胶囊
-      if (this.detail !== null || this.loading || this.errorMessage.length > 0 || (this.keepOpenTopics && this.openTopics.length > 0)) {
+      // Layer 0.5: 贴右侧边缘常驻纵向楼层滑轨（受 verticalFloorScrubber 开关控制，LD-200 松手防闪回）
+      if (this.detail !== null && this.detail.posts.length > 0) {
+        Stack({ alignContent: Alignment.End }) {
+          EdgeVerticalFloorScrubber({
+            enabledScrubber: this.verticalFloorScrubber && !this.showFloorNavigator && !this.loading && !this.filterSwitching,
+            currentFloor: this.displayReadingFloor,
+            totalFloors: this.totalFloorCount(),
+            palette: this.readerPalette(),
+            onJump: (target: number) => {
+              this.dismissResumedBanner();
+              const total: number = this.totalFloorCount();
+              this.jumpToFloor(target, this.currentReadingFloor(), target <= 1 || target >= total);
+            }
+          })
+        }
+        .width('100%')
+        .height('100%')
+        .hitTestBehavior(HitTestMode.Transparent)
+      }
+
+      // Layer 1: 沉浸模式使用极简单行悬浮顶栏替代常规顶栏；常规模式使用 42vp 毛玻璃顶栏 + 折行二级工具条 + 帖内搜索条
+      if (this.immersiveReaderActive && this.detail !== null) {
+        if (this.immersiveChromeVisible || this.showSecondaryStrip) {
+          Column() {
+            LindoImmersiveFloatingTopBar({
+              palette: this.readerPalette(),
+              topAvoidVp: this.topAvoidVp,
+              horizontalInsetVp: this.effectiveHorizontalInsetVp(),
+              showBackButton: this.showBackButton,
+              enableAnimations: this.enableAnimations,
+              onBack: () => {
+                this.onBack();
+              },
+              onOpenSettings: () => {
+                this.showImmersiveTypographySheet = true;
+              },
+              onExitImmersive: () => {
+                this.setImmersiveReaderActive(false);
+              }
+            })
+          }
+          .width('100%')
+          .onSizeChange((_oldS: SizeOptions, newS: SizeOptions) => {
+            const h: number = Number(newS.height);
+            if (Number.isFinite(h) && h > 0 && Math.abs(h - this.measuredTopBarHeightVp) > 1) {
+              this.measuredTopBarHeightVp = h;
+            }
+          })
+          .transition(this.stripTransition())
+        }
+      } else if (this.detail !== null || this.loading || this.errorMessage.length > 0 || (this.keepOpenTopics && this.openTopics.length > 0)) {
         Column() {
           Column() {
           Row({ space: 8 }) {
@@ -4468,155 +4661,143 @@ export struct TopicDetailView {
             }
             .layoutWeight(1)
 
-            Stack() {
-              this.titleCapsuleBackground(42, 21)
-              Row({ space: 1 }) {
-                Button() {
-                  RefreshActionIcon({ palette: this.palette, sizeVp: 18.5, loading: this.inPlaceRefreshing || this.loading,
-                    failed: this.lastRefreshFailed || this.errorMessage.length > 0 || this.challengeRequired,
-                    animate: this.enableAnimations, resetKey: this.detail?.id ?? 0 })
+            if (!(this.isShowTitleInBar() && this.expandTopBarTitle)) {
+              Stack() {
+                this.titleCapsuleBackground(42, 21)
+                Row({ space: 1 }) {
+                  Button() {
+                    RefreshActionIcon({ palette: this.palette, sizeVp: 18.5, loading: this.inPlaceRefreshing || this.loading,
+                      failed: this.lastRefreshFailed || this.errorMessage.length > 0 || this.challengeRequired,
+                      animate: this.enableAnimations, resetKey: this.detail?.id ?? 0 })
+                  }
+                  .enabled(!this.inPlaceRefreshing && !this.loading)
+                  .accessibilityText('刷新话题')
+                  .type(ButtonType.Circle)
+                  .width(36)
+                  .height(36)
+                  .backgroundColor(Color.Transparent)
+                  .onClick(() => {
+                    this.refreshTopicInPlace(false);
+                  })
+
+                  if (this.detail !== null) {
+                    Button() {
+                      LinDoIcon({
+                        name: this.isTopicPinned ? 'PinFilled' : 'Pin',
+                        sizeVp: 19,
+                        color: this.isTopicPinned ? this.palette.brandGold : this.palette.inkSecondary
+                      })
+                    }
+                    .accessibilityText(this.isTopicPinned ? '取消固定帖子' : '固定帖子')
+                    .type(ButtonType.Circle)
+                    .width(36)
+                    .height(36)
+                    .backgroundColor(Color.Transparent)
+                    .onClick(() => {
+                      this.onTogglePinTopic();
+                    })
+
+                    Button() {
+                      LinDoIcon({
+                        name: this.detail.bookmarked ? 'BookmarkFilled' : 'Bookmark',
+                        sizeVp: 19,
+                        color: this.detail.bookmarked ? this.palette.brandGold : this.palette.inkSecondary
+                      })
+                    }
+                    .accessibilityText(this.detail.bookmarked ? '编辑收藏' : '收藏')
+                    .type(ButtonType.Circle)
+                    .width(36)
+                    .height(36)
+                    .backgroundColor(Color.Transparent)
+                    .onClick(() => {
+                      if (!this.isLoggedIn) {
+                        this.onRequireLogin();
+                        return;
+                      }
+                      if (this.detail === null) {
+                        return;
+                      }
+                      if (!this.quickSilentBookmark) {
+                        const existingBmId: number = this.detail.bookmarkId > 0
+                          ? this.detail.bookmarkId
+                          : DiscourseClient.getCachedTopicBookmarkId(this.detail.id);
+                        this.bookmarkEditorTarget = BookmarkEditorTarget.fromTopicHeader(
+                          this.detail.id,
+                          this.detail,
+                          this.detail.bookmarked,
+                          existingBmId,
+                          this.detail.bookmarkName,
+                          this.detail.bookmarkReminderAtIso
+                        );
+                        return;
+                      }
+                      if (this.detail.bookmarked) {
+                        this.confirmUnbookmarkTopic = true;
+                      } else {
+                        this.toggleTopicBookmark();
+                      }
+                    })
+
+                    Button() {
+                      LinDoIcon({
+                        name: 'MoreHoriz',
+                        sizeVp: 19,
+                        color: this.showSecondaryStrip ? this.palette.brandGold : this.palette.inkSecondary
+                      })
+                    }
+                    .id('reader_more_actions')
+                    .accessibilityText('更多操作')
+                    .type(ButtonType.Circle)
+                    .width(36)
+                    .height(36)
+                    .backgroundColor(Color.Transparent)
+                    .onClick(() => {
+                      this.showSecondaryStrip = !this.showSecondaryStrip;
+                    })
+                  }
                 }
-                .enabled(!this.inPlaceRefreshing && !this.loading)
-                .accessibilityText('刷新话题')
-                .type(ButtonType.Circle)
-                .width(36)
-                .height(36)
-                .backgroundColor(Color.Transparent)
-                .onClick(() => {
-                  this.refreshTopicInPlace(false);
-                })
-
-                if (this.detail !== null) {
-                  Button() {
-                    LinDoIcon({
-                      name: this.isTopicPinned ? 'PinFilled' : 'Pin',
-                      sizeVp: 19,
-                      color: this.isTopicPinned ? this.palette.brandGold : this.palette.inkSecondary
-                    })
-                  }
-                  .accessibilityText(this.isTopicPinned ? '取消固定帖子' : '固定帖子')
-                  .type(ButtonType.Circle)
-                  .width(36)
-                  .height(36)
-                  .backgroundColor(Color.Transparent)
-                  .onClick(() => {
-                    this.onTogglePinTopic();
-                  })
-
-                  Button() {
-                    LinDoIcon({
-                      name: this.detail.bookmarked ? 'BookmarkFilled' : 'Bookmark',
-                      sizeVp: 19,
-                      color: this.detail.bookmarked ? this.palette.brandGold : this.palette.inkSecondary
-                    })
-                  }
-                  .accessibilityText(this.detail.bookmarked ? '编辑收藏' : '收藏')
-                  .type(ButtonType.Circle)
-                  .width(36)
-                  .height(36)
-                  .backgroundColor(Color.Transparent)
-                  .onClick(() => {
-                    if (!this.isLoggedIn) {
-                      this.onRequireLogin();
-                      return;
-                    }
-                    if (this.detail === null) {
-                      return;
-                    }
-                    if (!this.quickSilentBookmark) {
-                      const existingBmId: number = this.detail.bookmarkId > 0
-                        ? this.detail.bookmarkId
-                        : DiscourseClient.getCachedTopicBookmarkId(this.detail.id);
-                      this.bookmarkEditorTarget = BookmarkEditorTarget.fromTopicHeader(
-                        this.detail.id,
-                        this.detail,
-                        this.detail.bookmarked,
-                        existingBmId,
-                        this.detail.bookmarkName,
-                        this.detail.bookmarkReminderAtIso
-                      );
-                      return;
-                    }
-                    if (this.detail.bookmarked) {
-                      this.confirmUnbookmarkTopic = true;
-                    } else {
-                      this.toggleTopicBookmark();
-                    }
-                  })
-
-                  Button() {
-                    LinDoIcon({
-                      name: 'MoreHoriz',
-                      sizeVp: 19,
-                      color: this.showSecondaryStrip ? this.palette.brandGold : this.palette.inkSecondary
-                    })
-                  }
-                  .id('reader_more_actions')
-                  .accessibilityText('更多操作')
-                  .type(ButtonType.Circle)
-                  .width(36)
-                  .height(36)
-                  .backgroundColor(Color.Transparent)
-                  .onClick(() => {
-                    this.showSecondaryStrip = !this.showSecondaryStrip;
-                  })
-                }
+                .height(42)
+                .padding({ left: 4, right: 4 })
+                .borderRadius(21)
+                .alignItems(VerticalAlign.Center)
               }
+              .width(this.detail === null ? 44 : 155)
               .height(42)
-              .padding({ left: 4, right: 4 })
-              .borderRadius(21)
-              .alignItems(VerticalAlign.Center)
+              .transition(this.stripTransition())
             }
-            .width(this.detail === null ? 44 : 155)
-            .height(42)
           }
           .width('100%')
           .padding({ left: 12, right: 12 })
           .alignItems(VerticalAlign.Center)
 
-          if (this.immersiveReaderActive) {
-            Column() {
-              LindoImmersiveReaderActiveBar({
-                palette: this.readerPalette(),
-                onOpenSettings: () => {
-                  this.showImmersiveTypographySheet = true;
-                },
-                onExitImmersive: () => {
-                  this.immersiveReaderActive = false;
-                }
-              })
-            }
-            .width('100%')
-            .padding({ left: 12, right: 12, top: 6 })
-            .transition(this.stripTransition())
-          }
-
           if (this.showSecondaryStrip && this.detail !== null) {
             Column() {
-              Scroll() {
-                Row({ space: 16 }) {
-                  if (this.canShowQuickEditOp()) {
-                    SecondaryToolChip({
-                      iconName: 'Edit',
-                      label: this.loadingOpForEdit ? '加载主贴…' : '编辑主贴',
-                      active: true,
-                      palette: this.palette,
-                      onTap: () => {
-                        this.showSecondaryStrip = false;
-                        this.triggerQuickEditOp();
-                      }
-                    })
-                  }
+              Flex({
+                wrap: FlexWrap.Wrap,
+                space: { main: LengthMetrics.vp(14), cross: LengthMetrics.vp(8) }
+              }) {
+                if (this.canShowQuickEditOp()) {
                   SecondaryToolChip({
-                    iconName: 'BookOpen',
-                    label: this.immersiveReaderActive ? '退出沉浸' : '沉浸阅读',
-                    active: this.immersiveReaderActive,
+                    iconName: 'Edit',
+                    label: this.loadingOpForEdit ? '加载主贴…' : '编辑主贴',
+                    active: true,
                     palette: this.palette,
                     onTap: () => {
                       this.showSecondaryStrip = false;
-                      this.immersiveReaderActive = !this.immersiveReaderActive;
+                      this.triggerQuickEditOp();
                     }
                   })
+                }
+                SecondaryToolChip({
+                  iconName: 'BookOpen',
+                  label: this.immersiveReaderActive ? '退出沉浸' : '沉浸阅读',
+                  active: this.immersiveReaderActive,
+                  palette: this.palette,
+                  onTap: () => {
+                    this.showSecondaryStrip = false;
+                    this.setImmersiveReaderActive(!this.immersiveReaderActive);
+                  }
+                })
                   if (this.detail.posts.length > 0) {
                     SecondaryToolChip({
                       iconName: 'Download',
@@ -4725,21 +4906,13 @@ export struct TopicDetailView {
                       }
                     }
                   })
-                }
-                .padding({ left: 16, right: 16 })
               }
-              .scrollable(ScrollDirection.Horizontal)
-              .scrollBar(BarState.Off)
-              .friction(HARMONY_LIST_FRICTION)
-              .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
-              .edgeEffect(EdgeEffect.Spring)
               .width('100%')
+              .padding({ left: 14, right: 14, top: 8, bottom: 8 })
             }
-            .width('100%')
-            .height(36)
-            .justifyContent(FlexAlign.Center)
+            .width('calc(100% - 24vp)')
             .margin({ left: 12, right: 12, top: 6 })
-            .borderRadius(18)
+            .borderRadius(this.palette.isLightweight ? 0 : 18)
             .backgroundColor(
               this.palette.isLightweight
                 ? this.palette.elevatedCardSurface
@@ -5005,7 +5178,28 @@ export struct TopicDetailView {
                 }
               })
 
-              if (this.detail.archived || (this.detail.closed && !this.isStaffUser)) {
+              if (this.immersiveReaderActive) {
+                if (this.quickImmersiveReader) {
+                  Button() {
+                    LinDoIcon({
+                      name: 'BookOpen',
+                      sizeVp: 19,
+                      color: this.palette.brandGold
+                    })
+                  }
+                  .type(ButtonType.Circle)
+                  .accessibilityText('退出沉浸阅读')
+                  .width(44)
+                  .height(44)
+                  .backgroundColor(this.palette.isLightweight ? this.palette.elevatedCardSurface : (this.palette.isDark ? '#8C14171F' : '#94FFFFFF'))
+                  .backgroundBlurStyle(this.palette.isLightweight ? BlurStyle.NONE : BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
+                  .border({ width: 0.65, color: this.palette.isDark ? '#38FFFFFF' : '#260F172A' })
+                  .shadow({ radius: this.palette.isLightweight ? 0 : 12, color: this.palette.isDark ? '#42000000' : '#140F172A', offsetX: 0, offsetY: 3 })
+                  .onClick(() => {
+                    this.setImmersiveReaderActive(false);
+                  })
+                }
+              } else if (this.detail.archived || (this.detail.closed && !this.isStaffUser)) {
                 Row() {
                   Text(this.detail.archived ? LinDoCopy.TOPIC_ARCHIVED_LABEL : LinDoCopy.TOPIC_CLOSED_LABEL)
                     .fontSize(13)
@@ -5013,7 +5207,7 @@ export struct TopicDetailView {
                 }
                 .height(44)
                 .padding({ left: 12, right: 12 })
-                .borderRadius(22)
+                .borderRadius(this.palette.isLightweight ? 0 : 22)
                 .backgroundColor(this.palette.isLightweight ? this.palette.elevatedCardSurface : (this.palette.isDark ? '#8C14171F' : '#94FFFFFF'))
                 .backgroundBlurStyle(this.palette.isLightweight ? BlurStyle.NONE : BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
                 .border({ width: 0.65, color: this.palette.isDark ? '#38FFFFFF' : '#260F172A' })
@@ -5025,38 +5219,82 @@ export struct TopicDetailView {
                   }
                 })
               } else {
-                Button() {
-                  LinDoIcon({
-                    name: 'Edit',
-                    sizeVp: 19,
-                    color: this.palette.inkPrimary
+                // 悬浮回帖/沉浸配对胶囊：开启 quickImmersiveReader 时呈 `[ 沉浸 | 回帖 ]`，否则呈单圆回帖按钮（唯一 id: reader_reply_button）
+                Row({ space: 0 }) {
+                  if (this.quickImmersiveReader) {
+                    Stack({ alignContent: Alignment.Center }) {
+                      LinDoIcon({
+                        name: 'BookOpen',
+                        sizeVp: 18,
+                        color: this.palette.inkPrimary
+                      })
+                    }
+                    .width(40)
+                    .height(44)
+                    .accessibilityText('沉浸阅读')
+                    .onClick(() => {
+                      this.setImmersiveReaderActive(true);
+                    })
+
+                    Column()
+                      .width(0.5)
+                      .height(18)
+                      .backgroundColor(withHexAlpha(this.palette.hairline, this.palette.isDark ? 'B8' : 'D9'))
+                  }
+
+                  Stack({ alignContent: Alignment.Center }) {
+                    LinDoIcon({
+                      name: 'Edit',
+                      sizeVp: 18.5,
+                      color: this.palette.inkPrimary
+                    })
+                  }
+                  .id('reader_reply_button')
+                  .width(this.quickImmersiveReader ? 40 : 44)
+                  .height(44)
+                  .accessibilityText('回帖')
+                  .onClick(() => {
+                    if (this.detail === null) {
+                      return;
+                    }
+                    if (!this.isLoggedIn) {
+                      this.onRequireLogin();
+                      return;
+                    }
+                    this.markLiveReplyActive();
+                    this.onOpenComposerReply(this.detail.id, 0, this.detail.opUsername, '');
                   })
                 }
-                .type(ButtonType.Circle)
-                .id('reader_reply_button')
-                .accessibilityText('回帖')
-                .width(44)
                 .height(44)
+                .borderRadius(this.palette.isLightweight ? 0 : 22)
+                .clip(true)
                 .backgroundColor(this.palette.isLightweight ? this.palette.elevatedCardSurface : (this.palette.isDark ? '#8C14171F' : '#94FFFFFF'))
                 .backgroundBlurStyle(this.palette.isLightweight ? BlurStyle.NONE : BlurStyle.Thin, { colorMode: this.palette.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
                 .border({ width: 0.65, color: this.palette.isDark ? '#38FFFFFF' : '#260F172A' })
                 .shadow({ radius: this.palette.isLightweight ? 0 : 12, color: this.palette.isDark ? '#42000000' : '#140F172A', offsetX: 0, offsetY: 3 })
-                .onClick(() => {
-                  if (this.detail === null) {
-                    return;
-                  }
-                  if (!this.isLoggedIn) {
-                    this.onRequireLogin();
-                    return;
-                  }
-                  this.markLiveReplyActive();
-                  this.onOpenComposerReply(this.detail.id, 0, this.detail.opUsername, '');
-                })
+                .alignItems(VerticalAlign.Center)
               }
             }
             .alignItems(VerticalAlign.Center)
+
+            if (!this.immersiveReaderActive && this.hasLotteryReplyCostHint()) {
+              Row({ space: 4 }) {
+                LinDoIcon({ name: 'Trophy', sizeVp: 11.5, color: this.palette.brandGold })
+                Text('抽奖帖 · 参与回帖请留意站点积分说明')
+                  .fontSize(10.8)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.inkSecondary)
+                  .maxLines(1)
+              }
+              .padding({ left: 9, right: 9, top: 3, bottom: 3 })
+              .borderRadius(this.palette.isLightweight ? 0 : 999)
+              .backgroundColor(this.palette.isLightweight ? this.palette.elevatedCardSurface : (this.palette.isDark ? '#B814171F' : '#CCFFFFFF'))
+              .border({ width: 0.5, color: withHexAlpha(this.palette.brandGold, '66') })
+              .alignItems(VerticalAlign.Center)
+            }
           }
           .alignItems(HorizontalAlign.End)
+          .visibility(this.immersiveReaderActive && !this.immersiveChromeVisible ? Visibility.None : Visibility.Visible)
           .margin({ right: 12, bottom: this.controlsBottomVp() })
           .id('reader_action_group')
           .onSizeChange((_oldS: SizeOptions, newS: SizeOptions) => {
@@ -5092,7 +5330,7 @@ export struct TopicDetailView {
             this.showImmersiveTypographySheet = false;
           },
           onExitImmersive: () => {
-            this.immersiveReaderActive = false;
+            this.setImmersiveReaderActive(false);
           }
         })
       }
@@ -5112,17 +5350,22 @@ export struct TopicDetailView {
       }
 
       if (this.showFloorNavigator && this.detail !== null) {
-        TopicFloorNavigator({
+        TopicVerticalGlassFloorRail({
+          visible: this.showFloorNavigator,
           currentFloor: this.currentReadingFloor(),
-          highestFloor: this.totalFloorCount(),
-          palette: this.palette,
-          bottomAvoidVp: this.bottomAvoidVp,
+          lastFloor: this.totalFloorCount(),
+          topClearanceVp: this.topBarClearanceVp(),
+          bottomClearanceVp: this.controlsBottomVp() + Math.max(48, this.measuredReaderActionsHeightVp) + 10,
+          endMarginVp: 12,
+          palette: this.readerPalette(),
           enableAnimations: this.enableAnimations,
-          onJumpToFloor: (target: number) => {
-            this.jumpToFloor(target, this.currentReadingFloor());
-          },
           onDismiss: () => {
             this.showFloorNavigator = false;
+          },
+          onJump: (target: number, exact: boolean) => {
+            this.dismissResumedBanner();
+            const total: number = this.totalFloorCount();
+            this.jumpToFloor(target, this.currentReadingFloor(), exact && target >= total);
           }
         })
       }

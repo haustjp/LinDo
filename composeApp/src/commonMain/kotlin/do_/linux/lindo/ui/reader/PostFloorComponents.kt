@@ -1291,7 +1291,12 @@ internal fun CommunityPostContent(
                 DiscourseAstParser.parseOrGetCached(postId, cookedHtml)
             }
         }
-        val footnotes = remember(cookedHtml) { extractFootnotesFromHtml(cookedHtml) }
+        val hasFootnoteMarker = remember(cookedHtml) { cookedHtml.contains("footnote", ignoreCase = true) }
+        val footnotes by androidx.compose.runtime.produceState(emptyMap<String, FootnoteDefinition>(), cookedHtml, hasFootnoteMarker) {
+            if (hasFootnoteMarker) {
+                value = withContext(Dispatchers.Default) { extractFootnotesFromHtml(cookedHtml) }
+            }
+        }
         var activeFootnote by remember(postId) { mutableStateOf<FootnoteDefinition?>(null) }
 
         val leadingSameFloorQuote = remember(astNodes.firstOrNull(), targetReplyFloorNum, originalUrl) {
@@ -1339,6 +1344,8 @@ internal fun CommunityPostContent(
             }
             LaunchedEffect(resolvedTopicId, targetReplyFloorNum, repliedHtml) {
                 if (repliedHtml == null && resolvedTopicId > 0 && fetchedParentPost == null) {
+                    // Debounce across fast flings so scrolled-past floors cancel before hitting network.
+                    kotlinx.coroutines.delay(180L)
                     loadingUnloadedParent = true
                     fetchedParentPost = runCatching {
                         LinuxDoRepository.fetchPostByNumber(resolvedTopicId, targetReplyFloorNum, background = true)

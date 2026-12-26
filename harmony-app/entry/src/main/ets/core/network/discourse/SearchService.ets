@@ -239,12 +239,40 @@ export class SearchService {
     categoryId: number,
     selectedTags: string[],
     browse: boolean,
-    callDiscourse: (op: string, params: Record<string, Object>) => Promise<DiscourseCallResult>
+    callDiscourse: (op: string, params: Record<string, Object>) => Promise<DiscourseCallResult>,
+    selectedTagIds?: Record<string, number>
   ): Promise<TagChoices | null> {
     const gen: number = ArkWebApiBridge.shared().getSessionGen();
     const term: string = query.trim().replace(/^#/, '').trim().toLowerCase();
+    const cleanSelected: string[] = [];
+    const seenSel: Set<string> = new Set<string>();
+    for (let i = 0; i < selectedTags.length; i++) {
+      const clean: string = selectedTags[i].trim().replace(/^#/, '').trim();
+      const lower: string = clean.toLowerCase();
+      if (clean.length > 0 && !seenSel.has(lower)) {
+        seenSel.add(lower);
+        cleanSelected.push(clean);
+      }
+    }
+    const resolvedIds: number[] = [];
+    let allIdsResolved: boolean = cleanSelected.length > 0;
+    if (selectedTagIds !== undefined) {
+      for (let i = 0; i < cleanSelected.length; i++) {
+        const name: string = cleanSelected[i];
+        const rawId: number = selectedTagIds[name] ?? selectedTagIds[name.toLowerCase()] ?? 0;
+        if (Number.isInteger(rawId) && rawId > 0) {
+          resolvedIds.push(rawId);
+        } else {
+          allIdsResolved = false;
+        }
+      }
+    } else {
+      allIdsResolved = false;
+    }
+    const sortedLower: string[] = cleanSelected.map((t: string) => t.toLowerCase()).sort();
+    const sortedIds: string = allIdsResolved ? resolvedIds.slice().sort((a: number, b: number) => a - b).join(',') : '';
     const key: string = gen.toString() + '|' + (browse ? 'browse' : ('cat:' + categoryId.toString())) +
-      '|' + term + '|' + selectedTags.map((t: string) => t.trim()).filter((t: string) => t.length > 0).join(',');
+      '|' + term + '|' + sortedLower.join(',') + '|' + sortedIds;
     const cached = SearchService.tagSearchCache.get(key);
     if (cached) {
       return cached;
@@ -260,9 +288,12 @@ export class SearchService {
       res = await callDiscourse('search_browse_tags', params);
     } else {
       params['categoryId'] = categoryId;
-      params['selectedTags'] = selectedTags;
-      params['prioritizeRecentWhenBlank'] = false;
-      params['allowLimit5Fallback'] = false;
+      params['selectedTags'] = cleanSelected;
+      if (allIdsResolved && resolvedIds.length === cleanSelected.length) {
+        params['selectedTagIds'] = resolvedIds;
+      }
+      params['prioritizeRecentWhenBlank'] = true;
+      params['allowLimit5Fallback'] = true;
       res = await callDiscourse('fetch_category_allowed_tags', params);
     }
     if (gen !== ArkWebApiBridge.shared().getSessionGen() || !res.ok) {
@@ -275,6 +306,9 @@ export class SearchService {
     const choices = new TagChoices();
     choices.requiredGroup = readStr(root, 'requiredGroup', '').trim();
     choices.forbiddenMessage = readStr(root, 'forbiddenMessage', '').trim();
+    if (choices.forbiddenMessage.length === 0 && readBool(root, 'forbidden', false)) {
+      choices.forbiddenMessage = '该版块限制使用此标签';
+    }
     choices.maxTags = Math.max(0, readNum(root, 'maxTagsPerTopic', 5));
     if (browse) {
       for (const item of asArray(root['tags'])) {
@@ -286,7 +320,9 @@ export class SearchService {
         if (name.length === 0) {
           continue;
         }
-        choices.browseOptions.push(new SearchTagItem(name, Math.max(0, readNum(rec, 'count', 0))));
+        const cnt: number = Math.max(0, readNum(rec, 'count', 0));
+        choices.browseOptions.push(new SearchTagItem(name, cnt));
+        choices.tagCounts[name] = cnt;
         choices.tags.push(name);
       }
     } else {
@@ -299,6 +335,13 @@ export class SearchService {
         if (name.length === 0) {
           continue;
         }
+        const idNum: number = readNum(rec, 'id', 0);
+        if (Number.isInteger(idNum) && idNum > 0) {
+          choices.tagIds[name] = idNum;
+          choices.tagIds[name.toLowerCase()] = idNum;
+        }
+        const cnt: number = Math.max(0, readNum(rec, 'count', 0));
+        choices.tagCounts[name] = cnt;
         if (readBool(rec, 'disabled', false)) {
           choices.disabled.push(name);
           choices.disabledReasons.push(readNonEmptyStr(rec, 'reason', '此分类不可选择该标签'));

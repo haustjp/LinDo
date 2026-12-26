@@ -20,11 +20,15 @@ import {
 } from '../core/network/HarmonyLindoWebViewHost';
 import { DiagnosticLogger } from '../core/diagnostics/DiagnosticLogger';
 import { WebBridgeContract } from '../core/network/WebBridgeContract';
+import { buildLinDoPalette } from '../core/theme/LinDoPalette';
+import { LinDoIcon } from './LinDoIcon';
+import { VerificationFaqSheetDialog } from '../ui/VerificationFaqControls';
 import {
   APP_STORAGE_BOTTOM_AVOID_VP,
   APP_STORAGE_LEFT_AVOID_VP,
   APP_STORAGE_RIGHT_AVOID_VP,
   APP_STORAGE_TOP_AVOID_VP,
+  BackNavigationBridge,
 } from '../ui/layout/LayoutMetrics';
 
 /**
@@ -46,7 +50,7 @@ export struct HiddenApiWebHost {
   @StorageProp(APP_STORAGE_BOTTOM_AVOID_VP) bottomAvoidVp: number = 0;
   @StorageProp(APP_STORAGE_LEFT_AVOID_VP) leftAvoidVp: number = 0;
   @StorageProp(APP_STORAGE_RIGHT_AVOID_VP) rightAvoidVp: number = 0;
-  @StorageLink(APP_STORAGE_BRIDGE_MODAL_VISIBLE) bridgeModalVisible: boolean = false;
+  @StorageLink(APP_STORAGE_BRIDGE_MODAL_VISIBLE) @Watch('onBridgeModalVisibleChanged') bridgeModalVisible: boolean = false;
   @StorageLink(APP_STORAGE_BRIDGE_MODAL_LOGIN) bridgeModalLogin: boolean = false;
   @StorageLink(APP_STORAGE_BRIDGE_MASK_VISIBLE) bridgeMaskVisible: boolean = false;
   @StorageLink(APP_STORAGE_BRIDGE_MASK_MESSAGE) bridgeMaskMessage: string = '';
@@ -57,10 +61,60 @@ export struct HiddenApiWebHost {
   @StorageLink(APP_STORAGE_BRIDGE_RESCUE_LABEL) bridgeRescueLabel: string = '';
   @StorageLink(APP_STORAGE_BRIDGE_RESCUE_REASON) bridgeRescueReason: string = 'widget_blocked';
   @StorageLink(APP_STORAGE_BRIDGE_MODAL_URL) bridgeModalUrl: string = '';
-  @StorageLink(APP_STORAGE_BRIDGE_MODAL_LOADING) bridgeModalLoading: boolean = false;
+  @StorageLink(APP_STORAGE_BRIDGE_MODAL_LOADING) @Watch('onBridgeLoadingChanged') bridgeModalLoading: boolean = false;
   @State private switchingRescueMode: boolean = false;
+  @State private showVerifyFaqDialog: boolean = false;
+  @State private loadingSweepRatio: number = -0.35;
+  private loadingSweepMounted: boolean = false;
+  private backInterceptorId: number = 0;
+
+  private onBridgeModalVisibleChanged(): void {
+    if (!this.bridgeModalVisible && this.showVerifyFaqDialog) {
+      this.showVerifyFaqDialog = false;
+    }
+  }
+
+  private onBridgeLoadingChanged(): void {
+    if (!this.loadingSweepMounted) {
+      return;
+    }
+    if (this.bridgeModalLoading) {
+      this.startLoadingSweep();
+    } else {
+      try {
+        this.getUIContext().animateTo({ duration: 0, iterations: 1 }, () => {
+          this.loadingSweepRatio = -0.35;
+        });
+      } catch (_err) {
+        this.loadingSweepRatio = -0.35;
+      }
+    }
+  }
+
+  private startLoadingSweep(): void {
+    try {
+      this.getUIContext().animateTo({ duration: 0, iterations: 1 }, () => {
+        this.loadingSweepRatio = -0.35;
+      });
+      this.getUIContext().animateTo(
+        { duration: 1100, curve: Curve.EaseInOut, iterations: -1, playMode: PlayMode.Normal },
+        () => {
+          this.loadingSweepRatio = 1.05;
+        }
+      );
+    } catch (_err) {
+      this.loadingSweepRatio = 0.2;
+    }
+  }
 
   aboutToAppear(): void {
+    this.backInterceptorId = BackNavigationBridge.register((): boolean => {
+      if (this.bridgeModalVisible && this.showVerifyFaqDialog) {
+        this.showVerifyFaqDialog = false;
+        return true;
+      }
+      return false;
+    }, 110);
     try {
       webview.WebCookieManager.putAcceptCookieEnabled(true);
       webview.WebCookieManager.putAcceptThirdPartyCookieEnabled(true);
@@ -87,6 +141,10 @@ export struct HiddenApiWebHost {
   }
 
   aboutToDisappear(): void {
+    if (this.backInterceptorId > 0) {
+      BackNavigationBridge.unregister(this.backInterceptorId);
+      this.backInterceptorId = 0;
+    }
     this.pageEpoch += 1;
     this.bridge.setLifecycleHooks(null, null);
     this.bridge.detachController(this.controller);
@@ -236,16 +294,21 @@ export struct HiddenApiWebHost {
 
       Column() {
         if (this.bridgeModalVisible) {
-          Row({ space: 10 }) {
-            Text('关闭')
-              .fontSize(14)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.bridgeMaskDark ? '#9CA3AF' : '#6B7280')
-              .maxLines(1)
-              .padding({ left: 8, right: 8, top: 6, bottom: 6 })
-              .onClick(() => {
-                HarmonyLindoWebViewHost.shared().noteModalDismissedByUser();
-              })
+          Row({ space: 6 }) {
+            Row() {
+              Text('关闭')
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.bridgeMaskDark ? '#9CA3AF' : '#6B7280')
+                .maxLines(1)
+            }
+            .constraintSize({ minHeight: 44, minWidth: 44 })
+            .padding({ left: 8, right: 8 })
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => {
+              HarmonyLindoWebViewHost.shared().noteModalDismissedByUser();
+            })
 
             Column({ space: 2 }) {
               Text(this.bridgeModalLogin ? '登录 LINUX DO' : '安全确认')
@@ -263,23 +326,43 @@ export struct HiddenApiWebHost {
             .layoutWeight(1)
             .alignItems(HorizontalAlign.Start)
 
-            Text('刷新')
-              .fontSize(14)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.bridgeMaskDark ? '#F3F4F6' : '#18181B')
-              .maxLines(1)
-              .padding({ left: 8, right: 8, top: 6, bottom: 6 })
-              .onClick(() => {
-                this.reloadBridgeWeb();
+            Stack({ alignContent: Alignment.Center }) {
+              LinDoIcon({
+                name: 'InfoCircle',
+                sizeVp: 18,
+                color: this.bridgeMaskDark ? '#9CA3AF' : '#6B7280'
               })
+            }
+            .width(44)
+            .height(44)
+            .accessibilityText('登录与验证常见问题')
+            .onClick(() => {
+              this.showVerifyFaqDialog = true;
+            })
+
+            Row() {
+              Text('刷新')
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.bridgeMaskDark ? '#F3F4F6' : '#18181B')
+                .maxLines(1)
+            }
+            .constraintSize({ minHeight: 44, minWidth: 44 })
+            .padding({ left: 8, right: 8 })
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => {
+              this.reloadBridgeWeb();
+            })
           }
           .width('100%')
           .padding({
-            left: this.bridgeModalLogin ? Math.max(12, this.leftAvoidVp + 8) : 12,
-            right: this.bridgeModalLogin ? Math.max(12, this.rightAvoidVp + 8) : 12,
-            top: this.bridgeModalLogin ? Math.max(10, this.topAvoidVp + 6) : 10,
-            bottom: 10,
+            left: this.bridgeModalLogin ? Math.max(8, this.leftAvoidVp + 4) : 8,
+            right: this.bridgeModalLogin ? Math.max(8, this.rightAvoidVp + 4) : 8,
+            top: this.bridgeModalLogin ? Math.max(4, this.topAvoidVp + 2) : 4,
+            bottom: 4,
           })
+          .alignItems(VerticalAlign.Center)
           .backgroundColor(this.bridgeMaskDark ? '#1C1E23' : '#FFFFFF')
 
           Divider()
@@ -344,16 +427,27 @@ export struct HiddenApiWebHost {
           }
 
           // Reserve fixed 2vp slot so embedded ArkWeb height never jitters as loading toggles.
-          Stack() {
+          Stack({ alignContent: Alignment.Start }) {
             if (this.bridgeModalLoading) {
-              Progress({ value: 45, total: 100, type: ProgressType.Linear })
-                .width('100%')
+              Row()
+                .width('35%')
                 .height(2)
-                .color('#E89B2D')
+                .backgroundColor('#E89B2D')
+                .borderRadius(1)
+                .translate({ x: (this.loadingSweepRatio * 280).toFixed(1) + '%' })
+                .onAppear(() => {
+                  this.loadingSweepMounted = true;
+                  this.startLoadingSweep();
+                })
+                .onDisAppear(() => {
+                  this.loadingSweepMounted = false;
+                })
             }
           }
           .width('100%')
           .height(2)
+          .clip(true)
+          .backgroundColor(this.bridgeModalLoading ? (this.bridgeMaskDark ? '#2B2E36' : '#F3F4F6') : Color.Transparent)
         }
 
         Stack({ alignContent: Alignment.Center }) {
@@ -366,6 +460,8 @@ export struct HiddenApiWebHost {
           .mixedMode(MixedMode.Compatible)
           .fileAccess(false)
           .cacheMode(CacheMode.Default)
+          .textZoomRatio(100)
+          .darkMode(WebDarkMode.Off)
           .javaScriptProxy({
             object: this.bridge.proxyObject,
             name: 'LinDoJsBridge',
@@ -558,6 +654,16 @@ export struct HiddenApiWebHost {
       .onClick(() => {
         // Consume taps on the card chrome so they never fall through to the dimmed scrim.
       })
+
+      if (this.bridgeModalVisible && this.showVerifyFaqDialog) {
+        VerificationFaqSheetDialog({
+          palette: buildLinDoPalette(this.bridgeMaskDark, 'WARM_ORANGE', false),
+          enableAnimations: true,
+          onDismiss: () => {
+            this.showVerifyFaqDialog = false;
+          }
+        })
+      }
     }
     .width(this.bridgeModalVisible ? '100%' : 1)
     .height(this.bridgeModalVisible ? '100%' : 1)

@@ -37,17 +37,25 @@ type Props = {
   onToggleList?: () => void;
   obscured?: boolean;
   nudgeNonce?: number;
+  directoryTopNonce?: number;
   refreshRef?: React.RefObject<HTMLButtonElement | null>;
   children: React.ReactNode;
   channels: Channel[];
   updates?: Record<number, number>;
   chatList?: ChatListState;
   onWeb: (url: string) => void;
+  onInspectUser?: (username: string, opts?: { hideChatAction?: boolean }) => void;
   onVerify?: () => void;
   verifyNeeded?: boolean;
   lastVerifiedAtMs?: number | null;
 };
 const filters = ["全部", "私聊", "频道", "未读"] as const;
+
+const CHAT_TIME_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
 
 function localTime(iso: string | undefined, kind: "day" | "time" | "summary") {
   if (!iso) return "";
@@ -56,7 +64,7 @@ function localTime(iso: string | undefined, kind: "day" | "time" | "summary") {
   const today = new Date();
   const same = date.toDateString() === today.toDateString();
   if (kind === "time" || (same && kind === "summary")) {
-    return date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+    return CHAT_TIME_FORMATTER.format(date);
   }
   if (same) return "今天";
   const year = date.getFullYear() === today.getFullYear() ? "" : date.getFullYear() + "年";
@@ -95,7 +103,7 @@ export function ChatPane({ part }: { part: "list" | "room" }) {
 
 export function ChatWorkspace({
   username, channel: id, onSelect, active, narrow, listCollapsed, onToggleList, obscured = false, nudgeNonce = 0,
-  children, refreshRef, channels, chatList, updates, onWeb, onVerify, verifyNeeded, lastVerifiedAtMs = null,
+  directoryTopNonce = 0, children, refreshRef, channels, chatList, updates, onWeb, onInspectUser, onVerify, verifyNeeded, lastVerifiedAtMs = null,
 }: Props) {
   const [filter, pick] = useState<typeof filters[number]>("全部");
   const [query, search] = useState("");
@@ -114,7 +122,7 @@ export function ChatWorkspace({
   const pending = !!chatList && !chatList.ready && !chatList.failed;
   useLayoutEffect(() => {
     if (directory.current) directory.current.scrollTop = 0;
-  }, [filter, query]);
+  }, [filter, query, directoryTopNonce]);
   const lastHandledVerifyAt = useRef<number | null>(lastVerifiedAtMs ?? null);
   useEffect(() => {
     if (!lastVerifiedAtMs || lastVerifiedAtMs === lastHandledVerifyAt.current) return;
@@ -174,7 +182,7 @@ export function ChatWorkspace({
           : <button className="icon" aria-label={listCollapsed ? "展开会话列表" : "收起会话列表"} onClick={onToggleList}>
               {listCollapsed ? <I.PanelLeftOpen size={17}/> : <I.PanelLeftClose size={17}/>}
             </button>}
-        refreshRef={refreshRef} nudgeNonce={nudgeNonce} busy={busy} setBusy={setBusy} onWeb={onWeb} onVerify={onVerify} verifyNeeded={verifyNeeded} lastVerifiedAtMs={lastVerifiedAtMs}/> :
+        refreshRef={refreshRef} nudgeNonce={nudgeNonce} busy={busy} setBusy={setBusy} onWeb={onWeb} onInspectUser={onInspectUser} onVerify={onVerify} verifyNeeded={verifyNeeded} lastVerifiedAtMs={lastVerifiedAtMs}/> :
         <>
           <div onMouseDown={handleTitlebarMouseDown} className="absolute inset-x-0 top-0 z-10 h-[48px]" />
           <Empty title="选择一个会话" hint="在左侧打开私聊或频道，查看聊天记录"/>
@@ -193,10 +201,10 @@ type RoomProps = {
   file?: ChatFile; attach: (file?: ChatFile) => void;
   id: number; username: string; room?: Channel; version?: number; chatList?: ChatListState; draft: string; edit: (v: string) => void;
   receipts: Receipts; obscured: boolean; reply?: Quote; setReply: (target?: Quote) => void; setBusy: (v: boolean) => void;
-  onWeb: (url: string) => void; onVerify?: () => void; verifyNeeded?: boolean; lastVerifiedAtMs?: number | null;
+  onWeb: (url: string) => void; onInspectUser?: (username: string, opts?: { hideChatAction?: boolean }) => void; onVerify?: () => void; verifyNeeded?: boolean; lastVerifiedAtMs?: number | null;
 };
 
-function History({ navigation, refreshRef, busy, nudgeNonce = 0, id, username, file, attach, room, version, draft, edit, receipts, obscured, reply, setReply, setBusy, chatList, onWeb, onVerify, verifyNeeded, lastVerifiedAtMs = null }: RoomProps) {
+function History({ navigation, refreshRef, busy, nudgeNonce = 0, id, username, file, attach, room, version, draft, edit, receipts, obscured, reply, setReply, setBusy, chatList, onWeb, onInspectUser, onVerify, verifyNeeded, lastVerifiedAtMs = null }: RoomProps) {
   const [panel, setPanel] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadFailed, setUploadFailed] = useState(false);
@@ -533,7 +541,8 @@ function History({ navigation, refreshRef, busy, nudgeNonce = 0, id, username, f
   };
   const scroll = () => {
     const el = list.current;
-    setScrolled(!!el && el.scrollHeight - el.clientHeight - el.scrollTop > 24);
+    const next = !!el && el.scrollHeight - el.clientHeight - el.scrollTop > 24;
+    setScrolled((prev) => (prev === next ? prev : next));
   };
   useLayoutEffect(() => {
     if (!rows) return;
@@ -729,9 +738,26 @@ function History({ navigation, refreshRef, busy, nudgeNonce = 0, id, username, f
     {isDragActive && <div className="chat-drop-overlay" aria-hidden="true"><span>松开即可作为附件上传</span></div>}
     <header onMouseDown={handleTitlebarMouseDown}>
       {navigation}
-      <Mark title={room?.peer || room?.title || String(id)} avatar={room?.avatar} channel={room?.direct === false}/>
-      <h3>{room?.title || "会话 " + id}</h3>
-      {room && <small>{!room.direct ? "频道" : room.peer && room.peer !== room.title ? "@" + room.peer : "私聊"}</small>}
+      {room?.direct && room.peer && onInspectUser ? (
+        <button
+          type="button"
+          className="chat-header-person lindo-no-drag"
+          aria-label={`查看 @${room.peer} 资料`}
+          onClick={() => onInspectUser(room.peer!, { hideChatAction: true })}
+        >
+          <Mark title={room.peer || room.title || String(id)} avatar={room.avatar} channel={false}/>
+          <span className="chat-header-person-text">
+            <h3>{room.title || "会话 " + id}</h3>
+            {room.peer !== room.title && <small>@{room.peer}</small>}
+          </span>
+        </button>
+      ) : (
+        <>
+          <Mark title={room?.peer || room?.title || String(id)} avatar={room?.avatar} channel={room?.direct === false}/>
+          <h3>{room?.title || "会话 " + id}</h3>
+          {room && <small>{!room.direct ? "频道" : room.peer && room.peer !== room.title ? "@" + room.peer : "私聊"}</small>}
+        </>
+      )}
       <button ref={refreshRef} className="icon chat-refresh" aria-label="刷新聊天" title="刷新聊天" disabled={!!task} onClick={() => {
         readBackoffUntilRef.current = 0;
         readTransientFailuresRef.current = { target: 0, count: 0 };
@@ -753,6 +779,7 @@ function History({ navigation, refreshRef, busy, nudgeNonce = 0, id, username, f
             {task === "earlier" ? "正在加载…" : "查看更早的消息"}
           </button>}
           {rows.map((m, i) => <MessageRow key={m.id} message={m} prior={rows[i-1]} onWeb={onWeb}
+            onInspectUser={onInspectUser}
             onVerify={onVerify} onNotify={notify}
             highlighted={highlight === m.id} jump={m.quote && rows.some(row => row.id === m.quote!.id) ? () => {
               const target = m.quote!.id;
@@ -805,8 +832,9 @@ function QuoteBlock({quote}: {quote: Quote}) {
   return <blockquote><strong>{quote.author}</strong><span>{chatEmojiText(quote.text)}</span></blockquote>;
 }
 
-function MessageRow({ message, prior, self, room, onReply, highlighted, jump, onWeb, onVerify, onNotify }: {
+function MessageRow({ message, prior, self, room, onReply, highlighted, jump, onWeb, onInspectUser, onVerify, onNotify }: {
   highlighted: boolean; jump?: () => void; onWeb: (url: string) => void;
+  onInspectUser?: (username: string, opts?: { hideChatAction?: boolean }) => void;
   onVerify?: () => void; onNotify?: (text: string) => void;
   message: Message; prior?: Message; self: boolean; room?: Channel; onReply: () => void;
 }) {
@@ -814,13 +842,35 @@ function MessageRow({ message, prior, self, room, onReply, highlighted, jump, on
   const dateChanged = day && day !== localTime(prior?.date, "day");
   const gap = Date.parse(message.date) - Date.parse(prior?.date ?? "");
   const grouped = !dateChanged && prior?.author === message.author && gap >= 0 && gap <= 300000;
+  const openAuthorCard = () => {
+    if (!onInspectUser || !message.author) return;
+    const isCurrentDmPeer = Boolean(room?.direct && room.peer?.toLowerCase() === message.author.toLowerCase());
+    onInspectUser(message.author, { hideChatAction: isCurrentDmPeer });
+  };
   return <>
     {dateChanged && <div className="chat-date">{day}</div>}
     <article data-message={message.id} className={(highlighted ? "highlight " : "") + (self ? "self " : "") + (grouped ? "continuation" : "")}>
-      {!self && !grouped && <Mark title={message.author}
-        avatar={message.avatar ?? (room?.peer === message.author ? room.avatar : undefined)}/>}
+      {!self && !grouped && (onInspectUser ? (
+        <button
+          type="button"
+          className="chat-avatar-btn"
+          aria-label={`查看 @${message.author} 资料`}
+          title={`查看 @${message.author}`}
+          onClick={openAuthorCard}
+        >
+          <Mark title={message.author}
+            avatar={message.avatar ?? (room?.peer === message.author ? room.avatar : undefined)}/>
+        </button>
+      ) : (
+        <Mark title={message.author}
+          avatar={message.avatar ?? (room?.peer === message.author ? room.avatar : undefined)}/>
+      ))}
       <div className="chat-bubble">
-        {!self && !grouped && !room?.peer && <strong>{message.author}</strong>}
+        {!self && !grouped && !room?.peer && (onInspectUser ? (
+          <button type="button" className="chat-author-btn" onClick={openAuthorCard}>{message.author}</button>
+        ) : (
+          <strong>{message.author}</strong>
+        ))}
         {message.quote && (jump ? <button className="chat-reference" aria-label="定位原消息" onClick={jump}><QuoteBlock quote={message.quote}/></button> : <QuoteBlock quote={message.quote}/>)}
         {message.attachments?.map(file => <FileLink key={file.id} file={file} onWeb={onWeb} onVerify={onVerify} onNotify={onNotify}/>)}
         {message.text ? (

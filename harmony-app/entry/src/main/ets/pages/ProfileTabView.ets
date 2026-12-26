@@ -17,12 +17,13 @@ import {
   FollowFeedRow,
   formatRelativeTime,
   GrantedBadgeItem,
+  SearchHitItem,
   stripHtmlToPlainText,
   TopicSummary,
   TopicUser,
   UserActivityRow
 } from '../core/model/LinuxDoModels';
-import { ApiResult, BookmarkPageResult, DiscourseClient, FeedPageResult, UserSummaryStats } from '../core/network/DiscourseClient';
+import { ApiResult, BookmarkPageResult, DiscourseClient, FeedPageResult, GlobalSearchBundle, UserSummaryStats } from '../core/network/DiscourseClient';
 import { EchGatewayBridge } from '../core/network/EchGatewayBridge';
 import { EchImageCache } from '../core/network/EchImageCache';
 import { BookmarkTagHistoryStore } from '../core/site/BookmarkTagStore';
@@ -58,6 +59,8 @@ import {
   BookmarkEditorTarget,
   BookmarkParsedMetaBadges
 } from '../ui/BookmarkEditorDialog';
+import { VpnBypassAssistantCard } from '../ui/VpnBypassAssistantControls';
+import { VerificationFaqCollapsibleCard } from '../ui/VerificationFaqControls';
 import {
   CustomizationSetting,
   DEFAULT_DISCOVER_SECTION_ORDER,
@@ -116,7 +119,7 @@ struct ProfileShortcutTile {
     }) {
       LinDoIcon({ name: this.icon, sizeVp: 18, color: this.palette.inkPrimary })
       Text(this.label)
-        .margin({ top: this.stacked ? 2 : 0, left: this.stacked ? 0 : 6 })
+        .margin({ top: this.stacked ? 6 : 0, left: this.stacked ? 0 : 6 })
         .minFontSize(10)
         .maxFontSize(this.stacked ? 12 : 12.8)
         .fontSize(this.stacked ? 12 : 12.8)
@@ -125,8 +128,8 @@ struct ProfileShortcutTile {
         .maxLines(1)
     }
     .layoutWeight(1)
-    .height(48)
-    .padding({ top: 4, bottom: 4 })
+    .height(56)
+    .padding({ top: 8, bottom: 8 })
     .borderRadius(10)
     .backgroundColor(this.pressed ? this.palette.cardSurface : Color.Transparent)
     .onTouch((ev: TouchEvent) => {
@@ -315,20 +318,28 @@ export struct ProfileTabView {
   @Prop wideSplitEnabled: boolean = true;
   @Prop enableAnimations: boolean = true;
   @Prop heavyEffectsEnabled: boolean = false;
+  @Prop hideMascot: boolean = false;
   @Prop showHomeMotto: boolean = false;
+  @Prop defaultFeedSort: string = 'latest';
   @Prop autoOpenFirstTopic: boolean = false;
   @Prop keepOpenTopics: boolean = false;
   @Prop rememberReadingFloor: boolean = true;
   @Prop flatPostStreamLayout: boolean = false;
   @Prop expandFloorRepliesByDefault: boolean = false;
+  @Prop showExactPostTime: boolean = false;
+  @Prop quickImmersiveReader: boolean = false;
+  @Prop defaultImmersiveReader: boolean = false;
   @Prop quickSilentBookmark: boolean = false;
   @Prop showPostSignatures: boolean = true;
   @Prop playAnimatedSignatures: boolean = true;
   @Prop pendingFeedNewTopicsOnly: boolean = false;
   @Prop lockPhonePortrait: boolean = false;
+  @Prop floatingRefreshButton: boolean = false;
+  @Prop verticalFloorScrubber: boolean = true;
+  @Prop openExternalLinksInAppTab: boolean = true;
   @Prop @Watch('onNavOrderCsvChanged') navOrderCsv: string = 'HOME,DISCOVER,PUBLISH,MESSAGES,PROFILE';
   @Prop @Watch('onDiscoverOrderCsvChanged') discoverSectionOrderCsv: string = 'HOT_TOPICS,CATEGORIES,TAGS,ECOSYSTEM';
-  @Prop appIconArtwork: AppIconArtworkKey = 'lin_auto';
+  @Prop appIconArtwork: AppIconArtworkKey = 'emblem_auto';
   @Prop appIconBg: AppIconBgKey = 'system';
   @Prop isWideSplit: boolean = false;
   @Prop isTabActive: boolean = true;
@@ -348,6 +359,7 @@ export struct ProfileTabView {
   @Prop @Watch('onCurrentUserChanged') currentUser: CurrentUserProfile | null = null;
   @Prop savedAccounts: SavedAccountEntry[] = [];
   @Prop userBadges: GrantedBadgeItem[] = [];
+  @Prop userBadgesLoading: boolean = false;
   @Prop historyCount: number = 0;
   @Prop draftCount: number = 0;
   @Prop @Watch('onExternalBadgeSignal') openBadgesSignal: number = 0;
@@ -377,6 +389,8 @@ export struct ProfileTabView {
   onToggleWideSplit: (val: boolean) => void = () => {};
   onToggleLightweight: (val: boolean) => void = () => {};
   onToggleAnimations: (val: boolean) => void = () => {};
+  onToggleHideMascot: (val: boolean) => void = () => {};
+  onSelectDefaultFeedSort: (sort: string) => void = () => {};
   onEchRoutingModeChange: (mode: string) => void = () => {};
   onTestConnection: () => void = () => {};
   onClearNetworkMemory: () => void = () => {};
@@ -386,11 +400,16 @@ export struct ProfileTabView {
   onToggleRememberReadingFloor: (val: boolean) => void = () => {};
   onToggleFlatPostStreamLayout: (val: boolean) => void = () => {};
   onToggleExpandFloorRepliesByDefault: (val: boolean) => void = () => {};
+  onToggleShowExactPostTime: (val: boolean) => void = () => {};
+  onSelectImmersiveReaderMode: (quick: boolean, defaultOn: boolean) => void = () => {};
   onToggleQuickSilentBookmark: (val: boolean) => void = () => {};
   onToggleShowPostSignatures: (val: boolean) => void = () => {};
   onTogglePlayAnimatedSignatures: (val: boolean) => void = () => {};
   onTogglePendingFeedNewTopicsOnly: (val: boolean) => void = () => {};
   onToggleLockPhonePortrait: (val: boolean) => void = () => {};
+  onToggleFloatingRefreshButton: (val: boolean) => void = () => {};
+  onToggleVerticalFloorScrubber: (val: boolean) => void = () => {};
+  onToggleOpenExternalLinksInAppTab: (val: boolean) => void = () => {};
   onUpdateNavOrderCsv: (csv: string) => void = () => {};
   onUpdateDiscoverSectionOrderCsv: (csv: string) => void = () => {};
   onOpenAppIconPicker: () => void = () => {};
@@ -417,6 +436,11 @@ export struct ProfileTabView {
   @State private logoutRowPressed: boolean = false;
   @State private exportingData: boolean = false;
   @State private removingBookmarkId: number = 0;
+  @State private badgeStripCanScrollLeft: boolean = false;
+  @State private badgeStripCanScrollRight: boolean = false;
+  @State private badgeStripViewportW: number = 0;
+  @State private badgeStripContentW: number = 0;
+  private badgeStripScroller: Scroller = new Scroller();
   @State @Watch('notifySubOverlayState') private editingBookmarkRow: BookmarkRowItem | null = null;
 
   // 子页数据源
@@ -435,6 +459,17 @@ export struct ProfileTabView {
   @State private historyLoadingMore: boolean = false;
   @State private historyLoadError: string = '';
   @State private historyNeedsVerification: boolean = false;
+  @State private historyCloudHits: SearchHitItem[] = [];
+  @State private historyCloudSearching: boolean = false;
+  private historyCloudSearchTimerId: number = -1;
+  private historyCloudSearchSeq: number = 0;
+  @State private confirmClearNetMemory: boolean = false;
+  private clearNetMemoryTimerId: number = -1;
+  @State private followFeedPage: number = 0;
+  @State private followFeedHasMore: boolean = false;
+  @State private followFeedLoadingMore: boolean = false;
+  @State private followBusyUser: string = '';
+  @State private unfollowedInSheet: string[] = [];
   @State private drafts: LocalDraftEntry[] = [];
 
   @State private myTopicsOnly: boolean = false;
@@ -502,6 +537,15 @@ export struct ProfileTabView {
     this.activityReqSeq += 1;
     this.followReqSeq += 1;
     this.connectReqSeq += 1;
+    this.historyCloudSearchSeq += 1;
+    if (this.historyCloudSearchTimerId >= 0) {
+      clearTimeout(this.historyCloudSearchTimerId);
+      this.historyCloudSearchTimerId = -1;
+    }
+    if (this.clearNetMemoryTimerId >= 0) {
+      clearTimeout(this.clearNetMemoryTimerId);
+      this.clearNetMemoryTimerId = -1;
+    }
     if (this.backInterceptorId > 0) {
       BackNavigationBridge.unregister(this.backInterceptorId);
       this.backInterceptorId = 0;
@@ -869,6 +913,124 @@ export struct ProfileTabView {
     return out;
   }
 
+  private scheduleHistoryCloudSearch(query: string): void {
+    if (this.historyCloudSearchTimerId >= 0) {
+      clearTimeout(this.historyCloudSearchTimerId);
+      this.historyCloudSearchTimerId = -1;
+    }
+    const clean: string = query.trim();
+    if (clean.length === 0 || this.currentUser === null) {
+      this.historyCloudSearchSeq += 1;
+      this.historyCloudHits = [];
+      this.historyCloudSearching = false;
+      return;
+    }
+    const seq: number = ++this.historyCloudSearchSeq;
+    this.historyCloudSearching = true;
+    this.historyCloudSearchTimerId = setTimeout(() => {
+      this.historyCloudSearchTimerId = -1;
+      DiscourseClient.searchFullSite('in:seen ' + clean, 1).then((res: ApiResult<GlobalSearchBundle>) => {
+        if (this.disposed || seq !== this.historyCloudSearchSeq) {
+          return;
+        }
+        this.historyCloudSearching = false;
+        if (res.ok && res.data !== null) {
+          const localIds: Set<number> = new Set<number>();
+          const localFiltered: ReadHistoryEntry[] = this.filteredHistory();
+          for (let i = 0; i < localFiltered.length; i++) {
+            localIds.add(localFiltered[i].topicId);
+          }
+          const cloudOnly: SearchHitItem[] = [];
+          for (let i = 0; i < res.data.hits.length; i++) {
+            const hit: SearchHitItem = res.data.hits[i];
+            if (hit.topicId > 0 && !localIds.has(hit.topicId)) {
+              localIds.add(hit.topicId);
+              cloudOnly.push(hit);
+            }
+          }
+          this.historyCloudHits = cloudOnly;
+        } else {
+          this.historyCloudHits = [];
+        }
+      }).catch(() => {
+        if (!this.disposed && seq === this.historyCloudSearchSeq) {
+          this.historyCloudSearching = false;
+        }
+      });
+    }, 380);
+  }
+
+  private openBadgeDetailWithFetch(b: GrantedBadgeItem): void {
+    this.selectedBadgeDetail = b;
+    if (b.id <= 0 || (b.longDescription.trim().length > 0 && b.grantCount > 0)) {
+      return;
+    }
+    const targetId: number = b.id;
+    DiscourseClient.fetchBadgeDefinition(targetId).then((res: ApiResult<GrantedBadgeItem>) => {
+      if (this.disposed || this.selectedBadgeDetail === null || this.selectedBadgeDetail.id !== targetId) {
+        return;
+      }
+      if (res.ok && res.data !== null) {
+        const merged: GrantedBadgeItem = new GrantedBadgeItem();
+        merged.id = b.id;
+        merged.userBadgeId = b.userBadgeId;
+        merged.name = b.name.length > 0 ? b.name : res.data.name;
+        merged.description = b.description.length > 0 ? b.description : res.data.description;
+        merged.longDescription = res.data.longDescription.length > 0 ? res.data.longDescription : b.longDescription;
+        merged.badgeTypeId = b.badgeTypeId;
+        merged.badgeGroupingId = b.badgeGroupingId || res.data.badgeGroupingId;
+        merged.badgeGroupingName = b.badgeGroupingName || res.data.badgeGroupingName;
+        merged.earnedCount = b.earnedCount;
+        merged.grantCount = res.data.grantCount > 0 ? res.data.grantCount : b.grantCount;
+        merged.grantedAtIso = b.grantedAtIso;
+        merged.iconName = b.iconName || res.data.iconName;
+        merged.imageUrl = b.imageUrl || res.data.imageUrl;
+        merged.allowTitle = b.allowTitle || res.data.allowTitle;
+        merged.granted = b.granted;
+        this.selectedBadgeDetail = merged;
+      }
+    }).catch(() => {});
+  }
+
+  private isUserUnfollowedInSheet(username: string): boolean {
+    const low: string = username.trim().toLowerCase();
+    for (let i = 0; i < this.unfollowedInSheet.length; i++) {
+      if (this.unfollowedInSheet[i] === low) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private async toggleInlineFollowInSheet(u: TopicUser): Promise<void> {
+    const uname: string = u.username.trim();
+    if (uname.length === 0 || this.followBusyUser.length > 0) {
+      return;
+    }
+    const low: string = uname.toLowerCase();
+    const currentlyFollowing: boolean = !this.isUserUnfollowedInSheet(uname);
+    const nextFollow: boolean = !currentlyFollowing;
+    this.followBusyUser = low;
+    if (nextFollow) {
+      this.unfollowedInSheet = this.unfollowedInSheet.filter((x: string) => x !== low);
+    } else if (!this.isUserUnfollowedInSheet(uname)) {
+      this.unfollowedInSheet = this.unfollowedInSheet.concat([low]);
+    }
+    const res: ApiResult<boolean> = await DiscourseClient.toggleFollowUser(uname, nextFollow);
+    this.followBusyUser = '';
+    if (!res.ok) {
+      // 回滚乐观更新
+      if (nextFollow) {
+        this.unfollowedInSheet = this.unfollowedInSheet.concat([low]);
+      } else {
+        this.unfollowedInSheet = this.unfollowedInSheet.filter((x: string) => x !== low);
+      }
+      this.onToast(res.errorMessage.length > 0 ? res.errorMessage : '操作失败，请稍后重试');
+    } else {
+      this.onToast(nextFollow ? ('已关注 @' + uname) : ('已取消关注 @' + uname));
+    }
+  }
+
   private openDraftsSheet(): void {
     const owner: string = this.currentUser !== null ? this.currentUser.username : '';
     this.drafts = SessionStore.loadDrafts(owner);
@@ -1003,13 +1165,15 @@ export struct ProfileTabView {
     this.followLoading = true;
     this.followError = '';
     if (tabKey === 'feed') {
-      const res: ApiResult<FollowFeedRow[]> = await DiscourseClient.fetchUserFollowFeed(owner);
+      this.followFeedPage = 0;
+      const res: ApiResult<FollowFeedRow[]> = await DiscourseClient.fetchUserFollowFeed(owner, 0);
       if (this.disposed || seq !== this.followReqSeq || this.currentUser === null || this.currentUser.username !== owner) {
         return;
       }
       this.followLoading = false;
       if (res.ok && res.data !== null) {
         this.followFeedRows = res.data;
+        this.followFeedHasMore = res.data.length >= 25;
       } else {
         this.followError = res.errorMessage.length > 0 ? res.errorMessage : '无法加载关注动态';
       }
@@ -1100,48 +1264,333 @@ export struct ProfileTabView {
     return Math.ceil(clampedTextW + countW + 44);
   }
 
-  private badgePreviewStrip(): GrantedBadgeItem[] {
+  private badgePreviewTwoRows(): [GrantedBadgeItem[], GrantedBadgeItem[], boolean, boolean] {
     if (this.userBadges.length === 0) {
-      return [];
+      return [[], [], true, false];
     }
     const effectiveScale: number = Math.max(1.0, this.fontScale);
-    const maxWidth: number = Math.max(240, Math.min(this.windowWidthVp, 768) - 32);
+    const maxWidth: number = this.badgeStripViewportW > 0
+      ? Math.max(180, this.badgeStripViewportW)
+      : Math.max(240, Math.min(this.windowWidthVp, 768) - 32);
     const gap: number = 6;
     const totalLabel: string = '全部 ' + this.userBadges.length.toString() + ' 枚';
     const totalPillW: number = Math.ceil((totalLabel.length * 10.2 * effectiveScale) + 34);
-    const picked: GrantedBadgeItem[] = [];
-    let row: number = 0;
-    let rowW: number = 0;
 
-    for (let i = 0; i < this.userBadges.length; i++) {
-      const b: GrantedBadgeItem = this.userBadges[i];
+    // 1. Check whether all badges + total pill fit statically in <= 2 rows.
+    const sRow0: GrantedBadgeItem[] = [];
+    const sRow1: GrantedBadgeItem[] = [];
+    let sRow0W: number = 0;
+    let sRow1W: number = 0;
+    let idx: number = 0;
+    while (idx < this.userBadges.length) {
+      const b: GrantedBadgeItem = this.userBadges[idx];
       const chipW: number = Math.min(maxWidth, this.estimateBadgeChipWidthVp(b.name, b.earnedCount));
-      if (row === 0) {
-        const nextW: number = rowW === 0 ? chipW : rowW + gap + chipW;
-        if (rowW === 0 || nextW <= maxWidth) {
-          picked.push(b);
-          rowW = nextW;
-        } else {
-          row = 1;
-          rowW = 0;
-          if (chipW + gap + totalPillW <= maxWidth) {
-            picked.push(b);
-            rowW = chipW;
-          } else {
-            break;
-          }
-        }
+      const nextW: number = sRow0.length === 0 ? chipW : sRow0W + gap + chipW;
+      if (sRow0.length === 0 || nextW <= maxWidth) {
+        sRow0.push(b);
+        sRow0W = nextW;
+        idx += 1;
       } else {
-        const nextW: number = rowW === 0 ? chipW : rowW + gap + chipW;
-        if (nextW + gap + totalPillW <= maxWidth) {
-          picked.push(b);
-          rowW = nextW;
-        } else {
-          break;
-        }
+        break;
       }
     }
-    return picked;
+    if (idx >= this.userBadges.length) {
+      const withTotal: number = sRow0.length === 0 ? totalPillW : sRow0W + gap + totalPillW;
+      return [sRow0, [], withTotal <= maxWidth, false];
+    }
+    while (idx < this.userBadges.length) {
+      const b: GrantedBadgeItem = this.userBadges[idx];
+      const chipW: number = Math.min(maxWidth, this.estimateBadgeChipWidthVp(b.name, b.earnedCount));
+      const nextW: number = sRow1.length === 0 ? chipW : sRow1W + gap + chipW;
+      if (nextW + gap + totalPillW <= maxWidth) {
+        sRow1.push(b);
+        sRow1W = nextW;
+        idx += 1;
+      } else {
+        break;
+      }
+    }
+    if (idx >= this.userBadges.length) {
+      return [sRow0, sRow1, false, false];
+    }
+
+    // 2. Overflow mode: allow 1 crossing badge past maxWidth on Row 0 and Row 1 for compact ~1-badge glide.
+    const row0: GrantedBadgeItem[] = [];
+    const row1: GrantedBadgeItem[] = [];
+    let row0W: number = 0;
+    let row1W: number = 0;
+    let pIdx: number = 0;
+    while (pIdx < this.userBadges.length) {
+      const b: GrantedBadgeItem = this.userBadges[pIdx];
+      const chipW: number = Math.min(maxWidth, this.estimateBadgeChipWidthVp(b.name, b.earnedCount));
+      row0W = row0.length === 0 ? chipW : row0W + gap + chipW;
+      row0.push(b);
+      pIdx += 1;
+      if (row0W > maxWidth) {
+        break;
+      }
+    }
+    while (pIdx < this.userBadges.length) {
+      const b: GrantedBadgeItem = this.userBadges[pIdx];
+      const chipW: number = Math.min(maxWidth, this.estimateBadgeChipWidthVp(b.name, b.earnedCount));
+      row1W = row1.length === 0 ? chipW : row1W + gap + chipW;
+      row1.push(b);
+      pIdx += 1;
+      if (row1W + gap + totalPillW > maxWidth) {
+        break;
+      }
+    }
+    return [row0, row1, false, true];
+  }
+
+  private badgePreviewStrip(): GrantedBadgeItem[] {
+    const layout: [GrantedBadgeItem[], GrantedBadgeItem[], boolean, boolean] = this.badgePreviewTwoRows();
+    const out: GrantedBadgeItem[] = [];
+    for (let i = 0; i < layout[0].length; i++) {
+      out.push(layout[0][i]);
+    }
+    for (let i = 0; i < layout[1].length; i++) {
+      out.push(layout[1][i]);
+    }
+    return out;
+  }
+
+  private badgePreviewRow0(): GrantedBadgeItem[] {
+    return this.badgePreviewTwoRows()[0];
+  }
+
+  private badgePreviewRow1(): GrantedBadgeItem[] {
+    return this.badgePreviewTwoRows()[1];
+  }
+
+  private badgePreviewTotalInRow0(): boolean {
+    return this.badgePreviewTwoRows()[2];
+  }
+
+  private badgePreviewOverflows(): boolean {
+    return this.badgePreviewTwoRows()[3];
+  }
+
+  private syncBadgeStripFades(): void {
+    const maxOffset: number = Math.max(0, this.badgeStripContentW - this.badgeStripViewportW);
+    let xOffset: number = 0;
+    try {
+      xOffset = this.badgeStripScroller.currentOffset().xOffset;
+    } catch (_err) {
+      xOffset = 0;
+    }
+    this.badgeStripCanScrollLeft = xOffset > 2;
+    this.badgeStripCanScrollRight = maxOffset > 2 && xOffset < maxOffset - 2;
+  }
+
+  @Builder
+  private profileBadgeAllButton() {
+    Row({ space: 2 }) {
+      Text(this.userBadges.length > 0 ? ('全部 ' + this.userBadges.length.toString() + ' 枚') : '徽章')
+        .fontSize(11.5)
+        .fontWeight(600)
+        .fontColor(this.palette.inkSecondary)
+      LinDoIcon({ name: 'ChevronRight', sizeVp: 12, color: this.palette.inkTertiary })
+    }
+    .padding({ left: 8, right: 6, top: 5, bottom: 5 })
+    .borderRadius(this.palette.isLightweight ? 0 : 6)
+    .backgroundColor(this.palette.subtleSurface)
+    .border({ width: 0.5, color: this.palette.hairline })
+    .alignItems(VerticalAlign.Center)
+    .id('profile_badges_all_btn')
+    .onClick(() => {
+      this.activeSheet = 'badges';
+    })
+  }
+
+  private shouldShowBadgeRightFade(): boolean {
+    const measured: boolean = this.badgeStripViewportW > 0 && this.badgeStripContentW > 0;
+    if (measured) {
+      return this.badgeStripCanScrollRight;
+    }
+    return this.badgeStripCanScrollRight || (this.badgePreviewOverflows() && !this.badgeStripCanScrollLeft);
+  }
+
+  @Builder
+  private badgeStripFadeOverlay() {
+    Row() {
+      if (this.badgeStripCanScrollLeft) {
+        Column()
+          .width(22)
+          .height('100%')
+          .linearGradient({
+            angle: 90,
+            colors: [
+              [this.palette.cardSurface, 0.0],
+              [withHexAlpha(this.palette.cardSurface, 'B8'), 0.5],
+              [Color.Transparent, 1.0]
+            ]
+          })
+      }
+      Blank()
+      if (this.shouldShowBadgeRightFade()) {
+        Column()
+          .width(36)
+          .height('100%')
+          .id('profile_badges_right_fade')
+          .linearGradient({
+            angle: 90,
+            colors: [
+              [Color.Transparent, 0.0],
+              [withHexAlpha(this.palette.cardSurface, 'C7'), 0.58],
+              [this.palette.cardSurface, 1.0]
+            ]
+          })
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .hitTestBehavior(HitTestMode.None)
+  }
+
+  @Builder
+  private profileBadgeSkeletonPill(barWidthVp: number) {
+    Row({ space: 4 }) {
+      Column()
+        .width(13)
+        .height(13)
+        .borderRadius(7)
+        .backgroundColor(withHexAlpha(this.palette.inkPrimary, '20'))
+      Column()
+        .width(barWidthVp)
+        .height(10)
+        .borderRadius(4)
+        .backgroundColor(withHexAlpha(this.palette.inkPrimary, '1B'))
+      Text(' ')
+        .fontSize(11)
+        .fontColor(Color.Transparent)
+        .width(0)
+        .maxLines(1)
+    }
+    .padding({ left: 7, right: 7, top: 5, bottom: 5 })
+    .borderRadius(this.palette.isLightweight ? 0 : 6)
+    .backgroundColor(this.palette.cardSurface)
+    .border({ width: 0.6, color: this.palette.hairline })
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  private badgeSkeletonRightFadeOverlay() {
+    Column()
+      .width(36)
+      .height('100%')
+      .linearGradient({
+        angle: 90,
+        colors: [
+          [Color.Transparent, 0.0],
+          [withHexAlpha(this.palette.cardSurface, 'C7'), 0.58],
+          [this.palette.cardSurface, 1.0]
+        ]
+      })
+      .hitTestBehavior(HitTestMode.None)
+  }
+
+  @Builder
+  private profileBadgeTwoRowSkeleton() {
+    Column({ space: 8 }) {
+      Row({ space: 6 }) {
+        this.profileBadgeSkeletonPill(48)
+        this.profileBadgeSkeletonPill(42)
+        this.profileBadgeSkeletonPill(86)
+        this.profileBadgeSkeletonPill(54)
+        this.profileBadgeSkeletonPill(46)
+      }
+      .alignItems(VerticalAlign.Center)
+
+      Row({ space: 6 }) {
+        this.profileBadgeSkeletonPill(42)
+        this.profileBadgeSkeletonPill(36)
+        this.profileBadgeSkeletonPill(56)
+        this.profileBadgeSkeletonPill(66)
+        this.profileBadgeSkeletonPill(48)
+      }
+      .alignItems(VerticalAlign.Center)
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .clip(true)
+    .overlay(this.badgeSkeletonRightFadeOverlay(), { align: Alignment.End })
+    .id('profile_badges_skeleton')
+  }
+
+  @Builder
+  private profileBadgeTwoRowSection() {
+    Column() {
+      if (this.userBadgesLoading && this.userBadges.length === 0) {
+        this.profileBadgeTwoRowSkeleton()
+      } else {
+      Scroll(this.badgeStripScroller) {
+        Column({ space: 8 }) {
+          Row({ space: 6 }) {
+            ForEach(this.badgePreviewRow0(), (b: GrantedBadgeItem) => {
+              UniversalBadgeChip({
+                badge: b,
+                palette: this.palette,
+                compact: true,
+                onTap: () => {
+                  this.openBadgeDetailWithFetch(b);
+                }
+              })
+            }, (b: GrantedBadgeItem) => 'strip_r0_' + b.id.toString())
+
+            if (this.badgePreviewTotalInRow0()) {
+              this.profileBadgeAllButton()
+            }
+          }
+          .alignItems(VerticalAlign.Center)
+
+          if (!this.badgePreviewTotalInRow0()) {
+            Row({ space: 6 }) {
+              ForEach(this.badgePreviewRow1(), (b: GrantedBadgeItem) => {
+                UniversalBadgeChip({
+                  badge: b,
+                  palette: this.palette,
+                  compact: true,
+                  onTap: () => {
+                    this.openBadgeDetailWithFetch(b);
+                  }
+                })
+              }, (b: GrantedBadgeItem) => 'strip_r1_' + b.id.toString())
+
+              this.profileBadgeAllButton()
+            }
+            .alignItems(VerticalAlign.Center)
+          }
+        }
+        .alignItems(HorizontalAlign.Start)
+        .onAreaChange((_oldArea: Area, newArea: Area) => {
+          const w: number = Number(newArea.width);
+          if (Number.isFinite(w) && w > 0) {
+            this.badgeStripContentW = w;
+            this.syncBadgeStripFades();
+          }
+        })
+      }
+      .width('100%')
+      .align(Alignment.Start)
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+      .onAreaChange((_oldArea: Area, newArea: Area) => {
+        const w: number = Number(newArea.width);
+        if (Number.isFinite(w) && w > 0) {
+          this.badgeStripViewportW = w;
+          this.syncBadgeStripFades();
+        }
+      })
+      .onDidScroll(() => {
+        this.syncBadgeStripFades();
+      })
+      .overlay(this.badgeStripFadeOverlay(), { align: Alignment.Center })
+      }
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: 0, bottom: 22 })
   }
 
   private currentAppearanceLabel(): string {
@@ -1233,7 +1682,7 @@ export struct ProfileTabView {
       })
     }
     .width(inline ? 384 * this.fontScale : '100%')
-    .padding(4)
+    .padding(6)
     .borderRadius(14)
     .backgroundColor(this.palette.subtleSurface)
   }
@@ -1331,33 +1780,71 @@ export struct ProfileTabView {
       }
 
       Row({ space: 8 }) {
-        Text(this.networkTestRunning ? '测试中…' : '测试连接')
-          .fontSize(12)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.activeChipText)
-          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-          .borderRadius(999)
-          .backgroundColor(this.palette.activeChipBg)
-          .onClick(() => {
-            if (!this.networkTestRunning) {
-              this.onTestConnection();
+        Row({ space: 6 }) {
+          if (this.networkTestRunning) {
+            LoadingProgress().width(13).height(13).color(this.palette.activeChipText)
+          }
+          Text(this.confirmClearNetMemory ? '取消' : (this.networkTestRunning ? '测试中…' : '测试连接'))
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.activeChipText)
+        }
+        .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+        .borderRadius(this.palette.isLightweight ? 0 : 999)
+        .backgroundColor(this.palette.activeChipBg)
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          if (this.confirmClearNetMemory) {
+            this.confirmClearNetMemory = false;
+            if (this.clearNetMemoryTimerId >= 0) {
+              clearTimeout(this.clearNetMemoryTimerId);
+              this.clearNetMemoryTimerId = -1;
             }
-          })
+          } else if (!this.networkTestRunning) {
+            this.onTestConnection();
+          }
+        })
 
-        Text('清除网络记忆')
+        Text(this.confirmClearNetMemory ? '确认清除网络记忆' : '清除网络记忆')
           .fontSize(12)
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.inkSecondary)
+          .fontColor(this.confirmClearNetMemory ? this.palette.dangerText : this.palette.inkSecondary)
           .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-          .borderRadius(999)
+          .borderRadius(this.palette.isLightweight ? 0 : 999)
           .backgroundColor(this.palette.subtleSurface)
-          .border({ width: 0.5, color: this.palette.hairline })
+          .border({ width: 0.5, color: this.confirmClearNetMemory ? this.palette.dangerText : this.palette.hairline })
           .onClick(() => {
-            this.onClearNetworkMemory();
+            if (this.confirmClearNetMemory) {
+              this.confirmClearNetMemory = false;
+              if (this.clearNetMemoryTimerId >= 0) {
+                clearTimeout(this.clearNetMemoryTimerId);
+                this.clearNetMemoryTimerId = -1;
+              }
+              this.onClearNetworkMemory();
+            } else {
+              this.confirmClearNetMemory = true;
+              if (this.clearNetMemoryTimerId >= 0) {
+                clearTimeout(this.clearNetMemoryTimerId);
+              }
+              this.clearNetMemoryTimerId = setTimeout(() => {
+                this.confirmClearNetMemory = false;
+                this.clearNetMemoryTimerId = -1;
+              }, 6000);
+            }
           })
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)
+
+      VpnBypassAssistantCard({
+        palette: this.palette,
+        enableAnimations: this.enableAnimations
+      })
+
+      VerificationFaqCollapsibleCard({
+        palette: this.palette,
+        enableAnimations: this.enableAnimations
+      })
 
       if (this.networkTestResult.trim().length > 0) {
         Text(this.networkTestResult.trim())
@@ -1504,6 +1991,72 @@ export struct ProfileTabView {
     return key === 'static' ? '静态显示' : '动态播放';
   }
 
+  private immersiveReaderModeKey(): string {
+    if (this.defaultImmersiveReader) {
+      return 'default';
+    }
+    return this.quickImmersiveReader ? 'quick' : 'menu';
+  }
+
+  private immersiveReaderModeLabel(): string {
+    if (this.defaultImmersiveReader) {
+      return '默认开启';
+    }
+    return this.quickImmersiveReader ? '快捷按钮' : '菜单开启';
+  }
+
+  private defaultFeedSortLabel(): string {
+    if (this.defaultFeedSort === 'hot') {
+      return '热门';
+    }
+    if (this.defaultFeedSort === 'new') {
+      return '新帖';
+    }
+    if (this.defaultFeedSort === 'unread') {
+      return '未读';
+    }
+    if (this.defaultFeedSort === 'follow') {
+      return '关注';
+    }
+    return '动态';
+  }
+
+  @Builder
+  private renderImmersiveReaderChoices() {
+    SettingsChoices({
+      options: [
+        new SettingsChoiceItem('menu', '菜单开启'),
+        new SettingsChoiceItem('quick', '快捷按钮'),
+        new SettingsChoiceItem('default', '默认开启')
+      ],
+      selectedKey: this.immersiveReaderModeKey(),
+      palette: this.palette,
+      enableAnimations: this.enableAnimations,
+      onSelect: (key: string) => {
+        this.onSelectImmersiveReaderMode(key === 'quick', key === 'default');
+      }
+    })
+  }
+
+  @Builder
+  private renderDefaultFeedSortChoices() {
+    SettingsChoices({
+      options: [
+        new SettingsChoiceItem('latest', '动态'),
+        new SettingsChoiceItem('hot', '热门'),
+        new SettingsChoiceItem('new', '新帖'),
+        new SettingsChoiceItem('unread', '未读'),
+        new SettingsChoiceItem('follow', '关注')
+      ],
+      selectedKey: this.defaultFeedSort,
+      palette: this.palette,
+      enableAnimations: this.enableAnimations,
+      onSelect: (key: string) => {
+        this.onSelectDefaultFeedSort(key);
+      }
+    })
+  }
+
   private bookmarkModeLabel(): string {
     return this.quickSilentBookmark ? '直接收藏' : '备注与提醒';
   }
@@ -1621,7 +2174,9 @@ export struct ProfileTabView {
         artwork: this.appIconArtwork,
         bgKey: this.appIconBg,
         sizeVp: 26,
-        systemDark: this.palette.isDark
+        systemDark: this.palette.isDark,
+        isLightweight: this.palette.isLightweight,
+        hideMascot: this.hideMascot || this.palette.isLightweight
       })
       Text(this.currentAppIconLabel())
         .fontSize(13)
@@ -1656,6 +2211,20 @@ export struct ProfileTabView {
       palette: this.palette,
       onChange: (val: boolean) => {
         this.onToggleAnimations(val);
+      }
+    })
+
+    SettingsToggleRow({
+      iconName: 'EyeOff',
+      title: '隐藏看板娘形象',
+      info: this.palette.isLightweight
+        ? '轻量主题下已自动隐藏看板娘形象。'
+        : '开启后在首页、阅读器空态与状态页中隐藏看板娘形象，替换为简洁图标。',
+      enabledRow: !this.palette.isLightweight,
+      checked: this.palette.isLightweight ? true : this.hideMascot,
+      palette: this.palette,
+      onChange: (val: boolean) => {
+        this.onToggleHideMascot(val);
       }
     })
 
@@ -1722,6 +2291,29 @@ export struct ProfileTabView {
       }
     })
 
+    ExpandableSettingRow({
+      iconName: 'BookOpen',
+      title: '沉浸阅读模式',
+      valueText: this.immersiveReaderModeLabel(),
+      info: '菜单开启：从帖子顶栏「⋯」进入；快捷按钮：在阅读器底部增加一键沉浸按钮；默认开启：打开帖子时自动进入纯净沉浸排版。',
+      palette: this.palette,
+      enableAnimations: this.enableAnimations,
+      contentBuilder: () => {
+        this.renderImmersiveReaderChoices()
+      }
+    })
+
+    SettingsToggleRow({
+      iconName: 'Clock',
+      title: '显示具体发帖时间',
+      info: '开启后楼层头部显示完整日期时间（如 2026/12/25 18:30），关闭则显示相对时间。',
+      checked: this.showExactPostTime,
+      palette: this.palette,
+      onChange: (val: boolean) => {
+        this.onToggleShowExactPostTime(val);
+      }
+    })
+
     SettingsToggleRow({
       iconName: 'Bookmark',
       title: '记住上次查看楼层',
@@ -1761,18 +2353,17 @@ export struct ProfileTabView {
 
   @Builder
   private renderNavigationGroupBody() {
-    if (this.windowSupportsWide || this.isWideSplit) {
-      SettingsToggleRow({
-        iconName: 'Layers',
-        title: '多标签页阅读',
-        hint: '在阅读区顶部保留已打开的话题标签栏',
-        checked: this.keepOpenTopics,
-        palette: this.palette,
-        onChange: (val: boolean) => {
-          this.onToggleKeepOpenTopics(val);
-        }
-      })
-    }
+    ExpandableSettingRow({
+      iconName: 'Home',
+      title: '默认首页板块',
+      valueText: this.defaultFeedSortLabel(),
+      info: '配置启动应用时默认加载的首页标签；游客模式下若选择需登录的标签将自动回退为「动态」。',
+      palette: this.palette,
+      enableAnimations: this.enableAnimations,
+      contentBuilder: () => {
+        this.renderDefaultFeedSortChoices()
+      }
+    })
 
     SettingsToggleRow({
       iconName: 'BookOpen',
@@ -1781,6 +2372,39 @@ export struct ProfileTabView {
       palette: this.palette,
       onChange: (val: boolean) => {
         this.onToggleAutoOpenFirstTopic(val);
+      }
+    })
+
+    SettingsToggleRow({
+      iconName: 'Refresh',
+      title: '悬浮刷新按钮',
+      info: '开启后在首页、发现、消息与阅读页显示可拖拽吸附左右边缘的悬浮刷新球。',
+      checked: this.floatingRefreshButton,
+      palette: this.palette,
+      onChange: (val: boolean) => {
+        this.onToggleFloatingRefreshButton(val);
+      }
+    })
+
+    SettingsToggleRow({
+      iconName: 'Sliders',
+      title: '右侧纵向楼层滑块',
+      info: '在长帖右侧边缘显示可拖动快速跳转楼层的纵向滑轨。',
+      checked: this.verticalFloorScrubber,
+      palette: this.palette,
+      onChange: (val: boolean) => {
+        this.onToggleVerticalFloorScrubber(val);
+      }
+    })
+
+    SettingsToggleRow({
+      iconName: 'ExternalLink',
+      title: '内置浏览器打开外链',
+      info: '开启后点击站外链接优先使用应用内安全浏览器打开，关闭则直接交由系统浏览器。',
+      checked: this.openExternalLinksInAppTab,
+      palette: this.palette,
+      onChange: (val: boolean) => {
+        this.onToggleOpenExternalLinksInAppTab(val);
       }
     })
 
@@ -1854,6 +2478,18 @@ export struct ProfileTabView {
         this.onOpenQrLogin();
       }
     })
+
+    if (this.currentUser !== null) {
+      this.rowInsetDivider()
+      SettingsActionRow({
+        iconName: 'ExternalLink',
+        title: '个人资料与站点偏好',
+        palette: this.palette,
+        onTap: () => {
+          this.onOpenPortalUrl('https://linux.do/my/preferences', '个人资料与站点偏好');
+        }
+      })
+    }
   }
 
   @Builder
@@ -1901,16 +2537,6 @@ export struct ProfileTabView {
       })
       this.rowInsetDivider()
     }
-
-    SettingsActionRow({
-      iconName: 'MessageCircle',
-      title: '问题与建议反馈',
-      palette: this.palette,
-      onTap: () => {
-        this.showFeedbackDialog = true;
-      }
-    })
-    this.rowInsetDivider()
 
     SettingsActionRow({
       iconName: 'FileText',
@@ -2230,12 +2856,13 @@ export struct ProfileTabView {
                       .fontColor(this.palette.inkTertiary)
                   }
                   if (bm.id > 0) {
-                    Row({ space: 2 }) {
+                    Row({ space: 0 }) {
                       Stack({ alignContent: Alignment.Center }) {
-                        LinDoIcon({ name: 'Edit', sizeVp: 13.5, color: this.palette.inkTertiary })
+                        LinDoIcon({ name: 'Edit', sizeVp: 15, color: this.palette.inkTertiary })
                       }
-                      .width(26)
-                      .height(26)
+                      .width(40)
+                      .height(40)
+                      .accessibilityText('编辑书签')
                       .onClick(() => {
                         if (this.removingBookmarkId !== bm.id) {
                           this.editingBookmarkRow = bm;
@@ -2244,13 +2871,14 @@ export struct ProfileTabView {
 
                       Stack({ alignContent: Alignment.Center }) {
                         if (this.removingBookmarkId === bm.id) {
-                          LoadingProgress().width(13.5).height(13.5).color(this.palette.inkTertiary)
+                          LoadingProgress().width(15).height(15).color(this.palette.inkTertiary)
                         } else {
-                          LinDoIcon({ name: 'Trash', sizeVp: 14, color: this.palette.inkTertiary })
+                          LinDoIcon({ name: 'Trash', sizeVp: 15, color: this.palette.inkTertiary })
                         }
                       }
-                      .width(26)
-                      .height(26)
+                      .width(40)
+                      .height(40)
+                      .accessibilityText('删除书签')
                       .onClick(() => {
                         this.removeBookmark(bm);
                       })
@@ -2387,15 +3015,17 @@ export struct ProfileTabView {
           .padding({ left: 0, right: 0 })
           .onChange((val: string) => {
             this.historyQuery = val;
+            this.scheduleHistoryCloudSearch(val);
           })
         if (this.historyQuery.length > 0) {
           Stack({ alignContent: Alignment.Center }) {
-            LinDoIcon({ name: 'Close', sizeVp: 13, color: this.palette.inkTertiary })
+            LinDoIcon({ name: 'Close', sizeVp: 14, color: this.palette.inkTertiary })
           }
-          .width(24)
-          .height(24)
+          .width(36)
+          .height(36)
           .onClick(() => {
             this.historyQuery = '';
+            this.scheduleHistoryCloudSearch('');
           })
         }
       }
@@ -2404,7 +3034,7 @@ export struct ProfileTabView {
       .backgroundColor(this.palette.subtleSurface)
       .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
 
-      if (this.filteredHistory().length === 0) {
+      if (this.filteredHistory().length === 0 && this.historyCloudHits.length === 0 && !this.historyCloudSearching) {
         Column() {
           LinDoEmptyState({
             message: this.historyLoadingMore ? '正在加载浏览历史…' :
@@ -2467,6 +3097,67 @@ export struct ProfileTabView {
               })
             }
           }, (item: ReadHistoryEntry) => 'hist_' + item.topicId.toString() + '_' + item.lastFloor.toString())
+
+          if (this.historyQuery.trim().length > 0 && this.historyCloudSearching) {
+            ListItem() {
+              Row({ space: 8 }) {
+                LoadingProgress().width(14).height(14).color(this.palette.brandGold)
+                Text('正在检索更早的云端浏览记录…')
+                  .fontSize(12)
+                  .fontColor(this.palette.inkTertiary)
+              }
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+              .justifyContent(FlexAlign.Center)
+            }
+          }
+
+          if (this.historyQuery.trim().length > 0 && this.historyCloudHits.length > 0) {
+            ForEach(this.historyCloudHits, (hit: SearchHitItem) => {
+              ListItem() {
+                Column({ space: 5 }) {
+                  Row({ space: 6 }) {
+                    Text(hit.title.length > 0 ? hit.title : ('话题 #' + hit.topicId.toString()))
+                      .fontSize(14.5 * this.fontScale)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.inkPrimary)
+                      .maxLines(2)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .layoutWeight(1)
+                    Text('更早记录')
+                      .fontSize(10.5)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.activeChipText)
+                      .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                      .borderRadius(this.palette.isLightweight ? 0 : 6)
+                      .backgroundColor(this.palette.activeChipBg)
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Top)
+
+                  if (hit.blurb.trim().length > 0) {
+                    Text(hit.blurb.trim())
+                      .fontSize(12)
+                      .fontColor(this.palette.inkSecondary)
+                      .maxLines(2)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .width('100%')
+                  }
+
+                  Divider().color(this.palette.hairline).strokeWidth(0.5).margin({ top: 6 })
+                }
+                .width('100%')
+                .padding({ left: 16, right: 16, top: 12, bottom: 4 })
+                .onClick(() => {
+                  this.dismissKeyboard();
+                  if (this.isWideSplit) {
+                    this.activeSheet = 'none';
+                  }
+                  this.onOpenTopicFloor(hit.topicId, Math.max(1, hit.postNumber));
+                })
+              }
+            }, (hit: SearchHitItem) => 'hist_cloud_' + hit.topicId.toString() + '_' + hit.postNumber.toString())
+          }
 
           ListItem() {
             LinearPulseLoadingFooter({
@@ -2876,6 +3567,44 @@ export struct ProfileTabView {
             }, (row: FollowFeedRow, idx: number) => 'flw_feed_' + row.topicId.toString() + '_' + row.postNumber.toString() + '_' + idx.toString())
 
             ListItem() {
+              if (this.followFeedHasMore || this.followFeedLoadingMore) {
+                LinearPulseLoadingFooter({
+                  loading: this.followFeedLoadingMore,
+                  hasMore: this.followFeedHasMore,
+                  atEnd: !this.followFeedHasMore && !this.followFeedLoadingMore,
+                  moreText: '加载更多关注动态',
+                  palette: this.palette,
+                  enableAnimations: this.enableAnimations,
+                  onLoadMore: () => {
+                    if (this.currentUser !== null && !this.followFeedLoadingMore && this.followFeedHasMore) {
+                      const nextPage: number = this.followFeedPage + 1;
+                      const owner: string = this.currentUser.username;
+                      const reqSeq: number = this.followReqSeq;
+                      this.followFeedLoadingMore = true;
+                      DiscourseClient.fetchUserFollowFeed(owner, nextPage).then((res: ApiResult<FollowFeedRow[]>) => {
+                        if (this.disposed || reqSeq !== this.followReqSeq || this.currentUser === null || this.currentUser.username !== owner) {
+                          return;
+                        }
+                        this.followFeedLoadingMore = false;
+                        if (res.ok && res.data !== null && res.data.length > 0) {
+                          this.followFeedPage = nextPage;
+                          this.followFeedRows = this.followFeedRows.concat(res.data);
+                          this.followFeedHasMore = res.data.length >= 25;
+                        } else {
+                          this.followFeedHasMore = false;
+                        }
+                      }).catch(() => {
+                        if (!this.disposed && reqSeq === this.followReqSeq) {
+                          this.followFeedLoadingMore = false;
+                        }
+                      });
+                    }
+                  }
+                })
+              }
+            }
+
+            ListItem() {
               Row().height(this.bottomClearanceVp)
             }
           }
@@ -2938,7 +3667,24 @@ export struct ProfileTabView {
                     .layoutWeight(1)
                     .alignItems(HorizontalAlign.Start)
 
-                    LinDoIcon({ name: 'ChevronRight', sizeVp: 14, color: this.palette.inkTertiary })
+                    if (this.followSubTab === 'following') {
+                      Text(this.isUserUnfollowedInSheet(u.username) ? '+ 关注' : '已关注')
+                        .fontSize(12)
+                        .fontWeight(600)
+                        .fontColor(this.followBusyUser === u.username.trim().toLowerCase()
+                          ? this.palette.inkTertiary
+                          : (this.isUserUnfollowedInSheet(u.username) ? this.palette.brandGold : this.palette.inkSecondary))
+                        .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                        .borderRadius(this.palette.isLightweight ? 0 : 12)
+                        .backgroundColor(this.isUserUnfollowedInSheet(u.username)
+                          ? withHexAlpha(this.palette.brandGold, '18')
+                          : this.palette.subtleSurface)
+                        .onClick(() => {
+                          this.toggleInlineFollowInSheet(u);
+                        })
+                    } else {
+                      LinDoIcon({ name: 'ChevronRight', sizeVp: 14, color: this.palette.inkTertiary })
+                    }
                   }
                   .width('100%')
                   .padding({ left: 16, right: 16, top: 10, bottom: 10 })
@@ -3133,18 +3879,10 @@ export struct ProfileTabView {
           ForEach(this.visibleBadges(), (b: GrantedBadgeItem) => {
             ListItem() {
               Row({ space: 12 }) {
-                Column() {
-                  PostGrantedBadgeIcon({
-                    badge: b,
-                    sizeVp: 26
-                  })
-                }
-                .width(44)
-                .height(44)
-                .borderRadius(12)
-                .backgroundColor(this.palette.subtleSurface)
-                .justifyContent(FlexAlign.Center)
-                .alignItems(HorizontalAlign.Center)
+                PostGrantedBadgeIcon({
+                  badge: b,
+                  sizeVp: 28
+                })
 
                 Column({ space: 3 }) {
                   Row({ space: 6 }) {
@@ -3157,7 +3895,7 @@ export struct ProfileTabView {
                       .fontWeight(600)
                       .fontColor('#111827')
                       .padding({ left: 6, right: 6, top: 1, bottom: 1 })
-                      .borderRadius(6)
+                      .borderRadius(this.palette.isLightweight ? 0 : 6)
                       .backgroundColor(UniversalBadgeEngine.badgeTierColor(b.badgeTypeId))
                     if (b.earnedCount > 1) {
                       Text('×' + b.earnedCount.toString())
@@ -3180,7 +3918,7 @@ export struct ProfileTabView {
               .padding({ left: 16, right: 16, top: 12, bottom: 12 })
               .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
               .onClick(() => {
-                this.selectedBadgeDetail = b;
+                this.openBadgeDetailWithFetch(b);
               })
             }
           }, (b: GrantedBadgeItem, idx: number) => 'myb_' + this.badgeMode + '_' + b.id.toString() + '_' + idx.toString())
@@ -3195,31 +3933,6 @@ export struct ProfileTabView {
         .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
         .cachedCount(HARMONY_LIST_CACHED_COUNT)
         .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
-        .onScrollIndex((_first: number, end: number) => {
-          const filteredLen: number = this.filteredHistory().length;
-          if (
-            this.historyQuery.trim().length === 0 &&
-            this.historyHasMore &&
-            !this.historyLoadingMore &&
-            this.historyLoadError.length === 0 &&
-            !this.historyNeedsVerification &&
-            filteredLen > 0 &&
-            end >= filteredLen - 3
-          ) {
-            this.loadMoreRemoteHistory(this.historyPage === 0);
-          }
-        })
-        .onReachEnd(() => {
-          if (
-            this.historyQuery.trim().length === 0 &&
-            this.historyHasMore &&
-            !this.historyLoadingMore &&
-            this.historyLoadError.length === 0 &&
-            !this.historyNeedsVerification
-          ) {
-            this.loadMoreRemoteHistory(this.historyPage === 0);
-          }
-        })
       }
     }
     .width('100%')
@@ -3325,8 +4038,8 @@ export struct ProfileTabView {
         .textOverflow({ overflow: TextOverflow.Ellipsis })
     }
     .layoutWeight(1)
-    .constraintSize({ minHeight: 36 })
-    .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+    .constraintSize({ minHeight: 42 })
+    .padding({ left: 8, right: 8, top: 8, bottom: 8 })
     .borderRadius(this.palette.isLightweight ? 0 : 10)
     .backgroundColor(this.palette.subtleSurface)
     .border({ width: 0.5, color: this.palette.hairline })
@@ -3340,14 +4053,33 @@ export struct ProfileTabView {
   @Builder
   private profileAssetQuickRow() {
     Row({ space: 8 }) {
-      this.profileAssetQuickChip('Connect', 'ShieldCheck', '#3B82F6', () => {
-        this.openConnectSheet();
-      })
+      this.profileAssetQuickChip(
+        this.currentUser !== null && this.currentUser.trustLevel >= 0 && this.currentUser.trustLevel <= 1
+          ? 'Connect 进度'
+          : 'Connect',
+        'ShieldCheck',
+        '#3B82F6',
+        () => {
+          if (this.currentUser === null) {
+            this.onWebLogin();
+          } else {
+            this.openConnectSheet();
+          }
+        }
+      )
       this.profileAssetQuickChip('Credit 积分', 'Coins', '#F59E0B', () => {
-        this.onOpenPortalUrl('https://credit.linux.do/', 'Credit 积分');
+        if (this.currentUser === null) {
+          this.onWebLogin();
+        } else {
+          this.onOpenPortalUrl('https://credit.linux.do/', 'Credit 积分');
+        }
       })
       this.profileAssetQuickChip('CDK', 'Gift', '#EC4899', () => {
-        this.onOpenPortalUrl('https://cdk.linux.do/', 'CDK 分发');
+        if (this.currentUser === null) {
+          this.onWebLogin();
+        } else {
+          this.onOpenPortalUrl('https://cdk.linux.do/', 'CDK 分发');
+        }
       })
     }
     .width('100%')
@@ -3356,13 +4088,7 @@ export struct ProfileTabView {
   @Builder
   private connectPortalEntryRow(iconName: string, iconColor: string, title: string, subtitle: string, action: () => void) {
     Row({ space: 12 }) {
-      Stack({ alignContent: Alignment.Center }) {
-        LinDoIcon({ name: iconName, sizeVp: 18, color: iconColor })
-      }
-      .width(36)
-      .height(36)
-      .borderRadius(10)
-      .backgroundColor(withHexAlpha(iconColor, '1A'))
+      LinDoIcon({ name: iconName, sizeVp: 20, color: iconColor })
 
       Column({ space: 2 }) {
         Text(title)
@@ -3737,7 +4463,7 @@ export struct ProfileTabView {
             Column() {
             // 1. Hero 身份区
             if (this.currentUser !== null) {
-              Row({ space: 12 }) {
+              Row({ space: 14 }) {
                 SmartAvatar({
                   avatarTemplate: this.currentUser.avatarTemplate,
                   animatedAvatar: this.currentUser.animatedAvatar,
@@ -3752,7 +4478,7 @@ export struct ProfileTabView {
                   }
                 })
 
-                Column({ space: 4 }) {
+                Column({ space: 6 }) {
                   Row({ space: 6 }) {
                     Text(this.currentDisplayName())
                       .fontSize(18)
@@ -3795,29 +4521,16 @@ export struct ProfileTabView {
                   this.onInspectSelf();
                 })
 
-                Row({ space: 4 }) {
-                  LinDoIcon({ name: 'Users', sizeVp: 14, color: this.palette.inkPrimary })
-                  Text(this.savedAccounts.length > 1 ? ('切换 (' + this.savedAccounts.length.toString() + ')') : LinDoCopy.SWITCH_ACCOUNT)
-                    .fontSize(12)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.inkPrimary)
-                }
-                .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-                .borderRadius(14)
-                .backgroundColor(this.palette.subtleSurface)
-                .onClick(() => {
-                  this.onOpenAccountSwitcher();
-                })
                 if (this.inlineProfileActions()) {
                   this.profileActions(true)
                 }
               }
               .width('100%')
-              .padding({ left: 16, right: 16, top: 16, bottom: 14 })
+              .padding({ left: 16, right: 16, top: 24, bottom: this.inlineProfileActions() ? 14 : 20 })
               .alignItems(VerticalAlign.Center)
             } else {
-              Column({ space: 12 }) {
-                Row({ space: 12 }) {
+              Column({ space: 14 }) {
+                Row({ space: 14 }) {
                   Column() {
                     LinDoIconArtworkView({
                       artwork: this.palette.isLightweight ? 'official' : this.appIconArtwork,
@@ -3832,7 +4545,7 @@ export struct ProfileTabView {
                   .justifyContent(FlexAlign.Center)
                   .alignItems(HorizontalAlign.Center)
 
-                  Column({ space: 3 }) {
+                  Column({ space: 5 }) {
                     Text(LinDoCopy.GUEST_PROFILE_TITLE)
                       .fontSize(18)
                       .fontWeight(FontWeight.Bold)
@@ -3872,7 +4585,7 @@ export struct ProfileTabView {
                 .width('100%')
               }
               .width('100%')
-              .padding({ left: 16, right: 16, top: 14, bottom: 12 })
+              .padding({ left: 16, right: 16, top: 22, bottom: 18 })
             }
 
             if (!this.inlineProfileActions()) {
@@ -3880,59 +4593,24 @@ export struct ProfileTabView {
                 this.profileActions(false)
               }
               .width('100%')
-              .padding({ left: 16, right: 16, top: 2, bottom: 10 })
+              .padding({ left: 16, right: 16, top: 0, bottom: 14 })
             }
 
-            if (this.currentUser !== null) {
-              Column() {
-                this.profileAssetQuickRow()
-              }
-              .width('100%')
-              .padding({ left: 16, right: 16, top: 0, bottom: 10 })
+            Column() {
+              this.profileAssetQuickRow()
             }
+            .width('100%')
+            .padding({ left: 16, right: 16, top: 0, bottom: this.currentUser !== null ? 16 : 22 })
 
-            // 3. 个人徽章（默认最多两行，第二行末尾显示总数，点击查看全部；0 枚时仍保留入口）
+            // 3. 个人徽章（默认 2 行，超出时支持约 1 枚宽度横滑 + 右侧柔和渐隐提示，第二行末尾显示总数）
             if (this.currentUser !== null) {
-              Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-                ForEach(this.badgePreviewStrip(), (b: GrantedBadgeItem) => {
-                  Row() {
-                    UniversalBadgeChip({
-                      badge: b,
-                      palette: this.palette,
-                      compact: true,
-                      onTap: () => {
-                        this.selectedBadgeDetail = b;
-                      }
-                    })
-                  }
-                  .margin({ right: 6, bottom: 6 })
-                }, (b: GrantedBadgeItem) => 'strip_b_' + b.id.toString())
-
-                Row({ space: 2 }) {
-                  Text(this.userBadges.length > 0 ? ('全部 ' + this.userBadges.length.toString() + ' 枚') : '徽章')
-                    .fontSize(11.5)
-                    .fontWeight(600)
-                    .fontColor(this.palette.inkSecondary)
-                  LinDoIcon({ name: 'ChevronRight', sizeVp: 12, color: this.palette.inkTertiary })
-                }
-                .padding({ left: 8, right: 6, top: 4, bottom: 4 })
-                .margin({ bottom: 6 })
-                .borderRadius(this.palette.isLightweight ? 0 : 6)
-                .backgroundColor(this.palette.subtleSurface)
-                .border({ width: 0.5, color: this.palette.hairline })
-                .alignItems(VerticalAlign.Center)
-                .id('profile_badges_all_btn')
-                .onClick(() => {
-                  this.activeSheet = 'badges';
-                })
-              }
-              .width('100%')
-              .padding({ left: 16, right: 16, top: 4, bottom: 6 })
+              this.profileBadgeTwoRowSection()
             }
 
             Divider().color(this.palette.hairline).strokeWidth(0.5)
 
             // LD-193: 5 canonical top-level setting group entries pushing dedicated secondary pages
+            Column() {
             SettingsGroupEntryRow({
               groupKey: 'appearance',
               iconName: 'Palette',
@@ -4002,8 +4680,8 @@ export struct ProfileTabView {
               }
               .id('profile_logout_row')
               .width('100%')
-              .constraintSize({ minHeight: 54 })
-              .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+              .constraintSize({ minHeight: 56 })
+              .padding({ left: 16, right: 16, top: 14, bottom: 14 })
               .alignItems(VerticalAlign.Center)
               .backgroundColor(this.logoutRowPressed ? this.palette.subtleSurface : this.palette.cardSurface)
               .onTouch((ev: TouchEvent) => {
@@ -4017,6 +4695,9 @@ export struct ProfileTabView {
                 this.showLogoutConfirm = true;
               })
             }
+            }
+            .width('100%')
+            .padding({ top: 6, bottom: 6 })
             Divider().color(this.palette.hairline).strokeWidth(0.5)
 
             Column()

@@ -1,0 +1,6 @@
+{
+  "layered-image": {
+    "background": "$media:lindo_emblem_champagne_background",
+    "foreground": "$media:lindo_emblem_champagne_foreground"
+  }
+}

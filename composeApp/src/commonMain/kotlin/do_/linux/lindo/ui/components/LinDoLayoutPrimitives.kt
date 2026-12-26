@@ -528,6 +528,7 @@ internal fun LinDoPageTopBar(
     navigationIcon: ImageVector = LinDoIcons.ArrowLeft,
     backButtonTestTag: String? = null,
     titleLeading: (@Composable () -> Unit)? = null,
+    onTitleClick: (() -> Unit)? = null,
     trailingContent: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {}
 ) {
     val palette = LocalPalette.current
@@ -560,7 +561,16 @@ internal fun LinDoPageTopBar(
                 Spacer(Modifier.width(10.dp))
             }
             Row(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 44.dp)
+                    .then(
+                        if (onTitleClick != null) {
+                            Modifier.clickable(onClickLabel = "查看 $title", onClick = onTitleClick)
+                        } else {
+                            Modifier
+                        }
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {

@@ -22,6 +22,10 @@ import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -43,6 +47,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -73,6 +78,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -83,6 +89,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.key
@@ -97,6 +105,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import do_.linux.lindo.core.copy.*
@@ -343,7 +352,12 @@ internal fun CommunityProfileScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(palette.cardSurface)
-                        .padding(horizontal = LinDoTokens.PageHorizontalPadding, vertical = 16.dp)
+                        .padding(
+                            start = LinDoTokens.PageHorizontalPadding,
+                            end = LinDoTokens.PageHorizontalPadding,
+                            top = 24.dp,
+                            bottom = 22.dp
+                        )
                 ) {
                     if (isAuthorized) PendingBrowserSessionNotice(onOpenAuthSheet)
                     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -355,7 +369,7 @@ internal fun CommunityProfileScreen(
                             modifier = Modifier.fillMaxWidth(),
                             maxItemsInEachRow = if (inlineShortcuts) 2 else 1,
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(20.dp),
                             itemVerticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(
@@ -396,7 +410,7 @@ internal fun CommunityProfileScreen(
                                     }
                                 }
 
-                                Spacer(modifier = Modifier.width(12.dp))
+                                Spacer(modifier = Modifier.width(14.dp))
 
                                 Column(modifier = Modifier.weight(1f)) {
                                     if (isAuthorized) {
@@ -433,7 +447,7 @@ internal fun CommunityProfileScreen(
                                         }
 
                                         if (displayUsername.isNotBlank() || userTitle != null) {
-                                            Spacer(Modifier.height(4.dp))
+                                            Spacer(Modifier.height(6.dp))
                                             FlowRow(
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -461,7 +475,7 @@ internal fun CommunityProfileScreen(
                                             color = palette.inkPrimary,
                                             maxLines = 1
                                         )
-                                        Spacer(modifier = Modifier.height(3.dp))
+                                        Spacer(modifier = Modifier.height(5.dp))
                                         Text(
                                             text = LinDoMessagesCopy.GUEST_SYNC_HINT.text,
                                             fontSize = LinDoTokens.Meta,
@@ -514,16 +528,16 @@ internal fun CommunityProfileScreen(
                             Row(
                                 modifier = (if (inlineShortcuts) Modifier.width(shortcutWidth) else Modifier.fillMaxWidth())
                                     .background(palette.subtleSurface, LinDoTokens.ShapeM)
-                                    .padding(4.dp)
+                                    .padding(6.dp)
                             ) {
                                 topActions.forEach { (label, iconVec, action) ->
                                     val itemWeight = if (!stackShortcutLabels && label.length >= 4) 1.22f else 1f
                                     val target = Modifier
                                         .weight(itemWeight)
-                                        .heightIn(min = 48.dp)
+                                        .heightIn(min = 56.dp)
                                         .clip(LinDoTokens.ShapeS)
                                         .clickable(role = Role.Button, onClick = action)
-                                        .padding(vertical = 4.dp)
+                                        .padding(vertical = 8.dp)
                                     val content: @Composable () -> Unit = {
                                         Icon(iconVec, null, Modifier.size(18.dp), tint = palette.inkPrimary)
                                         Text(
@@ -539,7 +553,7 @@ internal fun CommunityProfileScreen(
                                     if (stackShortcutLabels) {
                                         Column(
                                             target,
-                                            verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
                                             horizontalAlignment = Alignment.CenterHorizontally
                                         ) { content() }
                                     } else {
@@ -555,7 +569,7 @@ internal fun CommunityProfileScreen(
                     }
 
                     if (isAuthorized) {
-                        Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(14.dp))
                         ProfileAssetQuickRow(
                             onOpenConnect = { onOpenWebUrl(PROFILE_CONNECT_URL) },
                             onOpenCredit = { onOpenWebUrl(PROFILE_CREDIT_URL) },
@@ -563,7 +577,7 @@ internal fun CommunityProfileScreen(
                             connectLabel = resolveConnectQuickChipLabel(trustLevel)
                         )
                     } else {
-                        Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(14.dp))
                         ProfileAssetQuickRow(
                             onOpenConnect = { promptGuest(GuestGateScenario.CONNECT) },
                             onOpenCredit = {
@@ -575,15 +589,19 @@ internal fun CommunityProfileScreen(
                         )
                     }
 
-                    if (isAuthorized && fullProfile != null) {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        val totalBadges = fullProfile.badgeCount.coerceAtLeast(fullProfile.badges.distinctBy { it.id }.size)
-                        ProfileBadgesTwoRowWall(
-                            badges = fullProfile.badges,
-                            totalCount = totalBadges,
-                            onInspectBadge = onInspectBadge,
-                            onOpenBadgesCenter = onOpenBadgesCenter
-                        )
+                    if (isAuthorized) {
+                        Spacer(modifier = Modifier.height(16.dp))
+                        if (fullProfile == null) {
+                            ProfileBadgesTwoRowSkeleton(enableAnimations = enableAnimations)
+                        } else {
+                            val totalBadges = fullProfile.badgeCount.coerceAtLeast(fullProfile.badges.distinctBy { it.id }.size)
+                            ProfileBadgesTwoRowWall(
+                                badges = fullProfile.badges,
+                                totalCount = totalBadges,
+                                onInspectBadge = onInspectBadge,
+                                onOpenBadgesCenter = onOpenBadgesCenter
+                            )
+                        }
                     }
                 }
                 HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
@@ -594,6 +612,7 @@ internal fun CommunityProfileScreen(
                 val logoutTint = if (palette.isDark) Color(0xFFD97979) else Color(0xFFC45B5B)
 
                 Column(Modifier.fillMaxWidth().background(palette.cardSurface)) {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                     SettingsGroupEntryRow(
                         groupKey = ProfileSettingsGroup.APPEARANCE.key,
                         icon = LinDoIcons.Palette,
@@ -629,14 +648,14 @@ internal fun CommunityProfileScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 54.dp)
+                                .heightIn(min = 56.dp)
                                 .testTag("profile_logout_row")
                                 .background(palette.cardSurface)
                                 .pointerHoverIcon(PointerIcon.Hand)
                                 .rowClickable(role = Role.Button, onClickLabel = LinDoAuthCopy.LOGOUT_CURRENT_ACCOUNT.text) {
                                     onLogout()
                                 }
-                                .padding(horizontal = LinDoTokens.PageHorizontalPadding, vertical = 12.dp),
+                                .padding(horizontal = LinDoTokens.PageHorizontalPadding, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
@@ -656,6 +675,7 @@ internal fun CommunityProfileScreen(
                                 modifier = Modifier.weight(1f)
                             )
                         }
+                    }
                     }
                     HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
                 }
@@ -689,119 +709,340 @@ internal fun ProfileBadgesTwoRowWall(
 ) {
     val palette = LocalPalette.current
     val pillShape = if (palette.isLightweight) androidx.compose.ui.graphics.RectangleShape else RoundedCornerShape(6.dp)
-    Layout(
-        modifier = Modifier.fillMaxWidth().testTag("profile_badges_two_row"),
-        content = {
-            badges.forEach { badge ->
-                UniversalBadgeChip(
-                    badge = badge,
-                    compact = true,
-                    onClick = onInspectBadge
+    val scrollState = rememberScrollState()
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("profile_badges_two_row")
+    ) {
+        val viewportWidthPx = constraints.maxWidth
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Layout(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(scrollState),
+                content = {
+                    badges.forEach { badge ->
+                        UniversalBadgeChip(
+                            badge = badge,
+                            compact = true,
+                            onClick = onInspectBadge
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .testTag("profile_badges_all_btn")
+                            .clip(pillShape)
+                            .background(palette.subtleSurface)
+                            .border(0.5.dp, palette.hairline, pillShape)
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .clickable(role = Role.Button, onClickLabel = "查看全部徽章") { onOpenBadgesCenter() }
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = if (totalCount > 0) LinDoMessagesCopy.ALL_BADGES_COUNT.format(totalCount) else "徽章",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.inkSecondary,
+                            maxLines = 1
+                        )
+                        Spacer(modifier = Modifier.width(2.dp))
+                        Icon(
+                            imageVector = LinDoIcons.ChevronRight,
+                            contentDescription = null,
+                            modifier = Modifier.size(12.dp),
+                            tint = palette.inkTertiary
+                        )
+                    }
+                }
+            ) { measurables, layoutConstraints ->
+                if (measurables.isEmpty()) {
+                    return@Layout layout(0, 0) {}
+                }
+                val hGap = 6.dp.roundToPx()
+                val vGap = 8.dp.roundToPx()
+                val maxItemWidth = viewportWidthPx.coerceAtLeast(1)
+                val childConstraints = layoutConstraints.copy(
+                    minWidth = 0,
+                    maxWidth = maxItemWidth,
+                    minHeight = 0
                 )
+                val totalPlaceable = measurables.last().measure(childConstraints)
+                val badgePlaceables = measurables.dropLast(1).map { it.measure(childConstraints) }
+
+                // First test whether all badges + total pill fit statically in <= 2 rows within viewportWidthPx.
+                val staticRow0 = mutableListOf<Placeable>()
+                val staticRow1 = mutableListOf<Placeable>()
+                var sRow0W = 0
+                var sRow1W = 0
+                var sIdx = 0
+                while (sIdx < badgePlaceables.size) {
+                    val p = badgePlaceables[sIdx]
+                    val nextW = if (staticRow0.isEmpty()) p.width else sRow0W + hGap + p.width
+                    if (staticRow0.isEmpty() || nextW <= viewportWidthPx) {
+                        staticRow0.add(p)
+                        sRow0W = nextW
+                        sIdx++
+                    } else {
+                        break
+                    }
+                }
+                var allFitStatic = false
+                if (sIdx >= badgePlaceables.size) {
+                    val withTotal = if (staticRow0.isEmpty()) totalPlaceable.width else sRow0W + hGap + totalPlaceable.width
+                    if (withTotal <= viewportWidthPx) {
+                        staticRow0.add(totalPlaceable)
+                        sRow0W = withTotal
+                    } else {
+                        staticRow1.add(totalPlaceable)
+                        sRow1W = totalPlaceable.width
+                    }
+                    allFitStatic = true
+                } else {
+                    while (sIdx < badgePlaceables.size) {
+                        val p = badgePlaceables[sIdx]
+                        val nextW = if (staticRow1.isEmpty()) p.width else sRow1W + hGap + p.width
+                        if (nextW + hGap + totalPlaceable.width <= viewportWidthPx) {
+                            staticRow1.add(p)
+                            sRow1W = nextW
+                            sIdx++
+                        } else {
+                            break
+                        }
+                    }
+                    if (sIdx >= badgePlaceables.size) {
+                        staticRow1.add(totalPlaceable)
+                        sRow1W = if (staticRow1.size == 1) totalPlaceable.width else sRow1W + hGap + totalPlaceable.width
+                        allFitStatic = true
+                    }
+                }
+
+                val row0: List<Placeable>
+                val row1: List<Placeable>
+                val row0Width: Int
+                val row1Width: Int
+
+                if (allFitStatic) {
+                    row0 = staticRow0
+                    row1 = staticRow1
+                    row0Width = sRow0W
+                    row1Width = sRow1W
+                } else {
+                    // Overflow mode: allow ~1 crossing badge past viewportWidthPx on Row 0 and Row 1
+                    // so there is no awkward right-side hole, while keeping scroll travel compact (~1 badge).
+                    val peekRow0 = mutableListOf<Placeable>()
+                    val peekRow1 = mutableListOf<Placeable>()
+                    var pRow0W = 0
+                    var pRow1W = 0
+                    var idx = 0
+
+                    while (idx < badgePlaceables.size) {
+                        val p = badgePlaceables[idx]
+                        val nextW = if (peekRow0.isEmpty()) p.width else pRow0W + hGap + p.width
+                        peekRow0.add(p)
+                        pRow0W = nextW
+                        idx++
+                        if (pRow0W > viewportWidthPx) {
+                            break
+                        }
+                    }
+
+                    while (idx < badgePlaceables.size) {
+                        val p = badgePlaceables[idx]
+                        val nextW = if (peekRow1.isEmpty()) p.width else pRow1W + hGap + p.width
+                        peekRow1.add(p)
+                        pRow1W = nextW
+                        idx++
+                        if (pRow1W + hGap + totalPlaceable.width > viewportWidthPx) {
+                            break
+                        }
+                    }
+                    peekRow1.add(totalPlaceable)
+                    pRow1W = if (peekRow1.size == 1) totalPlaceable.width else pRow1W + hGap + totalPlaceable.width
+
+                    row0 = peekRow0
+                    row1 = peekRow1
+                    row0Width = pRow0W
+                    row1Width = pRow1W
+                }
+
+                val row0Height = row0.maxOfOrNull { it.height } ?: 0
+                val row1Height = row1.maxOfOrNull { it.height } ?: 0
+                val totalHeight = if (row1.isEmpty()) row0Height else row0Height + vGap + row1Height
+                val contentWidth = maxOf(viewportWidthPx, row0Width, row1Width)
+
+                layout(contentWidth, totalHeight) {
+                    var x = 0
+                    row0.forEach { p ->
+                        p.placeRelative(x, (row0Height - p.height) / 2)
+                        x += p.width + hGap
+                    }
+                    if (row1.isNotEmpty()) {
+                        var x1 = 0
+                        val y1 = row0Height + vGap
+                        row1.forEach { p ->
+                            p.placeRelative(x1, y1 + (row1Height - p.height) / 2)
+                            x1 += p.width + hGap
+                        }
+                    }
+                }
+            }
+
+            val showLeftFade by remember(scrollState) {
+                derivedStateOf { scrollState.value > 2 }
+            }
+            val showRightFade by remember(scrollState) {
+                derivedStateOf {
+                    scrollState.maxValue in 1 until Int.MAX_VALUE &&
+                        scrollState.value < scrollState.maxValue - 2
+                }
+            }
+            if (showLeftFade || showRightFade) {
+                Box(modifier = Modifier.matchParentSize()) {
+                    if (showLeftFade) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .fillMaxHeight()
+                                .width(22.dp)
+                                .background(
+                                    Brush.horizontalGradient(
+                                        0f to palette.cardSurface,
+                                        0.5f to palette.cardSurface.copy(alpha = 0.72f),
+                                        1f to Color.Transparent
+                                    )
+                                )
+                        )
+                    }
+                    if (showRightFade) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .fillMaxHeight()
+                                .width(36.dp)
+                                .testTag("profile_badges_right_fade")
+                                .background(
+                                    Brush.horizontalGradient(
+                                        0f to Color.Transparent,
+                                        0.58f to palette.cardSurface.copy(alpha = 0.78f),
+                                        1f to palette.cardSurface
+                                    )
+                                )
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private val PROFILE_BADGE_SKELETON_ROW0_DP = listOf(48, 42, 86, 54, 46)
+private val PROFILE_BADGE_SKELETON_ROW1_DP = listOf(42, 36, 56, 66, 48)
+
+@Composable
+internal fun ProfileBadgesTwoRowSkeleton(
+    enableAnimations: Boolean
+) {
+    val palette = LocalPalette.current
+    val pillShape = if (palette.isLightweight) androidx.compose.ui.graphics.RectangleShape else RoundedCornerShape(6.dp)
+    val animateShimmer = enableAnimations && !palette.isLightweight
+    val shimmerAlpha = if (animateShimmer) {
+        val transition = rememberInfiniteTransition(label = "profileBadgeSkeleton")
+        val alpha by transition.animateFloat(
+            initialValue = 0.08f,
+            targetValue = 0.17f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 950),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "profileBadgeSkeletonAlpha"
+        )
+        alpha
+    } else {
+        0.11f
+    }
+    val barTint = palette.inkPrimary.copy(alpha = shimmerAlpha)
+    val dotTint = palette.inkPrimary.copy(alpha = (shimmerAlpha + 0.02f).coerceAtMost(0.22f))
+
+    @Composable
+    fun SkeletonPill(barWidth: Dp) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .clip(pillShape)
+                .background(color = palette.cardSurface, shape = pillShape)
+                .border(width = 0.6.dp, color = palette.hairline, shape = pillShape)
+                .padding(horizontal = 7.dp, vertical = 5.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(13.dp)
+                    .clip(CircleShape)
+                    .background(dotTint)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Box(
+                modifier = Modifier
+                    .width(barWidth)
+                    .height(10.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(barTint)
+            )
+            // Invisible single-line strut keeps exact font-scaled line height identical to UniversalBadgeChip(compact = true).
+            Text(
+                text = " ",
+                fontSize = 11.sp,
+                color = Color.Transparent,
+                maxLines = 1,
+                modifier = Modifier.width(0.dp)
+            )
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clipToBounds()
+            .testTag("profile_badges_skeleton")
+            .semantics { contentDescription = "正在加载徽章" }
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                PROFILE_BADGE_SKELETON_ROW0_DP.forEach { w -> SkeletonPill(w.dp) }
             }
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .testTag("profile_badges_all_btn")
-                    .clip(pillShape)
-                    .background(palette.subtleSurface)
-                    .border(0.5.dp, palette.hairline, pillShape)
-                    .pointerHoverIcon(PointerIcon.Hand)
-                    .clickable(role = Role.Button, onClickLabel = "查看全部徽章") { onOpenBadgesCenter() }
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = if (totalCount > 0) LinDoMessagesCopy.ALL_BADGES_COUNT.format(totalCount) else "徽章",
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.inkSecondary,
-                    maxLines = 1
-                )
-                Spacer(modifier = Modifier.width(2.dp))
-                Icon(
-                    imageVector = LinDoIcons.ChevronRight,
-                    contentDescription = null,
-                    modifier = Modifier.size(12.dp),
-                    tint = palette.inkTertiary
-                )
+                PROFILE_BADGE_SKELETON_ROW1_DP.forEach { w -> SkeletonPill(w.dp) }
             }
         }
-    ) { measurables, constraints ->
-        if (measurables.isEmpty()) {
-            return@Layout layout(0, 0) {}
-        }
-        val maxWidth = constraints.maxWidth
-        val hGap = 6.dp.roundToPx()
-        val vGap = 6.dp.roundToPx()
-        val childConstraints = constraints.copy(minWidth = 0, minHeight = 0)
-        val totalPlaceable = measurables.last().measure(childConstraints)
-        val badgeMeasurables = measurables.dropLast(1)
-
-        val row0 = mutableListOf<Placeable>()
-        val row1 = mutableListOf<Placeable>()
-        var row0Width = 0
-        var row1Width = 0
-        var carryOver: Placeable? = null
-        var idx = 0
-
-        while (idx < badgeMeasurables.size) {
-            val placeable = badgeMeasurables[idx].measure(childConstraints)
-            val needed = if (row0.isEmpty()) placeable.width else row0Width + hGap + placeable.width
-            if (row0.isEmpty() || needed <= maxWidth) {
-                row0.add(placeable)
-                row0Width = needed
-                idx++
-            } else {
-                carryOver = placeable
-                idx++
-                break
-            }
-        }
-
-        if (carryOver == null && idx >= badgeMeasurables.size) {
-            val neededWithTotal = if (row0.isEmpty()) totalPlaceable.width else row0Width + hGap + totalPlaceable.width
-            if (neededWithTotal <= maxWidth) {
-                row0.add(totalPlaceable)
-            } else {
-                row1.add(totalPlaceable)
-            }
-        } else {
-            var nextPlaceable: Placeable? = carryOver
-            while (nextPlaceable != null) {
-                val widthIfAdded = if (row1.isEmpty()) nextPlaceable.width else row1Width + hGap + nextPlaceable.width
-                if (widthIfAdded + hGap + totalPlaceable.width <= maxWidth) {
-                    row1.add(nextPlaceable)
-                    row1Width = widthIfAdded
-                    nextPlaceable = if (idx < badgeMeasurables.size) {
-                        badgeMeasurables[idx++].measure(childConstraints)
-                    } else {
-                        null
-                    }
-                } else {
-                    break
-                }
-            }
-            row1.add(totalPlaceable)
-        }
-
-        val row0Height = row0.maxOfOrNull { it.height } ?: 0
-        val row1Height = row1.maxOfOrNull { it.height } ?: 0
-        val totalHeight = if (row1.isEmpty()) row0Height else row0Height + vGap + row1Height
-
-        layout(maxWidth, totalHeight) {
-            var x = 0
-            row0.forEach { p ->
-                p.placeRelative(x, (row0Height - p.height) / 2)
-                x += p.width + hGap
-            }
-            if (row1.isNotEmpty()) {
-                var x1 = 0
-                val y1 = row0Height + vGap
-                row1.forEach { p ->
-                    p.placeRelative(x1, y1 + (row1Height - p.height) / 2)
-                    x1 += p.width + hGap
-                }
-            }
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .matchParentSize()
+        ) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .width(36.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            0f to Color.Transparent,
+                            0.58f to palette.cardSurface.copy(alpha = 0.78f),
+                            1f to palette.cardSurface
+                        )
+                    )
+            )
         }
     }
 }

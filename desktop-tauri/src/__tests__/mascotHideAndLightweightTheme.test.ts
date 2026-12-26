@@ -160,9 +160,9 @@ describe("Hide Mascot (隐藏零度娘元素) & Lightweight Theme (轻量主题)
   });
 
   it("never falls back to mascot SVG in resolveAvatarUrl by default or when hideMascot is active", () => {
-    expect(resolveAvatarUrl("")).toBe("/brand/lin-ceramic.svg");
+    expect(resolveAvatarUrl("")).toBe("/brand/emblem-ceramic.svg");
     document.documentElement.classList.add("dark");
-    expect(resolveAvatarUrl("")).toBe("/brand/lin-amber.svg");
+    expect(resolveAvatarUrl("")).toBe("/brand/emblem-amber.svg");
     document.documentElement.dataset.appIcon = "classic_amber";
     expect(resolveAvatarUrl("")).toBe("/brand/lindo-mark.svg");
     document.documentElement.classList.add("lindo-hide-mascot");
@@ -315,10 +315,10 @@ describe("Hide Mascot (隐藏零度娘元素) & Lightweight Theme (轻量主题)
       await new Promise((r) => setTimeout(r, 40));
     });
 
-    // Default: Brand v4 Lin visible (dark -> lin-amber), standard theme active, zero anime mascot
+    // Default: Brand v5 Emblem visible (dark -> emblem-amber), standard theme active, zero anime mascot
     expect(document.documentElement.classList.contains("lindo-hide-mascot")).toBe(false);
     expect(document.documentElement.classList.contains("lindo-theme-lightweight")).toBe(false);
-    expect(el.querySelector('img[src="/brand/lin-amber.svg"]')).not.toBeNull();
+    expect(el.querySelector('img[src="/brand/emblem-amber.svg"]')).not.toBeNull();
     expect(el.querySelector('img[src="/brand/lindo-mark.svg"]')).toBeNull();
 
     // Open 我的 tab
@@ -459,7 +459,7 @@ describe("Hide Mascot (隐藏零度娘元素) & Lightweight Theme (轻量主题)
       )
     );
     expect(withMascot.querySelector('[data-logo-loader="1"] .lindo-logo-loader-orbit')).not.toBeNull();
-    expect(withMascot.querySelector('img[src="/brand/lin-amber.svg"]')).not.toBeNull();
+    expect(withMascot.querySelector('img[src="/brand/emblem-amber.svg"]')).not.toBeNull();
 
     act(() => {
       root!.render(

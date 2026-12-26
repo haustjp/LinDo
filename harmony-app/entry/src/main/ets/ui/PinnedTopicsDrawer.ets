@@ -3,8 +3,10 @@ import { DiagnosticLogger } from '../core/diagnostics/DiagnosticLogger';
 import { CategoryMeta, TopicSummary } from '../core/model/LinuxDoModels';
 import { PinnedTopicEntry, PinnedTopicsStore } from '../core/site/PinnedTopicsStore';
 import {
+  CategoryVisualSpec,
   DEFAULT_LIGHT_PALETTE,
   LinDoPalette,
+  resolveOfficialCategoryVisual,
   resolveOfficialTagVisual,
   TagVisualSpec,
   withHexAlpha
@@ -83,11 +85,34 @@ export struct PinnedTopicsSheet {
       return null;
     }
     for (let i = 0; i < this.categories.length; i++) {
-      if (this.categories[i].name.trim().toLowerCase() === clean) {
-        return this.categories[i];
+      const cat: CategoryMeta = this.categories[i];
+      if (cat.name.trim().toLowerCase() === clean || cat.slug.trim().toLowerCase() === clean) {
+        return cat;
+      }
+      for (let j = 0; j < cat.subcategories.length; j++) {
+        const sub: CategoryMeta = cat.subcategories[j];
+        const subNorm: string = sub.name.trim().toLowerCase();
+        const combined: string = (cat.name.trim() + ' · ' + sub.name.trim()).toLowerCase();
+        if (subNorm === clean || sub.slug.trim().toLowerCase() === clean || combined === clean) {
+          return sub;
+        }
       }
     }
     return null;
+  }
+
+  private resolvedCategoryVisual(entry: PinnedTopicEntry, live: TopicSummary | null, catName: string): CategoryVisualSpec {
+    const matched: CategoryMeta | null = this.findCategoryByName(catName);
+    const hex: string = this.resolvedCategoryColor(entry, live, catName);
+    return resolveOfficialCategoryVisual(catName, matched !== null ? matched.slug : '', hex);
+  }
+
+  private resolvedCategoryRestricted(entry: PinnedTopicEntry, catName: string): boolean {
+    if (entry.categoryRestricted) {
+      return true;
+    }
+    const matched: CategoryMeta | null = this.findCategoryByName(catName);
+    return matched !== null && matched.readRestricted;
   }
 
   private resolvedTitle(entry: PinnedTopicEntry, live: TopicSummary | null): string {
@@ -132,8 +157,13 @@ export struct PinnedTopicsSheet {
   }
 
   private resolvedAuthorUsername(entry: PinnedTopicEntry, live: TopicSummary | null): string {
-    if (entry.authorUsername.trim().length > 0) {
-      return entry.authorUsername.trim();
+    const stored: string = entry.authorUsername.trim();
+    const isPlaceholder: boolean = stored.length === 0 || (!entry.opVerified && stored.toLowerCase() === 'linuxdo');
+    if (live !== null && live.originalPoster.username.trim().length > 0 && isPlaceholder) {
+      return live.originalPoster.username.trim();
+    }
+    if (stored.length > 0) {
+      return stored;
     }
     if (live !== null && live.originalPoster.username.trim().length > 0) {
       return live.originalPoster.username.trim();
@@ -173,7 +203,7 @@ export struct PinnedTopicsSheet {
         }
         .width(36)
         .height(36)
-        .borderRadius(18)
+        .borderRadius(this.palette.isLightweight ? 0 : 18)
         .backgroundColor(withHexAlpha(this.palette.brandGold, '24'))
       }
 
@@ -194,24 +224,34 @@ export struct PinnedTopicsSheet {
           Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
             if (this.resolvedCategoryName(entry, this.findKnownTopic(entry.topicId)).length > 0) {
               Row({ space: 4 }) {
-                Row()
-                  .width(7.5)
-                  .height(7.5)
-                  .borderRadius(3.75)
-                  .backgroundColor(
-                    this.resolvedCategoryColor(
-                      entry,
-                      this.findKnownTopic(entry.topicId),
-                      this.resolvedCategoryName(entry, this.findKnownTopic(entry.topicId))
-                    )
-                  )
+                LinDoIcon({
+                  name: this.resolvedCategoryVisual(
+                    entry,
+                    this.findKnownTopic(entry.topicId),
+                    this.resolvedCategoryName(entry, this.findKnownTopic(entry.topicId))
+                  ).iconName,
+                  sizeVp: 12,
+                  color: this.resolvedCategoryVisual(
+                    entry,
+                    this.findKnownTopic(entry.topicId),
+                    this.resolvedCategoryName(entry, this.findKnownTopic(entry.topicId))
+                  ).colorHex
+                })
+                if (this.resolvedCategoryRestricted(entry, this.resolvedCategoryName(entry, this.findKnownTopic(entry.topicId)))) {
+                  LinDoIcon({
+                    name: 'FaLock',
+                    sizeVp: 10,
+                    color: this.palette.inkTertiary
+                  })
+                }
                 Text(this.resolvedCategoryName(entry, this.findKnownTopic(entry.topicId)))
                   .fontSize(11.5)
-                  .fontColor(this.palette.inkSecondary)
+                  .fontColor(this.palette.isLightweight ? this.palette.inkTertiary : this.palette.inkSecondary)
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
               }
               .margin({ right: 6, bottom: 4 })
+              .alignItems(VerticalAlign.Center)
             }
 
             ForEach(
@@ -268,13 +308,13 @@ export struct PinnedTopicsSheet {
         Stack({ alignContent: Alignment.Center }) {
           LinDoIcon({
             name: 'Close',
-            sizeVp: 15,
+            sizeVp: 16,
             color: this.palette.inkSecondary
           })
         }
-        .width(28)
-        .height(28)
-        .borderRadius(14)
+        .width(44)
+        .height(44)
+        .accessibilityText('取消固定')
         .onClick(() => {
           this.onUnpinTopic(entry.topicId);
         })
@@ -284,7 +324,7 @@ export struct PinnedTopicsSheet {
     .width('100%')
     .alignItems(VerticalAlign.Top)
     .padding({ left: 11, right: 6, top: 10, bottom: 10 })
-    .borderRadius(12)
+    .borderRadius(this.palette.isLightweight ? 0 : 12)
     .backgroundColor(this.palette.subtleSurface)
     .border({ width: 0.5, color: this.palette.hairline })
     .onClick(() => {
@@ -307,7 +347,7 @@ export struct PinnedTopicsSheet {
         .textOverflow({ overflow: TextOverflow.Ellipsis })
     }
     .padding({ left: 5.5, right: 5.5, top: 2, bottom: 2 })
-    .borderRadius(5)
+    .borderRadius(this.palette.isLightweight ? 0 : 5)
     .backgroundColor(this.palette.tonalPill)
     .margin({ right: 6, bottom: 4 })
   }
@@ -340,22 +380,24 @@ export struct PinnedTopicsSheet {
 
       // 底部半屏抽屉卡片
       Column({ space: 0 }) {
-        // 顶部拖拽指示横条
-        Row() {
-          Row()
-            .width(36)
-            .height(4)
-            .borderRadius(2)
-            .backgroundColor(this.palette.hairline)
+        // 顶部拖拽指示横条（轻量模式隐藏）
+        if (!this.palette.isLightweight) {
+          Row() {
+            Row()
+              .width(36)
+              .height(4)
+              .borderRadius(2)
+              .backgroundColor(this.palette.hairline)
+          }
+          .width('100%')
+          .justifyContent(FlexAlign.Center)
+          .padding({ top: 8, bottom: 2 })
         }
-        .width('100%')
-        .justifyContent(FlexAlign.Center)
-        .padding({ top: 8, bottom: 2 })
 
         // 顶栏：📌 固定帖子 N/20 + 关闭按钮
         Row() {
           Row({ space: 7 }) {
-            LinDoIcon({ name: 'PinFilled', sizeVp: 16, color: this.palette.brandGold })
+            LinDoIcon({ name: 'Pin', sizeVp: 16, color: this.palette.brandGold })
             Text('固定帖子')
               .fontSize(15)
               .fontWeight(600)
@@ -367,7 +409,7 @@ export struct PinnedTopicsSheet {
                 .fontColor(this.palette.inkSecondary)
             }
             .padding({ left: 7, right: 7, top: 1.5, bottom: 1.5 })
-            .borderRadius(99)
+            .borderRadius(this.palette.isLightweight ? 0 : 99)
             .backgroundColor(this.palette.tonalPill)
           }
           .alignItems(VerticalAlign.Center)
@@ -375,9 +417,8 @@ export struct PinnedTopicsSheet {
           Stack({ alignContent: Alignment.Center }) {
             LinDoIcon({ name: 'Close', sizeVp: 18, color: this.palette.inkSecondary })
           }
-          .width(34)
-          .height(34)
-          .borderRadius(17)
+          .width(44)
+          .height(44)
           .onClick(() => {
             this.onDismiss();
           })
@@ -440,10 +481,15 @@ export struct PinnedTopicsSheet {
       .height(this.drawerHeightVp())
       .margin({ left: this.drawerStartOffsetVp() })
       .padding({ bottom: this.bottomAvoidVp })
-      .borderRadius({ topLeft: 20, topRight: 20 })
+      .borderRadius(this.palette.isLightweight ? 0 : { topLeft: 20, topRight: 20 })
       .backgroundColor(this.palette.cardSurface)
       .border({ width: 0.5, color: this.palette.hairline })
-      .shadow({
+      .shadow(this.palette.isLightweight ? {
+        radius: 6,
+        color: '#22000000',
+        offsetX: 0,
+        offsetY: -2
+      } : {
         radius: 22,
         color: this.palette.isDark ? '#66000000' : '#260F172A',
         offsetX: 0,

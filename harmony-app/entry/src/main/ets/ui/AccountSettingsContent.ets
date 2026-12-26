@@ -20,7 +20,7 @@ export struct AccountSettingsContent {
   @Prop currentUser: CurrentUserProfile | null = null;
   @Prop savedAccounts: SavedAccountEntry[] = [];
   @Prop enableAnimations: boolean = true;
-  @Prop appIconArtwork: AppIconArtworkKey = 'lin_auto';
+  @Prop appIconArtwork: AppIconArtworkKey = 'emblem_auto';
   @Prop backLayer: number = 10;
 
   onSwitchAccount: (acc: SavedAccountEntry) => void = () => {};
@@ -37,11 +37,9 @@ export struct AccountSettingsContent {
   @State private confirmLogoutVisible: boolean = false;
   @State private adding: boolean = false;
   @State private manageMode: boolean = false;
-  @State private storedAnimationsEnabled: boolean = true;
   private backInterceptorId: number = 0;
 
   aboutToAppear(): void {
-    this.storedAnimationsEnabled = SessionStore.loadPreferences().enableAnimations;
     this.backInterceptorId = BackNavigationBridge.register((): boolean => {
       if (this.confirmLogoutVisible) {
         this.confirmLogoutVisible = false;
@@ -306,10 +304,11 @@ export struct AccountSettingsContent {
                     }
                   } else {
                     Stack({ alignContent: Alignment.Center }) {
-                      LinDoIcon({ name: 'Trash', sizeVp: 16, color: '#EF4444' })
+                      LinDoIcon({ name: 'Trash', sizeVp: 17, color: '#EF4444' })
                     }
-                    .width(34)
-                    .height(34)
+                    .width(44)
+                    .height(44)
+                    .accessibilityText('移除账号')
                     .onClick(() => {
                       this.pendingRemoveUsername = acc.username;
                     })

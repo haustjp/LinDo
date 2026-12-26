@@ -1,10 +1,14 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.components.LocalAllowAvatarLookup
 import do_.linux.lindo.ui.profile.ProfileBadgesTwoRowWall
 import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.dp
@@ -24,7 +28,11 @@ class CommunityPanelUiTest {
         state.channels = listOf(ChatChannel(7, "园丁", true, 2))
         var opened = ""
         setContent {
-            CompositionLocalProvider(LocalPalette provides buildLinDoPalette(false)) {
+            CompositionLocalProvider(
+                LocalPalette provides buildLinDoPalette(false),
+                LocalAllowAvatarLookup provides false,
+                LocalLinDoAnimations provides false
+            ) {
                 CommunityPanel(state) { opened = it }
             }
         }
@@ -53,7 +61,7 @@ class CommunityPanelUiTest {
     }
 
     @Test fun profileBadgesTwoRowWallCapsAtTwoRowsAndKeepsEmptyFallback() = runDesktopComposeUiTest(width = 360, height = 400) {
-        val badges = List(12) { idx ->
+        val manyBadges = List(12) { idx ->
             GrantedBadge(
                 id = idx + 1,
                 name = if (idx % 2 == 0) "社区核心活跃勋章${idx + 1}" else "Badge ${idx + 1}",
@@ -61,13 +69,14 @@ class CommunityPanelUiTest {
                 count = if (idx == 0) 4 else 1
             )
         }
+        var currentBadges by mutableStateOf<List<GrantedBadge>>(emptyList())
         var openedAllCount = 0
         setContent {
             CompositionLocalProvider(LocalPalette provides buildLinDoPalette(false)) {
                 Box(Modifier.width(320.dp)) {
                     ProfileBadgesTwoRowWall(
-                        badges = badges,
-                        totalCount = badges.size,
+                        badges = currentBadges,
+                        totalCount = currentBadges.size,
                         onInspectBadge = {},
                         onOpenBadgesCenter = { openedAllCount += 1 }
                     )
@@ -75,16 +84,182 @@ class CommunityPanelUiTest {
             }
         }
         waitForIdle()
+        // 1. 0 badges -> single [徽章] fallback with no right-edge fade
+        onNodeWithText("徽章").assertExists()
+        onNodeWithTag("profile_badges_right_fade").assertDoesNotExist()
+        onNodeWithTag("profile_badges_all_btn").performClick()
+        assertEquals(1, openedAllCount)
+
+        // 2. Few static badges -> fits in <= 2 rows with no horizontal overflow fade
+        runOnIdle { currentBadges = manyBadges.take(1) }
+        waitForIdle()
+        onNodeWithTag("profile_badges_right_fade").assertDoesNotExist()
+
+        // 3. Overflowing 12 badges -> capped at 2 rows, compact ~1-badge peek (truncates tail badges), shows right fade
+        runOnIdle { currentBadges = manyBadges }
+        waitForIdle()
         val wallBounds = onNodeWithTag("profile_badges_two_row").fetchSemanticsNode().boundsInRoot
         val allBtnNode = onNodeWithTag("profile_badges_all_btn")
         val allBtnBounds = allBtnNode.fetchSemanticsNode().boundsInRoot
-        // Single compact badge chip height is ~24-28dp; 2 rows + 6dp gap must stay strictly below 3 rows (~72dp)
         assertTrue(
             wallBounds.height <= allBtnBounds.height * 2.5f + 16f,
             "ProfileBadgesTwoRowWall must never wrap to 3+ rows (wallHeight=${wallBounds.height}, pillHeight=${allBtnBounds.height})"
         )
-        assertTrue(allBtnBounds.right <= wallBounds.right + 1f, "Total pill must fit inside wall width")
-        allBtnNode.performClick()
-        assertEquals(1, openedAllCount)
+        onNodeWithTag("profile_badges_right_fade").assertExists()
+        // Badge 12 must remain unplaced (not displayed), and horizontal peek stays compact (~1 badge + total pill)
+        onNodeWithText("Badge 12").assertIsNotDisplayed()
+        val allSem = allBtnNode.fetchSemanticsNode()
+        val allUnclippedRight = allSem.positionInRoot.x + allSem.size.width
+        assertTrue(
+            allUnclippedRight > wallBounds.right && allUnclippedRight <= wallBounds.right + 260f,
+            "Overflow peek must extend moderately past viewport right edge (allUnclippedRight=$allUnclippedRight, wallRight=${wallBounds.right})"
+        )
+        allBtnNode.performScrollTo().performClick()
+        assertEquals(2, openedAllCount)
+    }
+
+    @Test fun chatAvatarTapInspectsSharedUserCardAndHidesChatButtonOnlyForCurrentDmPeer() = runDesktopComposeUiTest(width = 420, height = 720) {
+        val auth = do_.linux.lindo.core.session.UserApiKeyAuthManager
+        val oldExecutor = auth.webViewHttpExecutor
+        val oldReqBrowser = auth.requireBrowserTransportOnly
+        val oldPlatformHandles = auth.platformHandlesChallengeAndRateLimit
+        try {
+            auth.requireBrowserTransportOnly = true
+            auth.platformHandlesChallengeAndRateLimit = true
+            auth.restorePersistedSession(
+                do_.linux.lindo.core.session.AuthenticatedUserProfile(
+                    userId = 1,
+                    username = "reader",
+                    displayName = "Reader",
+                    trustLevel = 2
+                ),
+                null,
+                "_t=fixture"
+            )
+            do_.linux.lindo.core.network.LinuxDoRepository.clearTransientRateLimit()
+            do_.linux.lindo.core.network.LinuxDoRepository.clearChallengeCooldown()
+            auth.webViewHttpExecutor = { url, _, _, _ ->
+                when {
+                    url.contains("/chat/api/channels/10/messages") ->
+                        200 to """{"messages":[{"id":101,"message":"hi dm","created_at":"2026-12-26T08:00:00Z","user":{"username":"alice","name":"Alice"}}]}"""
+                    url.contains("/chat/api/channels/20/messages") ->
+                        200 to """{"messages":[{"id":201,"message":"hi group","created_at":"2026-12-26T08:01:00Z","user":{"username":"bob","name":"Bob"}}]}"""
+                    else -> 200 to "{}"
+                }
+            }
+            val state = CommunityPanelState("reader").apply {
+                channels = listOf(
+                    ChatChannel(id = 10, title = "Alice", direct = true, unread = 0, peer = "alice"),
+                    ChatChannel(id = 20, title = "大厅频道", direct = false, unread = 0, peer = null)
+                )
+                openRoomFromMessagesTab(10)
+            }
+            val inspected = mutableListOf<Pair<String, Boolean>>()
+            setContent {
+                CompositionLocalProvider(
+                    LocalPalette provides buildLinDoPalette(false),
+                    LocalAllowAvatarLookup provides false,
+                    LocalLinDoAnimations provides false
+                ) {
+                    CommunityPanel(
+                        state = state,
+                        onInspectUser = { uname, hideChat -> inspected.add(uname to hideChat) },
+                        web = {}
+                    )
+                }
+            }
+            waitUntil(timeoutMillis = 3000) {
+                onAllNodesWithText("hi dm").fetchSemanticsNodes().isNotEmpty()
+            }
+            // In 1-on-1 DM with alice, tapping avatar AND tapping DM header title both open shared user card with hideChatAction = true
+            val aliceNodes = onAllNodesWithContentDescription("查看 @alice", useUnmergedTree = true)
+            assertTrue(aliceNodes.fetchSemanticsNodes().size >= 2)
+            aliceNodes[0].performClick()
+            assertEquals("alice" to true, inspected.last())
+            onNodeWithText("Alice").performClick()
+            assertEquals("alice" to true, inspected.last())
+            assertEquals(2, inspected.size)
+
+            // Switch to group channel: tapping bob's avatar/name opens shared user card with hideChatAction = false
+            runOnIdle { state.openRoomFromMessagesTab(20) }
+            waitUntil(timeoutMillis = 3000) {
+                onAllNodesWithText("hi group").fetchSemanticsNodes().isNotEmpty()
+            }
+            onNodeWithText("bob").performClick()
+            assertEquals("bob" to false, inspected.last())
+            onAllNodesWithContentDescription("查看 @bob", useUnmergedTree = true).onFirst().performClick()
+            assertEquals("bob" to false, inspected.last())
+        } finally {
+            auth.logout()
+            auth.webViewHttpExecutor = oldExecutor
+            auth.requireBrowserTransportOnly = oldReqBrowser
+            auth.platformHandlesChallengeAndRateLimit = oldPlatformHandles
+            do_.linux.lindo.core.cf.CookieSentinel.clearAll()
+            do_.linux.lindo.core.network.LinuxDoRepository.clearAllLocalCaches()
+            do_.linux.lindo.core.network.LinuxDoRepository.clearTransientRateLimit()
+            do_.linux.lindo.core.network.LinuxDoRepository.clearChallengeCooldown()
+        }
+    }
+
+    @Test fun messagesScreenSnapsScrolledListBackToTopOnReselectAndSubTabTap() = runDesktopComposeUiTest(width = 420, height = 720) {
+        val lists = MessageLists("reader").apply {
+            notifications.loaded = true
+            notifications.items.value = List(30) { idx ->
+                do_.linux.lindo.core.model.UserNotificationItem(
+                    id = 500 - idx,
+                    notificationType = 2,
+                    read = true,
+                    createdAtText = "2026-12-26T08:00:00Z",
+                    topicId = 9000 + idx,
+                    postNumber = 1,
+                    title = "历史通知 #$idx",
+                    actingUsername = "user$idx"
+                )
+            }
+        }
+        setContent {
+            CompositionLocalProvider(
+                LocalPalette provides buildLinDoPalette(false),
+                LocalAllowAvatarLookup provides false,
+                LocalLinDoAnimations provides false
+            ) {
+                do_.linux.lindo.ui.messages.CommunityMessagesScreen(
+                    isAuthorized = true,
+                    username = "reader",
+                    globalUnreadCount = 0,
+                    pmUnreadCount = 0,
+                    lists = lists,
+                    onRequestLogin = {},
+                    onSelectTopicId = { _, _, _, _ -> },
+                    onSelectMessageTopic = {},
+                    onInspectUser = {},
+                    onInspectBadge = {},
+                    onManagePrivateMessages = {},
+                    onOpenWebUrl = {},
+                    onMarkedAllRead = {}
+                )
+            }
+        }
+        waitForIdle()
+        // Scroll notifications down to item 15, then simulate tapping Messages tab (`reselectNonce++`) -> snaps back to 0
+        runOnIdle {
+            kotlinx.coroutines.runBlocking { lists.notifications.list.scrollToItem(15) }
+        }
+        waitForIdle()
+        assertTrue(lists.notifications.list.firstVisibleItemIndex >= 10)
+
+        runOnIdle { lists.reselectNonce++ }
+        waitUntil(timeoutMillis = 3000) { lists.notifications.list.firstVisibleItemIndex == 0 }
+        assertEquals(0, lists.notifications.list.firstVisibleItemIndex)
+
+        // Scroll down again, then tap active "通知" subtab header -> also snaps back to 0
+        runOnIdle {
+            kotlinx.coroutines.runBlocking { lists.notifications.list.scrollToItem(12) }
+        }
+        waitForIdle()
+        assertTrue(lists.notifications.list.firstVisibleItemIndex >= 8)
+        onNodeWithText("通知").performClick()
+        waitUntil(timeoutMillis = 3000) { lists.notifications.list.firstVisibleItemIndex == 0 }
+        assertEquals(0, lists.notifications.list.firstVisibleItemIndex)
     }
 }

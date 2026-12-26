@@ -9,7 +9,7 @@ export type LatestFeedSubFilter = 'activity' | 'created' | 'unanswered';
 export type TopPeriodKey = 'daily' | 'weekly' | 'monthly' | 'quarterly' | 'yearly' | 'all' | 'custom';
 export type MessagesSubTab = 'notifications' | 'pm';
 export type NotificationFilterKey = 'all' | 'unread' | 'replies' | 'reactions' | 'mentions' | 'system';
-export type PrivateMessageBoxKey = 'inbox' | 'sent' | 'archive';
+export type PrivateMessageBoxKey = 'inbox' | 'sent' | 'new' | 'unread' | 'archive';
 
 export class CurrentUserProfile {
   id: number = 0;
@@ -97,11 +97,13 @@ export class TopicSummary {
   lastPostedAtIso: string = '';
   createdAtIso: string = '';
   originalPoster: TopicUser = new TopicUser();
+  participantAvatars: TopicUser[] = [];
 
   clone(): TopicSummary {
     const c: TopicSummary = new TopicSummary();
     c.id = this.id;
     c.title = this.title;
+    c.fancyTitle = this.fancyTitle;
     c.slug = this.slug;
     c.postsCount = this.postsCount;
     c.highestPostNumber = this.highestPostNumber;
@@ -125,6 +127,7 @@ export class TopicSummary {
     c.lastPostedAtIso = this.lastPostedAtIso;
     c.createdAtIso = this.createdAtIso;
     c.originalPoster = this.originalPoster;
+    c.participantAvatars = this.participantAvatars.slice();
     return c;
   }
 }
@@ -559,6 +562,8 @@ export class PublicUserCardModel {
   primaryGroupName: string = '';
   trustLevel: number = -1;
   title: string = '';
+  statusEmoji: string = '';
+  statusDescription: string = '';
   bioExcerpt: string = '';
   location: string = '';
   website: string = '';
@@ -923,6 +928,7 @@ export const OFFICIAL_PORTALS: EcosystemPortal[] = [
   new EcosystemPortal('credit', 'Credit 积分', '积分流转与服务认证', 'https://credit.linux.do/', true, 'Coins', '#F59E0B'),
   new EcosystemPortal('cdk', 'CDK 分发', '社区福利领取与发布', 'https://cdk.linux.do/', true, 'Gift', '#EC4899'),
   new EcosystemPortal('hub', 'LD Hub', '生态 AI 与聚合中心', 'https://hub.linux.do/', true, 'Sparkles', '#8B5CF6'),
+  new EcosystemPortal('apps', '应用广场', '微应用与本地收藏', 'https://linux.do/apps', false, 'AppsGrid', '#D97706'),
   new EcosystemPortal('wiki', '社区 Wiki', '共建指南与文档库', 'https://wiki.linux.do/', false, 'BookOpen', '#10B981'),
   new EcosystemPortal('idcflare', 'IDC Flare', '云主机与服务器交流', 'https://idcflare.com/', false, 'CloudServer', '#06B6D4'),
   new EcosystemPortal('lottery', 'Lottery 抽奖', '官方楼层开奖工具', 'https://lottery.linux.do/', true, 'Trophy', '#F97316')

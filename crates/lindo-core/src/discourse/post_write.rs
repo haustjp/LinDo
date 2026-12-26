@@ -36,6 +36,62 @@ fn is_enqueued_submission(obj: &Value) -> bool {
             .is_some_and(|id| id > 0)
 }
 
+/// Canonical Discourse tag payload serializer (mirrors Discourse `serialize-tags.js`).
+///
+/// Always produces a JSON array of `{ "id": <positive_int>, "name": <str> }` (when ID is known)
+/// or `{ "name": <str> }` objects so Rails `PostsController#create` and `TopicsController#update`
+/// always receive a real `Array` (never `tags[0]` Hash / scalar string that triggers 400
+/// `Discourse::InvalidParameters.new(:tags)`).
+///
+/// Accepts `params.tags` as strings or `{id?, name}` objects, plus optional `params.tagIds` map.
+/// Returns `None` when `params.tags` is absent/null (caller should omit `"tags"`).
+fn serialize_discourse_tags(params: &Value) -> Option<Vec<Value>> {
+    let tags_arr = params.get("tags")?.as_array()?;
+    let mut id_lookup: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
+    if let Some(id_map) = params.get("tagIds").and_then(Value::as_object) {
+        for (k, v) in id_map {
+            let clean_key = k.trim().trim_start_matches('#').trim().to_lowercase();
+            if let Some(id) = v.as_i64().filter(|&id| id > 0) {
+                if !clean_key.is_empty() {
+                    id_lookup.insert(clean_key, id);
+                }
+            }
+        }
+    }
+
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out: Vec<Value> = Vec::with_capacity(tags_arr.len());
+    for item in tags_arr {
+        let (raw_name, explicit_id) = if let Some(s) = item.as_str() {
+            (s, None)
+        } else if let Some(obj) = item.as_object() {
+            let name = obj
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let id = obj.get("id").and_then(Value::as_i64).filter(|&v| v > 0);
+            (name, id)
+        } else {
+            continue;
+        };
+        let clean = raw_name.trim().trim_start_matches('#').trim();
+        if clean.is_empty() {
+            continue;
+        }
+        let lower = clean.to_lowercase();
+        if !seen.insert(lower.clone()) {
+            continue;
+        }
+        let resolved_id = explicit_id.or_else(|| id_lookup.get(&lower).copied());
+        if let Some(id) = resolved_id {
+            out.push(json!({ "id": id, "name": clean }));
+        } else {
+            out.push(json!({ "name": clean }));
+        }
+    }
+    Some(out)
+}
+
 fn step_create_topic(params: &Value, http: Option<&HttpResponseInput>) -> DiscourseStepOutput {
     let Some(resp) = http else {
         let title = params
@@ -50,21 +106,21 @@ fn step_create_topic(params: &Value, http: Option<&HttpResponseInput>) -> Discou
                 error: DiscourseError::invalid_params("标题、正文与分类不能为空"),
             };
         }
-        let mut form = BTreeMap::new();
-        form.insert("title".to_string(), title.to_string());
-        form.insert("raw".to_string(), raw.to_string());
-        form.insert("category".to_string(), category_id.to_string());
-        form.insert("nested_post".to_string(), "true".to_string());
+        let mut payload = serde_json::Map::new();
+        payload.insert("title".to_string(), json!(title));
+        payload.insert("raw".to_string(), json!(raw));
+        payload.insert("category".to_string(), json!(category_id));
+        payload.insert("nested_post".to_string(), json!(true));
         if let Some(arch) = params
             .get("archetype")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            form.insert("archetype".to_string(), arch.to_string());
+            payload.insert("archetype".to_string(), json!(arch));
         }
         if let Some(is_warn) = params.get("isWarning").and_then(Value::as_bool) {
-            form.insert("is_warning".to_string(), if is_warn { "true" } else { "false" }.to_string());
+            payload.insert("is_warning".to_string(), json!(is_warn));
         }
         if let Some(dk) = params
             .get("draftKey")
@@ -72,27 +128,21 @@ fn step_create_topic(params: &Value, http: Option<&HttpResponseInput>) -> Discou
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            form.insert("draft_key".to_string(), dk.to_string());
+            payload.insert("draft_key".to_string(), json!(dk));
         }
         if let Some(ms) = params.get("typingDurationMs").and_then(Value::as_i64).filter(|&v| v > 0) {
-            form.insert("typing_duration_msecs".to_string(), ms.to_string());
+            payload.insert("typing_duration_msecs".to_string(), json!(ms));
         }
         if let Some(ms) = params
             .get("composerOpenDurationMs")
             .and_then(Value::as_i64)
             .filter(|&v| v > 0)
         {
-            form.insert("composer_open_duration_msecs".to_string(), ms.to_string());
+            payload.insert("composer_open_duration_msecs".to_string(), json!(ms));
         }
-        if let Some(tags_arr) = params.get("tags").and_then(Value::as_array) {
-            let mut seen = HashSet::new();
-            let mut idx = 0usize;
-            for t in tags_arr.iter().filter_map(Value::as_str) {
-                let clean = t.trim();
-                if !clean.is_empty() && seen.insert(clean.to_string()) {
-                    form.insert(format!("tags[{idx}]"), clean.to_string());
-                    idx += 1;
-                }
+        if let Some(tags) = serialize_discourse_tags(params) {
+            if !tags.is_empty() {
+                payload.insert("tags".to_string(), Value::Array(tags));
             }
         }
         let referer = params
@@ -102,9 +152,9 @@ fn step_create_topic(params: &Value, http: Option<&HttpResponseInput>) -> Discou
             .filter(|s| s.starts_with(LINUX_DO_ORIGIN))
             .unwrap_or("https://linux.do/latest");
         return DiscourseStepOutput::Http {
-            request: HttpRequestSpec::post_form(
+            request: HttpRequestSpec::post_json(
                 format!("{LINUX_DO_ORIGIN}/posts.json"),
-                form,
+                Value::Object(payload).to_string(),
                 "create_topic",
             )
             .with_referer(referer),
@@ -512,42 +562,27 @@ fn step_update_topic_metadata(
             .get("includeCategoryAndTags")
             .and_then(Value::as_bool)
             .unwrap_or(true);
-        let mut form = BTreeMap::new();
+        let mut payload = serde_json::Map::new();
         if let Some(t) = title {
-            form.insert("title".to_string(), t.to_string());
+            payload.insert("title".to_string(), json!(t));
         }
         if include_cat_tags {
             if let Some(cid) = params.get("categoryId").and_then(Value::as_i64).filter(|&v| v > 0) {
-                form.insert("category_id".to_string(), cid.to_string());
+                payload.insert("category_id".to_string(), json!(cid));
             }
-            if let Some(tags_arr) = params.get("tags").and_then(Value::as_array) {
-                let mut seen = HashSet::new();
-                let clean_tags: Vec<String> = tags_arr
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .filter(|s| seen.insert(s.to_string()))
-                    .map(ToOwned::to_owned)
-                    .collect();
-                if clean_tags.is_empty() {
-                    form.insert("tags".to_string(), String::new());
-                } else {
-                    for (idx, t) in clean_tags.into_iter().enumerate() {
-                        form.insert(format!("tags[{idx}]"), t);
-                    }
-                }
+            if let Some(tags) = serialize_discourse_tags(params) {
+                payload.insert("tags".to_string(), Value::Array(tags));
             }
         }
-        if form.is_empty() {
+        if payload.is_empty() {
             return DiscourseStepOutput::Error {
                 error: DiscourseError::invalid_params("请至少提供标题、分类或标签中的一项修改"),
             };
         }
         return DiscourseStepOutput::Http {
-            request: HttpRequestSpec::put_form(
+            request: HttpRequestSpec::put_json(
                 format!("{LINUX_DO_ORIGIN}/t/-/{topic_id}.json"),
-                form,
+                Value::Object(payload).to_string(),
                 "update_topic_metadata",
             )
             .with_referer(format!("{LINUX_DO_ORIGIN}/t/{topic_id}")),

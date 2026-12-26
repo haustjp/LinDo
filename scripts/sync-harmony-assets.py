@@ -30,6 +30,7 @@ COMPOSE_DRAWABLES = ROOT / "composeApp/src/commonMain/composeResources/drawable"
 ICONS_JSON = MAIN_LINDO_ROOT / "shared/icons/lindo-icons.json"
 BRAND_DIR = MAIN_LINDO_ROOT / "design/brand-v3"
 BRAND_V4_DIR = MAIN_LINDO_ROOT / "design/brand-v4"
+BRAND_V5_DIR = MAIN_LINDO_ROOT / "design/brand-v5"
 CORE_ASSETS = MAIN_LINDO_ROOT / "crates/lindo-core/assets"
 ANDROID_ASSETS = MAIN_LINDO_ROOT / "composeApp/src/androidMain/assets"
 
@@ -432,20 +433,21 @@ def generate_launcher_icons() -> None:
         "black": "icon_bg_black",
         "amber": "icon_bg_amber",
     }
+    BRAND_V5_VARIANTS = ("amber", "ceramic", "sunset", "champagne")
     BRAND_V4_VARIANTS = ("amber", "ceramic", "sunset", "champagne")
 
     # Default launcher icon (`app_layered_image` / `layered_image`):
-    # Brand v4 `Lin · 双叶 Pro` adaptive auto (`lin-ceramic` light / `lin-amber` dark).
-    v4_light_dir = BRAND_V4_DIR / "harmonyos/lin-ceramic"
-    v4_dark_dir = BRAND_V4_DIR / "harmonyos/lin-amber"
+    # Brand v5「书页托光」adaptive auto (`emblem-ceramic` light / `emblem-amber` dark).
+    v5_light_dir = BRAND_V5_DIR / "harmonyos/emblem-ceramic"
+    v5_dark_dir = BRAND_V5_DIR / "harmonyos/emblem-amber"
     for target in (APP_SCOPE_MEDIA, ENTRY_MEDIA):
         target.mkdir(parents=True, exist_ok=True)
         dark_media = target.parent.parent / "dark/media"
         dark_media.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(v4_light_dir / "background.png", target / "background.png")
-        shutil.copyfile(v4_light_dir / "foreground.png", target / "foreground.png")
-        shutil.copyfile(v4_dark_dir / "background.png", dark_media / "background.png")
-        shutil.copyfile(v4_dark_dir / "foreground.png", dark_media / "foreground.png")
+        shutil.copyfile(v5_light_dir / "background.png", target / "background.png")
+        shutil.copyfile(v5_light_dir / "foreground.png", target / "foreground.png")
+        shutil.copyfile(v5_dark_dir / "background.png", dark_media / "background.png")
+        shutil.copyfile(v5_dark_dir / "foreground.png", dark_media / "foreground.png")
 
     # Legacy solid backgrounds for optional classic/mascot alternate icons.
     app_dark_media = APP_SCOPE_MEDIA.parent.parent / "dark/media"
@@ -457,7 +459,35 @@ def generate_launcher_icons() -> None:
         write_solid_png(APP_SCOPE_MEDIA / (LEGACY_BACKGROUNDS[name] + ".png"), canvas_size, canvas_size, color)
 
     alternate_icons = []
-    # Brand v4 fixed variants placed first in alternateIcons (default `""` is `lin_auto`).
+    # 1) Brand v5「书页托光」fixed variants placed first (default `""` is `emblem_auto`).
+    for variant in BRAND_V5_VARIANTS:
+        v_dir = BRAND_V5_DIR / "harmonyos" / f"emblem-{variant}"
+        bg_res = f"icon_bg_emblem_{variant}"
+        fg_res = f"icon_fg_emblem_{variant}"
+        shutil.copyfile(v_dir / "background.png", APP_SCOPE_MEDIA / f"{bg_res}.png")
+        shutil.copyfile(v_dir / "foreground.png", APP_SCOPE_MEDIA / f"{fg_res}.png")
+        name = f"emblem_{variant}"
+        resource = f"launcher_{name}"
+        layer = {"layered-image": {
+            "background": "$media:" + bg_res,
+            "foreground": "$media:" + fg_res,
+        }}
+        (APP_SCOPE_MEDIA / f"{resource}.json").write_text(json.dumps(layer, indent=2) + "\n", encoding="utf-8")
+        alternate_icons.append({"name": name, "icon": "$media:" + resource})
+
+    # 2) Preserved Brand v4 `Lin` variants (`lin_auto` adaptive + 4 fixed plates).
+    v4_light_dir = BRAND_V4_DIR / "harmonyos/lin-ceramic"
+    v4_dark_dir = BRAND_V4_DIR / "harmonyos/lin-amber"
+    shutil.copyfile(v4_light_dir / "background.png", APP_SCOPE_MEDIA / "icon_bg_lin_auto.png")
+    shutil.copyfile(v4_light_dir / "foreground.png", APP_SCOPE_MEDIA / "icon_fg_lin_auto.png")
+    shutil.copyfile(v4_dark_dir / "background.png", app_dark_media / "icon_bg_lin_auto.png")
+    shutil.copyfile(v4_dark_dir / "foreground.png", app_dark_media / "icon_fg_lin_auto.png")
+    (APP_SCOPE_MEDIA / "launcher_lin_auto.json").write_text(
+        json.dumps({"layered-image": {"background": "$media:icon_bg_lin_auto", "foreground": "$media:icon_fg_lin_auto"}}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    alternate_icons.append({"name": "lin_auto", "icon": "$media:launcher_lin_auto"})
+
     for variant in BRAND_V4_VARIANTS:
         v_dir = BRAND_V4_DIR / "harmonyos" / f"lin-{variant}"
         bg_res = f"icon_bg_lin_{variant}"
@@ -526,10 +556,14 @@ def main() -> int:
         if src.exists():
             copy_svg_ensuring_viewbox(src, dst)
 
-    # 3. Export HD brand transparent PNG (legacy mascot choices) + Brand v4 Lin in-app icons
+    # 3. Export HD brand transparent PNG (legacy mascot choices) + Brand v5 Emblem + Brand v4 Lin in-app icons
     mark_src = BRAND_DIR / "sources/mark-transparent.png"
     resize_png(mark_src, ENTRY_MEDIA / "lindo_mark.png", 256)
     for variant in ("amber", "ceramic", "sunset", "champagne"):
+        shutil.copyfile(
+            BRAND_V5_DIR / "harmonyos" / f"emblem-{variant}/preview-256.png",
+            ENTRY_MEDIA / f"lindo_emblem_{variant}.png",
+        )
         shutil.copyfile(
             BRAND_V4_DIR / "harmonyos" / f"lin-{variant}/preview-256.png",
             ENTRY_MEDIA / f"lindo_lin_{variant}.png",
@@ -543,16 +577,16 @@ def main() -> int:
         if core_src.exists() and ANDROID_ASSETS.is_dir():
             shutil.copyfile(core_src, ANDROID_ASSETS / script_name)
 
-    # 5. Generate the launcher and start-window resources (Brand v4 Lin default: ceramic light / amber dark).
+    # 5. Generate the launcher and start-window resources (Brand v5 Emblem default: ceramic light / amber dark).
     generate_launcher_icons()
     entry_dark_media = ENTRY_MEDIA.parent.parent / "dark/media"
     entry_dark_media.mkdir(parents=True, exist_ok=True)
-    resize_png(BRAND_V4_DIR / "desktop/macos/lin-ceramic-1024.png", ENTRY_MEDIA / "startIcon.png", 512)
-    resize_png(BRAND_V4_DIR / "desktop/macos/lin-amber-1024.png", entry_dark_media / "startIcon.png", 512)
+    resize_png(BRAND_V5_DIR / "desktop/macos/emblem-ceramic-1024.png", ENTRY_MEDIA / "startIcon.png", 512)
+    resize_png(BRAND_V5_DIR / "desktop/macos/emblem-amber-1024.png", entry_dark_media / "startIcon.png", 512)
 
     print(
         f"Generated LinDoIconCatalog.ets ({len(icons)} icons: {len(base_icons)}+{len(EXTRA_ICONS)} base + {len(badge_icons)} badges), "
-        f"Brand v4 Lin default/alternate HarmonyOS launcher & start icons (legacy icons preserved)."
+        f"Brand v5 Emblem default + preserved Brand v4 Lin & legacy HarmonyOS launcher & start icons."
     )
     return 0
 

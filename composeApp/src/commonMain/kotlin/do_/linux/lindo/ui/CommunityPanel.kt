@@ -309,10 +309,14 @@ internal class CommunityPanelState(val owner: String) {
 }
 
 @Composable
-internal fun CommunityPanel(state: CommunityPanelState, web: (String) -> Unit) {
+internal fun CommunityPanel(
+    state: CommunityPanelState,
+    onInspectUser: ((username: String, hideChatAction: Boolean) -> Unit)? = null,
+    web: (String) -> Unit
+) {
     val page = state.page ?: return
     if (page == CommunityPage.CHAT) {
-        key(state.owner) { ChatPanel(state, web) }
+        key(state.owner) { ChatPanel(state, onInspectUser, web) }
         return
     }
     if (page == CommunityPage.APPS) {

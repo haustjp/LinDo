@@ -614,6 +614,7 @@ impl BridgeEngine {
             rt.bg_challenge_until = None;
             rt.challenge_429_streak = 0;
             rt.cf_attention_notified = false;
+            rt.message_bus.on_verify_passed();
         }
     }
 
@@ -780,7 +781,11 @@ impl BridgeEngine {
         op: &str,
         params: Value,
     ) -> Result<Value, String> {
-        crate::discourse::execute_async(self, app, op, params).await
+        match op {
+            "poll_message_bus" => self.poll_message_bus_isolated(app, params).await,
+            "message_bus_status" => Ok(self.message_bus_status_json()),
+            _ => crate::discourse::execute_async(self, app, op, params).await,
+        }
     }
 
     pub async fn request(
@@ -976,6 +981,8 @@ impl BridgeEngine {
     ) {
         self.reset_reading_sync_challenge(app, true);
         self.reset_reading_timings_backoff();
+        self.inner.lock().unwrap().message_bus.on_session_changed();
+        self.cancel_active_message_bus_poll();
         crate::unified_net_guard::reset_reading_sync_for_session_change(scope_hint, true);
     }
 
@@ -992,6 +999,25 @@ impl BridgeEngine {
             "snoozedUntilMs": st["snoozedUntilMs"],
             "snoozedNetSig": st["snoozedNetSig"],
         })
+    }
+
+    fn form_or_json_field(form: Option<&HashMap<String, String>>, key: &str) -> Option<String> {
+        let map = form?;
+        if let Some(v) = map.get(key) {
+            return Some(v.clone());
+        }
+        let raw_json = map.get("__lindo_json_body__")?;
+        let parsed: Value = serde_json::from_str(raw_json).ok()?;
+        let field = parsed.get(key)?;
+        if let Some(s) = field.as_str() {
+            Some(s.to_string())
+        } else if let Some(n) = field.as_i64() {
+            Some(n.to_string())
+        } else if let Some(n) = field.as_u64() {
+            Some(n.to_string())
+        } else {
+            None
+        }
     }
 
     pub(super) async fn request_unlocked(
@@ -1591,9 +1617,9 @@ impl BridgeEngine {
                     let message = if matches!(phase, "init" | "csrf" | "csrf_body" | "csrf_shared" | "cancelled_before_dispatch")
                         && value.is_some_and(|v| v["targetDispatched"] == false) {
                         "发送前的连接准备中断，内容尚未提交，请稍后再试"
-                    } else if form.as_ref().is_some_and(|f| f.contains_key("topic_id")) {
+                    } else if Self::form_or_json_field(form.as_ref(), "topic_id").is_some() {
                         "未收到完整的回复回执，请先查看话题，确认后再决定是否重发"
-                    } else if form.as_ref().and_then(|f| f.get("archetype")).is_some_and(|a| a == "private_message") {
+                    } else if Self::form_or_json_field(form.as_ref(), "archetype").as_deref() == Some("private_message") {
                         "未收到完整的私信回执，请先查看已发送的私信，再决定是否重发"
                     } else {
                         "未收到完整的发帖回执，请先查看话题列表，再决定是否重发"
@@ -1867,8 +1893,13 @@ impl BridgeEngine {
         let wait_only = status == 429 && rate_limited_ms.is_some();
         if is_timings_req {
             self.note_timing_response(Instant::now(), is_challenge && !wait_only, rate_limited_ms);
-            if is_challenge && !is_challenge_429 && !wait_only && self.note_timings_hard_challenge() {
-                let _ = app.emit("lindo://reading-sync-verify-needed", true);
+            if is_challenge && !is_challenge_429 && !wait_only {
+                let emit_verify_pill = self.note_timings_hard_challenge();
+                if emit_verify_pill {
+                    let _ = app.emit("lindo://reading-sync-verify-needed", true);
+                } else {
+                    self.maybe_spawn_silent_reading_sync_refresh(app);
+                }
             } else if (200..300).contains(&status) && !is_challenge {
                 self.clear_reading_sync_challenge_state(Some(app));
             }
@@ -2146,7 +2177,9 @@ impl BridgeEngine {
         }
 
         if !in_verification && is_challenge && method_upper == "POST" && url == "https://linux.do/posts.json" {
-            if let Some(id) = form.as_ref().and_then(|f| f.get("topic_id")).and_then(|id| id.parse::<u64>().ok()) {
+            if let Some(id) = Self::form_or_json_field(form.as_ref(), "topic_id")
+                .and_then(|id| id.parse::<u64>().ok())
+            {
                 self.inner.lock().unwrap().last_challenge_url = Some(format!("https://linux.do/t/{id}"));
             }
         }
@@ -2184,11 +2217,15 @@ impl BridgeEngine {
         // `confirm_passive_expiry` -> `observe_guest_session` so an unconfirmed single 404
         // (or an interrupted pre-verify check) never leaves a false re-login banner stuck.
         if !in_verification && is_logged_in && method_upper == "GET" && url == "https://linux.do/session/current.json" {
-            if let Some((username, _)) = self.passive_identity(session_gen, request_navigation) {
+            if let Some((username, live_t)) = self.passive_identity(session_gen, request_navigation) {
                 if Self::session_login_hint(&eval_res, &username) == Some(false) {
                     let key = self.session_recovery_key(session_gen, request_navigation);
                     let mut rt = self.inner.lock().unwrap();
-                    rt.session_auth.note_authenticated_evidence();
+                    if let Some(ref tok) = live_t {
+                        rt.session_auth.note_authenticated_evidence_for_token(tok);
+                    } else {
+                        rt.session_auth.note_authenticated_evidence();
+                    }
                     if rt.writes_paused(key, Instant::now()) { rt.uncertain_session = None; }
                     drop(rt);
                     let _ = app.emit("lindo://session-login-hint", json!({ "username": username, "needed": false }));
@@ -2207,6 +2244,7 @@ impl BridgeEngine {
         if !in_verification && !is_challenge && status != 429
             && (is_unauth || had_unauth_logged_hdr || session_rejected || weak_background_signal)
         {
+            let from_foreground_unauth = !is_background && (is_unauth || session_rejected);
             if let (Some(key), Some(eng)) = (
                 self.session_recovery_key(session_gen, request_navigation),
                 app.bridge_engine(),
@@ -2216,7 +2254,7 @@ impl BridgeEngine {
                     let app_clone = app.clone();
                     spawn_async(async move {
                         eng_clone.confirm_passive_expiry(
-                            &app_clone, session_gen, request_navigation, key, passive_auth_read,
+                            &app_clone, session_gen, request_navigation, key, passive_auth_read, from_foreground_unauth,
                         ).await;
                     });
                 }

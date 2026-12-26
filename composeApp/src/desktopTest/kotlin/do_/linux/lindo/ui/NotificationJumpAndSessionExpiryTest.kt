@@ -55,6 +55,10 @@ class NotificationJumpAndSessionExpiryTest {
         LinuxDoRepository.clearAllLocalCaches()
         ScreenTrackEngine.resetSessionState()
         UserPresenceService.setAppForeground(true)
+        do_.linux.lindo.core.notify.LocalMessageNotificationBridge.onDeliver = null
+        do_.linux.lindo.core.notify.LocalMessageNotificationBridge.onRequestPermissionIfNeeded = null
+        do_.linux.lindo.core.notify.LocalMessageNotificationBridge.consumeOpenMessagesRoute()
+        do_.linux.lindo.core.notify.LocalMessageNotificationBridge.reset()
     }
 
     private fun <T> edt(block: () -> T): T {

@@ -1,4 +1,5 @@
 import { LengthMetrics } from '@kit.ArkUI';
+import { pasteboard } from '@kit.BasicServicesKit';
 import { LinDoCopy } from '../core/copy/LinDoCopy';
 import {
   formatRelativeTime,
@@ -7,7 +8,6 @@ import {
   UserActivityRow
 } from '../core/model/LinuxDoModels';
 import { ApiResult, DiscourseClient } from '../core/network/DiscourseClient';
-import { SessionStore } from '../core/storage/SessionStore';
 import {
   DEFAULT_LIGHT_PALETTE,
   formatCompactNumber,
@@ -71,6 +71,9 @@ export struct PublicUserCardOverlay {
   @Prop topAvoidVp: number = 0;
   @Prop bottomAvoidVp: number = 0;
   @Prop enableAnimations: boolean = true;
+  @Prop echRoutingMode: string = 'ech_force_direct';
+  @Prop @Watch('onRetrySignalChanged') retrySignal: number = 0;
+  @Prop showDirectChatAction: boolean = true;
 
   onClose: () => void = () => {};
   onOpenTopicFloor: (topicId: number, postNumber: number) => void = () => {};
@@ -78,6 +81,7 @@ export struct PublicUserCardOverlay {
   onSendPm: (targetUsername: string) => void = () => {};
   onStartDirectChat: (targetUsername: string) => void = () => {};
   onRequireLogin: () => void = () => {};
+  onSwitchNetworkModeAndRetry: (nextMode: string) => void = () => {};
   onToast: (msg: string) => void = () => {};
 
   @State private card: PublicUserCardModel | null = null;
@@ -94,7 +98,6 @@ export struct PublicUserCardOverlay {
   @State private badges: GrantedBadgeItem[] = [];
   @State private selectedBadge: GrantedBadgeItem | null = null;
   @State private tabLoading: boolean = false;
-  @State private storedAnimationsEnabled: boolean = true;
   private profileReqSeq: number = 0;
   private tabReqSeq: number = 0;
   private backInterceptorId: number = 0;
@@ -102,7 +105,6 @@ export struct PublicUserCardOverlay {
 
   aboutToAppear(): void {
     this.disposed = false;
-    this.storedAnimationsEnabled = SessionStore.loadPreferences().enableAnimations;
     this.backInterceptorId = BackNavigationBridge.register((): boolean => {
       if (this.selectedBadge !== null) {
         this.selectedBadge = null;
@@ -113,6 +115,12 @@ export struct PublicUserCardOverlay {
     this.loadProfileAndTab();
   }
 
+  private onRetrySignalChanged(): void {
+    if (!this.disposed && this.retrySignal > 0 && this.username.trim().length > 0) {
+      this.loadProfileAndTab();
+    }
+  }
+
   aboutToDisappear(): void {
     this.disposed = true;
     this.profileReqSeq += 1;
@@ -121,6 +129,22 @@ export struct PublicUserCardOverlay {
       BackNavigationBridge.unregister(this.backInterceptorId);
       this.backInterceptorId = 0;
     }
+  }
+
+  private copyHandle(handle: string): void {
+    const text: string = '@' + handle.replace(/^@+/, '').trim();
+    try {
+      const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+      pasteboard.getSystemPasteboard().setData(data).then(() => {
+        this.onToast('已复制 ' + text);
+      }).catch(() => {});
+    } catch (_err) {
+      // ignore
+    }
+  }
+
+  private isSelfProfile(): boolean {
+    return this.card !== null && this.card.username.toLowerCase() === this.viewerUsername.toLowerCase();
   }
 
   private animEnabled(): boolean {
@@ -466,64 +490,6 @@ export struct PublicUserCardOverlay {
             .fontColor(this.palette.inkPrimary)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-
-          if (this.card !== null && this.card.username.toLowerCase() !== this.viewerUsername.toLowerCase()) {
-            Row({ space: 6 }) {
-              Text(this.isFollowingUser ? '已关注' : '+ 关注')
-                .fontSize(13)
-                .fontWeight(600)
-                .fontColor(this.followBusy
-                  ? this.palette.inkTertiary
-                  : (this.isFollowingUser ? this.palette.inkSecondary : this.palette.brandGold))
-                .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-                .borderRadius(14)
-                .backgroundColor(this.isFollowingUser ? this.palette.subtleSurface : withHexAlpha(this.palette.brandGold, '18'))
-                .onClick(() => {
-                  this.handleToggleFollow();
-                })
-
-              Row({ space: 4 }) {
-                LinDoIcon({ name: 'Mail', sizeVp: 14, color: this.palette.inkPrimary })
-                Text('发私信')
-                  .fontSize(13)
-                  .fontWeight(600)
-                  .fontColor(this.palette.inkPrimary)
-              }
-              .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-              .borderRadius(14)
-              .backgroundColor(this.palette.subtleSurface)
-              .alignItems(VerticalAlign.Center)
-              .onClick(() => {
-                if (!this.isLoggedIn) {
-                  this.onRequireLogin();
-                  return;
-                }
-                if (this.card !== null) {
-                  this.onSendPm(this.card.username);
-                }
-              })
-
-              if (this.card.canChatUser) {
-                Row({ space: 4 }) {
-                  LinDoIcon({ name: 'MessageCircle', sizeVp: 14, color: this.palette.inkPrimary })
-                  Text('发起聊天')
-                    .fontSize(13)
-                    .fontWeight(600)
-                    .fontColor(this.palette.inkPrimary)
-                }
-                .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-                .borderRadius(14)
-                .backgroundColor(this.palette.subtleSurface)
-                .alignItems(VerticalAlign.Center)
-                .onClick(() => {
-                  if (this.card !== null) {
-                    this.onStartDirectChat(this.card.username);
-                  }
-                })
-              }
-            }
-            .alignItems(VerticalAlign.Center)
-          }
         }
         .width('100%')
         .height(48 + this.topAvoidVp)
@@ -570,29 +536,31 @@ export struct PublicUserCardOverlay {
                 .width('100%')
                 .alignItems(VerticalAlign.Center)
 
-                if (this.hasDistinctHandle() || (this.card !== null && this.card.trustLevel >= 0)) {
-                  Row({ space: 6 }) {
-                    if (this.hasDistinctHandle()) {
-                      Text('@' + (this.card !== null ? this.card.username : this.username))
-                        .fontSize(12.5)
-                        .fontColor(this.palette.inkSecondary)
-                        .maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        .flexShrink(1)
-                    }
+                Row({ space: 6 }) {
+                  Text('@' + (this.card !== null ? this.card.username : this.username))
+                    .fontSize(12.5)
+                    .fontColor(this.palette.inkSecondary)
+                    .maxLines(2)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .flexShrink(1)
+                    .onClick(() => {
+                      const target: string = this.card !== null ? this.card.username : this.username;
+                      if (target.trim().length > 0) {
+                        this.copyHandle(target);
+                      }
+                    })
 
-                    if (this.card !== null && this.card.trustLevel >= 0) {
-                      Text(this.trustLevelBadgeLabel(this.card.trustLevel))
-                        .fontSize(11)
-                        .fontWeight(600)
-                        .fontColor(this.palette.activeChipText)
-                        .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
-                        .borderRadius(5)
-                        .backgroundColor(this.palette.activeChipBg)
-                    }
+                  if (this.card !== null && this.card.trustLevel >= 0) {
+                    Text(this.trustLevelBadgeLabel(this.card.trustLevel))
+                      .fontSize(11)
+                      .fontWeight(600)
+                      .fontColor(this.palette.activeChipText)
+                      .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
+                      .borderRadius(this.palette.isLightweight ? 0 : 5)
+                      .backgroundColor(this.palette.activeChipBg)
                   }
-                  .alignItems(VerticalAlign.Center)
                 }
+                .alignItems(VerticalAlign.Center)
 
                 if (this.card !== null) {
                   UserTitleTag({
@@ -601,6 +569,14 @@ export struct PublicUserCardOverlay {
                     palette: this.palette,
                     fontSizeFp: 12
                   })
+                  if (this.card.statusDescription.trim().length > 0 || this.card.statusEmoji.trim().length > 0) {
+                    Text((this.card.statusEmoji.trim().length > 0 ? (':' + this.card.statusEmoji.trim() + ': ') : '') +
+                      this.card.statusDescription.trim())
+                      .fontSize(12)
+                      .fontColor(this.palette.inkSecondary)
+                      .maxLines(2)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  }
                 }
               }
               .layoutWeight(1)
@@ -608,14 +584,91 @@ export struct PublicUserCardOverlay {
             }
             .width('100%')
 
+            // 专属操作行（对齐 Android PublicUserCardSheet：脱离顶栏，给名字与 @id 充足显示空间）
+            if (this.card !== null && !this.isSelfProfile()) {
+              Row({ space: 8 }) {
+                Row({ space: 5 }) {
+                  Text(this.isFollowingUser ? '已关注' : '+ 关注')
+                    .fontSize(13)
+                    .fontWeight(600)
+                    .fontColor(this.followBusy
+                      ? this.palette.inkTertiary
+                      : (this.isFollowingUser ? this.palette.inkSecondary : this.palette.brandGold))
+                }
+                .layoutWeight(1)
+                .height(38)
+                .justifyContent(FlexAlign.Center)
+                .alignItems(VerticalAlign.Center)
+                .borderRadius(this.palette.isLightweight ? 0 : 10)
+                .backgroundColor(this.isFollowingUser ? this.palette.subtleSurface : withHexAlpha(this.palette.brandGold, '1A'))
+                .border({ width: 0.5, color: this.isFollowingUser ? this.palette.hairline : withHexAlpha(this.palette.brandGold, '55') })
+                .onClick(() => {
+                  this.handleToggleFollow();
+                })
+
+                Row({ space: 5 }) {
+                  LinDoIcon({ name: 'Mail', sizeVp: 14, color: this.palette.inkPrimary })
+                  Text('发私信')
+                    .fontSize(13)
+                    .fontWeight(600)
+                    .fontColor(this.palette.inkPrimary)
+                }
+                .layoutWeight(1)
+                .height(38)
+                .justifyContent(FlexAlign.Center)
+                .alignItems(VerticalAlign.Center)
+                .borderRadius(this.palette.isLightweight ? 0 : 10)
+                .backgroundColor(this.palette.subtleSurface)
+                .border({ width: 0.5, color: this.palette.hairline })
+                .onClick(() => {
+                  if (!this.isLoggedIn) {
+                    this.onRequireLogin();
+                    return;
+                  }
+                  if (this.card !== null) {
+                    this.onSendPm(this.card.username);
+                  }
+                })
+
+                if (this.card.canChatUser && this.showDirectChatAction) {
+                  Row({ space: 5 }) {
+                    LinDoIcon({ name: 'MessageCircle', sizeVp: 14, color: this.palette.inkPrimary })
+                    Text('发起聊天')
+                      .fontSize(13)
+                      .fontWeight(600)
+                      .fontColor(this.palette.inkPrimary)
+                  }
+                  .layoutWeight(1)
+                  .height(38)
+                  .justifyContent(FlexAlign.Center)
+                  .alignItems(VerticalAlign.Center)
+                  .borderRadius(this.palette.isLightweight ? 0 : 10)
+                  .backgroundColor(this.palette.subtleSurface)
+                  .border({ width: 0.5, color: this.palette.hairline })
+                  .onClick(() => {
+                    if (this.card !== null) {
+                      this.onStartDirectChat(this.card.username);
+                    }
+                  })
+                }
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+            }
+
             if (this.loadingCard && this.card === null) {
               this.profileSkeleton()
             } else if ((this.errorMsg.length > 0 || this.card === null) && this.card === null) {
               LinDoLoadFailure({
                 message: this.errorMsg.length > 0 ? this.errorMsg : '无法获取用户资料',
                 palette: this.palette,
+                echRoutingMode: this.echRoutingMode,
+                enableNetworkSwitch: true,
                 onRetry: () => {
                   this.loadProfileAndTab();
+                },
+                onSwitchModeAndRetry: (nextMode: string) => {
+                  this.onSwitchNetworkModeAndRetry(nextMode);
                 }
               })
             } else if (this.card !== null) {
@@ -678,7 +731,7 @@ export struct PublicUserCardOverlay {
                 .width('100%')
               }
 
-              // 精选徽章图标横滚速览条（对齐 Android badges_strip）
+              // 精选徽章图标横滚速览条（对齐 Android badges_strip，无框裸图标）
               if (this.card.featuredBadges.length > 0) {
                 Scroll() {
                   Row({ space: 12 }) {
@@ -689,10 +742,8 @@ export struct PublicUserCardOverlay {
                           sizeVp: 23
                         })
                       }
-                      .width(34)
-                      .height(34)
-                      .borderRadius(17)
-                      .backgroundColor(this.palette.subtleSurface)
+                      .width(36)
+                      .height(36)
                       .onClick(() => {
                         this.selectedBadge = fb;
                       })

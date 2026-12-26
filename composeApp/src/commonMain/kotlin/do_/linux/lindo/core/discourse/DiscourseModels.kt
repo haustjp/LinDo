@@ -42,7 +42,8 @@ internal data class ComposerTagOption(
 internal data class ComposerTagChoices(
     val options: List<ComposerTagOption>,
     val forbiddenMessage: String? = null,
-    val requiredGroup: String? = null
+    val requiredGroup: String? = null,
+    val maxTagsPerTopic: Int = 5
 )
 
 data class BrowseTagOption(

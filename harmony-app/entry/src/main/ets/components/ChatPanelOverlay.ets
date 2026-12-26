@@ -13,6 +13,7 @@ import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { DiagnosticLogger } from '../core/diagnostics/DiagnosticLogger';
 import { ArkWebApiBridge } from '../core/network/ArkWebApiBridge';
 import { ApiResult, DiscourseClient } from '../core/network/DiscourseClient';
+import { SessionStore } from '../core/storage/SessionStore';
 import {
   areChatMessagesGrouped,
   ChatAttachment,
@@ -402,6 +403,9 @@ struct ChatMessageBubbleItem {
                 .fontColor(this.palette.inkPrimary)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .onClick(() => {
+                  this.onTapAuthor(this.message.author, this.resolvedAuthorAvatar());
+                })
             }
 
             if (this.message.quote !== null) {
@@ -572,13 +576,14 @@ export struct ChatPanelOverlay {
   @Prop embeddedDirectoryMode: boolean = false;
   @Prop @Watch('onExternalFilterChanged') externalFilter: string = '';
   @Prop @Watch('onDirectoryRefreshSignalChanged') directoryRefreshSignal: number = 0;
+  @Prop @Watch('onDirectoryTopSignalChanged') directoryTopSignal: number = 0;
 
   onChangeChannel: (channelId: number) => void = () => {};
   onDirectoryStateChanged: (loading: boolean, failed: boolean) => void = () => {};
   onClose: () => void = () => {};
   onOpenWebChat: (url: string) => void = () => {};
   onTriggerVerify: () => void = () => {};
-  onInspectUser: (username: string) => void = () => {};
+  onInspectUser: (username: string, hideChatAction?: boolean) => void = () => {};
   onOpenLightbox: (urls: string[], index: number) => void = () => {};
   onOpenUrl: (url: string) => void = () => {};
   onUnreadChanged: (count: number) => void = () => {};
@@ -621,8 +626,6 @@ export struct ChatPanelOverlay {
   @State private chatBar: boolean = false;
   @State @Watch('onRoomVisibilityChanged') private toolMode: ChatToolMode = 'none';
   @State @Watch('onRoomVisibilityChanged') private showRoomMoreMenu: boolean = false;
-  @State @Watch('onRoomVisibilityChanged') private activePersonMenuUser: string = '';
-  @State private activePersonMenuAvatar: string = '';
   @State @Watch('onRoomVisibilityChanged') private activeMessageMenu: ChatMessage | null = null;
 
   private roomListScroller: ListScroller = new ListScroller();
@@ -657,7 +660,7 @@ export struct ChatPanelOverlay {
     } else {
       this.activeFilter = ChatRuntimeStore.filter;
     }
-    this.chatRich = true;
+    this.chatRich = SessionStore.loadPreferences().chatRich;
     this.chatBar = ChatRuntimeStore.chatBar;
     if (ChatRuntimeStore.channels !== null) {
       this.channels = ChatRuntimeStore.channels;
@@ -748,10 +751,6 @@ export struct ChatPanelOverlay {
       this.showRoomMoreMenu = false;
       return true;
     }
-    if (this.activePersonMenuUser.length > 0) {
-      this.activePersonMenuUser = '';
-      return true;
-    }
     if (this.activeMessageMenu !== null) {
       this.activeMessageMenu = null;
       return true;
@@ -775,7 +774,6 @@ export struct ChatPanelOverlay {
     this.clearHighlightTimer();
     this.toolMode = 'none';
     this.showRoomMoreMenu = false;
-    this.activePersonMenuUser = '';
     this.activeMessageMenu = null;
     if (this.activeChannelId > 0) {
       this.enterRoom(this.activeChannelId);
@@ -797,6 +795,29 @@ export struct ChatPanelOverlay {
     } else if (this.activeChannelId <= 0 && !this.directoryLoading) {
       this.syncChannelsFromStore();
     }
+  }
+
+  onDirectoryTopSignalChanged(): void {
+    if (this.disposed || this.activeChannelId > 0) {
+      return;
+    }
+    try {
+      this.directoryListScroller.scrollToIndex(0, false, ScrollAlign.START);
+    } catch (_err) {
+      // Directory list not attached yet.
+    }
+  }
+
+  private inspectChatUser(rawUsername: string): void {
+    const clean: string = rawUsername.trim();
+    if (clean.length === 0) {
+      return;
+    }
+    const room: ChatChannel | null = this.currentRoomChannel();
+    const peer: string = this.roomPeerUsername();
+    const isCurrentDmPeer: boolean = (room === null || room.direct) &&
+      peer.length > 0 && peer.toLowerCase() === clean.toLowerCase();
+    this.onInspectUser(clean, isCurrentDmPeer);
   }
 
   onVerifyRestoreChanged(): void {
@@ -1307,7 +1328,7 @@ export struct ChatPanelOverlay {
   private readableLatestId(row: ChatChannel | null): number {
     if (this.disposed || this.covered || this.roomScrolling || !this.appInForeground || this.activeChannelId <= 0 || !row ||
       this.hasIncomingBanner() || this.showRoomMoreMenu || this.toolMode !== 'none' ||
-      this.activeMessageMenu !== null || this.activePersonMenuUser.length > 0 || this.uploadingFile ||
+      this.activeMessageMenu !== null || this.uploadingFile ||
       !this.roomReady || !this.atLatestMessage || this.roomTask !== 'NONE' || this.roomLastFailure !== 'NONE' ||
       this.roomMessages.length === 0 || ChatRuntimeStore.remaining(row) <= row.threadUnread) {
       return 0;
@@ -2180,8 +2201,7 @@ export struct ChatPanelOverlay {
         .onClick(() => {
           const peer: string = this.roomPeerUsername();
           if (peer.length > 0) {
-            this.activePersonMenuUser = peer;
-            this.activePersonMenuAvatar = this.roomPeerAvatar();
+            this.inspectChatUser(peer);
           }
         })
 
@@ -2202,6 +2222,12 @@ export struct ChatPanelOverlay {
         }
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
+        .onClick(() => {
+          const peer: string = this.roomPeerUsername();
+          if (peer.length > 0) {
+            this.inspectChatUser(peer);
+          }
+        })
 
         Stack({ alignContent: Alignment.Center }) {
           RefreshActionIcon({ palette: this.palette, loading: this.roomTask === 'REFRESH',
@@ -2311,9 +2337,8 @@ export struct ChatPanelOverlay {
                     onOpenMessageMenu: () => {
                       this.activeMessageMenu = msg;
                     },
-                    onTapAuthor: (uname: string, avatar: string) => {
-                      this.activePersonMenuUser = uname;
-                      this.activePersonMenuAvatar = avatar;
+                    onTapAuthor: (uname: string, _avatar: string) => {
+                      this.inspectChatUser(uname);
                     },
                     onJumpQuote: (qId: number) => {
                       this.jumpToMessageById(qId);
@@ -2664,7 +2689,7 @@ export struct ChatPanelOverlay {
           } else {
             LinDoIcon({
               name: 'Send',
-              sizeVp: 20,
+              sizeVp: 21,
               color: this.canSendNow()
                 ? this.palette.brandGold
                 : withHexAlpha(this.palette.inkTertiary, '8C')
@@ -2673,9 +2698,6 @@ export struct ChatPanelOverlay {
         }
         .width(44)
         .height(44)
-        .borderRadius(22)
-        .backgroundColor(this.palette.subtleSurface)
-        .border({ width: 0.5, color: this.palette.hairline })
         .accessibilityText(this.roomTask === 'SEND' ? '发送中' : '发送')
         .enabled(this.canSendNow())
         .onClick(() => {
@@ -2731,82 +2753,6 @@ export struct ChatPanelOverlay {
       .backgroundColor(this.palette.elevatedCardSurface)
       .border({ width: 0.5, color: this.palette.hairline })
       .shadow({ radius: 16, color: '#33000000', offsetX: 0, offsetY: 6 })
-    }
-    .width('100%')
-    .height('100%')
-  }
-
-  @Builder
-  private personActionDialog() {
-    Stack({ alignContent: Alignment.Center }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#55000000')
-        .onClick(() => {
-          this.activePersonMenuUser = '';
-        })
-
-      Column({ space: 0 }) {
-        Row({ space: 10 }) {
-          ChatMarkBadge({
-            title: this.activePersonMenuUser,
-            isPublicChannel: false,
-            avatarTemplate: this.activePersonMenuAvatar,
-            sizeVp: 42,
-            palette: this.palette
-          })
-          Text('@' + this.activePersonMenuUser)
-            .fontSize(15)
-            .fontWeight(600)
-            .fontColor(this.palette.inkPrimary)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1)
-        }
-        .width('100%')
-        .padding({ left: 16, right: 16, top: 14, bottom: 12 })
-
-        Divider().color(this.palette.hairline).strokeWidth(0.5)
-
-        Row({ space: 10 }) {
-          LinDoIcon({ name: 'User', sizeVp: 17, color: this.palette.inkPrimary })
-          Text('查看用户主页')
-            .fontSize(14.5)
-            .fontColor(this.palette.inkPrimary)
-        }
-        .width('100%')
-        .height(46)
-        .padding({ left: 16, right: 16 })
-        .onClick(() => {
-          const u: string = this.activePersonMenuUser;
-          this.activePersonMenuUser = '';
-          this.onInspectUser(u);
-        })
-
-        Divider().color(this.palette.hairline).strokeWidth(0.5)
-
-        Row({ space: 10 }) {
-          LinDoIcon({ name: 'Copy', sizeVp: 17, color: this.palette.inkPrimary })
-          Text('复制用户名')
-            .fontSize(14.5)
-            .fontColor(this.palette.inkPrimary)
-        }
-        .width('100%')
-        .height(46)
-        .padding({ left: 16, right: 16 })
-        .onClick(() => {
-          const u: string = this.activePersonMenuUser;
-          this.activePersonMenuUser = '';
-          this.copyTextToClipboard(u, '已复制 @' + u);
-        })
-      }
-      .width('78%')
-      .constraintSize({ maxWidth: 290 })
-      .borderRadius(16)
-      .backgroundColor(this.palette.elevatedCardSurface)
-      .border({ width: 0.5, color: this.palette.hairline })
-      .shadow({ radius: 18, color: '#33000000', offsetX: 0, offsetY: 6 })
     }
     .width('100%')
     .height('100%')
@@ -2897,10 +2843,6 @@ export struct ChatPanelOverlay {
         this.roomMoreMenuDialog()
       }
 
-      if (this.activePersonMenuUser.length > 0) {
-        this.personActionDialog()
-      }
-
       if (this.activeMessageMenu !== null) {
         this.messageContextMenuDialog()
       }
@@ -2934,6 +2876,7 @@ export struct ChatPanelOverlay {
           },
           onToggleChatRich: (val: boolean) => {
             this.chatRich = val;
+            SessionStore.saveChatRich(val);
           },
           onToggleChatBar: (val: boolean) => {
             this.chatBar = val;

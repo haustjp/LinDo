@@ -986,6 +986,19 @@ export struct PostRichContent {
           this.scanSpansForEmojis(row[c]);
         }
       }
+      for (let hb = 0; hb < b.tableHeaderBlocks.length; hb++) {
+        if (b.tableHeaderBlocks[hb].length > 0) {
+          this.scanBlockListForEmojis(b.tableHeaderBlocks[hb]);
+        }
+      }
+      for (let rb = 0; rb < b.tableRowsBlocks.length; rb++) {
+        const blockRow: Array<RichBlockNode[]> = b.tableRowsBlocks[rb];
+        for (let cb = 0; cb < blockRow.length; cb++) {
+          if (blockRow[cb].length > 0) {
+            this.scanBlockListForEmojis(blockRow[cb]);
+          }
+        }
+      }
       if (b.innerBlocks.length > 0) {
         this.scanBlockListForEmojis(b.innerBlocks);
       }
@@ -2036,6 +2049,18 @@ export struct PostRichContent {
     .border({ width: 0.5, color: this.palette.hairline })
   }
 
+  private tableHeaderCellBlocks(block: RichBlockNode, colIdx: number): RichBlockNode[] {
+    return colIdx < block.tableHeaderBlocks.length ? block.tableHeaderBlocks[colIdx] : [];
+  }
+
+  private tableBodyCellBlocks(block: RichBlockNode, rowIdx: number, colIdx: number): RichBlockNode[] {
+    if (rowIdx >= block.tableRowsBlocks.length) {
+      return [];
+    }
+    const row: Array<RichBlockNode[]> = block.tableRowsBlocks[rowIdx];
+    return colIdx < row.length ? row[colIdx] : [];
+  }
+
   @Builder
   private renderTableBlock(block: RichBlockNode, key: string, allImgs: RichImageItem[]) {
     Scroll() {
@@ -2043,8 +2068,14 @@ export struct PostRichContent {
         if (block.tableHeaderRich.length > 0) {
           Flex({ direction: FlexDirection.Row, alignItems: ItemAlign.Stretch }) {
             ForEach(block.tableHeaderRich, (thSpans: RichInlineSpan[], ti: number) => {
-              Column() {
-                this.renderRichInlineContent(thSpans, 12.5 * this.fontScale, 19 * this.fontScale, this.palette.inkPrimary, allImgs, key + '_thr_' + ti.toString(), true, false, true)
+              Column({ space: 4 }) {
+                if (this.tableHeaderCellBlocks(block, ti).length > 0) {
+                  ForEach(this.tableHeaderCellBlocks(block, ti), (nested: RichBlockNode, nbi: number) => {
+                    this.renderLeafBlock(nested, key + '_thb_' + ti.toString() + '_' + nbi.toString(), allImgs, this.palette.inkPrimary, true)
+                  }, (_nb: RichBlockNode, nbi: number) => key + '_thb_' + ti.toString() + '_' + nbi.toString())
+                } else {
+                  this.renderRichInlineContent(thSpans, 12.5 * this.fontScale, 19 * this.fontScale, this.palette.inkPrimary, allImgs, key + '_thr_' + ti.toString(), true, false, true)
+                }
               }
               .width(160)
               .padding(8)
@@ -2077,8 +2108,14 @@ export struct PostRichContent {
           ForEach(block.tableRowsRich, (tr: Array<RichInlineSpan[]>, ri: number) => {
             Flex({ direction: FlexDirection.Row, alignItems: ItemAlign.Stretch }) {
               ForEach(tr, (tdSpans: RichInlineSpan[], ci: number) => {
-                Column() {
-                  this.renderRichInlineContent(tdSpans, 12.5 * this.fontScale, 19 * this.fontScale, this.palette.inkBody, allImgs, key + '_tdr_' + ri.toString() + '_' + ci.toString(), false, false, true)
+                Column({ space: 4 }) {
+                  if (this.tableBodyCellBlocks(block, ri, ci).length > 0) {
+                    ForEach(this.tableBodyCellBlocks(block, ri, ci), (nested: RichBlockNode, nbi: number) => {
+                      this.renderLeafBlock(nested, key + '_tdb_' + ri.toString() + '_' + ci.toString() + '_' + nbi.toString(), allImgs, this.palette.inkBody, true)
+                    }, (_nb: RichBlockNode, nbi: number) => key + '_tdb_' + ri.toString() + '_' + ci.toString() + '_' + nbi.toString())
+                  } else {
+                    this.renderRichInlineContent(tdSpans, 12.5 * this.fontScale, 19 * this.fontScale, this.palette.inkBody, allImgs, key + '_tdr_' + ri.toString() + '_' + ci.toString(), false, false, true)
+                  }
                 }
                 .width(160)
                 .padding(8)

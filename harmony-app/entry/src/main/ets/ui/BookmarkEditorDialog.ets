@@ -340,6 +340,68 @@ export struct BookmarkEditorDialog {
     this.customTimeDraft = pad2(dt.getHours()) + ':' + pad2(dt.getMinutes());
   }
 
+  private openNativeDatePicker(): void {
+    const baseMs: number = this.reminderTargetMs > 0 ? this.reminderTargetMs : computePresetTimestampMs('custom');
+    const currentDt: Date = new Date(baseMs);
+    const today: Date = new Date();
+    const minDate: Date = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+    const maxDate: Date = new Date(today.getFullYear() + 5, 11, 31);
+    try {
+      this.getUIContext().showDatePickerDialog({
+        start: minDate,
+        end: maxDate,
+        selected: currentDt,
+        onDateAccept: (picked: Date) => {
+          const prev: Date = new Date(this.reminderTargetMs > 0 ? this.reminderTargetMs : baseMs);
+          const merged: Date = new Date(
+            picked.getFullYear(),
+            picked.getMonth(),
+            picked.getDate(),
+            prev.getHours(),
+            prev.getMinutes(),
+            0,
+            0
+          );
+          this.reminderTargetMs = merged.getTime();
+          this.selectedPreset = 'custom';
+          this.syncCustomDraftsFromTimestamp(this.reminderTargetMs);
+          this.errorMsg = '';
+        }
+      });
+    } catch (_err) {
+      this.errorMsg = '当前环境暂不支持日期选择器';
+    }
+  }
+
+  private openNativeTimePicker(): void {
+    const baseMs: number = this.reminderTargetMs > 0 ? this.reminderTargetMs : computePresetTimestampMs('custom');
+    const currentDt: Date = new Date(baseMs);
+    try {
+      this.getUIContext().showTimePickerDialog({
+        selected: currentDt,
+        useMilitaryTime: true,
+        onAccept: (picked: TimePickerResult) => {
+          const prev: Date = new Date(this.reminderTargetMs > 0 ? this.reminderTargetMs : baseMs);
+          const merged: Date = new Date(
+            prev.getFullYear(),
+            prev.getMonth(),
+            prev.getDate(),
+            picked.hour,
+            picked.minute,
+            0,
+            0
+          );
+          this.reminderTargetMs = merged.getTime();
+          this.selectedPreset = 'custom';
+          this.syncCustomDraftsFromTimestamp(this.reminderTargetMs);
+          this.errorMsg = '';
+        }
+      });
+    } catch (_err) {
+      this.errorMsg = '当前环境暂不支持时间选择器';
+    }
+  }
+
   private applyCustomDateTimeDrafts(): boolean {
     const dateM: RegExpExecArray | null = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(this.customDateDraft.trim());
     const timeM: RegExpExecArray | null = /^(\d{1,2}):(\d{1,2})$/.exec(this.customTimeDraft.trim());
@@ -575,11 +637,10 @@ export struct BookmarkEditorDialog {
               .fontColor(this.palette.inkPrimary)
               .layoutWeight(1)
             Stack({ alignContent: Alignment.Center }) {
-              LinDoIcon({ name: 'Close', sizeVp: 16, color: this.palette.inkSecondary })
+              LinDoIcon({ name: 'Close', sizeVp: 17, color: this.palette.inkSecondary })
             }
-            .width(30)
-            .height(30)
-            .borderRadius(15)
+            .width(44)
+            .height(44)
             .onClick(() => {
               if (!this.busy) {
                 this.onDismiss();
@@ -796,44 +857,47 @@ export struct BookmarkEditorDialog {
 
             if (this.showCustomEditor) {
               Row({ space: 8 }) {
-                TextInput({ placeholder: 'YYYY-MM-DD', text: this.customDateDraft })
-                  .fontSize(12.5)
-                  .fontColor(this.palette.inkPrimary)
-                  .placeholderColor(this.palette.inkTertiary)
-                  .backgroundColor(this.palette.subtleSurface)
-                  .border({ width: 0.5, color: this.palette.hairline })
-                  .borderRadius(8)
-                  .height(36)
-                  .padding({ left: 10, right: 10 })
-                  .layoutWeight(3)
-                  .enabled(!this.busy)
-                  .onChange((val: string) => {
-                    this.customDateDraft = val;
-                  })
+                Row({ space: 6 }) {
+                  LinDoIcon({ name: 'Calendar', sizeVp: 14, color: this.palette.brandGold })
+                  Text(this.customDateDraft.length > 0 ? this.customDateDraft : '选择日期')
+                    .fontSize(12.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.inkPrimary)
+                    .maxLines(1)
+                }
+                .layoutWeight(3)
+                .height(38)
+                .padding({ left: 10, right: 10 })
+                .borderRadius(this.palette.isLightweight ? 0 : 8)
+                .backgroundColor(this.palette.subtleSurface)
+                .border({ width: 0.5, color: this.palette.hairline })
+                .alignItems(VerticalAlign.Center)
+                .onClick(() => {
+                  if (!this.busy) {
+                    this.openNativeDatePicker();
+                  }
+                })
 
-                TextInput({ placeholder: 'HH:mm', text: this.customTimeDraft })
-                  .fontSize(12.5)
-                  .fontColor(this.palette.inkPrimary)
-                  .placeholderColor(this.palette.inkTertiary)
-                  .backgroundColor(this.palette.subtleSurface)
-                  .border({ width: 0.5, color: this.palette.hairline })
-                  .borderRadius(8)
-                  .height(36)
-                  .padding({ left: 10, right: 10 })
-                  .layoutWeight(2)
-                  .enabled(!this.busy)
-                  .onChange((val: string) => {
-                    this.customTimeDraft = val;
-                  })
-
-                Text('确定')
-                  .fontSize(12.5)
-                  .fontWeight(600)
-                  .fontColor(this.palette.brandGold)
-                  .padding({ left: 8, right: 8, top: 6, bottom: 6 })
-                  .onClick(() => {
-                    this.applyCustomDateTimeDrafts();
-                  })
+                Row({ space: 6 }) {
+                  LinDoIcon({ name: 'HistoryClock', sizeVp: 14, color: this.palette.brandGold })
+                  Text(this.customTimeDraft.length > 0 ? this.customTimeDraft : '选择时间')
+                    .fontSize(12.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.inkPrimary)
+                    .maxLines(1)
+                }
+                .layoutWeight(2)
+                .height(38)
+                .padding({ left: 10, right: 10 })
+                .borderRadius(this.palette.isLightweight ? 0 : 8)
+                .backgroundColor(this.palette.subtleSurface)
+                .border({ width: 0.5, color: this.palette.hairline })
+                .alignItems(VerticalAlign.Center)
+                .onClick(() => {
+                  if (!this.busy) {
+                    this.openNativeTimePicker();
+                  }
+                })
               }
               .width('100%')
               .alignItems(VerticalAlign.Center)

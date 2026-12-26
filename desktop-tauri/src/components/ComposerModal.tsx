@@ -9,11 +9,8 @@ import { useImeSearchInput } from "../lib/imeSearch";
 import { setModalMotionPaused } from "../lib/scrollActivity";
 import {
   LinDoIcons,
-  resolveOfficialCategoryVisual,
-  resolveOfficialTagVisual,
 } from "./LinDoIcons";
 import type {
-  CategoryMeta,
   CloudDraftItem,
   CustomEmojiItem,
   LocalDraftRecord,
@@ -53,10 +50,11 @@ import {
 import { optimizePanguSpacing, prepareCookedHtml } from "../lib/cooked";
 import { renderDiscourseMarkdownPreview } from "../lib/markdownPreview";
 import { getCachedUploadShortUrl, useForumImageSrc } from "../lib/forumMedia";
-import { formatCompactCount, resolveCategoryVisual, resolveForumAssetUrl } from "../lib/palette";
+import { resolveCategoryVisual, resolveForumAssetUrl } from "../lib/palette";
 import { AvatarWithFlair } from "../screens/sharedUi";
 import { ConfirmDialog } from "../screens/AuthModals";
 import { isValidSearchQuery } from "../screens/SearchScreen";
+import { ComposerCategoryPickerPanel, ComposerTagPickerPanel } from "./composer/ComposerCategoryTagPickers";
 import { COMPOSER_CALLOUT_KINDS, COMPOSER_CODE_LANGUAGES, COMPOSER_LOCAL_DRAFT_DEBOUNCE_MS, COMPOSER_UPLOAD_LOOKUP_SETTLE_MS, COMPOSER_VIEW_MODE_STORAGE_KEY, ComposerFooter, ComposerHeader, ComposerMetaRow, type ComposerModalProps, type ComposerPickerKind, ComposerPreviewPane, ComposerReplyContext, ComposerToolbar, DEFAULT_SHEET_HEIGHT_RATIO, MAX_SHEET_HEIGHT_RATIO, MAX_TAGS, MIN_BODY_LEN, MIN_SHEET_HEIGHT_RATIO, MIN_TITLE_LEN, QUICK_EMOJIS, SHEET_HEIGHT_STORAGE_KEY, SITE_SHORTCODE_EMOJIS, buildDiscoursePollSnippet, buildMarkdownTableSnippet, computeComposerPreviewDebounceMs, countTrimmedCodePoints, detectInlineComposerTrigger, loadRecentMentionCandidates, matchesCloudDraft, remainingTrimmedCodePoints, rememberRecentMentionCandidate } from "./composer/composerSections";
 export { COMPOSER_CALLOUT_KINDS, COMPOSER_CODE_LANGUAGES, COMPOSER_LOCAL_DRAFT_DEBOUNCE_MS, COMPOSER_PREVIEW_DEBOUNCE_MS, COMPOSER_UPLOAD_LOOKUP_SETTLE_MS, INLINE_TRIGGER_LOOKBACK_CHARS, type InlineTriggerMatch, buildDiscoursePollSnippet, buildMarkdownTableSnippet, computeComposerPreviewDebounceMs, countTrimmedCodePoints, detectInlineComposerTrigger, reconcileCookedPreviewChildren, remainingTrimmedCodePoints, transferPreviewNodeSignature } from "./composer/composerSections";
 
@@ -133,7 +131,15 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
   const [title, setTitle] = useState<string>(savedDraft?.title ?? request.initialTitle ?? "");
   const [raw, setRaw] = useState<string>(savedDraft?.raw ?? request.initialRaw ?? "");
   const [lastAppliedTemplate, setLastAppliedTemplate] = useState<string>("");
-  const [tags, setTags] = useState<string[]>(savedDraft?.tags ?? request.initialTags ?? []);
+  const [tags, setTags] = useState<string[]>(() => {
+    if (savedDraft?.tags) {
+      if (!savedDraft.categoryId || savedDraft.categoryId === defaultCatId) {
+        return savedDraft.tags;
+      }
+      return [];
+    }
+    return request.initialTags ?? [];
+  });
   const [viewMode, setViewMode] = useState<"SOURCE" | "SPLIT" | "PREVIEW">(() => {
     try {
       const saved = localStorage.getItem(COMPOSER_VIEW_MODE_STORAGE_KEY);
@@ -202,9 +208,12 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
   const tagQuery = tagQueryInput.committedValue;
   const [tagChoices, setTagChoices] = useState<TagChoiceResult>({ options: [] });
   const [tagsLoading, setTagsLoading] = useState(false);
+  const [tagsRefreshing, setTagsRefreshing] = useState(false);
   const [tagsError, setTagsError] = useState<string | null>(null);
   const [tagsRetryNonce, setTagsRetryNonce] = useState(0);
-  const [categoryHadRequiredGroup, setCategoryHadRequiredGroup] = useState(false);
+  const [categorySwitchNotice, setCategorySwitchNotice] = useState<string | null>(null);
+  const tagChoicesCatRef = useRef<number>(categoryId);
+  const tagChoicesLenRef = useRef<number>(0);
   const tagIdMapRef = useRef<Record<string, number>>({});
   const tagReqGenRef = useRef(0);
   const tagsLoadingHintShownRef = useRef(false);
@@ -600,66 +609,82 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
 
   useEffect(() => {
     setSubmitAttempted(false);
-    setCategoryHadRequiredGroup(false);
+    setSubmitError(null);
   }, [categoryId]);
 
-  // Clear transient "checking tag rules" hint as soon as tag validation finishes
   useEffect(() => {
-    if (!tagsLoading && tagsLoadingHintShownRef.current) {
+    if (!categorySwitchNotice) return;
+    const t = setTimeout(() => setCategorySwitchNotice(null), 3600);
+    return () => clearTimeout(t);
+  }, [categorySwitchNotice]);
+
+  // Clear transient "checking tag rules" hint as soon as tag validation finishes
+  const tagsSyncing = tagsLoading || tagsRefreshing;
+  useEffect(() => {
+    if (!tagsSyncing && tagsLoadingHintShownRef.current) {
       tagsLoadingHintShownRef.current = false;
       setSubmitError((prev) =>
         prev === "正在核验当前版块标签规则，请稍候再点发布" ? null : prev
       );
     }
-  }, [tagsLoading]);
+  }, [tagsSyncing]);
 
-  // Fetch allowed tags & required_tag_group for current category.
-  // Re-query on selected tags whenever a required_tag_group is active OR was active for this category
-  // (so removing a required tag immediately re-validates).
-  const requiredGroupSelectedKey =
-    tagChoices.requiredGroup || categoryHadRequiredGroup ? tags.join(",") : "";
+  // Always re-validate allowed tags & group rules whenever categoryId, query, OR selected tags change
+  // (catches one_per_topic conflicts, child tags, and removing required tags on restored drafts/edits).
+  // Keep current options visible via `tagsRefreshing` so multi-tap selection never flashes blank.
+  const selectedTagsKey = useMemo(
+    () => tags.map((t) => t.trim().toLowerCase()).filter(Boolean).join(","),
+    [tags]
+  );
   useEffect(() => {
     if (!hasMetaControls || !categoryId) {
       setTagsLoading(false);
+      setTagsRefreshing(false);
       return;
     }
     let cancelled = false;
     const reqGen = ++tagReqGenRef.current;
-    const timer = setTimeout(
-      () => {
-        if (cancelled || reqGen !== tagReqGenRef.current) return;
+    const sameCategoryHasOptions =
+      tagChoicesCatRef.current === categoryId && tagChoicesLenRef.current > 0;
+    const delayMs = tagQuery.trim() ? 220 : sameCategoryHasOptions ? 120 : 0;
+    const timer = setTimeout(() => {
+      if (cancelled || reqGen !== tagReqGenRef.current) return;
+      if (sameCategoryHasOptions) {
+        setTagsRefreshing(true);
+      } else {
         setTagsLoading(true);
-        setTagsError(null);
-        fetchCategoryAllowedTags(categoryId, tagQuery, tags, tagIdMapRef.current)
-          .then((res) => {
-            if (cancelled || reqGen !== tagReqGenRef.current) return;
-            for (const opt of res.options) {
-              if (typeof opt.id === "number" && Number.isInteger(opt.id) && opt.id > 0) {
-                tagIdMapRef.current[opt.name] = opt.id;
-                tagIdMapRef.current[opt.name.toLowerCase()] = opt.id;
-              }
+      }
+      setTagsError(null);
+      fetchCategoryAllowedTags(categoryId, tagQuery, tags, tagIdMapRef.current)
+        .then((res) => {
+          if (cancelled || reqGen !== tagReqGenRef.current) return;
+          for (const opt of res.options) {
+            if (typeof opt.id === "number" && Number.isInteger(opt.id) && opt.id > 0) {
+              tagIdMapRef.current[opt.name] = opt.id;
+              tagIdMapRef.current[opt.name.toLowerCase()] = opt.id;
             }
-            if (res.requiredGroup) setCategoryHadRequiredGroup(true);
-            setTagChoices(res);
-          })
-          .catch((err: any) => {
-            if (!cancelled && reqGen === tagReqGenRef.current) {
-              setTagsError(err?.message || "标签加载失败，请重试");
-            }
-          })
-          .finally(() => {
-            if (reqGen === tagReqGenRef.current) {
-              setTagsLoading(false);
-            }
-          });
-      },
-      tagQuery.trim() ? 220 : 0
-    );
+          }
+          tagChoicesCatRef.current = categoryId;
+          tagChoicesLenRef.current = res.options.length;
+          setTagChoices(res);
+        })
+        .catch((err: any) => {
+          if (!cancelled && reqGen === tagReqGenRef.current) {
+            setTagsError(err?.message || "标签加载失败，请重试");
+          }
+        })
+        .finally(() => {
+          if (reqGen === tagReqGenRef.current) {
+            setTagsLoading(false);
+            setTagsRefreshing(false);
+          }
+        });
+    }, delayMs);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [hasMetaControls, categoryId, tagQuery, requiredGroupSelectedKey, tagsRetryNonce]);
+  }, [hasMetaControls, categoryId, tagQuery, selectedTagsKey, tagsRetryNonce]);
 
   // Live @mention search
   useEffect(() => {
@@ -1032,19 +1057,6 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
     [categories, categoryId, postableTopCategories]
   );
 
-  const focusedParent = useMemo(
-    () =>
-      postableTopCategories.find((c) => c.id === focusedParentId) ??
-      postableTopCategories[0] ??
-      null,
-    [postableTopCategories, focusedParentId]
-  );
-
-  const focusedSubCategories = useMemo(
-    () => (focusedParent ? getPostableSubsForParent(focusedParent.id) : []),
-    [focusedParent, getPostableSubsForParent]
-  );
-
   // Validation computations (displayed ONLY after submitAttempted === true)
   const titleRemaining = remainingTrimmedCodePoints(title, MIN_TITLE_LEN);
   const titleHasNonWs = titleRemaining < MIN_TITLE_LEN;
@@ -1061,7 +1073,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
         : null;
 
   const tagErrorMsg =
-    !validateTags || tagsLoading
+    !validateTags || tagsSyncing
       ? null
       : tagChoices.forbiddenMessage
         ? tagChoices.forbiddenMessage
@@ -2071,6 +2083,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
           raw,
           categoryId,
           tags,
+          tagIds: tagIdMapRef.current,
           typingDurationMs,
           composerOpenDurationMs,
         });
@@ -2101,11 +2114,14 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
       } else if (request.action === "EDIT" && request.postId && request.topicId) {
         if (isEditingOp) {
           const before = originalMeta.current;
-          const changes: { title?: string; categoryId?: number; tags?: string[] } = {};
+          const changes: { title?: string; categoryId?: number; tags?: string[]; tagIds?: Record<string, number> } = {};
           if (title.trim() !== before.title.trim()) changes.title = title.trim();
           if (!isCategorylessEdit) {
             if (categoryId !== before.categoryId && before.categoryId != null) changes.categoryId = categoryId;
-            if (tags.join(",") !== before.tags.join(",")) changes.tags = tags;
+            if (tags.join(",") !== before.tags.join(",")) {
+              changes.tags = tags;
+              changes.tagIds = tagIdMapRef.current;
+            }
           }
           if (Object.keys(changes).length) {
             const serverTitle = await updateTopicMetadata(request.topicId, changes);
@@ -2179,7 +2195,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
       setCloudSequence(nextSeq);
       setCloudDraftConflict(null);
     }
-    if (validateTags && tagsLoading) {
+    if (validateTags && tagsSyncing) {
       tagsLoadingHintShownRef.current = true;
       setSubmitError("正在核验当前版块标签规则，请稍候再点发布");
       return;
@@ -2249,29 +2265,14 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
       });
   }, [tags, tagChoices.options, cleanTagQuery]);
 
+  const effectiveMaxTags = tagChoices.maxTagsPerTopic ?? MAX_TAGS;
   const canCreateNewTag =
     Boolean(tagChoices.canCreateTag) &&
     cleanTagQuery.length > 0 &&
     !mergedTagOptions.some((o) => o.name.toLowerCase() === cleanTagQuery.toLowerCase()) &&
     !tagChoices.forbiddenMessage &&
     !tagChoices.requiredGroup &&
-    tags.length < MAX_TAGS;
-
-  const categoryRows = useMemo(() => {
-    const rows: CategoryMeta[][] = [];
-    for (let i = 0; i < postableTopCategories.length; i += 3) {
-      rows.push(postableTopCategories.slice(i, i + 3));
-    }
-    return rows;
-  }, [postableTopCategories]);
-
-  const tagRows = useMemo(() => {
-    const rows: TagChoiceOption[][] = [];
-    for (let i = 0; i < mergedTagOptions.length; i += 3) {
-      rows.push(mergedTagOptions.slice(i, i + 3));
-    }
-    return rows;
-  }, [mergedTagOptions]);
+    tags.length < effectiveMaxTags;
 
   const headerTitle =
     request.action === "NEW_TOPIC"
@@ -2345,16 +2346,86 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
   const handleToggleReplyQuoteExpanded = useCallback(() => {
     setReplyQuoteExpanded((v) => !v);
   }, []);
+  const handleConfirmCategory = useCallback(
+    (nextCategoryId: number) => {
+      if (nextCategoryId !== categoryId) {
+        const hadTags = liveMeta.current.tags.length > 0;
+        tagIdMapRef.current = {};
+        tagChoicesCatRef.current = nextCategoryId;
+        tagChoicesLenRef.current = 0;
+        setTagChoices({ options: [] });
+        setTagsError(null);
+        tagQueryInput.setDirect("");
+        setCategoryId(nextCategoryId);
+        setTags([]);
+        setSubmitError(null);
+        if (hadTags) {
+          setCategorySwitchNotice("已切换版块，原标签已清空");
+        }
+      }
+      setActivePicker("NONE");
+    },
+    [categoryId, tagQueryInput]
+  );
   const handleToggleCategoryPicker = useCallback(() => {
     setFocusedParentId(activeCategory?.parentId ?? activeCategory?.id ?? 4);
     setActivePicker((p) => (p === "CATEGORY" ? "NONE" : "CATEGORY"));
   }, [activeCategory?.parentId, activeCategory?.id]);
   const handleRemoveTag = useCallback((tg: string) => {
-    setTags((prev) => prev.filter((x) => x !== tg));
+    setSubmitError(null);
+    setTags((prev) => prev.filter((x) => x.toLowerCase() !== tg.toLowerCase()));
   }, []);
+  const handleClearAllTags = useCallback(() => {
+    setSubmitError(null);
+    setTags([]);
+  }, []);
+  const handleToggleTagOption = useCallback(
+    (opt: TagChoiceOption) => {
+      setSubmitError(null);
+      if (typeof opt.id === "number" && Number.isInteger(opt.id) && opt.id > 0) {
+        tagIdMapRef.current[opt.name] = opt.id;
+        tagIdMapRef.current[opt.name.toLowerCase()] = opt.id;
+      }
+      setTags((prev) => {
+        const exists = prev.some((x) => x.toLowerCase() === opt.name.toLowerCase());
+        if (exists) {
+          return prev.filter((x) => x.toLowerCase() !== opt.name.toLowerCase());
+        }
+        if (prev.length >= effectiveMaxTags || opt.disabled) {
+          return prev;
+        }
+        return [...prev, opt.name];
+      });
+    },
+    [effectiveMaxTags]
+  );
+  const handleCreateTag = useCallback(
+    (name: string) => {
+      const clean = name.trim().replace(/^#/, "").trim();
+      if (!clean) return;
+      setSubmitError(null);
+      setTags((prev) => {
+        if (prev.length >= effectiveMaxTags || prev.some((x) => x.toLowerCase() === clean.toLowerCase())) {
+          return prev;
+        }
+        return [...prev, clean];
+      });
+    },
+    [effectiveMaxTags]
+  );
+  const handleCloseTagPicker = useCallback(() => {
+    tagQueryInput.setDirect("");
+    setActivePicker("NONE");
+  }, [tagQueryInput]);
   const handleToggleTagPicker = useCallback(() => {
-    setActivePicker((p) => (p === "TAG" ? "NONE" : "TAG"));
-  }, []);
+    setActivePicker((p) => {
+      if (p === "TAG") {
+        tagQueryInput.setDirect("");
+        return "NONE";
+      }
+      return "TAG";
+    });
+  }, [tagQueryInput]);
   const handleTogglePicker = useCallback((picker: ComposerPickerKind) => {
     setActivePicker((p) => (p === picker ? "NONE" : picker));
   }, []);
@@ -2398,10 +2469,10 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
     ? "提交中"
     : uploading || hasUnfinishedPlaceholder
       ? "附件仍在上传，请等待完成或取消上传后再发送"
-      : validateTags && tagsLoading
+      : validateTags && tagsSyncing
         ? "正在核验版块标签规则，请稍候"
         : actionLabel;
-  const publishAriaBusy = submitting || (validateTags && tagsLoading);
+  const publishAriaBusy = submitting || (validateTags && tagsSyncing);
   const showDrawerAvatar = Boolean(
     isDrawer && effectiveReplyUsername && (request.action === "REPLY" || (request.action === "EDIT" && !isEditingOp))
   );
@@ -2540,445 +2611,53 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
               activeCategory={activeCategory}
               catDotColor={catVis.dotColor}
               tags={tags}
+              maxTags={effectiveMaxTags}
               showTagError={showTagError}
               tagErrorMsg={tagErrorMsg}
+              quickTagOptions={tagChoices.options}
+              showQuickTags={activePicker === "NONE" && !tagsError}
+              categorySwitchNotice={categorySwitchNotice}
               onToggleCategoryPicker={handleToggleCategoryPicker}
               onRemoveTag={handleRemoveTag}
+              onQuickAddTag={handleToggleTagOption}
               onToggleTagPicker={handleToggleTagPicker}
             />
           )}
 
-          {/* 展开版块 Bento 3 列选择面板（1:1 对齐 ComposerPickers.kt：官方矢量图标 + 中文正统名称 + 主版块/Lv1-Lv3 切换条） */}
           {hasMetaControls && activePicker === "CATEGORY" && (
-            <div
-              className="lindo-hairline-b shrink-0 px-5 py-3"
-              style={{ backgroundColor: "var(--subtle-surface)" }}
-            >
-              <div className="mb-2 flex items-center justify-between">
-                <span className="text-[14px] font-bold" style={{ color: "var(--ink-primary)" }}>
-                  选择发布版块
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setActivePicker("NONE")}
-                  className="lindo-interactive rounded-full p-1"
-                  style={{ color: "var(--ink-secondary)" }}
-                >
-                  <LinDoIcons.Close size={15} />
-                </button>
-              </div>
-
-              <div className="lindo-divider" />
-
-              {/* 二级子版块 / 信任等级单行内联选择条 */}
-              {focusedParent && focusedSubCategories.length > 0 && (
-                <>
-                  <div className="no-scrollbar flex items-center gap-4 overflow-x-auto py-2">
-                    <span
-                      className="shrink-0 text-[12px] font-medium"
-                      style={{ color: "var(--ink-secondary)" }}
-                    >
-                      {focusedParent.name}：
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (focusedParent.id !== categoryId) {
-                          setCategoryId(focusedParent.id);
-                          setTags([]);
-                        }
-                        setActivePicker("NONE");
-                      }}
-                      className="relative flex shrink-0 flex-col items-center px-1.5 py-0.5 cursor-pointer"
-                    >
-                      <span
-                        className="flex items-center gap-1 text-[12.5px] font-medium"
-                        style={{
-                          color:
-                            categoryId === focusedParent.id
-                              ? "var(--active-chip-text)"
-                              : "var(--ink-primary)",
-                        }}
-                      >
-                        {focusedParent.readRestricted && <LinDoIcons.FaLock size={10} />}
-                        <span>主版块</span>
-                      </span>
-                      <span
-                        className="mt-0.5 h-[2px] w-3.5 rounded-full"
-                        style={{
-                          backgroundColor:
-                            categoryId === focusedParent.id ? "var(--tab-indicator)" : "transparent",
-                        }}
-                      />
-                    </button>
-
-                    {focusedSubCategories.map((sub) => {
-                      const subSelected = categoryId === sub.id;
-                      return (
-                        <button
-                          key={sub.id}
-                          type="button"
-                          onClick={() => {
-                            if (sub.id !== categoryId) {
-                              setCategoryId(sub.id);
-                              setTags([]);
-                            }
-                            setActivePicker("NONE");
-                          }}
-                          className="relative flex shrink-0 flex-col items-center px-1.5 py-0.5 cursor-pointer"
-                        >
-                          <span
-                            className="flex items-center gap-1 text-[12.5px] font-medium"
-                            style={{
-                              color: subSelected ? "var(--active-chip-text)" : "var(--ink-primary)",
-                            }}
-                          >
-                            {(sub.readRestricted || sub.trustLevel != null) && (
-                              <LinDoIcons.FaLock size={10} />
-                            )}
-                            <span>{sub.subLabel || sub.name}</span>
-                          </span>
-                          <span
-                            className="mt-0.5 h-[2px] w-3.5 rounded-full"
-                            style={{
-                              backgroundColor: subSelected ? "var(--tab-indicator)" : "transparent",
-                            }}
-                          />
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <div className="lindo-divider" />
-                </>
-              )}
-
-              {/* 3 列 Bento 网格 + 0.5px 精细分隔线 */}
-              <div
-                className="mt-2 max-h-[248px] rounded-xl overflow-hidden lindo-scroll"
-                style={{
-                  backgroundColor: "var(--card-surface)",
-                  border: "0.5px solid var(--hairline)",
-                }}
-              >
-                {categoryRows.map((row, rowIdx) => (
-                  <React.Fragment key={rowIdx}>
-                    <div className="grid grid-cols-3">
-                      {row.map((cat, colIdx) => {
-                        const subs = getPostableSubsForParent(cat.id);
-                        const activeSub = subs.find((s) => s.id === categoryId);
-                        const selected = categoryId === cat.id || Boolean(activeSub);
-                        const cv = resolveCategoryVisual(cat.name, cat.colorHex);
-                        const offVis = resolveOfficialCategoryVisual(
-                          cat.name,
-                          cv.dotColor,
-                          undefined,
-                          cat.readRestricted
-                        );
-                        const CatIcon = offVis.Icon;
-                        const lvs = subs
-                          .map((s) => s.trustLevel)
-                          .filter((n): n is number => typeof n === "number")
-                          .sort((a, b) => a - b);
-                        const subHint =
-                          lvs.length >= 2
-                            ? `Lv${lvs[0]}–Lv${lvs[lvs.length - 1]}`
-                            : subs.length > 0
-                              ? subs.map((s) => s.subLabel || s.name).join("/")
-                              : null;
-
-                        return (
-                          <div key={cat.id} className="relative flex items-center">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (subs.length > 0 && focusedParentId !== cat.id) {
-                                  setFocusedParentId(cat.id);
-                                  if (cat.id !== categoryId) {
-                                    setCategoryId(cat.id);
-                                    setTags([]);
-                                  }
-                                } else {
-                                  if (cat.id !== categoryId) {
-                                    setCategoryId(cat.id);
-                                    setTags([]);
-                                  }
-                                  setActivePicker("NONE");
-                                }
-                              }}
-                              className="lindo-interactive flex h-[44px] w-full items-center justify-between gap-2 px-3.5 text-left"
-                              style={{
-                                backgroundColor: selected
-                                  ? "color-mix(in srgb, var(--brand-gold) 8%, transparent)"
-                                  : "transparent",
-                              }}
-                            >
-                              <span className="flex min-w-0 items-center gap-2">
-                                <CatIcon size={12.5} style={{ color: offVis.color }} />
-                                {cat.readRestricted && (
-                                  <LinDoIcons.FaLock
-                                    size={10}
-                                    style={{ color: "var(--ink-tertiary)" }}
-                                  />
-                                )}
-                                <span
-                                  className="truncate text-[13.5px] font-medium"
-                                  style={{
-                                    color: selected ? "var(--active-chip-text)" : "var(--ink-primary)",
-                                  }}
-                                >
-                                  {cat.name}
-                                </span>
-                              </span>
-
-                              {activeSub ? (
-                                <span
-                                  className="flex shrink-0 items-center gap-0.5 text-[11px] font-bold"
-                                  style={{ color: "var(--active-chip-text)" }}
-                                >
-                                  {activeSub.readRestricted && <LinDoIcons.FaLock size={9} />}
-                                  <span>{activeSub.subLabel || activeSub.name}</span>
-                                </span>
-                              ) : subHint ? (
-                                <span
-                                  className="shrink-0 text-[10.8px]"
-                                  style={{
-                                    color: selected ? "var(--active-chip-text)" : "var(--ink-tertiary)",
-                                  }}
-                                >
-                                  {subHint}
-                                </span>
-                              ) : categoryId === cat.id ? (
-                                <LinDoIcons.Check
-                                  size={14}
-                                  style={{ color: "var(--active-chip-text)" }}
-                                />
-                              ) : null}
-                            </button>
-                            {colIdx < 2 && (
-                              <span
-                                className="h-5 w-[0.5px] shrink-0"
-                                style={{ backgroundColor: "var(--hairline)" }}
-                              />
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                    {rowIdx < categoryRows.length - 1 && <div className="lindo-divider" />}
-                  </React.Fragment>
-                ))}
-              </div>
-            </div>
+            <ComposerCategoryPickerPanel
+              postableTopCategories={postableTopCategories}
+              getPostableSubsForParent={getPostableSubsForParent}
+              categoryId={categoryId}
+              focusedParentId={focusedParentId}
+              onFocusParent={setFocusedParentId}
+              onConfirmCategory={handleConfirmCategory}
+              onClose={() => setActivePicker("NONE")}
+            />
           )}
 
-          {/* 展开标签 Bento 3 列选择面板（1:1 对齐 ComposerTagPicker） */}
           {hasMetaControls && activePicker === "TAG" && (
-            <div
-              className="lindo-hairline-b shrink-0 px-5 py-3 flex flex-col"
-              style={{ backgroundColor: "var(--subtle-surface)" }}
-            >
-              <div className="mb-2 flex items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-2 text-[13px]">
-                  <span className="text-[14px] font-bold" style={{ color: "var(--ink-primary)" }}>
-                    选择话题标签
-                  </span>
-                  <span style={{ color: "var(--ink-secondary)" }}>
-                    已选 {tags.length}/{MAX_TAGS}
-                  </span>
-                  {(tagChoices.forbiddenMessage || tagChoices.requiredGroup) && (
-                    <span className="truncate font-medium" style={{ color: "var(--brand-gold)" }}>
-                      ·{" "}
-                      {tagChoices.forbiddenMessage ||
-                        `需选标签组：${tagChoices.requiredGroup}`}
-                    </span>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setActivePicker("NONE")}
-                  className="lindo-interactive rounded-full p-1"
-                  style={{ color: "var(--ink-secondary)" }}
-                >
-                  <LinDoIcons.Close size={15} />
-                </button>
-              </div>
-
-              <div
-                className="mb-2.5 flex h-[36px] items-center gap-2 rounded-lg px-3"
-                style={{
-                  backgroundColor: "var(--card-surface)",
-                  border: "0.5px solid var(--hairline)",
-                }}
-              >
-                <LinDoIcons.Search size={14.5} style={{ color: "var(--ink-tertiary)" }} />
-                <input
-                  type="text"
-                  {...tagQueryInput.inputProps}
-                  placeholder="搜索标签..."
-                  className="flex-1 bg-transparent text-[13px] outline-none"
-                  style={{ color: "var(--ink-primary)" }}
-                />
-                {tagQueryInput.inputValue && (
-                  <button
-                    type="button"
-                    onClick={() => tagQueryInput.setDirect("")}
-                    className="rounded-full p-0.5 opacity-70 hover:opacity-100 cursor-pointer"
-                  >
-                    <LinDoIcons.Close size={12.5} style={{ color: "var(--ink-tertiary)" }} />
-                  </button>
-                )}
-              </div>
-
-              <div
-                className="max-h-[220px] rounded-xl overflow-hidden lindo-scroll"
-                style={{
-                  backgroundColor: "var(--card-surface)",
-                  border: "0.5px solid var(--hairline)",
-                }}
-              >
-                {tagsLoading ? (
-                  <div
-                    className="py-8 text-center text-[12.5px]"
-                    style={{ color: "var(--ink-secondary)" }}
-                  >
-                    正在加载当前版块可用标签...
-                  </div>
-                ) : tagsError ? (
-                  <div className="flex flex-col items-center justify-center gap-2 py-7 text-center">
-                    <span className="text-[12.5px]" style={{ color: "var(--ink-secondary)" }}>
-                      {tagsError}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (forumRecoveryAction(tagsError)) onTriggerVerify();
-                        else setTagsRetryNonce((n) => n + 1);
-                      }}
-                      className="inline-flex items-center gap-1 rounded-full px-3.5 py-1 text-[12px] font-semibold cursor-pointer"
-                      style={{
-                        backgroundColor: "var(--publish-btn-bg)",
-                        color: "var(--publish-btn-fg)",
-                      }}
-                    >
-                      <LinDoIcons.Refresh size={12.5} />
-                      <span>{forumRecoveryAction(tagsError) ?? "重试"}</span>
-                    </button>
-                  </div>
-                ) : (
-                  <>
-                    {canCreateNewTag && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const newTag = cleanTagQuery.slice(0, 20);
-                            setTags((prev) => [...prev, newTag]);
-                            tagQueryInput.setDirect("");
-                          }}
-                          className="lindo-interactive flex h-[42px] w-full items-center gap-2 px-3.5 text-left text-[13px] font-semibold"
-                          style={{ color: "var(--brand-gold)" }}
-                        >
-                          <LinDoIcons.Plus size={14} />
-                          <span>创建新标签「{cleanTagQuery.slice(0, 20)}」</span>
-                        </button>
-                        <div className="lindo-divider" />
-                      </>
-                    )}
-
-                    {tagRows.length === 0 && !canCreateNewTag ? (
-                      <div
-                        className="py-8 text-center text-[12.5px]"
-                        style={{ color: "var(--ink-tertiary)" }}
-                      >
-                        {cleanTagQuery
-                          ? `未找到匹配「${cleanTagQuery}」的可选标签`
-                          : "当前版块暂无可选标签"}
-                      </div>
-                    ) : (
-                      tagRows.map((row, rIdx) => (
-                        <React.Fragment key={rIdx}>
-                          <div className="grid grid-cols-3">
-                            {row.map((opt, cIdx) => {
-                              const checked = tags.includes(opt.name);
-                              const canClick =
-                                checked || (!opt.disabled && tags.length < MAX_TAGS);
-                              const tVis = resolveOfficialTagVisual(opt.name);
-                              const TagIcon = tVis ? tVis.Icon : LinDoIcons.FaTag;
-                              return (
-                                <div key={opt.name} className="relative flex items-center">
-                                  <button
-                                    type="button"
-                                    disabled={!canClick}
-                                    title={opt.reason || opt.name}
-                                    onClick={() => {
-                                      if (checked) {
-                                        setTags((prev) => prev.filter((x) => x !== opt.name));
-                                      } else if (tags.length < MAX_TAGS) {
-                                        setTags((prev) => [...prev, opt.name]);
-                                      }
-                                    }}
-                                    className="lindo-interactive flex h-[42px] w-full items-center justify-between gap-2 px-3.5 text-left disabled:opacity-40"
-                                    style={{
-                                      backgroundColor: checked
-                                        ? "color-mix(in srgb, var(--brand-gold) 10%, transparent)"
-                                        : "transparent",
-                                    }}
-                                  >
-                                    <span className="flex min-w-0 items-center gap-1.5">
-                                      <TagIcon
-                                        size={11.5}
-                                        style={{
-                                          color: checked
-                                            ? "var(--brand-gold)"
-                                            : tVis
-                                              ? tVis.color
-                                              : "var(--ink-tertiary)",
-                                        }}
-                                      />
-                                      <span
-                                        className="truncate text-[13px] font-medium"
-                                        style={{
-                                          color: checked
-                                            ? "var(--brand-gold)"
-                                            : "var(--ink-primary)",
-                                        }}
-                                      >
-                                        {opt.name}
-                                      </span>
-                                    </span>
-
-                                    {checked ? (
-                                      <LinDoIcons.Check
-                                        size={14}
-                                        style={{ color: "var(--brand-gold)" }}
-                                      />
-                                    ) : opt.count > 0 ? (
-                                      <span
-                                        className="shrink-0 text-[11px] tabular-nums"
-                                        style={{ color: "var(--ink-tertiary)" }}
-                                      >
-                                        {formatCompactCount(opt.count)}
-                                      </span>
-                                    ) : null}
-                                  </button>
-                                  {cIdx < 2 && (
-                                    <span
-                                      className="h-5 w-[0.5px] shrink-0"
-                                      style={{ backgroundColor: "var(--hairline)" }}
-                                    />
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-                          {rIdx < tagRows.length - 1 && <div className="lindo-divider" />}
-                        </React.Fragment>
-                      ))
-                    )}
-                  </>
-                )}
-              </div>
-            </div>
+            <ComposerTagPickerPanel
+              tags={tags}
+              maxTags={effectiveMaxTags}
+              tagChoices={tagChoices}
+              mergedTagOptions={mergedTagOptions}
+              cleanTagQuery={cleanTagQuery}
+              canCreateNewTag={canCreateNewTag}
+              tagsLoading={tagsLoading}
+              tagsRefreshing={tagsRefreshing}
+              tagsError={tagsError}
+              tagInputProps={tagQueryInput.inputProps}
+              tagInputValue={tagQueryInput.inputValue}
+              onClearQuery={() => tagQueryInput.setDirect("")}
+              onToggleTag={handleToggleTagOption}
+              onCreateTag={handleCreateTag}
+              onRemoveTag={handleRemoveTag}
+              onClearAllTags={handleClearAllTags}
+              onRetry={() => setTagsRetryNonce((n) => n + 1)}
+              onTriggerVerify={onTriggerVerify}
+              onDone={handleCloseTagPicker}
+            />
           )}
 
           {/* 3. 无边框话题标题栏 */}

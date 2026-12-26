@@ -435,6 +435,10 @@ export async function fetchCategoryAllowedTags(
             ? "该版块限制使用此标签"
             : null,
         canCreateTag: getSiteCanCreateTag(),
+        maxTagsPerTopic:
+          typeof res?.maxTagsPerTopic === "number" && res.maxTagsPerTopic >= 0
+            ? res.maxTagsPerTopic
+            : undefined,
       };
       putBoundedCache(categoryAllowedTagCache, cacheKey, { expiresAt: Date.now() + 30_000, result });
       return result;

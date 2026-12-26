@@ -371,6 +371,8 @@ pub fn run() {
                     .build(app);
             }
 
+            commands::notifications::register_macos_notification_click_handler(app.handle().clone());
+
             // Check CLI args on cold start + initialize native bundle URL registration early
             let startup_args: Vec<String> = std::env::args().collect();
             let handle = app.handle().clone();
@@ -397,10 +399,10 @@ pub fn run() {
                     }
                     #[cfg(not(target_os = "macos"))]
                     let _ = ech_mode_pref;
-                    if saved_icon != "lin_amber" && saved_icon != "lin_auto" {
-                        if let Some(cached_png) = read_desktop_app_icon_cache(&saved_icon) {
-                            let _ = apply_native_desktop_icon(&handle, &saved_icon, Some(&cached_png));
-                        }
+                    if saved_icon == "emblem_amber" || saved_icon == "emblem_auto" {
+                        let _ = apply_native_desktop_icon(&handle, &saved_icon, None);
+                    } else if let Some(cached_png) = read_desktop_app_icon_cache(&saved_icon) {
+                        let _ = apply_native_desktop_icon(&handle, &saved_icon, Some(&cached_png));
                     }
                     eng.set_dock_badge(unread).await;
                     for arg in startup_args {
@@ -495,6 +497,9 @@ pub fn run() {
             commands::preferences::delete_local_draft,
             commands::preferences::save_pinned_topics,
             commands::preferences::set_unread_badge,
+            commands::notifications::evaluate_and_notify_messages,
+            commands::notifications::reset_local_notification_state,
+            commands::notifications::take_pending_open_messages_tab,
             commands::update::check_app_update,
             commands::update::check_beta_app_update,
             commands::update::download_and_install_update,

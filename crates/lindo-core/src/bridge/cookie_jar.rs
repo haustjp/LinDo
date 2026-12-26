@@ -396,13 +396,14 @@ impl BridgeEngine {
                 let prev_raw_cookies = st.raw_cookies.clone();
                 let prev_cf_ts = st.cf_clearance_updated_at_ms;
                 // 严禁在 WKWebView 瞬态仅返回 cf_clearance / __cf_bm 而漏读 _t 时覆盖抹除已登录用户的持久化 _t！
-                // 同时禁止把已被服务端权威确认吊销的死 `_t` 重新种回浏览器（防止 404->复种->403 僵尸循环）。
+                // 同时禁止把已被服务端拒绝（server_denied）或权威确认吊销（revoked）的死 `_t` 在常规同步中重新种回浏览器
+                // （彻底阻断 404/setT=expire -> 常规复种 -> 403 僵尸循环）。
                 if found_t.is_none() && st.current_user.is_some() {
                     let prev_map = Self::parse_cookie_map(&st.raw_cookies);
-                    let saved_t_revoked = prev_map
+                    let can_reseed_saved_t = prev_map
                         .get("_t")
-                        .is_some_and(|v| self.inner.lock().unwrap().session_auth.is_token_revoked(v));
-                    if !saved_t_revoked {
+                        .is_none_or(|v| self.inner.lock().unwrap().session_auth.can_reseed_token(v, false));
+                    if can_reseed_saved_t {
                         for auth_name in ["_t", "_forum_session"] {
                             if deduped.contains_key(auth_name) {
                                 continue;
@@ -413,6 +414,14 @@ impl BridgeEngine {
                                     missing_t_to_reseed.push(json!({ "name": auth_name, "value": saved_val }));
                                 }
                             }
+                        }
+                    } else if let Some(saved_val) = prev_map.get("_t") {
+                        // Preserve a server-denied (not yet confirmed-revoked) `_t` inside `st.raw_cookies`
+                        // until official expiry confirmation completes, while refusing to push it back into
+                        // the live browser CookieStore. Confirmed-revoked tokens are never preserved.
+                        let is_revoked = self.inner.lock().unwrap().session_auth.is_token_revoked(saved_val);
+                        if !is_revoked && !saved_val.is_empty() && saved_val != "demo_session_token" {
+                            pairs.push(format!("_t={saved_val}"));
                         }
                     }
                 }

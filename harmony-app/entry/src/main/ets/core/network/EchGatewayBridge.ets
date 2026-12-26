@@ -317,6 +317,43 @@ export class EchGatewayBridge {
     }
   }
 
+  static cloneSnapshot(): EchStatusSnapshot {
+    const src: EchStatusSnapshot = EchGatewayBridge.snapshot;
+    const copy: EchStatusSnapshot = new EchStatusSnapshot();
+    copy.supported = src.supported;
+    copy.active = src.active;
+    copy.tlsBridgeOnly = src.tlsBridgeOnly;
+    copy.mode = src.mode;
+    copy.routeMode = src.routeMode;
+    copy.listenPort = src.listenPort;
+    copy.bridgePort = src.bridgePort;
+    copy.stickyIp = src.stickyIp;
+    copy.vpnActive = src.vpnActive;
+    copy.vpnLockdownYielded = src.vpnLockdownYielded;
+    copy.upstreamFakeIpDetected = src.upstreamFakeIpDetected;
+    copy.hasIpv4Route = src.hasIpv4Route;
+    copy.echHandshakeCount = src.echHandshakeCount;
+    copy.lastEchAccepted = src.lastEchAccepted;
+    copy.bypassVpnRequested = src.bypassVpnRequested;
+    copy.bypassVpnBound = src.bypassVpnBound;
+    copy.apiLevel = src.apiLevel;
+    copy.lastError = src.lastError;
+    return copy;
+  }
+
+  static async recheckVpnBypassRoute(timeoutMs: number = 1500): Promise<boolean> {
+    const budget: number = Math.max(200, timeoutMs);
+    const work: Promise<void> = EchGatewayBridge.enqueueReconcile('vpn_bypass_recheck', true);
+    await Promise.race<void>([
+      work.catch(() => {}),
+      new Promise<void>((resolve: () => void) => {
+        setTimeout(() => resolve(), budget);
+      })
+    ]);
+    EchGatewayBridge.refreshNativeStatus();
+    return EchGatewayBridge.isEchDirectActive();
+  }
+
   static async awaitReconcileAndProxyReady(timeoutMs: number = 2500): Promise<boolean> {
     const budget: number = Math.max(200, timeoutMs);
     await Promise.race<void>([

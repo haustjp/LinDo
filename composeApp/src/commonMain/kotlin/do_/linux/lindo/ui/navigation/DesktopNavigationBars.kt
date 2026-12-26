@@ -489,8 +489,9 @@ internal fun GoogleM3NavigationBar(
     }
 }
 
-internal const val UNREAD_FOREGROUND_POLL_INTERVAL_MS = 60_000L
-internal const val UNREAD_RESUME_SYNC_MIN_AGE_MS = 30_000L
+internal const val UNREAD_FOREGROUND_POLL_INTERVAL_MS = 30_000L
+internal const val UNREAD_FOREGROUND_LIVE_FALLBACK_POLL_INTERVAL_MS = 90_000L
+internal const val UNREAD_RESUME_SYNC_MIN_AGE_MS = 10_000L
 internal const val UNREAD_RESUME_SYNC_DELAY_MS = 2_000L
 internal const val UNREAD_BACKOFF_BASE_MS = 60_000L
 internal const val UNREAD_BACKOFF_MAX_MS = 180_000L

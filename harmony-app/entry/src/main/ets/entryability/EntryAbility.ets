@@ -6,9 +6,15 @@ import { DiagnosticLogger } from '../core/diagnostics/DiagnosticLogger';
 import { HarmonyOrientationPolicy } from '../core/links/DeepLinkPolicy';
 import { ArkWebApiBridge } from '../core/network/ArkWebApiBridge';
 import { APP_STORAGE_ECH_READY, EchGatewayBridge } from '../core/network/EchGatewayBridge';
+import { AvatarMemoryCache } from '../core/network/AvatarMemoryCache';
 import { EchImageCache } from '../core/network/EchImageCache';
 import { HarmonyLindoWebViewHost } from '../core/network/HarmonyLindoWebViewHost';
 import { LindoCoreBridge } from '../core/network/LindoCoreBridge';
+import {
+  APP_STORAGE_PENDING_OPEN_MESSAGES_TAB,
+  EXTRA_OPEN_MESSAGES_SUBTAB_KEY,
+  HarmonyLocalNotificationBridge
+} from '../core/notify/HarmonyLocalNotificationBridge';
 import { APP_STORAGE_EMOJI_CATALOG_VERSION, LinuxDoEmojiCatalog } from '../core/site/LinuxDoEmojiCatalog';
 import { TopicLastViewedFloorStore } from '../core/site/TopicLastViewedFloorStore';
 import { SessionStore, StoredPreferencesSnapshot } from '../core/storage/SessionStore';
@@ -27,6 +33,7 @@ export const APP_STORAGE_SYSTEM_DARK: string = 'lindoSystemDark';
 export const APP_STORAGE_PENDING_DEEP_LINK: string = 'lindoPendingDeepLink';
 export const APP_STORAGE_APP_IN_FOREGROUND: string = 'lindoAppInForeground';
 export {
+  APP_STORAGE_PENDING_OPEN_MESSAGES_TAB,
   APP_STORAGE_TOP_AVOID_VP,
   APP_STORAGE_BOTTOM_AVOID_VP,
   APP_STORAGE_LEFT_AVOID_VP,
@@ -123,6 +130,7 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate<number>(APP_STORAGE_WINDOW_HEIGHT_VP, 844);
     AppStorage.setOrCreate<number>(APP_STORAGE_FOLD_STATUS, 0);
     AppStorage.setOrCreate<string>(APP_STORAGE_PENDING_DEEP_LINK, '');
+    AppStorage.setOrCreate<string>(APP_STORAGE_PENDING_OPEN_MESSAGES_TAB, '');
     AppStorage.setOrCreate<boolean>(APP_STORAGE_ECH_READY, false);
     AppStorage.setOrCreate<boolean>(APP_STORAGE_APP_IN_FOREGROUND, true);
     AppStorage.setOrCreate<number>(APP_STORAGE_KEYBOARD_HEIGHT_VP, 0);
@@ -150,6 +158,7 @@ export default class EntryAbility extends UIAbility {
     }
 
     this.captureIncomingWant(want);
+    HarmonyLocalNotificationBridge.init(this.context);
     LindoCoreBridge.ensureRegistered();
     SessionStore.init(this.context)
       .catch(() => {
@@ -275,6 +284,7 @@ export default class EntryAbility extends UIAbility {
 
   onDestroy(): void {
     this.stageGeneration += 1;
+    HarmonyLocalNotificationBridge.destroy(this.context);
     HarmonyLindoWebViewHost.shared().unregister();
     AppStorage.setOrCreate<boolean>(APP_STORAGE_APP_IN_FOREGROUND, false);
     ArkWebApiBridge.shared().flushCookiesOnLifecyclePause();
@@ -284,6 +294,15 @@ export default class EntryAbility extends UIAbility {
   }
 
   private captureIncomingWant(want: Want): void {
+    if (want.parameters !== undefined) {
+      const notifParams: Record<string, Object> = want.parameters as Record<string, Object>;
+      const rawSubTab: Object | undefined = notifParams[EXTRA_OPEN_MESSAGES_SUBTAB_KEY];
+      if (typeof rawSubTab === 'string' && rawSubTab.trim().length > 0) {
+        const signal: string = HarmonyLocalNotificationBridge.encodePendingRouteSignal(rawSubTab);
+        AppStorage.setOrCreate<string>(APP_STORAGE_PENDING_OPEN_MESSAGES_TAB, signal);
+        DiagnosticLogger.info('SYSTEM', 'LocalNotify', 'Captured local notification Want routeTab=' + rawSubTab);
+      }
+    }
     let uri: string = (want.uri ?? '').trim();
     if (uri.length === 0 && want.parameters !== undefined) {
       const params: Record<string, Object> = want.parameters as Record<string, Object>;
@@ -522,6 +541,15 @@ export default class EntryAbility extends UIAbility {
       this.syncSystemBarStyle(EntryAbility.resolveEffectiveDark(systemDark));
     } catch (err) {
       DiagnosticLogger.warn('SYSTEM', 'EntryAbility', 'setupImmersiveWindow failed: ' + JSON.stringify(err));
+    }
+  }
+
+  override onMemoryLevel(level: AbilityConstant.MemoryLevel): void {
+    DiagnosticLogger.recordBreadcrumb('Memory', 'level=' + level.toString());
+    if (level >= AbilityConstant.MemoryLevel.MEMORY_LEVEL_LOW) {
+      AvatarMemoryCache.clear();
+      EchImageCache.clearMemoryCaches();
+      DiagnosticLogger.warn('SYSTEM', 'EntryAbility', 'onMemoryLevel=' + level.toString() + ' cleared image memory caches');
     }
   }
 

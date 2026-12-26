@@ -1204,20 +1204,11 @@ export struct ExternalLinkSafetyDialog {
 
       Column({ space: 14 }) {
         Row({ space: 10 }) {
-          Stack({ alignContent: Alignment.Center }) {
-            LinDoIcon({
-              name: this.isBlocked() || this.isRisky() ? 'AlertTriangle' : 'ExternalLink',
-              sizeVp: 19,
-              color: this.isBlocked() ? '#EF4444' : (this.isRisky() ? '#F59E0B' : this.palette.brandGold)
-            })
-          }
-          .width(36)
-          .height(36)
-          .borderRadius(10)
-          .backgroundColor(withHexAlpha(
-            this.isBlocked() ? '#EF4444' : (this.isRisky() ? '#F59E0B' : this.palette.brandGold),
-            '18'
-          ))
+          LinDoIcon({
+            name: this.isBlocked() || this.isRisky() ? 'AlertTriangle' : 'ExternalLink',
+            sizeVp: 21,
+            color: this.isBlocked() ? '#EF4444' : (this.isRisky() ? '#F59E0B' : this.palette.brandGold)
+          })
 
           Column({ space: 2 }) {
             Text(this.isBlocked() ? '已拦截风险链接' : (this.isRisky() ? '即将离开 LINUX DO（注意风险）' : '即将访问外部网站'))

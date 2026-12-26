@@ -282,3 +282,62 @@ fn bdd_timing_backoff_clock_domain_is_consistent_across_bridge_and_ffi_and_clamp
     .unwrap();
     assert_eq!(after_reset, 0);
 }
+
+#[test]
+fn bdd_screentrack_silent_refresh_enforces_route_scoped_15m_cooldown_and_single_flight_and_respects_snooze() {
+    use lindo_core::domains::screentrack::{
+        ScreenTrackStateMachine, READING_SYNC_SILENT_REFRESH_COOLDOWN_MS,
+    };
+
+    let mut sm = ScreenTrackStateMachine::default();
+    let t0: i64 = 1_770_000_000_000;
+
+    // Given: user is typing or foreground busy (`can_run_now = false`)
+    // Then: silent refresh MUST NOT run and MUST NOT stamp a cooldown
+    assert!(!sm.try_claim_silent_refresh("wifi_home", t0, false));
+    assert!(!sm.silent_refresh_in_flight);
+    assert_eq!(sm.last_silent_refresh_at_ms, 0);
+
+    // Given: `POST /topics/timings` hits Hit #1 hard CF 403 while idle (`can_run_now = true`)
+    // When: silent refresh claims the single-flight slot
+    assert!(!sm.note_timings_hard_challenge(Some("cf_old"), "wifi_home", t0));
+    assert!(sm.try_claim_silent_refresh("wifi_home", t0, true));
+    assert!(sm.silent_refresh_in_flight);
+
+    // Then: a concurrent 2nd attempt MUST be rejected (strict single-flight)
+    assert!(!sm.try_claim_silent_refresh("wifi_home", t0 + 1_000, true));
+
+    // When: silent attempt finishes without passing (interactive Turnstile needed)
+    sm.finish_silent_refresh(false);
+    assert!(!sm.silent_refresh_in_flight);
+
+    // Then: subsequent hits on the SAME route within 15 minutes MUST be suppressed by cooldown
+    assert!(!sm.try_claim_silent_refresh(
+        "wifi_home",
+        t0 + READING_SYNC_SILENT_REFRESH_COOLDOWN_MS - 1_000,
+        true
+    ));
+
+    // When: network route switches (`wifi_home` -> `cell_5g`)
+    // Then: the new route gets 1 fresh silent attempt immediately
+    assert!(sm.try_claim_silent_refresh("cell_5g", t0 + 60_000, true));
+    sm.finish_silent_refresh(true);
+    assert!(!sm.silent_refresh_in_flight);
+    assert!(!sm.reading_sync_verify_needed);
+    assert_eq!(sm.consecutive_timings_hard_challenges, 0);
+    assert!(!sm.has_unresolved_timings_challenge);
+
+    // Even after success, immediate re-challenge on the SAME route respects the 15-min anti-loop cooldown
+    assert!(!sm.try_claim_silent_refresh("cell_5g", t0 + 70_000, true));
+
+    // Once 15 minutes elapse on `cell_5g`, silent refresh is eligible again unless snoozed
+    let t_later = t0 + 60_000 + READING_SYNC_SILENT_REFRESH_COOLDOWN_MS + 1;
+    sm.dismiss_verify_hint(Some("cf_new"), "cell_5g", t_later);
+    assert!(
+        !sm.try_claim_silent_refresh("cell_5g", t_later + 10_000, true),
+        "Active user-dismiss snooze on current route must suppress silent refresh"
+    );
+    // Route change clears snooze and allows silent refresh
+    assert!(sm.try_claim_silent_refresh("wifi_office", t_later + 10_000, true));
+    sm.finish_silent_refresh(false);
+}

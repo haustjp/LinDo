@@ -1,7 +1,9 @@
 import { DiscourseClient } from '../core/network/DiscourseClient';
+import { UniversalBadgeEngine } from '../core/badge/UniversalBadgeEngine';
 import { APP_STORAGE_APP_IN_FOREGROUND } from '../entryability/EntryAbility';
 import { APP_STORAGE_FEED_SCROLLING, APP_STORAGE_READER_SCROLLING } from '../ui/layout/LayoutMetrics';
 import { EchImage } from './EchImage';
+import { LinDoIcon } from './LinDoIcon';
 import {
   DEFAULT_LIGHT_PALETTE,
   HEAVY_EFFECTS_ENABLED_KEY,
@@ -98,6 +100,8 @@ export struct SmartAvatar {
   @Prop @Watch('resetThumbnail') username: string = '';
   @Prop primaryGroupName: string = '';
   @Prop flairUrl: string = '';
+  @Prop flairBgColor: string = '';
+  @Prop flairColor: string = '';
   @Prop @Watch('resetThumbnail') sizeVp: number = 38;
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
   onTap: () => void = () => {};
@@ -216,11 +220,33 @@ export struct SmartAvatar {
   }
 
   private resolveRingColor(): string {
+    if (this.palette.isLightweight) {
+      return '';
+    }
     return resolveAvatarRingColor(this.username, this.primaryGroupName, this.avatarTemplate);
   }
 
   private resolveAvatarRadius(): number {
+    if (this.palette.isLightweight) {
+      return 0;
+    }
     return this.isSquareAvatar() ? Math.max(3, this.sizeVp * 0.10) : this.sizeVp / 2;
+  }
+
+  private normalizeFlairHex(raw: string): string {
+    const clean: string = raw.trim().replace(/^#/, '');
+    if (/^[0-9a-fA-F]{6}$/.test(clean) || /^[0-9a-fA-F]{8}$/.test(clean)) {
+      return '#' + clean;
+    }
+    return '';
+  }
+
+  private isFlairIconKey(): boolean {
+    const raw: string = this.flairUrl.trim();
+    if (raw.length === 0) {
+      return false;
+    }
+    return !raw.startsWith('http://') && !raw.startsWith('https://') && !raw.startsWith('/') && !raw.includes('.');
   }
 
   private resolveFlairSize(): number {
@@ -316,16 +342,34 @@ export struct SmartAvatar {
         offsetY: 0
       } : { radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 })
 
-      if (this.flairUrl.trim().length > 0 && this.sizeVp >= 28) {
-        EchImage({
-          url: normalizeAbsoluteLinuxDoUrl(this.flairUrl),
-          imgWidth: this.resolveFlairSize(),
-          imgHeight: this.resolveFlairSize(),
-          placeholderBg: '#00000000',
-          allowRecoveryAutoResume: true,
-          fit: ImageFit.Contain
-        })
-          .translate({ x: this.sizeVp >= 50 ? 3 : 4, y: 2 })
+      if (!this.palette.isLightweight && this.flairUrl.trim().length > 0 && this.sizeVp >= 28) {
+        Stack({ alignContent: Alignment.Center }) {
+          if (this.isFlairIconKey()) {
+            LinDoIcon({
+              name: UniversalBadgeEngine.resolveLocalBadgeIconKey(this.flairUrl.trim(), 0, ''),
+              sizeVp: Math.max(10, Math.round(this.resolveFlairSize() * 0.68)),
+              color: this.normalizeFlairHex(this.flairColor) || '#FFFFFF'
+            })
+          } else {
+            EchImage({
+              url: normalizeAbsoluteLinuxDoUrl(this.flairUrl),
+              imgWidth: this.normalizeFlairHex(this.flairBgColor).length > 0
+                ? Math.max(11, Math.round(this.resolveFlairSize() * 0.72))
+                : this.resolveFlairSize(),
+              imgHeight: this.normalizeFlairHex(this.flairBgColor).length > 0
+                ? Math.max(11, Math.round(this.resolveFlairSize() * 0.72))
+                : this.resolveFlairSize(),
+              placeholderBg: '#00000000',
+              allowRecoveryAutoResume: true,
+              fit: ImageFit.Contain
+            })
+          }
+        }
+        .width(this.resolveFlairSize())
+        .height(this.resolveFlairSize())
+        .borderRadius(this.resolveFlairSize() / 2)
+        .backgroundColor(this.normalizeFlairHex(this.flairBgColor) || Color.Transparent)
+        .translate({ x: this.sizeVp >= 50 ? 3 : 4, y: 2 })
       }
     }
     .width(this.sizeVp)

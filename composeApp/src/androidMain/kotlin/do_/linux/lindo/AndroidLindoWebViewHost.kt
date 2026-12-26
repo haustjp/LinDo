@@ -428,6 +428,10 @@ internal class AndroidLindoWebViewHost(
                     ScreenTrackEngine.clearSendBlock()
                 }
             }
+            "lindo://reading-sync-recovered" -> {
+                NetworkPolicyEngine.syncReadingSyncVerifyFromCore(false)
+                LinuxDoRepository.clearReadingTimingsBackoff()
+            }
             "lindo://site-window-rescue" -> {
                 val obj = runCatching { json.parseToJsonElement(payloadJson).jsonObject }.getOrNull()
                 val visible = obj?.get("visible")?.jsonPrimitive?.booleanOrNull == true
@@ -471,6 +475,7 @@ internal class AndroidLindoWebViewHost(
                 LinuxDoRepository.clearChallengeCooldown()
                 LinuxDoRepository.clearLocalChallengeRateLimitCooldown()
                 LinuxDoRepository.armPostVerifyBackgroundQuietWindow()
+                do_.linux.lindo.core.network.discourseMessageBus.onVerifiedOrRecovered()
                 runUiSafeStateWrite {
                     PlatformSessionRecovery.verifyPillVisible = false
                     PlatformSessionRecovery.verificationMessage = null
@@ -479,16 +484,37 @@ internal class AndroidLindoWebViewHost(
                     // `mutableStateOf` mutations never run directly on Rust's Tokio JNI thread.
                     PlatformSessionRecovery.onSilentVerifyPassed?.invoke()
                 }
-                LinuxDoRepository.resumePendingSessionCheck(afterVerification = true)
+                if (!LinuxDoRepository.rustBridgeOwnsSessionExpiry()) {
+                    LinuxDoRepository.resumePendingSessionCheck(afterVerification = true)
+                }
                 LinuxDoRepository.drainPendingNotificationReadsAsync()
                 LinuxDoRepository.drainPendingChatReadsAsync()
+            }
+            "lindo://session-login-hint" -> {
+                val obj = runCatching { json.parseToJsonElement(payloadJson).jsonObject }.getOrNull()
+                val hintUser = obj?.get("username")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val needed = obj?.get("needed")?.jsonPrimitive?.booleanOrNull == true
+                if (needed && UserApiKeyAuthManager.isAuthorized()) {
+                    val activeUser = UserApiKeyAuthManager.currentUser?.username.orEmpty()
+                    if (hintUser.isEmpty() || activeUser.isEmpty() || hintUser.equals(activeUser, ignoreCase = true)) {
+                        val msg = if (hintUser.isNotEmpty()) {
+                            "账号 @$hintUser 登录状态可能已失效，请重新登录"
+                        } else {
+                            "当前登录状态可能已失效，请重新登录"
+                        }
+                        LinDoDiagnosticLogger.warn(DiagnosticCategory.AUTH, "SessionHint", msg)
+                        scope.launch(Dispatchers.Main) { onShowToast(msg) }
+                    }
+                }
             }
             "lindo://state-updated" -> {
                 val obj = runCatching { json.parseToJsonElement(payloadJson).jsonObject }.getOrNull()
                 val expired = obj?.get("expired")?.jsonPrimitive?.booleanOrNull == true
                 val isAuthorized = obj?.get("isAuthorized")?.jsonPrimitive?.booleanOrNull
-                if ((expired || isAuthorized == false) && UserApiKeyAuthManager.isAuthorized()) {
-                    val expectedGen = UserApiKeyAuthManager.sessionGeneration
+                val eventGen = obj?.get("sessionGeneration")?.jsonPrimitive?.longOrNull
+                val expectedGen = UserApiKeyAuthManager.sessionGeneration
+                val genMatches = eventGen == null || eventGen == expectedGen
+                if ((expired || isAuthorized == false) && genMatches && UserApiKeyAuthManager.isAuthorized()) {
                     scope.launch(Dispatchers.IO) {
                         UserApiKeyAuthManager.handleServerAuthInvalidated(
                             expectedGeneration = expectedGen,

@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:translateX="18.00"
+        android:translateY="19.20"
+        android:scaleX="0.720000"
+        android:scaleY="0.720000">
+        <!-- Candle body & melted golden rim -->
+        <path android:pathData="M34.1 40.5 H35.9 C37.78 40.5 39.3 42.02 39.3 43.9 V58.1 C39.3 59.98 37.78 61.5 35.9 61.5 H34.1 C32.22 61.5 30.7 59.98 30.7 58.1 V43.9 C30.7 42.02 32.22 40.5 34.1 40.5 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear" android:startX="30" android:startY="40" android:endX="40" android:endY="62">
+                    <item android:offset="0" android:color="#FFFFFF"/>
+                    <item android:offset="1" android:color="#E8E6F5"/>
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:fillAlpha="0.92" android:pathData="M33.3 40.5 H36.7 C38.14 40.5 39.3 41.66 39.3 43.1 C39.3 44.54 38.14 45.7 36.7 45.7 H33.3 C31.86 45.7 30.7 44.54 30.7 43.1 C30.7 41.66 31.86 40.5 33.3 40.5 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear" android:startX="30" android:startY="40" android:endX="40" android:endY="46">
+                    <item android:offset="0" android:color="#FFD166"/>
+                    <item android:offset="0.5" android:color="#FF8456"/>
+                    <item android:offset="1" android:color="#E04E78"/>
+                </gradient>
+            </aapt:attr>
+        </path>
+        <!-- Sculpted luminous teardrop flame -->
+        <path android:pathData="M35.0 16.5 C35.0 16.5 41.8 25.4 41.8 30.8 C41.8 34.6 38.8 37.6 35.0 37.6 C31.2 37.6 28.2 34.6 28.2 30.8 C28.2 25.4 35.0 16.5 35.0 16.5 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="radial" android:centerX="34.5" android:centerY="30.0" android:gradientRadius="14.0">
+                    <item android:offset="0" android:color="#FFF6E8"/>
+                    <item android:offset="0.48" android:color="#FFD166"/>
+                    <item android:offset="1" android:color="#FF8456"/>
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:fillColor="#FFF6E8" android:fillAlpha="0.95" android:pathData="M35.0 25.0 C35.0 25.0 37.9 29.1 37.9 31.5 C37.9 33.1 36.6 34.4 35.0 34.4 C33.4 34.4 32.1 33.1 32.1 31.5 C32.1 29.1 35.0 25.0 35.0 25.0 Z"/>
+        <!-- Coffee cup body, C-handle, crema bar & steam curls -->
+        <path android:pathData="M51.3 42.4 H67.3 C68.6 42.4 69.6 43.4 69.6 44.7 V53.0 C69.6 57.8 65.7 61.5 60.9 61.5 H57.7 C52.9 61.5 49.0 57.8 49.0 53.0 V44.7 C49.0 43.4 50.0 42.4 51.3 42.4 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear" android:startX="49" android:startY="42" android:endX="70" android:endY="62">
+                    <item android:offset="0" android:color="#FFFFFF"/>
+                    <item android:offset="1" android:color="#E8E6F5"/>
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="3.9"
+            android:strokeLineCap="round"
+            android:pathData="M69.3 45.8 H72.0 C74.7 45.8 76.8 47.8 76.8 50.4 C76.8 53.0 74.7 55.0 72.0 55.0 H69.0"/>
+        <path android:pathData="M54.55 45.9 H64.05 C64.91 45.9 65.6 46.59 65.6 47.45 C65.6 48.31 64.91 49.0 64.05 49.0 H54.55 C53.69 49.0 53.0 48.31 53.0 47.45 C53.0 46.59 53.69 45.9 54.55 45.9 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear" android:startX="53" android:startY="46" android:endX="66" android:endY="49">
+                    <item android:offset="0" android:color="#FFD166"/>
+                    <item android:offset="0.5" android:color="#FF8456"/>
+                    <item android:offset="1" android:color="#E04E78"/>
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path
+            android:strokeColor="#FF8456"
+            android:strokeAlpha="0.90"
+            android:strokeWidth="2.6"
+            android:strokeLineCap="round"
+            android:pathData="M56.2 37.4 C56.2 34.5 60.0 34.0 60.0 30.8"/>
+        <path
+            android:strokeColor="#FF8456"
+            android:strokeAlpha="0.52"
+            android:strokeWidth="2.1"
+            android:strokeLineCap="round"
+            android:pathData="M63.2 38.0 C63.2 35.8 65.8 35.4 65.8 33.0"/>
+        <!-- Symmetrical Open Book cradle -->
+        <path android:pathData="M16.2 68.4 C25.4 64.6 38.6 65.0 48.5 70.6 V80.0 C38.6 74.8 25.6 74.4 17.6 77.4 C16.5 77.8 15.3 77.0 15.3 75.8 V69.8 C15.3 69.2 15.6 68.6 16.2 68.4 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear" android:startX="15" android:startY="65" android:endX="49" android:endY="80">
+                    <item android:offset="0" android:color="#FFFFFF"/>
+                    <item android:offset="1" android:color="#E8E6F5"/>
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:pathData="M83.8 68.4 C74.6 64.6 61.4 65.0 51.5 70.6 V80.0 C61.4 74.8 74.4 74.4 82.4 77.4 C83.5 77.8 84.7 77.0 84.7 75.8 V69.8 C84.7 69.2 84.4 68.6 83.8 68.4 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear" android:startX="51" android:startY="65" android:endX="85" android:endY="80">
+                    <item android:offset="0" android:color="#FFD166"/>
+                    <item android:offset="0.5" android:color="#FF8456"/>
+                    <item android:offset="1" android:color="#E04E78"/>
+                </gradient>
+            </aapt:attr>
+        </path>
+    </group>
+</vector>

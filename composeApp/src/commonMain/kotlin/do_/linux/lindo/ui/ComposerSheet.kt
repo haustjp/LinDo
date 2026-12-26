@@ -318,12 +318,15 @@ private fun buildHydratedComposerDraft(
 @Stable
 private class ComposerCategoryTagState(initialLoading: Boolean) {
     var tagChoices by mutableStateOf(ComposerTagChoices(emptyList()))
-    var accumulatedTagOptions by mutableStateOf<List<ComposerTagOption>>(emptyList())
     var tagIds by mutableStateOf<Map<String, Int>>(emptyMap())
     var tagQuery by mutableStateOf("")
     var tagsLoading by mutableStateOf(initialLoading)
+    var tagsRefreshing by mutableStateOf(false)
     var tagsError by mutableStateOf<String?>(null)
     var tagRetry by mutableIntStateOf(0)
+    var categorySwitchNotice by mutableStateOf<String?>(null)
+    val isSyncing: Boolean get() = tagsLoading || tagsRefreshing
+    val effectiveLimit: Int get() = tagChoices.maxTagsPerTopic.takeIf { it > 0 } ?: COMPOSER_TAG_LIMIT
 }
 
 @Stable
@@ -560,14 +563,20 @@ private class ComposerSheetState(
 
 private suspend fun publishComposerDraft(
     state: ComposerSheetState,
-    snapshot: ComposerDraft
+    snapshot: ComposerDraft,
+    tagIds: Map<String, Int>
 ): PostSubmission<ComposerPublished>? {
     val cfg = state.config
     val activeSession = state.session ?: return null
     return activeSession.publish {
         when (cfg.action) {
             ComposerAction.NEW_TOPIC -> when (val submission = LinuxDoRepository.createTopic(
-                snapshot.title, snapshot.raw, snapshot.categoryId ?: cfg.initialCategoryId, snapshot.tags, snapshot.key
+                snapshot.title,
+                snapshot.raw,
+                snapshot.categoryId ?: cfg.initialCategoryId,
+                snapshot.tags,
+                snapshot.key,
+                tagIds = tagIds
             )) {
                 is PostSubmission.Published -> PostSubmission.Published(
                     ComposerPublished(
@@ -606,7 +615,8 @@ private suspend fun publishComposerDraft(
                         snapshot.title.trim(),
                         snapshot.categoryId,
                         snapshot.tags,
-                        includeCategoryAndTags = !categorylessEdit
+                        includeCategoryAndTags = !categorylessEdit,
+                        tagIds = tagIds
                     )
                     if (!metaOk) {
                         throw ApiMutationException(LinDoComposerCopy.TOPIC_META_UPDATE_FAILED.text)
@@ -832,7 +842,7 @@ private fun ComposerSheetImpl(
         state.draftMeta.categoryId != state.originalCategoryId || state.draftMeta.tags != state.originalTags
         ))
     val tagValidationOk = !validateTags || (
-        !tagState.tagsLoading &&
+        !tagState.isSyncing &&
             tagState.tagChoices.requiredGroup == null &&
             tagState.tagChoices.forbiddenMessage == null
         )
@@ -842,7 +852,7 @@ private fun ComposerSheetImpl(
     val canClickSubmit = state.prepared && !state.busy &&
         !hasUnfinishedUploadInRaw &&
         !needsVerification && !PlatformSessionRecovery.verifying &&
-        !(validateTags && tagState.tagsLoading) &&
+        !(validateTags && tagState.isSyncing) &&
         (config.action != ComposerAction.EDIT || hasChanges)
 
     val submit: (Boolean) -> Unit = { allowResubmit ->
@@ -866,7 +876,7 @@ private fun ComposerSheetImpl(
                 state.submitError = null
                 scope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
                     try {
-                        when (val result = publishComposerDraft(state, snapshot)) {
+                        when (val result = publishComposerDraft(state, snapshot, tagState.tagIds)) {
                             is PostSubmission.Published -> {
                                 focusManager.clearFocus(force = true)
                                 keyboard?.hide()
@@ -906,7 +916,7 @@ private fun ComposerSheetImpl(
     }
 
     val handleSubmitClick: () -> Unit = {
-        if (canClickSubmit && !state.submitting && !(state.hasTopicCategoryControls && tagState.tagsLoading)) {
+        if (canClickSubmit && !state.submitting && !(state.hasTopicCategoryControls && tagState.isSyncing)) {
             val missingTitle = state.hasTopicMetaControls && state.computeTitleValidation() != null
             val missingTag = state.hasTopicCategoryControls && !tagValidationOk
             val missingBody = state.computeBodyValidation() != null
@@ -1241,7 +1251,7 @@ private fun ComposerSheetEffects(
                 it.id > 0 && (it.isVerifiedFromServer || !it.readRestricted)
             } ?: LinuxDoRepository.categories.firstOrNull()
             if (fallback != null && state.draftMeta.categoryId != fallback.id) {
-                state.draftMeta = state.draftMeta.copy(categoryId = fallback.id)
+                state.draftMeta = state.draftMeta.copy(categoryId = fallback.id, tags = emptyList())
                 val snap = state.snapshotDraft()
                 if (snap.hasContent && !state.isUntouchedTemplateState.value && state.conflictRemoteDraft == null) {
                     state.session?.update(snap)
@@ -1289,23 +1299,40 @@ private fun ComposerSheetEffects(
             }
     }
 
-    val requiredGroupSelectedTagsKey = if (tagState.tagChoices.requiredGroup != null) state.draftMeta.tags else emptyList()
+    LaunchedEffect(tagState.categorySwitchNotice) {
+        if (tagState.categorySwitchNotice != null) {
+            delay(3_600L)
+            tagState.categorySwitchNotice = null
+        }
+    }
+
+    val selectedTagsKey = state.draftMeta.tags.joinToString(",") { it.trim().lowercase() }
     LaunchedEffect(
         state.draftMeta.categoryId,
-        requiredGroupSelectedTagsKey,
+        selectedTagsKey,
         tagState.tagQuery,
         tagState.tagRetry,
         state.prepared,
         state.hasTopicCategoryControls
     ) {
         if (!state.prepared || !state.hasTopicCategoryControls) return@LaunchedEffect
-        val hadExistingOptions = tagState.accumulatedTagOptions.isNotEmpty()
-        if (!hadExistingOptions) tagState.tagsLoading = true
+        val hadExistingOptions = tagState.tagChoices.options.isNotEmpty()
+        if (hadExistingOptions) {
+            tagState.tagsRefreshing = true
+        } else {
+            tagState.tagsLoading = true
+        }
         tagState.tagsError = null
         try {
             val cleanQuery = tagState.tagQuery.trim()
-            if (cleanQuery.isNotEmpty()) delay(220)
-            val selected = state.draftMeta.tags.associateWith { tagState.tagIds[it] }
+            if (cleanQuery.isNotEmpty()) {
+                delay(220)
+            } else if (hadExistingOptions) {
+                delay(120)
+            }
+            val selected = state.draftMeta.tags.associateWith { name ->
+                tagState.tagIds[name] ?: tagState.tagIds[name.lowercase()]
+            }
             val fetched = kotlinx.coroutines.withTimeoutOrNull(6_500L) {
                 LinuxDoRepository.fetchCategoryAllowedTags(
                     state.draftMeta.categoryId ?: config.initialCategoryId,
@@ -1313,24 +1340,16 @@ private fun ComposerSheetEffects(
                     selected
                 )
             } ?: throw ApiMutationException(LinDoComposerCopy.TAGS_TEMP_UNAVAILABLE.text)
-            val mergedMap = linkedMapOf<String, ComposerTagOption>()
-            tagState.accumulatedTagOptions.forEach { mergedMap[it.name] = it }
-            fetched.options.forEach { mergedMap[it.name] = it }
-            val mergedOptions = mergedMap.values.toList()
-            tagState.accumulatedTagOptions = mergedOptions
-            val displayOptions = if (cleanQuery.isEmpty()) {
-                mergedOptions
-            } else {
-                val queryMap = linkedMapOf<String, ComposerTagOption>()
-                fetched.options.forEach { queryMap[it.name] = it }
-                mergedOptions.forEach { opt ->
-                    if (opt.name.contains(cleanQuery, ignoreCase = true) && !queryMap.containsKey(opt.name)) {
-                        queryMap[opt.name] = opt
-                    }
+            val resolvedIds = tagState.tagIds.toMutableMap()
+            fetched.options.forEach { opt ->
+                val id = opt.id
+                if (id != null && id > 0) {
+                    resolvedIds[opt.name] = id
+                    resolvedIds[opt.name.lowercase()] = id
                 }
-                queryMap.values.toList()
             }
-            tagState.tagChoices = fetched.copy(options = displayOptions)
+            tagState.tagIds = resolvedIds
+            tagState.tagChoices = fetched
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -1339,6 +1358,7 @@ private fun ComposerSheetEffects(
             }
         } finally {
             tagState.tagsLoading = false
+            tagState.tagsRefreshing = false
         }
     }
 
@@ -1676,13 +1696,13 @@ private fun ComposerTopicMetaSection(
                 }
             }
 
-            val tagRequiredErrorMsg = if (state.submitAttempted && !tagState.tagsLoading) {
+            val tagRequiredErrorMsg = if (state.submitAttempted && !tagState.isSyncing) {
                 tagState.tagChoices.forbiddenMessage
                     ?: tagState.tagChoices.requiredGroup?.let { LinDoComposerCopy.REQUIRED_TAG_GROUP_HINT.format(it) }
             } else null
             val tagHighlightActive = tagRequiredErrorMsg != null
             val tagHighlightColor = MaterialTheme.colorScheme.error
-            val tagChipShape = RoundedCornerShape(7.dp)
+            val tagChipShape = CircleShape
             Row(
                 modifier = Modifier
                     .then(
@@ -1690,7 +1710,9 @@ private fun ComposerTopicMetaSection(
                             Modifier
                                 .background(tagHighlightColor.copy(alpha = 0.11f), tagChipShape)
                                 .border(0.8.dp, tagHighlightColor.copy(alpha = 0.68f), tagChipShape)
-                        } else Modifier
+                        } else {
+                            Modifier.border(0.5.dp, palette.hairline, tagChipShape)
+                        }
                     )
                     .pointerHoverIcon(androidx.compose.ui.input.pointer.PointerIcon.Hand)
                     .clickable(enabled = !state.busy) {
@@ -1698,7 +1720,7 @@ private fun ComposerTopicMetaSection(
                         if (tagState.tagsError != null) tagState.tagRetry++
                         state.activePicker = ActiveComposerPicker.TAG
                     }
-                    .padding(horizontal = if (tagHighlightActive) 8.dp else 6.dp, vertical = 4.dp),
+                    .padding(horizontal = 9.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
@@ -1711,13 +1733,52 @@ private fun ComposerTopicMetaSection(
                 Text(
                     text = tagRequiredErrorMsg
                         ?: if (state.draftMeta.tags.isEmpty()) LinDoComposerCopy.SELECT_TAGS.text
-                        else LinDoComposerCopy.MANAGE_TAGS_COUNT.format(state.draftMeta.tags.size, COMPOSER_TAG_LIMIT),
+                        else LinDoComposerCopy.MANAGE_TAGS_COUNT.format(state.draftMeta.tags.size, tagState.effectiveLimit),
                     fontSize = 13.sp,
                     fontWeight = if (tagHighlightActive) FontWeight.SemiBold else FontWeight.Medium,
                     color = if (tagHighlightActive) tagHighlightColor else palette.inkSecondary,
                     maxLines = 1
                 )
             }
+        }
+
+        if (tagState.categorySwitchNotice != null) {
+            Text(
+                text = tagState.categorySwitchNotice!!,
+                fontSize = 11.5.sp,
+                color = palette.inkTertiary,
+                modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 4.dp)
+            )
+        }
+
+        if (state.activePicker == ActiveComposerPicker.NONE &&
+            tagState.tagsError == null &&
+            state.draftMeta.tags.size < tagState.effectiveLimit
+        ) {
+            ComposerQuickRecommendedTagsRow(
+                options = tagState.tagChoices.options,
+                selected = state.draftMeta.tags,
+                enabled = !state.busy,
+                onQuickAdd = { option ->
+                    option.id?.takeIf { it > 0 }?.let {
+                        tagState.tagIds = tagState.tagIds + (option.name to it) + (option.name.lowercase() to it)
+                    }
+                    state.updateMeta { draft ->
+                        if (draft.tags.any { it.equals(option.name, ignoreCase = true) } ||
+                            draft.tags.size >= tagState.effectiveLimit ||
+                            option.disabled
+                        ) {
+                            draft
+                        } else {
+                            draft.copy(tags = draft.tags + option.name)
+                        }
+                    }
+                },
+                onOpenMore = {
+                    onHideKeyboard()
+                    state.activePicker = ActiveComposerPicker.TAG
+                }
+            )
         }
 
         HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
@@ -1730,22 +1791,18 @@ private fun ComposerTopicMetaSection(
                 enabled = !state.busy,
                 onSelect = { category ->
                     if (state.draftMeta.categoryId != category.id) {
+                        val hadTags = state.draftMeta.tags.isNotEmpty()
+                        state.submitError = null
                         if (state.isUntouchedTemplateState.value) {
                             state.draftMeta = state.draftMeta.copy(categoryId = category.id, tags = emptyList())
                         } else {
                             state.updateMeta { it.copy(categoryId = category.id, tags = emptyList()) }
+                        }
+                        if (hadTags) {
+                            tagState.categorySwitchNotice = LinDoComposerCopy.CATEGORY_SWITCH_TAGS_CLEARED.text
                         }
                     }
                     state.activePicker = ActiveComposerPicker.NONE
-                },
-                onFocusSelectParent = { category ->
-                    if (state.draftMeta.categoryId != category.id) {
-                        if (state.isUntouchedTemplateState.value) {
-                            state.draftMeta = state.draftMeta.copy(categoryId = category.id, tags = emptyList())
-                        } else {
-                            state.updateMeta { it.copy(categoryId = category.id, tags = emptyList()) }
-                        }
-                    }
                 },
                 onDismiss = { state.activePicker = ActiveComposerPicker.NONE }
             )
@@ -1754,19 +1811,26 @@ private fun ComposerTopicMetaSection(
                 onQueryChange = { tagState.tagQuery = it },
                 selected = state.draftMeta.tags,
                 choices = tagState.tagChoices,
-                limit = COMPOSER_TAG_LIMIT,
+                limit = tagState.effectiveLimit,
                 canCreateTag = LinuxDoRepository.canCreateTag,
                 loading = tagState.tagsLoading,
+                refreshing = tagState.tagsRefreshing,
                 error = tagState.tagsError,
                 enabled = !state.busy,
                 imeVisible = imeVisible,
                 onToggle = { option ->
-                    if (option.name in state.draftMeta.tags) {
-                        state.updateMeta { it.copy(tags = it.tags - option.name) }
-                    } else if (state.draftMeta.tags.size < COMPOSER_TAG_LIMIT && !option.disabled) {
-                        option.id?.let { tagState.tagIds = tagState.tagIds + (option.name to it) }
+                    val existing = state.draftMeta.tags.firstOrNull { it.equals(option.name, ignoreCase = true) }
+                    if (existing != null) {
+                        state.updateMeta { it.copy(tags = it.tags.filterNot { t -> t.equals(option.name, ignoreCase = true) }) }
+                    } else if (state.draftMeta.tags.size < tagState.effectiveLimit && !option.disabled) {
+                        option.id?.takeIf { it > 0 }?.let {
+                            tagState.tagIds = tagState.tagIds + (option.name to it) + (option.name.lowercase() to it)
+                        }
                         state.updateMeta { it.copy(tags = it.tags + option.name) }
                     }
+                },
+                onClearAll = {
+                    state.updateMeta { it.copy(tags = emptyList()) }
                 },
                 onRetry = { tagState.tagRetry++ },
                 onDismiss = {

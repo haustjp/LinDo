@@ -145,6 +145,7 @@
       "props": [
         "size?",
         "variant?",
+        "mark?",
         "showWordmark?"
       ]
     },

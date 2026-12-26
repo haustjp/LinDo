@@ -602,10 +602,10 @@ export struct DebugDiagnosticsSheet {
 
           if (this.logs.length > 0) {
             Stack({ alignContent: Alignment.Center }) {
-              LinDoIcon({ name: 'Trash', sizeVp: 15, color: this.palette.inkSecondary })
+              LinDoIcon({ name: 'Trash', sizeVp: 16, color: this.palette.inkSecondary })
             }
-            .width(32)
-            .height(32)
+            .width(44)
+            .height(44)
             .opacity(this.exportingLogs ? 0.45 : 1.0)
             .onClick(() => {
               if (!this.exportingLogs) {
@@ -631,12 +631,11 @@ export struct DebugDiagnosticsSheet {
               .textOverflow({ overflow: TextOverflow.Ellipsis })
 
             Stack({ alignContent: Alignment.Center }) {
-              LinDoIcon({ name: 'Refresh', sizeVp: 14, color: this.palette.accent })
+              LinDoIcon({ name: 'Refresh', sizeVp: 16, color: this.palette.accent })
             }
-            .width(26)
-            .height(26)
-            .borderRadius(13)
-            .backgroundColor(withHexAlpha(this.palette.accent, '16'))
+            .width(44)
+            .height(44)
+            .accessibilityText('刷新日志快照')
             .onClick(() => {
               this.refreshSnapshot();
             })

@@ -258,13 +258,23 @@ impl Drop for ActiveBridgeOpGuard<'_> {
 pub(super) struct VerifyingFlagGuard<'a>(&'a StdMutex<BridgeRuntime>);
 impl<'a> VerifyingFlagGuard<'a> {
     pub(super) fn enter(inner: &'a StdMutex<BridgeRuntime>, login: bool) -> Self {
-        {
+        let active_mb_key = {
             let mut rt = inner.lock().unwrap();
             rt.verifying = true;
             rt.login_window_open = login;
             rt.origin_ready = false;
             rt.bootstrap_challenged = false;
             rt.bg_challenge_until = None;
+            rt.active_message_bus_req_key.take()
+        };
+        if let Some(req_key) = active_mb_key {
+            let cancel_js = format!(
+                "(() => {{ try {{ if (window.__lindoCoreCancelHttp) window.__lindoCoreCancelHttp({}); }} catch (_) {{}} return true; }})()",
+                json!(req_key)
+            );
+            spawn_async(async move {
+                let _ = native_call("evaluate", json!({ "script": cancel_js }), 2).await;
+            });
         }
         Self(inner)
     }
@@ -492,7 +502,9 @@ impl BridgeEngine {
             rt.last_near_expiry_refresh_at = None;
             rt.pending_interactive_challenge = false;
             rt.screentrack.lock().unwrap().reset(true);
+            rt.message_bus.on_network_changed();
         }
+        self.cancel_active_message_bus_poll();
         self.ech_micro_pacer.lock().unwrap().reset();
         self.verify_coord.lock().unwrap().reset_on_network_change();
         self.bg_challenge_tracker.lock().unwrap().reset();
@@ -939,6 +951,284 @@ impl BridgeEngine {
         }
     }
 
+    /// Attempts a strictly non-destructive, single-flight, route-scoped silent clearance refresh
+    /// in the hidden bridge WebView when `POST /topics/timings` hits a hard CF 403 challenge.
+    ///
+    /// Hard safety invariants:
+    /// - At most once per 15 minutes per network signature (`ScreenTrackStateMachine::try_claim_silent_refresh`).
+    /// - NEVER sets `rt.bootstrap_challenged = true`, NEVER emits `lindo://cf-attention-needed`,
+    ///   NEVER opens a visible verify modal, and NEVER poisons `cf_authority` or `stickyIp`.
+    /// - Immediately aborts and restores the quiet bridge frame if a foreground read, verify modal,
+    ///   login window, or interactive Turnstile widget appears, so active browsing is never disrupted.
+    pub(super) fn maybe_spawn_silent_reading_sync_refresh(&self, app: &CoreHostHandle) {
+        let Some(engine) = app.bridge_engine() else {
+            return;
+        };
+        let now_ms = now_epoch_ms() as i64;
+        let has_authenticated_user = self.state.lock().unwrap().current_user.is_some()
+            || self.inner.lock().unwrap().host_user_api_key.is_some();
+        let active_fg = self.active_fg_requests.load(Ordering::Acquire);
+        let (composer_open, typing_guard) = self.ui_typing_guard_state(now_ms as u64);
+        let pending_conn = self.verify_coord.lock().unwrap().pending_connection().is_some();
+        let claimed = {
+            let now = Instant::now();
+            let rt = self.inner.lock().unwrap();
+            let can_run_now = has_authenticated_user
+                && active_fg == 0
+                && !composer_open
+                && !typing_guard
+                && !pending_conn
+                && rt.initialized
+                && !rt.verifying
+                && !rt.login_window_open
+                && !rt.recycle_in_flight
+                && !rt.bootstrap_challenged
+                && !rt.bridge_evicted_idle
+                && rt.rate_limit_until.is_none_or(|until| until <= now)
+                && rt.bg_challenge_until.is_none_or(|until| until <= now)
+                && rt.post_verify_bg_quiet_until.is_none_or(|until| until <= now);
+            let net_sig = rt.last_built_route_signature.clone();
+            let claimed_slot = rt
+                .screentrack
+                .lock()
+                .unwrap()
+                .try_claim_silent_refresh(&net_sig, now_ms, can_run_now);
+            claimed_slot
+        };
+        if !claimed {
+            return;
+        }
+        let app_clone = app.clone();
+        spawn_async(async move {
+            engine.run_silent_reading_sync_refresh(&app_clone).await;
+        });
+    }
+
+    async fn run_silent_reading_sync_refresh(self: &Arc<Self>, app: &CoreHostHandle) {
+        struct SilentRefreshGuard<'a> {
+            inner: &'a StdMutex<BridgeRuntime>,
+            succeeded: bool,
+        }
+        impl Drop for SilentRefreshGuard<'_> {
+            fn drop(&mut self) {
+                let rt = self.inner.lock().unwrap();
+                rt.screentrack
+                    .lock()
+                    .unwrap()
+                    .finish_silent_refresh(self.succeeded);
+            }
+        }
+        let mut guard = SilentRefreshGuard {
+            inner: &self.inner,
+            succeeded: false,
+        };
+
+        // Never hold `verify_lock` across network I/O; manual verify/login can always preempt.
+        if self.verify_lock.try_lock().is_err() {
+            return;
+        }
+        let start_route_gen = self.bootstrap_route_generation.load(Ordering::Acquire);
+        let start_session_gen = self.session_generation.load(Ordering::Acquire);
+
+        self.cancel_active_message_bus_poll();
+        let _nav_guard = self.nav_lock.write().await;
+
+        let still_safe = {
+            let rt = self.inner.lock().unwrap();
+            self.active_fg_requests.load(Ordering::Acquire) == 0
+                && !rt.verifying
+                && !rt.login_window_open
+                && !rt.recycle_in_flight
+                && !rt.bootstrap_challenged
+                && self.bootstrap_route_generation.load(Ordering::Acquire) == start_route_gen
+                && self.session_generation.load(Ordering::Acquire) == start_session_gen
+        };
+        if !still_safe {
+            return;
+        }
+
+        emit_diag(
+            app,
+            "INFO",
+            "NETWORK",
+            "ReadingSync",
+            "阅读计数遇到站点质询，尝试后台静默续期 cf_clearance",
+            None,
+        );
+
+        let nav_nonce = self.next_nav_nonce();
+        self.stamp_leaving_nonce(&nav_nonce).await;
+        if native_call(
+            "navigate",
+            json!({
+                "url": "https://linux.do/about",
+                "backgroundBootstrap": true,
+                "allowSyntheticBootstrap": false
+            }),
+            8,
+        )
+        .await
+        .is_err()
+        {
+            self.restore_quiet_bridge_after_silent_reading_sync().await;
+            return;
+        }
+
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let probe_script = format!(
+            r#"(() => {{
+                if (location.origin !== 'https://linux.do') return {{ state: 'waiting' }};
+                if (window.__lindoLeavingNonce === {nonce_json}) return {{ state: 'waiting' }};
+                if (location.pathname === '/__lindo_bridge__') return {{ state: 'waiting' }};
+                const page = ({FORUM_DOCUMENT})(document);
+                if (page.challenge) {{
+                    const hasTurnstileWidget = !document.querySelector('#challenge-running, #challenge-stage') &&
+                        Boolean(document.querySelector('.cf-turnstile, iframe[src^="https://challenges.cloudflare.com/"]'));
+                    return {{ state: 'challenge', widget: hasTurnstileWidget }};
+                }}
+                if (document.readyState !== 'loading' && (page.forum || page.csrf ||
+                    document.querySelector('header.d-header, #main-outlet, #d-splash'))) {{
+                    return {{ state: 'ready', csrf: page.csrf, guest: page.guest, mbConfig: ({extract_mb}) }};
+                }}
+                return {{ state: 'waiting' }};
+            }})()"#,
+            extract_mb = super::message_bus::EXTRACT_MESSAGE_BUS_CONFIG_JS,
+            nonce_json = json!(nav_nonce),
+        );
+
+        let deadline = Instant::now() + Duration::from_millis(5_500);
+        let mut widget_seen_since: Option<Instant> = None;
+        let mut ready_obj: Option<Value> = None;
+
+        while Instant::now() < deadline {
+            let aborted = {
+                let rt = self.inner.lock().unwrap();
+                rt.verifying
+                    || rt.login_window_open
+                    || self.active_fg_requests.load(Ordering::Acquire) > 0
+                    || self.bootstrap_route_generation.load(Ordering::Acquire) != start_route_gen
+                    || self.session_generation.load(Ordering::Acquire) != start_session_gen
+            };
+            if aborted {
+                break;
+            }
+            let st_obj = native_call("status", json!({}), 3).await.ok();
+            let is_interactive = st_obj
+                .as_ref()
+                .and_then(|s| s.get("interactiveRequired")?.as_bool())
+                .unwrap_or(false);
+            if is_interactive {
+                break;
+            }
+            if let Ok(obj) = native_call(
+                "evaluate",
+                json!({ "isolated": true, "script": probe_script }),
+                3,
+            )
+            .await
+            {
+                match obj.get("state").and_then(Value::as_str) {
+                    Some("ready") => {
+                        ready_obj = Some(obj);
+                        break;
+                    }
+                    Some("challenge") => {
+                        if obj.get("widget").and_then(Value::as_bool) == Some(true) {
+                            let first = *widget_seen_since.get_or_insert_with(Instant::now);
+                            if first.elapsed() >= Duration::from_millis(700) {
+                                break;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(120)).await;
+        }
+
+        let preempted_by_modal = {
+            let rt = self.inner.lock().unwrap();
+            rt.verifying || rt.login_window_open
+        };
+        if preempted_by_modal {
+            return;
+        }
+
+        if let Some(obj) = ready_obj {
+            self.adopt_ready_bootstrap_document(&obj).await;
+            let _ = self
+                .sync_cookies_from_webkit_verified_with_snapshot(false, false)
+                .await;
+            guard.succeeded = true;
+            self.clear_reading_sync_challenge_state(Some(app));
+            self.reset_reading_timings_backoff();
+            let _ = app.emit("lindo://reading-sync-recovered", true);
+            emit_diag(
+                app,
+                "INFO",
+                "NETWORK",
+                "ReadingSync",
+                "后台静默续期成功，已无感恢复阅读计数同步",
+                None,
+            );
+            return;
+        }
+
+        // Interactive Turnstile required or timed out: restore quiet bridge frame cleanly WITHOUT
+        // touching `bootstrap_challenged`, `cf_authority`, or `stickyIp` so normal GET browsing keeps working.
+        self.restore_quiet_bridge_after_silent_reading_sync().await;
+        emit_diag(
+            app,
+            "INFO",
+            "NETWORK",
+            "ReadingSync",
+            "后台静默续期未能自动过盾（需人工交互或已避让前台），保持当前浏览并冷却 15 分钟",
+            None,
+        );
+    }
+
+    async fn restore_quiet_bridge_after_silent_reading_sync(&self) {
+        let preempted = {
+            let rt = self.inner.lock().unwrap();
+            rt.verifying || rt.login_window_open
+        };
+        if preempted {
+            return;
+        }
+        let owner_json = json!(self.current_csrf_owner());
+        let fb_json = json!(self.matching_verified_csrf().unwrap_or_default());
+        let restore_js = format!(
+            "(() => {{ if (location.origin !== 'https://linux.do') return 'wrong_origin'; try {{ window.stop(); }} catch (_) {{}} {quiet_bus} try {{ history.replaceState(null, '', '/__lindo_bridge__'); }} catch (_) {{}} try {{ if (document && document.documentElement) {{ document.documentElement.innerHTML = '<head><meta name=\"lindo-bridge-document\" content=\"1\"><style id=\"__lindo_bridge_quiet\">*{{animation:none!important;transition:none!important;}}</style><title>LinDo Bridge</title></head><body></body>'; }} }} catch (_) {{}} const fb = {fb_json}; if (fb) {{ window.__lindoCsrfOwner = {owner_json}; window.__lindoCsrf = fb; }} window.__lindoIgnoreDomCsrf = true; window.__lindoCsrfCooldownUntil = 0; window.__lindoCsrfPromise = null; return 'ok'; }})()",
+            quiet_bus = QUIET_DISCOURSE_MESSAGE_BUS_JS,
+            fb_json = fb_json,
+            owner_json = owner_json,
+        );
+        let restored_in_place = native_call("evaluate", json!({ "script": restore_js }), 3)
+            .await
+            .ok()
+            .and_then(|v| v.as_str().map(|s| s == "ok"))
+            .unwrap_or(false);
+        if !restored_in_place {
+            let _ = native_call(
+                "navigate",
+                json!({
+                    "url": "https://linux.do/about",
+                    "backgroundBootstrap": true,
+                    "allowSyntheticBootstrap": true
+                }),
+                6,
+            )
+            .await;
+            tokio::time::sleep(Duration::from_millis(80)).await;
+        }
+        Self::park_hidden_bridge_frame().await;
+        let mut rt = self.inner.lock().unwrap();
+        if !rt.verifying && !rt.login_window_open {
+            rt.origin_ready = true;
+            rt.bootstrap_challenged = false;
+        }
+    }
+
     pub async fn on_ech_mode_switched(&self, app: &CoreHostHandle) {
         self.bootstrap_route_generation.fetch_add(1, Ordering::AcqRel);
         let prev_snap = crate::ech_desktop::current_snapshot();
@@ -1379,10 +1669,11 @@ impl BridgeEngine {
                     }}
                     if (document.readyState !== 'loading' && (page.forum || page.csrf ||
                         document.querySelector('{synthetic_dom_selector}'))) {{
-                        return {{state:'ready', csrf:page.csrf, guest:page.guest}};
+                        return {{state:'ready', csrf:page.csrf, guest:page.guest, mbConfig: ({extract_mb})}};
                     }}
                     return {{ state: 'waiting' }};
                 }})()"#,
+                extract_mb = super::message_bus::EXTRACT_MESSAGE_BUS_CONFIG_JS,
                 nonce_json = json!(nav_nonce),
                 synthetic_path_guard = synthetic_path_guard,
                 synthetic_dom_selector = synthetic_dom_selector,
@@ -1528,6 +1819,9 @@ impl BridgeEngine {
             fallback_csrf.as_str()
         };
         let csrf_owner = self.current_csrf_owner();
+        if let Some(mb_cfg) = obj.get("mbConfig").filter(|v| !v.is_null()) {
+            self.apply_dom_message_bus_config(mb_cfg);
+        }
         let quiet_js = format!(
             "(() => {{ if ({tok}.length > 0) {{ window.__lindoCsrfOwner = {owner}; window.__lindoCsrf = {tok}; window.__lindoIgnoreDomCsrf = false; window.__lindoCsrfCooldownUntil = 0; }} else if ({clear}) {{ window.__lindoCsrf = null; window.__lindoIgnoreDomCsrf = true; }} try {{ const sp = document.getElementById('d-splash'); if (sp) sp.remove(); }} catch (_) {{}} {neutralize} return true; }})()",
             tok = json!(eff_tok),
@@ -1575,10 +1869,11 @@ impl BridgeEngine {
                 if (page.challenge) return {{ state: 'challenge' }};
                 if (page.forum || page.csrf ||
                     document.querySelector('header.d-header, #main-outlet, #d-splash')) {{
-                    return {{ state: 'ready', csrf: page.csrf, guest: page.guest }};
+                    return {{ state: 'ready', csrf: page.csrf, guest: page.guest, mbConfig: ({extract_mb}) }};
                 }}
                 return {{ state: 'waiting' }};
-            }})()"#
+            }})()"#,
+            extract_mb = super::message_bus::EXTRACT_MESSAGE_BUS_CONFIG_JS,
         );
         let probe = native_call("evaluate", json!({ "isolated": true, "script": probe_script }), 4)
             .await

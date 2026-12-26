@@ -657,8 +657,8 @@ async function verifyDesktopIconChanges() {
   const {LinDoAppIconPage:IconControls}=load('ui/LinDoAppIcon')
   const manifest=JSON.parse(fs.readFileSync(path.join(root,'../../../../AppScope/app.json5'),'utf8')).app
   const names=manifest.alternateIcons.map(icon=>icon.name)
-  assert.equal(new Set(names).size,23)
-  assert.deepEqual(names.slice(0,4),['lin_amber','lin_ceramic','lin_sunset','lin_champagne'])
+  assert.equal(new Set(names).size,28)
+  assert.deepEqual(names.slice(0,9),['emblem_amber','emblem_ceramic','emblem_sunset','emblem_champagne','lin_auto','lin_amber','lin_ceramic','lin_sunset','lin_champagne'])
   assert.ok(names.includes('happy_system'))
   for (const icon of manifest.alternateIcons) {
     const dir=path.join(root,'../../../../AppScope/resources/base/media')
@@ -686,17 +686,20 @@ async function verifyDesktopIconChanges() {
     assert.ok(name==='' || names.includes(name))
     active=name
   }
-  const page=Object.assign(new IconControls(),{supportsDesktopIcons:true,currentArtwork:'lin_auto',currentBg:'system',
-    draftArtwork:'lin_ceramic',draftBg:'system',onToast:noop,onApplyIcon:(art,bg)=>{
+  const page=Object.assign(new IconControls(),{supportsDesktopIcons:true,currentArtwork:'emblem_auto',currentBg:'system',
+    draftArtwork:'emblem_ceramic',draftBg:'system',onToast:noop,onApplyIcon:(art,bg)=>{
       applied.push(art+'_'+bg)
       page.currentArtwork=art
       page.currentBg=bg
     }})
   await page.loadDesktopIcon()
   await Promise.all([page.handleApply(),page.handleApply()])
-  assert.deepEqual(calls,['lin_ceramic'])
-  assert.equal(page.desktopIconName,'lin_ceramic')
-  assert.deepEqual(applied,['lin_ceramic_system'])
+  assert.deepEqual(calls,['emblem_ceramic'])
+  assert.equal(page.desktopIconName,'emblem_ceramic')
+  assert.deepEqual(applied,['emblem_ceramic_system'])
+  page.draftArtwork='lin_auto';page.draftBg='system'
+  await page.handleApply()
+  assert.equal(page.desktopIconName,'lin_auto')
   page.draftArtwork='wink';page.draftBg='black'
   await page.handleApply()
   assert.equal(page.desktopIconName,'wink_black')
@@ -704,18 +707,18 @@ async function verifyDesktopIconChanges() {
   page.draftArtwork='classic';page.draftBg='amber'
   await page.handleApply()
   assert.equal(page.desktopIconName,'wink_black')
-  assert.equal(applied.length,2)
+  assert.equal(applied.length,3)
   fail=false
-  page.draftArtwork='lin_auto';page.draftBg='system'
+  page.draftArtwork='emblem_auto';page.draftBg='system'
   await page.handleApply()
   assert.equal(page.desktopIconName,'')
-  assert.equal(applied.at(-1),'lin_auto_system')
+  assert.equal(applied.at(-1),'emblem_auto_system')
   supported=false
   page.supportsDesktopIcons=false
   page.draftArtwork='classic';page.draftBg='amber'
   await page.handleApply()
   assert.equal(applied.at(-1),'classic_amber')
-  assert.deepEqual(calls,['lin_ceramic','wink_black','classic_amber',''])
+  assert.deepEqual(calls,['emblem_ceramic','lin_auto','wink_black','classic_amber',''])
   Report('desktop_icons',{alternates:names.length,selection:true,restore:true,inFlight:true,failure:true,legacy:true})
 }
 
@@ -1335,9 +1338,32 @@ async function repro(){
   assert.deepEqual(edit.disabled,['locked'])
   assert.ok(edit.ruleHint().includes('组'))
   assert.equal(edit.maxTags,3)
+  // Verify HarmonyOS searchTags prefers selected_tag_ids[] when IDs are resolved, populates tagIds/tagCounts,
+  // and createTopic sends Discourse-official JSON tags array of `{id, name}` objects (never tags[0] hash/scalar).
+  C.executeReadHttp=async(url,headers,bg)=>{
+    assert.ok(bg && headers.get('Discourse-Background')==='true')
+    urls.push(url)
+    return new R(200,'{"max_tags_per_topic":5,"results":[{"id":77,"name":"纯水","count":520},{"id":78,"name":"非水","count":110,"disabled":true,"title":"同组互斥"}]}')
+  }
+  const withIds=await C.searchTags('',11,['纯水'],false,{'纯水':77})
+  assert.ok(urls[2].includes('categoryId=11') && urls[2].includes('selected_tag_ids%5B%5D=77') && !urls[2].includes('selected_tags%5B%5D='))
+  assert.equal(withIds.tagIds['纯水'],77)
+  assert.equal(withIds.tagCounts['纯水'],520)
+  const createCapture=[]
+  b.executeHttp=async(url,method,headers,body)=>{
+    createCapture.push({url,method,ct:headers && headers.get('Content-Type'),body})
+    return new R(200,'{"topic_id":9001}')
+  }
+  const createdWithTags=await C.createTopic('纪念标题','正文内容足够长',11,['纯水','新标签'],{'纯水':77})
+  assert.equal(createdWithTags.ok,true)
+  assert.equal(createdWithTags.data,9001)
+  assert.equal(createCapture.length,1)
+  assert.ok(String(createCapture[0].ct||'').startsWith('application/json'))
+  const createdJson=JSON.parse(createCapture[0].body)
+  assert.deepEqual(createdJson.tags,[{id:77,name:'纯水'},{name:'新标签'}])
   b.sessionGen++
   await C.searchTags('foo',0,[],true)
-  assert.equal(urls.length,3)
+  assert.equal(urls.length,4)
   C.executeReadHttp=async()=>new R(429,'{}')
   assert.equal(await C.searchTags('other',0,[],true),null)
   let siteQueries=0
@@ -1474,7 +1500,35 @@ async function repro(){
   lib.SessionStore.markCloudDraftDiscarded('B','topic_7',8,2)
   assert.equal(lib.SessionStore.isCloudDraftSuppressedByDiscard('B','topic_7',8,2),true)
   assert.equal(lib.SessionStore.isCloudDraftSuppressedByDiscard('B','topic_7',9,2),false)
-  Report('cloud_draft',{conflictHeld:true,chosenSequence:9,afterSwitch:0,continuationAutoMerged:true,tombstoneGuarded:true})
+  // ComposerOverlay tag state machine: optimistic toggle never blanks tagSuggestions/tagRules,
+  // clearSelectedTags empties selection cleanly, and draft restore isolates mismatched category tags.
+  {
+    const tagEd=Object.assign(new Editor(),{
+      disposed:false,mode:'new_topic',draftOwner:'B',editorGeneration:b.sessionGen,
+      selectedCategoryId:11,selectedTags:[],tagMax:5,tagSuggestions:['纯水','非水'],
+      tagRules:{disabled:['非水'],disabledReasons:['同组互斥'],forbiddenMessage:'',tagIds:{'纯水':77},tagCounts:{},maxTags:5,ruleHint:()=>''},
+      tagRulesCategoryId:11,tagRulesSelectedKey:'',tagLoading:false,tagRefreshing:false,
+      showTagSheet:true,tagSearchText:'',tagSearchTimerId:-1,draftTimerId:-1,cloudTimer:-1,
+      errorBanner:'您为请求提供了无效参数：tags',onToast:()=>{},
+    })
+    tagEd.scheduleSaveDraft=()=>{}
+    tagEd.scheduleTagSearch=()=>{}
+    tagEd.toggleTagSelection('纯水')
+    assert.deepEqual(tagEd.selectedTags,['纯水'])
+    assert.equal(tagEd.errorBanner,'')
+    assert.deepEqual(tagEd.tagSuggestions,['纯水','非水'])
+    assert.notEqual(tagEd.tagRules,null)
+    // Disabled tag is rejected without clearing selection
+    let disabledToast=''
+    tagEd.onToast=(m)=>{disabledToast=m}
+    tagEd.toggleTagSelection('非水')
+    assert.deepEqual(tagEd.selectedTags,['纯水'])
+    assert.equal(disabledToast,'同组互斥')
+    // One-click clear empties all selected tags
+    tagEd.clearSelectedTags()
+    assert.deepEqual(tagEd.selectedTags,[])
+  }
+  Report('cloud_draft',{conflictHeld:true,chosenSequence:9,afterSwitch:0,continuationAutoMerged:true,tombstoneGuarded:true,tagStateHardened:true})
   const {Index:Startup}=load('pages/Index')
   {
     const prevFeedTimeout=lib.FEED_REQUEST_TIMEOUT_MS
@@ -1600,20 +1654,22 @@ async function repro(){
     const reloads=[]
     const view=Object.assign(new ReturnToMessages(),{currentUser:{effectiveUnreadCount:0,unreadPrivateMessages:0},
       pmInitialized:true,pmBox:'inbox',notificationsInitialized:true,notificationsAwayFromTop:true,pendingNotifications:false,
-      messagesSubTab:'notifications',leftNotificationsAtMs:1000,leftPmAtMs:1000,notificationsTopSignal:0,pmTopSignal:0,
+      messagesSubTab:'notifications',leftNotificationsAtMs:1000,leftPmAtMs:1000,notificationsTopSignal:0,pmTopSignal:0,chatTopSignal:0,
       countUnreadPmTopicsInInbox:()=>0,countVisibleUnreadNotifications:()=>0,
-      loadNotifications:()=>reloads.push('notifications'),loadPrivateMessages:()=>reloads.push('pm')})
-    // Quick peek (<30s) with 0 unread preserves scroll position without reloading
+      loadNotifications:()=>reloads.push('notifications'),loadPrivateMessages:()=>reloads.push('pm'),
+      refreshDirectChatUnread:()=>reloads.push('chat')})
+    // Quick peek (<30s) with 0 unread skips redundant network reload while still snapping straight to latest (top)
     view.resumeMessages(30999)
     assert.deepEqual(reloads,[])
-    assert.equal(view.notificationsTopSignal,0)
+    assert.equal(view.notificationsTopSignal,1)
+    assert.equal(view.notificationsAwayFromTop,false)
     // Returning with new unread messages snaps straight to top & refreshes even within 30s
     view.currentUser={effectiveUnreadCount:3,unreadPrivateMessages:0}
     view.countVisibleUnreadNotifications=()=>1
     view.leftNotificationsAtMs=30999
     view.resumeMessages(31500)
     assert.deepEqual(reloads,['notifications'])
-    assert.equal(view.notificationsTopSignal,1)
+    assert.equal(view.notificationsTopSignal,2)
     assert.equal(view.notificationsAwayFromTop,false)
     // Returning to PM with stale window snaps to top & refreshes
     view.messagesSubTab='pm'
@@ -1633,8 +1689,12 @@ async function repro(){
     view.leftNotificationsAtMs=33000
     view.resumeMessages(63000)
     assert.deepEqual(reloads,['notifications','pm','pm','notifications'])
-    assert.equal(view.notificationsTopSignal,2)
-    Report('message_resume',{quickPeekZeroUnread:0,unreadJumpToTop:1,staleRefreshPerTab:1})
+    assert.equal(view.notificationsTopSignal,3)
+    // Returning to chat subtab also snaps chat directory to top
+    view.messagesSubTab='chat'
+    view.resumeMessages(64000)
+    assert.equal(view.chatTopSignal,1)
+    Report('message_resume',{alwaysJumpToTop:true,unreadRefresh:1,staleRefreshPerTab:1,chatTop:1})
     const {Index:Inbox}=load('pages/Index')
     const initial=Array.from({length:100},(_,i)=>({id:120-i}))
     const inbox=Object.assign(new Inbox(),{notificationsAwayFromTop:true,notifications:initial,notificationsNextUrl:'page3'})
@@ -1679,7 +1739,7 @@ async function repro(){
     const row={id:2,lastId:20,memberRead:10,unread:1,threadUnread:0}
     const room=Object.assign(new Receipt(),{roomMessages:[{id:20}],roomEpoch:1,currentRoomChannel:()=>row,
       roomListHeight:150,roomListScroller:{getItemRect:()=>rect,isAtEnd:()=>rect.y+rect.height<=150},totalRoomListItems:()=>1,
-      toolMode:'none',activeMessageMenu:null,activePersonMenuUser:'',activeChannelId:2,roomReady:true,
+      toolMode:'none',activeMessageMenu:null,activeChannelId:2,roomReady:true,
       roomTask:'OPEN',roomLastFailure:'NONE',atLatestMessage:true,appInForeground:true,hasIncomingBanner:()=>false,
       syncChannelsFromStore:noop,autoReadTimerId:-1,autoReadKey:''})
     const fire=async()=>{
@@ -3543,52 +3603,389 @@ async function verifySessionStabilityAndCoreGovernance() {
           }
         }
         try {
-          // Path 1: Untouched legacy default ('happy' + 'system', unmigrated) -> migrates to 'lin_auto'
+          // Path 1: Untouched legacy default ('happy' + 'system', unmigrated) -> full reset to 'emblem_auto'
           const pref1 = makeMockPref({ app_icon_artwork_v1: 'happy', app_icon_bg_v1: 'system' })
           PreferenceBackend.pref = pref1
           const snap1 = PreferencesStore.loadPreferences()
-          assert.equal(snap1.appIconArtwork, 'lin_auto')
+          assert.equal(snap1.appIconArtwork, 'emblem_auto')
           assert.equal(snap1.appIconBg, 'system')
-          assert.equal(pref1.kv.get('app_icon_v4_migrated_v1'), true)
+          assert.equal(pref1.kv.get('app_icon_v5_migrated_v1'), true)
+          assert.equal(pref1.kv.get('app_icon_v5_full_reset_v1'), true)
+          assert.equal(PreferencesStore.hasPendingDesktopIconReset(), true)
 
-          // Path 2: After migration, user explicitly picks back 'happy' + 'system' -> must NOT bounce back
-          pref1.kv.set('app_icon_artwork_v1', 'happy')
-          pref1.kv.set('app_icon_bg_v1', 'system')
-          const snap2 = PreferencesStore.loadPreferences()
-          assert.equal(snap2.appIconArtwork, 'happy')
-          assert.equal(snap2.appIconBg, 'system')
+          // Path 1b: Earlier v5 beta or Brand v4 user ('lin_auto' + 'system', already v5_migrated) -> full reset once to 'emblem_auto'
+          const pref1b = makeMockPref({
+            app_icon_artwork_v1: 'lin_auto',
+            app_icon_bg_v1: 'system',
+            app_icon_v4_migrated_v1: true,
+            app_icon_v5_migrated_v1: true,
+          })
+          PreferenceBackend.pref = pref1b
+          const snap1b = PreferencesStore.loadPreferences()
+          assert.equal(snap1b.appIconArtwork, 'emblem_auto')
+          assert.equal(snap1b.appIconBg, 'system')
+          assert.equal(pref1b.kv.get('app_icon_v5_full_reset_v1'), true)
+          assert.equal(PreferencesStore.hasPendingDesktopIconReset(), true)
 
-          // Path 3: User with custom icon ('wink' + 'amber', unmigrated) -> preserved untouched
-          const pref3 = makeMockPref({ app_icon_artwork_v1: 'wink', app_icon_bg_v1: 'amber' })
+          // Path 1c: Upgrading user with prior custom icon ('wink' + 'amber', pre-full-reset) -> full reset once to 'emblem_auto'
+          const pref3 = makeMockPref({ app_icon_artwork_v1: 'wink', app_icon_bg_v1: 'amber', app_icon_v5_migrated_v1: true })
           PreferenceBackend.pref = pref3
           const snap3 = PreferencesStore.loadPreferences()
-          assert.equal(snap3.appIconArtwork, 'wink')
-          assert.equal(snap3.appIconBg, 'amber')
-          assert.equal(pref3.kv.get('app_icon_v4_migrated_v1'), true)
+          assert.equal(snap3.appIconArtwork, 'emblem_auto')
+          assert.equal(snap3.appIconBg, 'system')
+          assert.equal(pref3.kv.get('app_icon_v5_full_reset_v1'), true)
+          assert.equal(PreferencesStore.hasPendingDesktopIconReset(), true)
+
+          // Path 2: After full reset, user explicitly picks 'lin_auto' or 'wink'+'amber' -> persists normally and clears pending reset
+          PreferenceBackend.pref = pref1
+          PreferencesStore.saveAppIconArtwork('wink')
+          PreferencesStore.saveAppIconBg('amber')
+          assert.equal(PreferencesStore.hasPendingDesktopIconReset(), false)
+          const snap2 = PreferencesStore.loadPreferences()
+          assert.equal(snap2.appIconArtwork, 'wink')
+          assert.equal(snap2.appIconBg, 'amber')
         } finally {
           PreferenceBackend.pref = prevPref
         }
       }
 
-      // ProfileTabView 2-row badge strip budget respects earnedCount > 1 and floor scale >= 1.0
+      // ProfileTabView 2-row badge strip budget respects 0-badge fallback, static non-overflow, earnedCount > 1, ~1-badge peek, and scroll fade states
       {
         const { ProfileTabView } = load('pages/ProfileTabView')
+        const emptyPv = Object.assign(new ProfileTabView(), {
+          windowWidthVp: 360,
+          fontScale: 1.0,
+          userBadges: [],
+        })
+        assert.deepEqual(emptyPv.badgePreviewTwoRows(), [[], [], true, false])
+        assert.equal(emptyPv.shouldShowBadgeRightFade(), false)
+
+        const fewBadges = [
+          { id: 1, name: '新手', earnedCount: 1 },
+          { id: 2, name: '活跃', earnedCount: 1 },
+        ]
+        const staticPv = Object.assign(new ProfileTabView(), {
+          windowWidthVp: 360,
+          fontScale: 1.0,
+          userBadges: fewBadges,
+        })
+        const [sRow0, sRow1, sTotalInRow0, sOverflows] = staticPv.badgePreviewTwoRows()
+        assert.equal(sOverflows, false, '2 short badges must fit statically without peek overflow')
+        assert.equal(sTotalInRow0, true)
+        assert.equal(sRow0.length, 2)
+        assert.equal(sRow1.length, 0)
+        assert.equal(staticPv.shouldShowBadgeRightFade(), false)
+
         const badges = Array.from({ length: 12 }, (_, idx) => ({
           id: idx + 1,
           name: idx % 2 === 0 ? ('社区长期活跃勋章' + String(idx + 1)) : ('Badge ' + String(idx + 1)),
           earnedCount: idx === 0 ? 15 : 1,
         }))
+        let mockOffsetX = 0
         const pv = Object.assign(new ProfileTabView(), {
           windowWidthVp: 320,
           fontScale: 0.85,
           userBadges: badges,
+          badgeStripScroller: { currentOffset: () => ({ xOffset: mockOffsetX, yOffset: 0 }) },
         })
         const picked = pv.badgePreviewStrip()
+        const [row0, row1, totalInRow0, overflows] = pv.badgePreviewTwoRows()
         assert.ok(picked.length >= 1 && picked.length < badges.length, `expected 2-row truncation, got ${picked.length}`)
+        assert.equal(overflows, true, 'badgePreviewTwoRows must signal horizontal peek overflow when badges exceed 2 rows')
+        assert.equal(totalInRow0, false, 'multi-row badges must keep total chip on row 1')
+        assert.ok(row0.length >= 1 && row1.length >= 1)
         assert.ok(
           pv.estimateBadgeChipWidthVp('测试', 15) > pv.estimateBadgeChipWidthVp('测试', 1),
           'earnedCount > 1 must add width budget'
         )
+        // Before area measurement, overflowing layout shows right fade; once measured, strictly tracks real scroll bounds
+        assert.equal(pv.shouldShowBadgeRightFade(), true)
+        pv.badgeStripViewportW = 300
+        pv.badgeStripContentW = 420
+        mockOffsetX = 0
+        pv.syncBadgeStripFades()
+        assert.equal(pv.badgeStripCanScrollLeft, false)
+        assert.equal(pv.badgeStripCanScrollRight, true)
+        assert.equal(pv.shouldShowBadgeRightFade(), true)
+        mockOffsetX = 60
+        pv.syncBadgeStripFades()
+        assert.equal(pv.badgeStripCanScrollLeft, true)
+        assert.equal(pv.badgeStripCanScrollRight, true)
+        mockOffsetX = 120
+        pv.syncBadgeStripFades()
+        assert.equal(pv.badgeStripCanScrollLeft, true)
+        assert.equal(pv.badgeStripCanScrollRight, false)
+        assert.equal(pv.shouldShowBadgeRightFade(), false)
+        // If real measured content fits within viewport despite conservative estimate, right fade must not get stuck
+        pv.badgeStripContentW = 290
+        mockOffsetX = 0
+        pv.syncBadgeStripFades()
+        assert.equal(pv.shouldShowBadgeRightFade(), false)
+      }
+
+      // HarmonyOS Android-parity Waves 1-4 behavioral contracts (prefs, tokens, FAB snap, VPN bypass, scrubber, plain-text export, table cell blocks, cursor ops, inline replies)
+      {
+        // 1. PreferencesStore Wave 2 full persistence round-trip + invalid normalization + startup sort resolution
+        const { PreferenceBackend } = load('core/storage/PreferenceBackend')
+        const { PreferencesStore } = load('core/storage/PreferencesStore')
+        const { Index: StartupSortIndex } = load('pages/Index')
+        const prevPref = PreferenceBackend.pref
+        const kv = new Map()
+        try {
+          PreferenceBackend.pref = {
+            getSync: (k, def) => (kv.has(k) ? kv.get(k) : def),
+            putSync: (k, v) => { kv.set(k, v) },
+            flushSync: () => {},
+          }
+          PreferencesStore.saveDefaultFeedSort('top')
+          PreferencesStore.saveHideMascot(true)
+          PreferencesStore.saveShowExactPostTime(true)
+          PreferencesStore.saveCompactAdjacentReplyQuote(false)
+          PreferencesStore.saveQuickImmersiveReader(true)
+          PreferencesStore.saveDefaultImmersiveReader(true)
+          PreferencesStore.saveFloatingRefreshButton(true)
+          PreferencesStore.saveFloatingRefreshPosition(false, 0.35)
+          PreferencesStore.saveVerticalFloorScrubber(false)
+          PreferencesStore.saveOpenExternalLinksInAppTab(false)
+          PreferencesStore.saveChatRich(false)
+          const snap = PreferencesStore.loadPreferences()
+          assert.equal(snap.defaultFeedSort, 'top')
+          assert.equal(snap.hideMascot, true)
+          assert.equal(snap.showExactPostTime, true)
+          assert.equal(snap.compactAdjacentReplyQuote, false)
+          assert.equal(snap.quickImmersiveReader, true)
+          assert.equal(snap.defaultImmersiveReader, true)
+          assert.equal(snap.floatingRefreshButton, true)
+          assert.equal(snap.floatingRefreshOnRight, false)
+          assert.ok(Math.abs(snap.floatingRefreshYRatio - 0.35) < 0.001)
+          assert.equal(snap.verticalFloorScrubber, false)
+          assert.equal(snap.openExternalLinksInAppTab, false)
+          assert.equal(snap.chatRich, false)
+
+          // Invalid defaultFeedSort falls back to 'latest'; out-of-range / NaN yRatio clamps cleanly
+          PreferencesStore.saveDefaultFeedSort('invalid_sort')
+          PreferencesStore.saveFloatingRefreshPosition(true, Number.NaN)
+          const clampedNan = PreferencesStore.loadPreferences()
+          assert.equal(clampedNan.defaultFeedSort, 'latest')
+          assert.ok(clampedNan.floatingRefreshYRatio >= 0.08 && clampedNan.floatingRefreshYRatio <= 0.92)
+          PreferencesStore.saveFloatingRefreshPosition(true, -5)
+          assert.equal(PreferencesStore.loadPreferences().floatingRefreshYRatio, 0.08)
+          PreferencesStore.saveFloatingRefreshPosition(true, 5)
+          assert.equal(PreferencesStore.loadPreferences().floatingRefreshYRatio, 0.92)
+        } finally {
+          PreferenceBackend.pref = prevPref
+        }
+        const startupSortView = new StartupSortIndex()
+        assert.equal(startupSortView.resolveStartupFeedSort('top', false), 'top')
+        assert.equal(startupSortView.resolveStartupFeedSort('top', true), 'top')
+        assert.equal(startupSortView.resolveStartupFeedSort('unread', false), 'latest')
+        assert.equal(startupSortView.resolveStartupFeedSort('unread', true), 'unread')
+        assert.equal(startupSortView.resolveStartupFeedSort('follow', false), 'latest')
+        assert.equal(startupSortView.resolveStartupFeedSort('follow', true), 'follow')
+
+        // 2. LinDoPalette dark onAccent sync + ImmersiveReader soft 'theme' paper tint
+        const { buildLinDoPalette } = load('core/theme/LinDoPalette')
+        const darkNord = buildLinDoPalette(true, 'WARM_ORANGE', false, 'nord')
+        assert.equal(darkNord.onAccent, darkNord.canvas, 'dark onAccent must track preset canvas')
+        const { applyImmersivePaperPalette } = load('ui/ReaderModeComponents')
+        const lightBase = buildLinDoPalette(false, 'WARM_ORANGE', false, 'lindo_default')
+        const themeLightImmersive = applyImmersivePaperPalette(lightBase, true, 'theme')
+        assert.equal(themeLightImmersive.canvas, '#F3EFE6')
+        const darkBase = buildLinDoPalette(true, 'WARM_ORANGE', false, 'lindo_default')
+        const themeDarkImmersive = applyImmersivePaperPalette(darkBase, true, 'theme')
+        assert.equal(themeDarkImmersive.canvas, '#15171A')
+
+        // 3. FloatingRefreshButton snap & bounds math
+        const {
+          clampFloatingRefreshYRatio,
+          resolveFloatingRefreshPosition,
+          snapFloatingRefreshDrag,
+        } = load('ui/FloatingRefreshButton')
+        assert.equal(clampFloatingRefreshYRatio(-1), 0.08)
+        assert.equal(clampFloatingRefreshYRatio(9), 0.92)
+        const rightPos = resolveFloatingRefreshPosition(390, 844, 44, true, 0.5, 12, 12, 80, 120)
+        assert.equal(rightPos.x, 334)
+        const snapLeft = snapFloatingRefreshDrag(40, 200, 390, 844, 44, 12, 12, 80, 120)
+        assert.equal(snapLeft.onRight, false)
+        assert.ok(snapLeft.yRatio >= 0.08 && snapLeft.yRatio <= 0.92)
+        const snapRight = snapFloatingRefreshDrag(300, 600, 390, 844, 44, 12, 12, 80, 120)
+        assert.equal(snapRight.onRight, true)
+
+        // 4. VpnBypassAssistantControls single-track Rust Core ug_vpn_bypass_resolve_route_state parity
+        const { resolveHarmonyVpnBypassState } = load('ui/VpnBypassAssistantControls')
+        assert.equal(
+          resolveHarmonyVpnBypassState({ vpnActive: false, vpnLockdownYielded: false, mode: 'ech_force_direct', active: false, supported: true }),
+          'NO_VPN'
+        )
+        assert.equal(
+          resolveHarmonyVpnBypassState({ vpnActive: true, vpnLockdownYielded: false, mode: 'smart_auto', active: false, supported: true }),
+          'PROXY_MODE'
+        )
+        assert.equal(
+          resolveHarmonyVpnBypassState({ vpnActive: true, vpnLockdownYielded: false, mode: 'ech_force_direct', active: true, supported: true }),
+          'BYPASSED'
+        )
+        assert.equal(
+          resolveHarmonyVpnBypassState({ vpnActive: true, vpnLockdownYielded: false, mode: 'ech_force_direct', active: false, supported: true }),
+          'BLOCKED'
+        )
+        // Core prioritizes vpnLockdownYielded -> BLOCKED even if active/mode lag behind; unsupported ECH -> NO_VPN
+        assert.equal(
+          resolveHarmonyVpnBypassState({ vpnActive: true, vpnLockdownYielded: true, mode: 'ech_force_direct', active: true, supported: true }),
+          'BLOCKED'
+        )
+        assert.equal(
+          resolveHarmonyVpnBypassState({ vpnActive: true, vpnLockdownYielded: false, mode: 'ech_force_direct', active: false, supported: false }),
+          'NO_VPN'
+        )
+
+        // 5. VerticalFloorScrubber fraction/floor monotonicity, extreme boundaries & LD-200 750ms release-hold state machine
+        const {
+          verticalScrubberFractionForFloor,
+          floorForVerticalScrubberFraction,
+          EdgeVerticalFloorScrubber,
+          TopicVerticalGlassFloorRail,
+        } = load('ui/VerticalFloorScrubber')
+        assert.equal(verticalScrubberFractionForFloor(1, 100), 0)
+        assert.equal(verticalScrubberFractionForFloor(100, 100), 1)
+        assert.equal(verticalScrubberFractionForFloor(1, 1), 0)
+        assert.equal(verticalScrubberFractionForFloor(5, 0), 0)
+        assert.equal(verticalScrubberFractionForFloor(-3, 100), 0)
+        assert.equal(verticalScrubberFractionForFloor(999, 100), 1)
+        assert.equal(floorForVerticalScrubberFraction(0, 100), 1)
+        assert.equal(floorForVerticalScrubberFraction(1, 100), 100)
+        assert.equal(floorForVerticalScrubberFraction(0.5, 101), 51)
+        assert.equal(floorForVerticalScrubberFraction(0.5, 1), 1)
+        assert.equal(floorForVerticalScrubberFraction(0.5, 0), 1)
+        assert.equal(floorForVerticalScrubberFraction(-0.5, 100), 1)
+        assert.equal(floorForVerticalScrubberFraction(1.5, 100), 100)
+        assert.equal(floorForVerticalScrubberFraction(Number.NaN, 100), 1)
+
+        const scrubber = Object.assign(new EdgeVerticalFloorScrubber(), {
+          totalFloors: 100,
+          currentFloor: 1,
+          pendingReleaseFloor: 50,
+        })
+        assert.equal(scrubber.displayedFloor(), 50, 'LD-200: release hold must pin thumb at target floor while list scrolls')
+        scrubber.currentFloor = 10
+        scrubber.onCurrentFloorChanged()
+        assert.equal(scrubber.pendingReleaseFloor, 50, 'must stay pinned when currentFloor > 2 away')
+        scrubber.currentFloor = 49
+        scrubber.onCurrentFloorChanged()
+        assert.equal(scrubber.pendingReleaseFloor, 0, 'must release hold once currentFloor converges within +-2 floors')
+        assert.equal(scrubber.displayedFloor(), 49)
+
+        const rail = Object.assign(new TopicVerticalGlassFloorRail(), { lastFloor: 80 })
+        rail.inputText = 'abc'
+        assert.equal(rail.parsedTypedFloor(), 0)
+        rail.inputText = '0'
+        assert.equal(rail.parsedTypedFloor(), 0)
+        rail.inputText = '999'
+        assert.equal(rail.parsedTypedFloor(), 80)
+        rail.inputText = '42'
+        assert.equal(rail.parsedTypedFloor(), 42)
+
+        // 6. TopicExportEngine.cookedHtmlToPlainText + DiscourseRichParser nested table cell blocks & gallery extraction
+        const { TopicExportEngine } = load('core/export/TopicExportEngine')
+        const plainOut = TopicExportEngine.cookedHtmlToPlainText(
+          '<h2>标题</h2><p>Hello <strong>world</strong></p><ul><li>一</li><li>二</li></ul>' +
+          '<ol start="5"><li>五</li><li>六</li></ol>' +
+          '<pre><code class="lang-ts">const x = 1;</code></pre>' +
+          '<blockquote><p>引用正文</p></blockquote>' +
+          '<div class="poll" data-poll-name="poll"><div class="poll-title">选方案</div><ul><li data-poll-option-id="1">方案A</li></ul></div>'
+        )
+        assert.ok(plainOut.includes('标题') && plainOut.includes('Hello world') && !plainOut.includes('**'))
+        assert.ok(plainOut.includes('- 一') && plainOut.includes('- 二'))
+        assert.ok(plainOut.includes('5. 五') && plainOut.includes('6. 六'), 'ordered list must preserve start offset')
+        assert.ok(plainOut.includes('const x = 1;'))
+        assert.ok(plainOut.includes('引用正文'))
+        assert.ok(plainOut.includes('投票') && plainOut.includes('方案A'))
+        assert.equal(TopicExportEngine.cookedHtmlToPlainText(''), '')
+
+        const { parseDiscourseCooked, extractAllGalleryImages } = load('core/render/DiscourseRichParser')
+        const tblBlocks = parseDiscourseCooked(
+          '<table><tr><th><p>列A</p></th><th>纯文本头</th></tr>' +
+          '<tr><td><p>第一段</p><ul><li>条目1</li></ul><img src="/uploads/default/tbl.png"></td><td>普通单元格</td></tr></table>'
+        )
+        assert.equal(tblBlocks.length, 1)
+        assert.equal(tblBlocks[0].kind, 'table')
+        assert.ok(tblBlocks[0].tableHeaderBlocks.length === 2 && tblBlocks[0].tableHeaderBlocks[0].length >= 1)
+        assert.equal(tblBlocks[0].tableHeaderBlocks[1].length, 0)
+        assert.ok(tblBlocks[0].tableRowsBlocks.length === 1 && tblBlocks[0].tableRowsBlocks[0][0].length >= 2)
+        assert.equal(tblBlocks[0].tableRowsBlocks[0][0][0].kind, 'paragraph')
+        assert.equal(tblBlocks[0].tableRowsBlocks[0][0][1].kind, 'list')
+        assert.equal(tblBlocks[0].tableRowsBlocks[0][1].length, 0, 'plain text cell must stay empty block array')
+        const tableGallery = extractAllGalleryImages(tblBlocks)
+        assert.ok(
+          tableGallery.some((im) => im.resolvedFullUrl().includes('/uploads/default/tbl.png')),
+          'extractAllGalleryImages must include images nested inside table cell blocks'
+        )
+
+        // 7. ComposerTextOps cursor-aware wrap, unwrap, line prefix, leading newline, blank lines, surrogate pairs & block insertion
+        const {
+          wrapSelectionText,
+          toggleLinePrefixText,
+          insertAtCursorText,
+        } = load('core/compose/ComposerTextOps')
+        const wrapped = wrapSelectionText('hello world', 6, 11, '**', '**', '加粗')
+        assert.equal(wrapped.text, 'hello **world**')
+        assert.equal(wrapped.selectionStart, 8)
+        assert.equal(wrapped.selectionEnd, 13)
+        const unwrapped = wrapSelectionText(wrapped.text, wrapped.selectionStart, wrapped.selectionEnd, '**', '**', '加粗')
+        assert.equal(unwrapped.text, 'hello world')
+        assert.equal(unwrapped.selectionStart, 6)
+        assert.equal(unwrapped.selectionEnd, 11)
+        // Reversed selection & empty cursor placeholder selection
+        const revWrapped = wrapSelectionText('hello world', 11, 6, '*', '*', '斜体')
+        assert.equal(revWrapped.text, 'hello *world*')
+        const placeholderWrap = wrapSelectionText('hi ', 3, 3, '**', '**', '粗体')
+        assert.equal(placeholderWrap.text, 'hi **粗体**')
+        assert.equal(placeholderWrap.selectionStart, 5)
+        assert.equal(placeholderWrap.selectionEnd, 7)
+        // Uninitialized (-1, -1) and NaN clamp to end
+        const uninitWrap = wrapSelectionText('abc', -1, -1, '`', '`', 'code')
+        assert.equal(uninitWrap.text, 'abc`code`')
+        const nanWrap = wrapSelectionText('abc', Number.NaN, Number.NaN, '`', '`', 'code')
+        assert.equal(nanWrap.text, 'abc`code`')
+        // UTF-16 surrogate pair emoji safety (split index 1 inside '😀' aligns back to 0)
+        const emojiWrap = insertAtCursorText('😀ok', 1, 1, 'X', false)
+        assert.equal(emojiWrap.text, 'X😀ok')
+        // Leading newline at cursor (0,0) must not corrupt text or duplicate newline
+        const leadingNlQuote = toggleLinePrefixText('\nhello', 0, 0, '> ')
+        assert.equal(leadingNlQuote.text, '> \nhello')
+        // Multi-line quote skips blank lines when checking/toggling
+        const quoted = toggleLinePrefixText('line1\n\nline2', 0, 12, '> ')
+        assert.equal(quoted.text, '> line1\n\n> line2')
+        const unquoted = toggleLinePrefixText(quoted.text, 0, quoted.text.length, '> ')
+        assert.equal(unquoted.text, 'line1\n\nline2')
+        // Mid-document inline insert, selection replacement & block insert
+        const midInsert = insertAtCursorText('AB', 1, 1, 'X', false)
+        assert.equal(midInsert.text, 'A XB')
+        const selReplace = insertAtCursorText('hello world', 6, 11, 'lindo', false)
+        assert.equal(selReplace.text, 'hello lindo')
+        const blockMid = insertAtCursorText('first\nsecond', 5, 5, '```ts\n1\n```', true)
+        assert.equal(blockMid.text, 'first\n\n```ts\n1\n```\n\nsecond')
+
+        // 8. InlineReplyHelpers exact timestamp & image preview extraction (lazy src=""/data: -> data-src, dedup, limit, avatar filter)
+        const { formatExactPostTime, extractInlineReplyImageUrls } = load('ui/InlineReplyHelpers')
+        assert.match(formatExactPostTime('2026-12-26T08:05:00.000Z'), /^\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}$/)
+        assert.equal(formatExactPostTime(''), '')
+        assert.equal(formatExactPostTime('not-a-date'), 'not-a-date')
+        const replyImgs = extractInlineReplyImageUrls(
+          '<img class="emoji" src="/images/emoji/twemoji/smile.png">' +
+          '<img src="/user_avatar/linux.do/u/48/1.png">' +
+          '<img src="" data-src="/uploads/default/lazy1.png">' +
+          '<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" data-src="/uploads/default/lazy2.png">' +
+          '<img src="/uploads/default/lazy1.png">' +
+          '<img src="https://cdn.example/b.jpg">' +
+          '<img src="https://cdn.example/c.jpg">',
+          3
+        )
+        assert.deepEqual(replyImgs, [
+          'https://linux.do/uploads/default/lazy1.png',
+          'https://linux.do/uploads/default/lazy2.png',
+          'https://cdn.example/b.jpg',
+        ])
       }
 
       // MessagesTabView inline chat state reset & PM notification routes directly to inline PM tab
@@ -3610,6 +4007,214 @@ async function verifySessionStabilityAndCoreGovernance() {
         mv.handleNotificationTap({ id: 9, read: true, notificationType: 16, topicId: 0, badgeId: 0, chatChannelId: 0, actorUsername: '' })
         assert.equal(mv.subTab, 'pm')
         assert.deepEqual(switchedTabs, ['notifications', 'pm'])
+      }
+
+      // 9. Local OS notification bridge (live Rust Core), Messages scroll-to-latest across all 3 subtabs, and Chat avatar -> shared user card
+      {
+        const { HarmonyLocalNotificationBridge } = load('core/notify/HarmonyLocalNotificationBridge')
+        const scope = 'harmony_test_local_notify'
+        const delivered = []
+        HarmonyLocalNotificationBridge.reset(scope)
+        HarmonyLocalNotificationBridge.setCustomDeliverHook((title, body, routeTab) => {
+          delivered.push({ title, body, routeTab })
+        })
+        try {
+          // Cold start baseline never spams
+          const seed = HarmonyLocalNotificationBridge.evaluateAndDeliver({
+            scope,
+            owner: 'jedilus',
+            notifications: 2,
+            privateMessages: 1,
+            chatUnread: 1,
+            appInForeground: true,
+            activeSurface: 'other',
+            latestNotificationId: 500,
+            latestActor: 'alice',
+            latestTitle: '历史通知',
+            nowMs: 2_000_000,
+          })
+          assert.equal(seed.shouldNotify, false)
+          assert.equal(seed.reason, 'baseline_seeded')
+          assert.equal(delivered.length, 0)
+
+          // New notification while on Home delivers rich copy routed to notifications
+          const inc = HarmonyLocalNotificationBridge.evaluateAndDeliver({
+            scope,
+            owner: 'jedilus',
+            notifications: 3,
+            privateMessages: 1,
+            chatUnread: 1,
+            appInForeground: true,
+            activeSurface: 'other',
+            latestNotificationId: 501,
+            latestActor: 'bob',
+            latestTitle: '回复了你的话题',
+            nowMs: 2_010_000,
+          })
+          assert.equal(inc.shouldNotify, true)
+          assert.equal(inc.routeTab, 'notifications')
+          assert.equal(delivered.length, 1)
+          assert.ok(delivered[0].body.includes('@bob'))
+
+          // Foreground active surface suppresses notification alerts, while chat arrival still alerts
+          const sup = HarmonyLocalNotificationBridge.evaluateAndDeliver({
+            scope,
+            owner: 'jedilus',
+            notifications: 4,
+            privateMessages: 1,
+            chatUnread: 1,
+            appInForeground: true,
+            activeSurface: 'messages_notifications',
+            latestNotificationId: 502,
+            nowMs: 2_020_000,
+          })
+          assert.equal(sup.shouldNotify, false)
+          assert.equal(sup.reason, 'active_surface_suppressed')
+
+          const chatAlert = HarmonyLocalNotificationBridge.evaluateAndDeliver({
+            scope,
+            owner: 'jedilus',
+            notifications: 4,
+            privateMessages: 1,
+            chatUnread: 2,
+            appInForeground: true,
+            activeSurface: 'messages_notifications',
+            nowMs: 2_030_000,
+          })
+          assert.equal(chatAlert.shouldNotify, true)
+          assert.equal(chatAlert.routeTab, 'chat')
+          assert.equal(delivered.length, 2)
+
+          // Route signal encoding/parsing round-trips cleanly
+          const sig = HarmonyLocalNotificationBridge.encodePendingRouteSignal('PM', 123456)
+          assert.equal(HarmonyLocalNotificationBridge.parsePendingRouteSignal(sig), 'pm')
+          assert.equal(HarmonyLocalNotificationBridge.parsePendingRouteSignal(''), null)
+        } finally {
+          HarmonyLocalNotificationBridge.setCustomDeliverHook(null)
+          HarmonyLocalNotificationBridge.reset(scope)
+        }
+
+        // MessagesTabView subtab switching always snaps notifications / PM / chat back to index 0
+        const { MessagesTabView } = load('pages/MessagesTabView')
+        let notifScrolled = 0
+        let pmScrolled = 0
+        const mv = Object.assign(new MessagesTabView(), {
+          isLoggedIn: true,
+          subTab: 'notifications',
+          pmInitialized: true,
+          notifFirstVisibleIdx: 12,
+          pmFirstVisibleIdx: 8,
+          localChatTopSignal: 0,
+          notifListScroller: { scrollToIndex: (idx) => { if (idx === 0) notifScrolled += 1 } },
+          pmListScroller: { scrollToIndex: (idx) => { if (idx === 0) pmScrolled += 1 } },
+          onSelectSubTab: () => {},
+          onNotificationPosition: () => {},
+        })
+        mv.switchToSubTab('notifications')
+        assert.equal(notifScrolled, 1)
+        assert.equal(mv.notifFirstVisibleIdx, 0)
+        mv.switchToSubTab('pm')
+        assert.equal(pmScrolled, 1)
+        assert.equal(mv.pmFirstVisibleIdx, 0)
+        mv.switchToSubTab('chat')
+        assert.equal(mv.localChatTopSignal, 1)
+
+        // ChatPanelOverlay avatar tap -> shared user card with hideChatAction=true for DM peer, false in group channels; directoryTopSignal snaps scroller to 0
+        const { ChatPanelOverlay } = load('components/ChatPanelOverlay')
+        const inspected = []
+        let dirScrolled = 0
+        const chatOv = Object.assign(new ChatPanelOverlay(), {
+          disposed: false,
+          activeChannelId: 10,
+          channels: [
+            { id: 10, title: 'Alice', direct: true, peer: 'alice', avatar: '' },
+            { id: 20, title: '大厅频道', direct: false, peer: '', avatar: '' },
+          ],
+          directoryListScroller: { scrollToIndex: (idx) => { if (idx === 0) dirScrolled += 1 } },
+          onInspectUser: (u, hideChat) => inspected.push({ u, hideChat }),
+        })
+        chatOv.inspectChatUser('alice')
+        assert.deepEqual(inspected[inspected.length - 1], { u: 'alice', hideChat: true })
+        chatOv.activeChannelId = 20
+        chatOv.inspectChatUser('bob')
+        assert.deepEqual(inspected[inspected.length - 1], { u: 'bob', hideChat: false })
+        chatOv.activeChannelId = 0
+        chatOv.onDirectoryTopSignalChanged()
+        assert.equal(dirScrolled, 1)
+
+        // Index.onPendingOpenMessagesTabChanged & Index.evaluateLocalMessageNotifications behavioral wiring
+        const { Index: NotifIndex } = load('pages/Index')
+        const ChatRuntimeStore = lib.ChatRuntimeStore || load('core/network/DirectChatUnread').ChatRuntimeStore
+        const prevChatOwner = ChatRuntimeStore.getOwner()
+        const prevChatSnapAt = ChatRuntimeStore.lastSnapshotAtMs
+        const deliveredFromIndex = []
+        let resumedCount = 0
+        HarmonyLocalNotificationBridge.reset('harmony')
+        HarmonyLocalNotificationBridge.setCustomDeliverHook((title, body, routeTab) => {
+          deliveredFromIndex.push({ title, body, routeTab })
+        })
+        try {
+          ChatRuntimeStore.ensureOwner('jedilus')
+          ChatRuntimeStore.lastSnapshotAtMs = 0
+          const idxView = Object.assign(new NotifIndex(), {
+            currentUser: { username: 'jedilus', effectiveUnreadCount: 3, unreadPrivateMessages: 1 },
+            homeReadyForSession: true,
+            appInForeground: true,
+            activeTab: 'home',
+            messagesSubTab: 'notifications',
+            showNativeChatPanel: true,
+            nativeChatChannelId: 10,
+            showGlobalSearch: true,
+            searchSessionMounted: true,
+            showPinnedTopicsSheet: true,
+            communityDirectoryMode: 'apps',
+            inspectUsername: 'alice',
+            inspectUserHideChatAction: true,
+            chatUnreadCount: 0,
+            notifications: [
+              { id: 800, notificationType: 6, read: false, actorUsername: 'pm_user', fancyTitle: 'PM', displayExcerpt: '' },
+              { id: 801, notificationType: 2, read: false, actorUsername: 'neo', fancyTitle: '帖子A', displayExcerpt: '' },
+            ],
+            pendingOpenMessagesTab: HarmonyLocalNotificationBridge.encodePendingRouteSignal('pm', 9999),
+            resumeMessages: () => { resumedCount += 1 },
+          })
+          // 1. Cold seed via evaluateLocalMessageNotifications while chat snapshot not ready yet -> silent seed
+          idxView.evaluateLocalMessageNotifications()
+          assert.equal(deliveredFromIndex.length, 0)
+          // 2. Chat snapshot finishes with 2 historical unreads -> silent chat seed (NO cold-start spam!)
+          ChatRuntimeStore.lastSnapshotAtMs = 12345
+          idxView.chatUnreadCount = 2
+          idxView.evaluateLocalMessageNotifications()
+          assert.equal(deliveredFromIndex.length, 0)
+          // 3. New chat message arrives (2 -> 3) while not on chat -> triggers local OS notification routed to chat
+          idxView.showNativeChatPanel = false
+          idxView.chatUnreadCount = 3
+          idxView.evaluateLocalMessageNotifications()
+          assert.equal(deliveredFromIndex.length, 1)
+          assert.equal(deliveredFromIndex[0].routeTab, 'chat')
+          // 4. Tapping OS notification dismisses covering overlays & routes straight to messages/pm
+          idxView.showNativeChatPanel = true
+          idxView.onPendingOpenMessagesTabChanged()
+          assert.equal(idxView.pendingOpenMessagesTab, '')
+          assert.equal(idxView.showNativeChatPanel, false)
+          assert.equal(idxView.showGlobalSearch, false)
+          assert.equal(idxView.showPinnedTopicsSheet, false)
+          assert.equal(idxView.communityDirectoryMode, 'none')
+          assert.equal(idxView.inspectUsername, '')
+          assert.equal(idxView.activeTab, 'messages')
+          assert.equal(idxView.messagesSubTab, 'pm')
+          assert.equal(resumedCount, 1)
+          // 5. Opening user card from non-chat clears hideChatAction
+          idxView.openInspectUserCard('alice', true)
+          assert.equal(idxView.inspectUserHideChatAction, true)
+          idxView.openInspectUserCard('bob', false)
+          assert.equal(idxView.inspectUserHideChatAction, false)
+        } finally {
+          HarmonyLocalNotificationBridge.setCustomDeliverHook(null)
+          HarmonyLocalNotificationBridge.reset('harmony')
+          ChatRuntimeStore.ensureOwner(prevChatOwner)
+          ChatRuntimeStore.lastSnapshotAtMs = prevChatSnapAt
+        }
       }
     }
 

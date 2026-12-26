@@ -5,11 +5,18 @@
 // Log tag:        [harmony.composer]
 // Targeted test:  node scripts/test-harmony-static-gates.mjs
 
+import { common } from '@kit.AbilityKit';
 import { KeyboardAvoidMode } from '@kit.ArkUI';
 import { ChatToolSheet } from '../ui/ChatComposerToolsSheet';
-import { fileIo } from '@kit.CoreFileKit';
+import { fileIo, picker } from '@kit.CoreFileKit';
 import { inputMethod } from '@kit.IMEKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
+import {
+  ComposerTextEditResult,
+  insertAtCursorText,
+  toggleLinePrefixText,
+  wrapSelectionText
+} from '../core/compose/ComposerTextOps';
 import {
   hasUnfinishedUploadPlaceholder,
   MarkdownUploadController,
@@ -165,6 +172,12 @@ export struct ComposerOverlay {
   @State private tagMax: number = 5;
   @State private tagSuggestions: string[] = [];
   @State private tagLoading: boolean = false;
+  @State private tagRefreshing: boolean = false;
+  @State private categorySwitchNotice: string = '';
+  private tagIdMap: Record<string, number> = {};
+  private tagRulesCategoryId: number = 0;
+  private tagRulesSelectedKey: string = '';
+  private categoryNoticeTimerId: number = -1;
 
   @State private showMentionPanel: boolean = false;
   @State private mentionSearchText: string = '';
@@ -187,7 +200,6 @@ export struct ComposerOverlay {
   @State private showLotteryCostDialog: boolean = false;
   @State private canUndo: boolean = false;
   @State private canRedo: boolean = false;
-  @State private storedAnimationsEnabled: boolean = true;
   @State private resolvedEditPostNumber: number = 0;
 
   private rawUndoStack: string[] = [];
@@ -224,6 +236,8 @@ export struct ComposerOverlay {
   @State private cloudConflict: CloudDraftItem | null = null;
   private selectionStart: number = -1;
   private selectionEnd: number = -1;
+  private bodyTextAreaController: TextAreaController = new TextAreaController();
+  private selectionSyncTimerId: number = -1;
   private uploadController: MarkdownUploadController = new MarkdownUploadController();
 
   aboutToAppear(): void {
@@ -239,7 +253,6 @@ export struct ComposerOverlay {
       // ignore in headless previewer/test contexts
     }
     this.resolvedEditPostNumber = this.replyToPostNumber;
-    this.storedAnimationsEnabled = SessionStore.loadPreferences().enableAnimations;
     this.uploadController.onStripAndReset = () => {
       const cleaned: string = stripUnfinishedUploadPlaceholders(this.rawText);
       if (cleaned !== this.rawText) {
@@ -304,6 +317,10 @@ export struct ComposerOverlay {
       this.writeDraftNow();
     }
     this.disposed = true;
+    if (this.selectionSyncTimerId >= 0) {
+      clearTimeout(this.selectionSyncTimerId);
+      this.selectionSyncTimerId = -1;
+    }
     this.cancelCloudTimer();
     this.uploadController.onStripAndReset = null;
     this.uploadController.abortAll();
@@ -328,6 +345,10 @@ export struct ComposerOverlay {
     if (this.tagSearchTimerId >= 0) {
       clearTimeout(this.tagSearchTimerId);
       this.tagSearchTimerId = -1;
+    }
+    if (this.categoryNoticeTimerId >= 0) {
+      clearTimeout(this.categoryNoticeTimerId);
+      this.categoryNoticeTimerId = -1;
     }
   }
 
@@ -525,10 +546,15 @@ export struct ComposerOverlay {
       if (this.rawText.length === 0 && existing.raw.length > 0) {
         this.rawText = stripUnfinishedUploadPlaceholders(existing.raw);
       }
+      const hadExplicitCategory: boolean = this.selectedCategoryId > 0;
       if (this.selectedCategoryId <= 0 && existing.categoryId > 0) {
         this.selectedCategoryId = existing.categoryId;
       }
-      if (this.selectedTags.length === 0 && existing.tags.length > 0) {
+      // Only restore draft tags when the draft belongs to the active category (never inject tags from category B into category A)
+      const draftMatchesCategory: boolean = !hadExplicitCategory ||
+        existing.categoryId <= 0 ||
+        existing.categoryId === this.selectedCategoryId;
+      if (draftMatchesCategory && this.selectedTags.length === 0 && existing.tags.length > 0) {
         this.selectedTags = existing.tags.slice();
       }
       if (this.recipientsText.length === 0 && existing.recipients.length > 0) {
@@ -563,6 +589,9 @@ export struct ComposerOverlay {
 
     this.baselineRaw = this.rawText;
     this.baselineTitle = this.titleText;
+    if (this.showCategoryAndTagsRow() && this.selectedCategoryId > 0) {
+      this.triggerTagSearch('');
+    }
   }
 
   private findCategoryById(catId: number): CategoryMeta | null {
@@ -1271,28 +1300,84 @@ export struct ComposerOverlay {
       (this.replyToPostNumber > 0 || this.replyToUsername.trim().length > 0 || this.initialTitle.trim().length > 0);
   }
 
+  private applyTextEditResult(res: ComposerTextEditResult): void {
+    this.applyRawWithHistory(res.text);
+    this.selectionStart = res.selectionStart;
+    this.selectionEnd = res.selectionEnd;
+    if (this.selectionSyncTimerId >= 0) {
+      clearTimeout(this.selectionSyncTimerId);
+      this.selectionSyncTimerId = -1;
+    }
+    const targetStart: number = res.selectionStart;
+    const targetEnd: number = res.selectionEnd;
+    this.selectionSyncTimerId = setTimeout(() => {
+      this.selectionSyncTimerId = -1;
+      if (this.disposed || this.previewMode) {
+        return;
+      }
+      try {
+        if (targetStart === targetEnd) {
+          this.bodyTextAreaController.caretPosition(targetStart);
+        } else {
+          this.bodyTextAreaController.setTextSelection(targetStart, targetEnd);
+        }
+      } catch (_err) {
+        // ignore in headless/unmounted contexts
+      }
+    }, 16);
+  }
+
+  private wrapSelection(prefix: string, suffix: string, placeholder: string): void {
+    this.applyTextEditResult(
+      wrapSelectionText(this.rawText, this.selectionStart, this.selectionEnd, prefix, suffix, placeholder)
+    );
+  }
+
+  private toggleLinePrefix(prefix: string): void {
+    this.applyTextEditResult(
+      toggleLinePrefixText(this.rawText, this.selectionStart, this.selectionEnd, prefix)
+    );
+  }
+
   private appendText(text: string): void {
-    const needLeadingSpace: boolean = this.rawText.length > 0 &&
-      !this.rawText.endsWith('\n') &&
-      !this.rawText.endsWith(' ');
-    this.applyRawWithHistory(this.rawText + (needLeadingSpace ? ' ' : '') + text);
+    this.applyTextEditResult(
+      insertAtCursorText(this.rawText, this.selectionStart, this.selectionEnd, text, false)
+    );
   }
 
   private insertTemplate(snippet: string): void {
-    if (this.selectionStart < 0 || this.selectionStart > this.rawText.length ||
-      this.selectionEnd < this.selectionStart || this.selectionEnd > this.rawText.length) {
-      this.appendBlockSnippet(snippet);
-      return;
-    }
-    const next = this.rawText.slice(0, this.selectionStart) + snippet + this.rawText.slice(this.selectionEnd);
-    this.applyRawWithHistory(next);
-    this.selectionStart += snippet.length;
-    this.selectionEnd = this.selectionStart;
+    this.applyTextEditResult(
+      insertAtCursorText(this.rawText, this.selectionStart, this.selectionEnd, snippet, false)
+    );
   }
 
   private appendBlockSnippet(snippet: string): void {
-    const prefixNewline: string = (this.rawText.length > 0 && !this.rawText.endsWith('\n')) ? '\n\n' : '';
-    this.applyRawWithHistory(this.rawText + prefixNewline + snippet + '\n');
+    this.applyTextEditResult(
+      insertAtCursorText(this.rawText, this.selectionStart, this.selectionEnd, snippet, true)
+    );
+  }
+
+  private async quoteRepliedFloorPost(): Promise<void> {
+    if (this.mode !== 'reply' || this.topicId <= 0 || this.replyToPostNumber <= 0) {
+      return;
+    }
+    const res: ApiResult<PostItem> = await DiscourseClient.fetchPostByNumber(this.topicId, this.replyToPostNumber);
+    if (this.disposed) {
+      return;
+    }
+    if (res.ok && res.data !== null) {
+      const q: string = buildDiscourseQuote(
+        res.data.username.trim().length > 0 ? res.data.username : this.replyToUsername,
+        res.data.postNumber,
+        this.topicId,
+        res.data.cookedHtml
+      );
+      this.appendBlockSnippet(q.trim());
+    } else if (res.challengeRequired) {
+      this.onChallengeRequired();
+    } else {
+      this.onToast(res.errorMessage.length > 0 ? res.errorMessage : '拉取被回复楼层失败');
+    }
   }
 
   private hasMarkdownImage(): boolean {
@@ -1426,33 +1511,57 @@ export struct ComposerOverlay {
     }, 240);
   }
 
+  private currentSelectedTagsKey(): string {
+    return this.selectedTags
+      .map((t: string) => t.trim().toLowerCase())
+      .filter((t: string) => t.length > 0)
+      .join(',');
+  }
+
+  private showCategorySwitchNotice(msg: string): void {
+    this.categorySwitchNotice = msg;
+    if (this.categoryNoticeTimerId >= 0) {
+      clearTimeout(this.categoryNoticeTimerId);
+    }
+    this.categoryNoticeTimerId = setTimeout(() => {
+      this.categoryNoticeTimerId = -1;
+      if (!this.disposed) {
+        this.categorySwitchNotice = '';
+      }
+    }, 3600);
+  }
+
   private dismissTagSheet(): void {
+    const hadQuery: boolean = this.tagSearchText.trim().length > 0;
     this.showTagSheet = false;
     this.tagSearchText = '';
-    this.tagSuggestions = [];
-    this.tagLoading = false;
-    this.tagSearchSeq += 1;
     if (this.tagSearchTimerId >= 0) {
       clearTimeout(this.tagSearchTimerId);
       this.tagSearchTimerId = -1;
     }
+    if (hadQuery && this.selectedCategoryId > 0) {
+      this.triggerTagSearch('');
+    }
   }
 
-  private scheduleTagSearch(q: string): void {
+  private scheduleTagSearch(q: string, delayMs: number = 220): void {
     this.tagSearchSeq += 1;
-    this.tagLoading = true;
-    this.tagRules = null;
-    this.tagSuggestions = [];
+    const hasExisting: boolean = this.tagSuggestions.length > 0 && this.tagRulesCategoryId === this.selectedCategoryId;
+    if (hasExisting) {
+      this.tagRefreshing = true;
+    } else {
+      this.tagLoading = true;
+    }
     if (this.tagSearchTimerId >= 0) {
       clearTimeout(this.tagSearchTimerId);
       this.tagSearchTimerId = -1;
     }
     this.tagSearchTimerId = setTimeout(() => {
       this.tagSearchTimerId = -1;
-      if (!this.disposed && this.showTagSheet) {
+      if (!this.disposed) {
         this.triggerTagSearch(q);
       }
-    }, 220);
+    }, delayMs);
   }
 
   private async triggerTagSearch(q: string): Promise<void> {
@@ -1460,37 +1569,119 @@ export struct ComposerOverlay {
       clearTimeout(this.tagSearchTimerId);
       this.tagSearchTimerId = -1;
     }
+    if (this.selectedCategoryId <= 0) {
+      this.tagLoading = false;
+      this.tagRefreshing = false;
+      return;
+    }
     const reqSeq: number = ++this.tagSearchSeq;
-    this.tagLoading = true;
-    const choices = await DiscourseClient.searchTags(q.trim(), this.selectedCategoryId, this.selectedTags);
+    const reqCatId: number = this.selectedCategoryId;
+    const reqTagsSnap: string[] = this.selectedTags.slice();
+    const reqTagsKey: string = this.currentSelectedTagsKey();
+    const hasExisting: boolean = this.tagSuggestions.length > 0 && this.tagRulesCategoryId === reqCatId;
+    if (hasExisting) {
+      this.tagRefreshing = true;
+    } else {
+      this.tagLoading = true;
+    }
+    const choices = await DiscourseClient.searchTags(
+      q.trim(),
+      reqCatId,
+      reqTagsSnap,
+      false,
+      this.tagIdMap
+    );
     if (this.disposed || reqSeq !== this.tagSearchSeq || this.editorGeneration !== ArkWebApiBridge.shared().getSessionGen()) {
       return;
     }
     this.canCreateTag = false;
     this.tagLoading = false;
-    this.tagRules = choices;
-    this.tagHint = choices ? choices.ruleHint() : '暂时无法获取标签，请稍后重试';
-    this.tagSuggestions = choices ? choices.tags : [];
-    if (choices) {
-      this.tagMax = choices.maxTags;
+    this.tagRefreshing = false;
+    if (choices !== null) {
+      const idKeys: string[] = Object.keys(choices.tagIds);
+      for (let i = 0; i < idKeys.length; i++) {
+        const k: string = idKeys[i];
+        const v: number = choices.tagIds[k];
+        if (Number.isInteger(v) && v > 0) {
+          this.tagIdMap[k] = v;
+        }
+      }
+      this.tagRules = choices;
+      this.tagRulesCategoryId = reqCatId;
+      this.tagRulesSelectedKey = reqTagsKey;
+      this.tagHint = choices.ruleHint();
+      this.tagSuggestions = choices.tags;
+      this.tagMax = choices.maxTags > 0 ? choices.maxTags : 5;
       const term = q.trim().replace(/^#/, '').trim().toLowerCase();
-      if (term.length > 0 && choices.ruleHint().length === 0 && this.selectedTags.length < choices.maxTags &&
+      if (term.length > 0 && choices.ruleHint().length === 0 && this.selectedTags.length < this.tagMax &&
         !choices.tags.some((tag: string) => tag.toLowerCase() === term)) {
         const allowed = await DiscourseClient.canCreateTag();
         if (!this.disposed && reqSeq === this.tagSearchSeq && this.editorGeneration === ArkWebApiBridge.shared().getSessionGen()) {
           this.canCreateTag = allowed;
         }
       }
+    } else if (!hasExisting) {
+      this.tagHint = '暂时无法获取标签，请稍后重试';
     }
   }
 
-  private toggleTagSelection(tag: string): void {
-    const idx: number = this.selectedTags.indexOf(tag);
-    if (idx < 0 && (!this.tagRules || this.tagLoading)) {
+  private quickRecommendedTags(): string[] {
+    if (this.showTagSheet || this.showCategorySheet || this.selectedTags.length >= this.tagMax) {
+      return [];
+    }
+    const out: string[] = [];
+    const selLower: Set<string> = new Set<string>();
+    for (let i = 0; i < this.selectedTags.length; i++) {
+      selLower.add(this.selectedTags[i].toLowerCase());
+    }
+    const disLower: Set<string> = new Set<string>();
+    if (this.tagRules !== null) {
+      for (let i = 0; i < this.tagRules.disabled.length; i++) {
+        disLower.add(this.tagRules.disabled[i].toLowerCase());
+      }
+    }
+    for (let i = 0; i < this.tagSuggestions.length && out.length < 7; i++) {
+      const name: string = this.tagSuggestions[i];
+      const lower: string = name.toLowerCase();
+      if (!selLower.has(lower) && !disLower.has(lower)) {
+        out.push(name);
+      }
+    }
+    return out;
+  }
+
+  private clearSelectedTags(): void {
+    if (this.selectedTags.length === 0) {
       return;
     }
+    this.selectedTags = [];
+    this.errorBanner = '';
+    this.tagHint = '';
+    this.scheduleTagSearch(this.showTagSheet ? this.tagSearchText : '', 120);
+    this.scheduleSaveDraft();
+  }
+
+  private toggleTagSelection(tag: string): void {
+    const cleanTag: string = tag.trim().replace(/^#/, '').trim();
+    if (cleanTag.length === 0) {
+      return;
+    }
+    const lowerTarget: string = cleanTag.toLowerCase();
+    let idx: number = -1;
+    for (let i = 0; i < this.selectedTags.length; i++) {
+      if (this.selectedTags[i].toLowerCase() === lowerTarget) {
+        idx = i;
+        break;
+      }
+    }
     if (idx < 0 && this.tagRules !== null) {
-      const disabledIndex = this.tagRules.disabled.indexOf(tag);
+      let disabledIndex: number = -1;
+      for (let i = 0; i < this.tagRules.disabled.length; i++) {
+        if (this.tagRules.disabled[i].toLowerCase() === lowerTarget) {
+          disabledIndex = i;
+          break;
+        }
+      }
       if (disabledIndex >= 0 || this.tagRules.forbiddenMessage.length > 0) {
         this.onToast(disabledIndex >= 0 ? this.tagRules.disabledReasons[disabledIndex] : this.tagRules.forbiddenMessage);
         return;
@@ -1506,17 +1697,188 @@ export struct ComposerOverlay {
       this.selectedTags = next;
     } else if (this.selectedTags.length < this.tagMax) {
       const next: string[] = this.selectedTags.slice();
-      next.push(tag);
+      next.push(cleanTag);
       this.selectedTags = next;
     } else {
       this.onToast('最多选择 ' + this.tagMax.toString() + ' 个标签');
       return;
     }
+    this.errorBanner = '';
     this.tagHint = '';
-    if (this.showTagSheet) {
-      this.scheduleTagSearch(this.tagSearchText);
-    }
+    this.scheduleTagSearch(this.showTagSheet ? this.tagSearchText : '', 120);
     this.scheduleSaveDraft();
+  }
+
+  private inferAttachmentMeta(uri: string, index: number): string[] {
+    const rawSeg: string = uri.split('?')[0].split('#')[0];
+    const slashIdx: number = rawSeg.lastIndexOf('/');
+    let name: string = slashIdx >= 0 ? rawSeg.slice(slashIdx + 1) : rawSeg;
+    try {
+      name = decodeURIComponent(name);
+    } catch (_e) {
+      // keep raw name
+    }
+    name = name.trim();
+    if (name.length === 0) {
+      name = 'attachment_' + index.toString();
+    }
+    const lower: string = name.toLowerCase();
+    if (lower.endsWith('.png')) {
+      return [name, 'image/png', '1'];
+    }
+    if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) {
+      return [name, 'image/jpeg', '1'];
+    }
+    if (lower.endsWith('.webp')) {
+      return [name, 'image/webp', '1'];
+    }
+    if (lower.endsWith('.gif')) {
+      return [name, 'image/gif', '1'];
+    }
+    if (lower.endsWith('.pdf')) {
+      return [name, 'application/pdf', '0'];
+    }
+    if (lower.endsWith('.zip')) {
+      return [name, 'application/zip', '0'];
+    }
+    if (lower.endsWith('.txt') || lower.endsWith('.log') || lower.endsWith('.md')) {
+      return [name, 'text/plain', '0'];
+    }
+    if (lower.endsWith('.json')) {
+      return [name, 'application/json', '0'];
+    }
+    return [name, 'application/octet-stream', '0'];
+  }
+
+  private async pickAndUploadFiles(): Promise<void> {
+    if (this.uploadingImage) {
+      return;
+    }
+    try {
+      const epochSnap: number = this.uploadController.currentEpoch();
+      const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const docPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(ctx);
+      const opts: picker.DocumentSelectOptions = new picker.DocumentSelectOptions();
+      opts.maxSelectNumber = 4;
+      const uris: Array<string> = await docPicker.select(opts);
+      if (uris.length === 0) {
+        return;
+      }
+      if (this.disposed || this.uploadController.currentEpoch() !== epochSnap ||
+        this.editorGeneration !== ArkWebApiBridge.shared().getSessionGen()) {
+        return;
+      }
+      this.uploadingImage = true;
+      let uploadedCount: number = 0;
+      for (let i = 0; i < uris.length; i++) {
+        if (this.disposed || this.editorGeneration !== ArkWebApiBridge.shared().getSessionGen() || this.uploadController.currentEpoch() !== epochSnap) {
+          return;
+        }
+        const uri: string = uris[i];
+        let opened: fileIo.File | null = null;
+        let insertedPlaceholder: string = '';
+        try {
+          opened = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
+          const stat: fileIo.Stat = fileIo.statSync(opened.fd);
+          if (stat.size <= 0 || stat.size > 20 * 1024 * 1024) {
+            this.onToast('单个文件需在 20MB 以内');
+            fileIo.closeSync(opened);
+            opened = null;
+            continue;
+          }
+          const buf: ArrayBuffer = new ArrayBuffer(stat.size);
+          const readLen: number = fileIo.readSync(opened.fd, buf);
+          fileIo.closeSync(opened);
+          opened = null;
+          if (readLen <= 0) {
+            continue;
+          }
+          const bytes: Uint8Array = new Uint8Array(buf, 0, readLen);
+          const meta: string[] = this.inferAttachmentMeta(uri, i + 1);
+          const fileName: string = meta[0];
+          const mimeType: string = meta[1];
+          const isImg: boolean = meta[2] === '1';
+          insertedPlaceholder = (isImg ? '!' : '') + '[正在上传 ' + fileName + '...](uploading-file-' + epochSnap.toString() + '-' + i.toString() + ')';
+          const insertedRes: ComposerTextEditResult = insertAtCursorText(
+            this.rawText,
+            this.selectionStart,
+            this.selectionEnd,
+            insertedPlaceholder,
+            true
+          );
+          this.rawText = insertedRes.text;
+          this.selectionStart = insertedRes.selectionStart;
+          this.selectionEnd = insertedRes.selectionEnd;
+
+          const upRes: ApiResult<UploadMediaResult> = await DiscourseClient.uploadMediaBytes(fileName, mimeType, bytes, 'composer', this.uploadController);
+          if (this.disposed || this.editorGeneration !== ArkWebApiBridge.shared().getSessionGen() || this.uploadController.currentEpoch() !== epochSnap) {
+            return;
+          }
+          if (upRes.ok && upRes.data !== null) {
+            const targetUrl: string = upRes.data.shortUrl.length > 0 ? upRes.data.shortUrl : upRes.data.url;
+            const finalName: string = upRes.data.originalFilename.length > 0 ? upRes.data.originalFilename : fileName;
+            let finalTag: string = '';
+            if (isImg) {
+              const entry: UploadedImageEntry = new UploadedImageEntry(
+                targetUrl,
+                normalizeAbsoluteLinuxDoUrl(upRes.data.url.length > 0 ? upRes.data.url : targetUrl),
+                finalName,
+                upRes.data.width,
+                upRes.data.height,
+                100
+              );
+              this.uploadedImages = this.uploadedImages.concat([entry]);
+              finalTag = entry.buildMarkdownTag();
+            } else {
+              finalTag = '[' + finalName + '|attachment](' + targetUrl + ')';
+            }
+            const replacedRaw: string = this.rawText.includes(insertedPlaceholder)
+              ? this.rawText.replace(insertedPlaceholder, finalTag)
+              : insertAtCursorText(this.rawText, this.selectionStart, this.selectionEnd, finalTag, true).text;
+            this.applyRawWithHistory(replacedRaw);
+            uploadedCount += 1;
+          } else {
+            if (insertedPlaceholder.length > 0 && this.rawText.includes(insertedPlaceholder)) {
+              this.rawText = this.rawText
+                .replace('\n' + insertedPlaceholder + '\n', '\n')
+                .replace(insertedPlaceholder + '\n', '')
+                .replace(insertedPlaceholder, '');
+            }
+            if (upRes.challengeRequired) {
+              this.uploadingImage = false;
+              this.onChallengeRequired();
+              return;
+            }
+            this.onToast(upRes.errorMessage.length > 0 ? upRes.errorMessage : '附件上传失败');
+          }
+        } catch (err) {
+          if (opened !== null) {
+            try {
+              fileIo.closeSync(opened);
+            } catch (_closeErr) {
+              // ignore
+            }
+          }
+          if (insertedPlaceholder.length > 0 && this.rawText.includes(insertedPlaceholder)) {
+            this.rawText = this.rawText
+              .replace('\n' + insertedPlaceholder + '\n', '\n')
+              .replace(insertedPlaceholder + '\n', '')
+              .replace(insertedPlaceholder, '');
+          }
+          DiagnosticLogger.warn('SYSTEM', 'Composer', 'File read/upload error: ' + JSON.stringify(err));
+        }
+      }
+      if (!this.disposed && this.uploadController.currentEpoch() === epochSnap) {
+        this.uploadingImage = false;
+        if (uploadedCount > 0) {
+          this.scheduleSaveDraft();
+          this.onToast('已插入 ' + uploadedCount.toString() + ' 个附件');
+        }
+      }
+    } catch (err) {
+      this.uploadingImage = false;
+      DiagnosticLogger.warn('SYSTEM', 'Composer', 'DocumentViewPicker aborted/failed: ' + JSON.stringify(err));
+    }
   }
 
   private inferImageMeta(uri: string, index: number): string[] {
@@ -1577,7 +1939,7 @@ export struct ComposerOverlay {
           if (readLen <= 0) {
             continue;
           }
-          const bytes: Uint8Array = new Uint8Array(buf.slice(0, readLen));
+          const bytes: Uint8Array = new Uint8Array(buf, 0, readLen);
           const meta: string[] = this.inferImageMeta(uri, i + 1);
           insertedPlaceholder = '![正在上传 ' + meta[0] + '...](uploading-' + epochSnap.toString() + '-' + i.toString() + ')';
           const prefixBefore: string = (this.rawText.length > 0 && !this.rawText.endsWith('\n')) ? '\n' : '';
@@ -1779,7 +2141,7 @@ export struct ComposerOverlay {
     if (this.mode === 'new_topic' || editedTags) {
       const category = this.selectedCategoryId;
       const tags = this.selectedTags.slice();
-      const choices = await DiscourseClient.searchTags('', category, tags);
+      const choices = await DiscourseClient.searchTags('', category, tags, false, this.tagIdMap);
       if (this.disposed || this.editorGeneration !== ArkWebApiBridge.shared().getSessionGen() ||
         this.selectedCategoryId !== category ||
         JSON.stringify(tags) !== JSON.stringify(this.selectedTags) || this.rawText.trim() !== trimmedRaw ||
@@ -1787,6 +2149,16 @@ export struct ComposerOverlay {
         this.submitting = false;
         this.errorBanner = '内容或账号已变更，请重新确认';
         return;
+      }
+      if (choices !== null) {
+        const idKeys: string[] = Object.keys(choices.tagIds);
+        for (let i = 0; i < idKeys.length; i++) {
+          const k: string = idKeys[i];
+          const v: number = choices.tagIds[k];
+          if (Number.isInteger(v) && v > 0) {
+            this.tagIdMap[k] = v;
+          }
+        }
       }
       const hint = choices === null ? '暂时无法核对分类标签，草稿已保留，请稍后重试' :
         (tags.length > choices.maxTags ? '此分类最多可选 ' + choices.maxTags.toString() + ' 个标签' : choices.ruleHint());
@@ -1802,7 +2174,8 @@ export struct ComposerOverlay {
         trimmedTitle,
         trimmedRaw,
         this.selectedCategoryId,
-        this.selectedTags
+        this.selectedTags,
+        this.tagIdMap
       );
       if (this.staleSubmit()) {
         return;
@@ -1855,7 +2228,8 @@ export struct ComposerOverlay {
           this.topicId,
           trimmedTitle,
           isRegularTopic ? this.selectedCategoryId : 0,
-          isRegularTopic ? this.selectedTags : []
+          isRegularTopic ? this.selectedTags : [],
+          isRegularTopic ? this.tagIdMap : undefined
         );
         if (this.staleSubmit()) {
           return;
@@ -2112,12 +2486,18 @@ export struct ComposerOverlay {
                         .fontWeight(FontWeight.Medium)
                         .fontColor(this.palette.inkSecondary)
                     }
-                    .padding({ top: 5, bottom: 5 })
+                    .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+                    .borderRadius(15)
+                    .border({ width: 0.5, color: this.palette.hairline })
                     .alignItems(VerticalAlign.Center)
                     .onClick(() => {
                       this.dismissKeyboard();
                       this.showTagSheet = true;
-                      if (this.tagSuggestions.length === 0) {
+                      const needRefresh: boolean =
+                        this.tagSuggestions.length === 0 ||
+                        this.tagRulesCategoryId !== this.selectedCategoryId ||
+                        this.tagRulesSelectedKey !== this.currentSelectedTagsKey();
+                      if (needRefresh) {
                         this.triggerTagSearch('');
                       }
                     })
@@ -2130,6 +2510,59 @@ export struct ComposerOverlay {
               }
               .width('100%')
               .alignItems(VerticalAlign.Center)
+
+              if (this.categorySwitchNotice.length > 0) {
+                Text(this.categorySwitchNotice)
+                  .fontSize(11.5)
+                  .fontColor(this.palette.inkTertiary)
+                  .width('100%')
+              }
+
+              // 小红书/头条式快捷推荐标签条：无需展开二级弹层即可一键点选高频标签
+              if (this.quickRecommendedTags().length > 0) {
+                Scroll() {
+                  Row({ space: 6 }) {
+                    Text('推荐')
+                      .fontSize(11)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.inkTertiary)
+                    ForEach(this.quickRecommendedTags(), (qTag: string) => {
+                      Row({ space: 4 }) {
+                        LinDoIcon({
+                          name: this.tagVisualIcon(qTag),
+                          sizeVp: 11,
+                          color: this.tagVisualColor(qTag)
+                        })
+                        Text(qTag)
+                          .fontSize(12)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(this.palette.inkSecondary)
+                      }
+                      .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+                      .borderRadius(14)
+                      .backgroundColor(this.palette.subtleSurface)
+                      .alignItems(VerticalAlign.Center)
+                      .onClick(() => {
+                        this.toggleTagSelection(qTag);
+                      })
+                    }, (qTag: string) => 'quick_' + qTag)
+                    Text('更多…')
+                      .fontSize(11.5)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.brandGold)
+                      .padding({ left: 6, right: 6, top: 4, bottom: 4 })
+                      .onClick(() => {
+                        this.dismissKeyboard();
+                        this.showTagSheet = true;
+                      })
+                  }
+                  .alignItems(VerticalAlign.Center)
+                }
+                .width('100%')
+                .scrollable(ScrollDirection.Horizontal)
+                .scrollBar(BarState.Off)
+                .padding({ bottom: 2 })
+              }
 
               Divider().color(this.palette.hairline).strokeWidth(0.5)
             }
@@ -2452,7 +2885,8 @@ export struct ComposerOverlay {
           Column() {
             TextArea({
               text: this.rawText,
-              placeholder: this.mode === 'reply' ? '写下你的回复… 支持 Markdown、代码块与贴图' : '说点什么… 支持 Markdown、代码块、引用与贴图'
+              placeholder: this.mode === 'reply' ? '写下你的回复… 支持 Markdown、代码块与贴图' : '说点什么… 支持 Markdown、代码块、引用与贴图',
+              controller: this.bodyTextAreaController
             })
               .width('100%')
               .layoutWeight(1)
@@ -2748,9 +3182,9 @@ export struct ComposerOverlay {
           .transition(this.barRevealTransition(false))
         }
 
-        // 底部 46vp 创作工具栏：左侧 8 按钮 + 内联校验提示 + 右侧「工具」按钮
+        // 底部双行创作工具栏：行 1 富媒体/常用排版直达（图片/附件/表情/@/链接/加粗/斜体/引用/列表/代码/撤销/重做），行 2 工具抽屉 + 预览 + 发送
         if (!this.previewMode) {
-          Row({ space: 6 }) {
+          Column({ space: 2 }) {
             Scroll() {
               Row({ space: 2 }) {
                 Stack({ alignContent: Alignment.Center }) {
@@ -2761,19 +3195,30 @@ export struct ComposerOverlay {
                   }
                 }
                 .width(38)
-                .height(40)
-                .borderRadius(8)
+                .height(38)
+                .accessibilityText('上传图片')
                 .onClick(() => {
                   this.dismissKeyboard();
                   this.pickAndUploadImages();
                 })
 
                 Stack({ alignContent: Alignment.Center }) {
+                  LinDoIcon({ name: 'Paperclip', sizeVp: 17.5, color: this.palette.inkSecondary })
+                }
+                .width(38)
+                .height(38)
+                .accessibilityText('上传附件')
+                .onClick(() => {
+                  this.dismissKeyboard();
+                  this.pickAndUploadFiles();
+                })
+
+                Stack({ alignContent: Alignment.Center }) {
                   LinDoIcon({ name: 'Smile', sizeVp: 18, color: this.showEmojiSheet ? this.palette.brandGold : this.palette.inkSecondary })
                 }
                 .width(38)
-                .height(40)
-                .borderRadius(8)
+                .height(38)
+                .accessibilityText('表情')
                 .onClick(() => {
                   this.dismissKeyboard();
                   this.showEmojiSheet = true;
@@ -2783,8 +3228,8 @@ export struct ComposerOverlay {
                   LinDoIcon({ name: 'AtSign', sizeVp: 18, color: this.showMentionPanel ? this.palette.brandGold : this.palette.inkSecondary })
                 }
                 .width(38)
-                .height(40)
-                .borderRadius(8)
+                .height(38)
+                .accessibilityText('提及成员')
                 .onClick(() => {
                   this.mentionTargetRecipients = false;
                   this.showMentionPanel = !this.showMentionPanel;
@@ -2797,8 +3242,8 @@ export struct ComposerOverlay {
                   LinDoIcon({ name: 'Link', sizeVp: 18, color: this.showLinkSheet ? this.palette.brandGold : this.palette.inkSecondary })
                 }
                 .width(38)
-                .height(40)
-                .borderRadius(8)
+                .height(38)
+                .accessibilityText('插入链接')
                 .onClick(() => {
                   this.dismissKeyboard();
                   this.showLinkSheet = true;
@@ -2808,111 +3253,141 @@ export struct ComposerOverlay {
                   LinDoIcon({ name: 'Bold', sizeVp: 18, color: this.palette.inkSecondary })
                 }
                 .width(38)
-                .height(40)
-                .borderRadius(8)
+                .height(38)
+                .accessibilityText('加粗')
                 .onClick(() => {
-                  this.appendText('**加粗文字**');
+                  this.wrapSelection('**', '**', '加粗文字');
+                })
+
+                Stack({ alignContent: Alignment.Center }) {
+                  LinDoIcon({ name: 'Italic', sizeVp: 17.5, color: this.palette.inkSecondary })
+                }
+                .width(38)
+                .height(38)
+                .accessibilityText('斜体')
+                .onClick(() => {
+                  this.wrapSelection('*', '*', '斜体文字');
+                })
+
+                Stack({ alignContent: Alignment.Center }) {
+                  LinDoIcon({ name: 'Quote', sizeVp: 17.5, color: this.palette.inkSecondary })
+                }
+                .width(38)
+                .height(38)
+                .accessibilityText('引用块')
+                .onClick(() => {
+                  this.toggleLinePrefix('> ');
+                })
+
+                Stack({ alignContent: Alignment.Center }) {
+                  LinDoIcon({ name: 'ListBullet', sizeVp: 18, color: this.palette.inkSecondary })
+                }
+                .width(38)
+                .height(38)
+                .accessibilityText('无序列表')
+                .onClick(() => {
+                  this.toggleLinePrefix('- ');
                 })
 
                 Stack({ alignContent: Alignment.Center }) {
                   LinDoIcon({ name: 'Code', sizeVp: 18, color: this.showCodeLangSheet ? this.palette.brandGold : this.palette.inkSecondary })
                 }
                 .width(38)
-                .height(40)
-                .borderRadius(8)
+                .height(38)
+                .accessibilityText('代码块')
                 .onClick(() => {
                   this.dismissKeyboard();
                   this.showCodeLangSheet = true;
                 })
-
-                Stack({ alignContent: Alignment.Center }) {
-                  LinDoIcon({ name: 'Undo', sizeVp: 17, color: this.canUndo ? this.palette.inkPrimary : this.palette.inkTertiary })
-                }
-                .width(36)
-                .height(40)
-                .borderRadius(8)
-                .onClick(() => {
-                  this.performUndo();
-                })
-
-                Stack({ alignContent: Alignment.Center }) {
-                  LinDoIcon({ name: 'Redo', sizeVp: 17, color: this.canRedo ? this.palette.inkPrimary : this.palette.inkTertiary })
-                }
-                .width(36)
-                .height(40)
-                .borderRadius(8)
-                .onClick(() => {
-                  this.performRedo();
-                })
               }
+              .padding({ left: 6, right: 6 })
               .alignItems(VerticalAlign.Center)
             }
-            .layoutWeight(1)
+            .width('100%')
             .scrollable(ScrollDirection.Horizontal)
             .scrollBar(BarState.Off)
 
-            Stack({ alignContent: Alignment.Center }) {
-              LinDoIcon({ name: 'AppsGrid', sizeVp: 18, color: this.showToolsSheet ? this.palette.brandGold : this.palette.inkSecondary })
-            }
-            .width(36)
-            .height(38)
-            .borderRadius(8)
-            .backgroundColor(this.showToolsSheet ? this.palette.activeChipBg : Color.Transparent)
-            .onClick(() => {
-              this.dismissKeyboard();
-              this.showToolsSheet = true;
-            })
-
-            Column()
-              .width(0.6)
-              .height(20)
-              .backgroundColor(this.palette.hairline)
-
-            Stack({ alignContent: Alignment.Center }) {
-              LinDoIcon({ name: 'Eye', sizeVp: 18, color: this.palette.inkSecondary })
-            }
-            .width(36)
-            .height(38)
-            .borderRadius(8)
-            .onClick(() => {
-              this.dismissKeyboard();
-              this.previewMode = true;
-            })
-
-            Row({ space: 5 }) {
-              if (this.submitting) {
-                LinDoMascot({
-                  state: 'loading',
-                  compact: true,
-                  sizeVp: 17,
-                  animate: true,
-                  enableAnimations: this.animEnabled()
-                })
-              } else {
-                Text(this.submitActionLabel())
-                  .fontSize(13)
-                  .fontWeight(600)
-                  .fontColor(this.canSubmit() ? this.palette.publishBtnContent : this.palette.inkTertiary)
-                  .maxLines(1)
+            Row({ space: 6 }) {
+              Stack({ alignContent: Alignment.Center }) {
+                LinDoIcon({ name: 'Undo', sizeVp: 17, color: this.canUndo ? this.palette.inkPrimary : this.palette.inkTertiary })
               }
+              .width(36)
+              .height(36)
+              .accessibilityText('撤销')
+              .onClick(() => {
+                this.performUndo();
+              })
+
+              Stack({ alignContent: Alignment.Center }) {
+                LinDoIcon({ name: 'Redo', sizeVp: 17, color: this.canRedo ? this.palette.inkPrimary : this.palette.inkTertiary })
+              }
+              .width(36)
+              .height(36)
+              .accessibilityText('重做')
+              .onClick(() => {
+                this.performRedo();
+              })
+
+              Stack({ alignContent: Alignment.Center }) {
+                LinDoIcon({ name: 'AppsGrid', sizeVp: 18, color: this.showToolsSheet ? this.palette.brandGold : this.palette.inkSecondary })
+              }
+              .width(36)
+              .height(36)
+              .accessibilityText('更多创作工具')
+              .onClick(() => {
+                this.dismissKeyboard();
+                this.showToolsSheet = true;
+              })
+
+              Blank()
+
+              Stack({ alignContent: Alignment.Center }) {
+                LinDoIcon({ name: 'Eye', sizeVp: 18, color: this.palette.inkSecondary })
+              }
+              .width(36)
+              .height(36)
+              .accessibilityText('预览')
+              .onClick(() => {
+                this.dismissKeyboard();
+                this.previewMode = true;
+              })
+
+              Row({ space: 5 }) {
+                if (this.submitting) {
+                  LinDoMascot({
+                    state: 'loading',
+                    compact: true,
+                    sizeVp: 17,
+                    animate: true,
+                    enableAnimations: this.animEnabled()
+                  })
+                } else {
+                  Text(this.submitActionLabel())
+                    .fontSize(13)
+                    .fontWeight(600)
+                    .fontColor(this.canSubmit() ? this.palette.publishBtnContent : this.palette.inkTertiary)
+                    .maxLines(1)
+                }
+              }
+              .height(34)
+              .constraintSize({ minWidth: 58 })
+              .padding({ left: 14, right: 14 })
+              .borderRadius(this.palette.isLightweight ? 0 : 17)
+              .justifyContent(FlexAlign.Center)
+              .alignItems(VerticalAlign.Center)
+              .backgroundColor(this.canSubmit() ? this.palette.publishBtnBg : this.palette.subtleSurface)
+              .animation(this.animEnabled() ? { duration: 160, curve: Curve.EaseOut } : { duration: 0 })
+              .onClick(() => {
+                this.requestSubmitComposer();
+              })
             }
-            .height(34)
-            .constraintSize({ minWidth: 54 })
-            .padding({ left: 13, right: 13 })
-            .borderRadius(17)
-            .justifyContent(FlexAlign.Center)
+            .width('100%')
+            .padding({ left: 6, right: 10 })
             .alignItems(VerticalAlign.Center)
-            .backgroundColor(this.canSubmit() ? this.palette.publishBtnBg : this.palette.subtleSurface)
-            .animation(this.animEnabled() ? { duration: 160, curve: Curve.EaseOut } : { duration: 0 })
-            .onClick(() => {
-              this.requestSubmitComposer();
-            })
           }
           .width('100%')
-          .constraintSize({ minHeight: 50 })
-          .padding({ left: 6, right: 10, top: 5, bottom: 5 + (this.keyboardHeightVp > 0 ? 0 : this.bottomAvoidVp) })
+          .padding({ top: 4, bottom: 5 + (this.keyboardHeightVp > 0 ? 0 : this.bottomAvoidVp) })
           .backgroundColor(this.palette.cardSurface)
-          .alignItems(VerticalAlign.Center)
           .border({ width: { top: 0.5 }, color: this.palette.hairline })
         } else {
           // 预览态贴底操作栏（v1.1.58 Plan A：左侧「继续编辑」胶囊 + 右侧主提交胶囊）
@@ -2990,15 +3465,24 @@ export struct ComposerOverlay {
           enableAnimations: this.animEnabled(),
           onSelect: (categoryId: number) => {
             if (this.selectedCategoryId !== categoryId) {
+              const hadTags: boolean = this.selectedTags.length > 0;
               this.selectedCategoryId = categoryId;
               this.selectedTags = [];
+              this.tagIdMap = {};
               this.tagSuggestions = [];
               this.tagRules = null;
+              this.tagRulesCategoryId = 0;
+              this.tagRulesSelectedKey = '';
               this.tagHint = '';
               this.tagMax = 5;
+              this.errorBanner = '';
               this.submitAttempted = false;
               this.applyCategoryTemplateIfEligible(categoryId);
               this.scheduleSaveDraft();
+              if (hadTags) {
+                this.showCategorySwitchNotice('已切换版块，原标签已清空');
+              }
+              this.triggerTagSearch('');
             }
           },
           onDismiss: () => {
@@ -3013,11 +3497,13 @@ export struct ComposerOverlay {
           ruleHint: this.tagHint,
           maxTags: this.tagMax,
           disabledTags: this.tagRules ? this.tagRules.disabled : [],
+          tagCounts: this.tagRules ? this.tagRules.tagCounts : {},
           allowCreate: this.canCreateTag && this.tagRules !== null && !this.tagHint && !this.tagLoading,
           fontScale: this.fontScale,
           tagSearchText: this.tagSearchText,
           suggestions: this.tagSuggestions,
           loading: this.tagLoading,
+          refreshing: this.tagRefreshing,
           palette: this.palette,
           bottomAvoidVp: this.bottomAvoidVp,
           enableAnimations: this.animEnabled(),
@@ -3027,6 +3513,9 @@ export struct ComposerOverlay {
           },
           onToggleTag: (tag: string) => {
             this.toggleTagSelection(tag);
+          },
+          onClearTags: () => {
+            this.clearSelectedTags();
           },
           onDismiss: () => {
             this.dismissTagSheet();
@@ -3104,6 +3593,8 @@ export struct ComposerOverlay {
           palette: this.palette,
           bottomAvoidVp: this.bottomAvoidVp,
           canQuoteOp: this.mode === 'reply' && this.opCookedHtml.trim().length > 0,
+          canQuoteRepliedPost: this.mode === 'reply' && this.topicId > 0 && this.replyToPostNumber > 1,
+          repliedPostNumber: this.replyToPostNumber,
           isFirstPost: this.mode === 'new_topic' || this.isEditingTopicOpHeader(),
           enableAnimations: this.animEnabled(),
           onInsertSnippet: (snippet: string) => {
@@ -3113,6 +3604,18 @@ export struct ComposerOverlay {
           onInsertInline: (snippet: string) => {
             this.appendText(snippet);
             this.showToolsSheet = false;
+          },
+          onWrapSelection: (prefix: string, suffix: string, placeholder: string) => {
+            this.wrapSelection(prefix, suffix, placeholder);
+            this.showToolsSheet = false;
+          },
+          onToggleLinePrefix: (prefix: string) => {
+            this.toggleLinePrefix(prefix);
+            this.showToolsSheet = false;
+          },
+          onPickAttachment: () => {
+            this.showToolsSheet = false;
+            this.pickAndUploadFiles();
           },
           onOpenCodeLang: () => {
             this.showToolsSheet = false;
@@ -3127,6 +3630,10 @@ export struct ComposerOverlay {
             );
             this.appendBlockSnippet(q.trim());
             this.showToolsSheet = false;
+          },
+          onQuoteRepliedPost: () => {
+            this.showToolsSheet = false;
+            this.quoteRepliedFloorPost();
           },
           onFormatPangu: () => {
             const nextRaw: string = ForumComposerMarkup.formatPanguSpacing(this.rawText);

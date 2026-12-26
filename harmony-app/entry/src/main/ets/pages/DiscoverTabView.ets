@@ -28,7 +28,8 @@ import {
 } from '../ui/layout/LayoutMetrics';
 import { DEFAULT_DISCOVER_SECTION_ORDER, DiscoverSectionKey } from '../ui/CommunityCustomization';
 import { LinDoIcon } from '../components/LinDoIcon';
-import { LinDoLoadingIndicator, LinDoMascot, LinDoStatusNotice, LinDoWaveDots } from '../ui/LinDoMascot';
+import { AppIconArtworkKey } from '../ui/LinDoAppIcon';
+import { LinDoLoadFailure, LinDoLoadingIndicator, LinDoMascot, LinDoWaveDots } from '../ui/LinDoMascot';
 import { TieredFontScale, TypographyScalePolicy } from '../ui/TypographyScalePolicy';
 
 class PairRow<T> {
@@ -281,11 +282,14 @@ export struct DiscoverTabView {
   @Prop hotChallenge: boolean = false;
   @Prop discoverSectionOrder: DiscoverSectionKey[] = DEFAULT_DISCOVER_SECTION_ORDER;
   @Prop enableAnimations: boolean = true;
+  @Prop appIconArtwork: AppIconArtworkKey = 'emblem_auto';
+  @Prop echRoutingMode: string = 'ech_force_direct';
   @Prop @Watch('onScrollToTopSignalChanged') scrollToTopSignal: number = 0;
 
   onSwitchHotPeriod: (period: 'daily' | 'weekly') => void = () => {};
   onRefreshHot: () => void = () => {};
   onTriggerVerify: () => void = () => {};
+  onSwitchNetworkModeAndRetry: (mode: string) => void = () => {};
   onOpenTopic: (topicId: number) => void = () => {};
   onSelectCategory: (cat: CategoryMeta, parent: CategoryMeta | null) => void = () => {};
   onSelectTag: (tag: string) => void = () => {};
@@ -569,7 +573,9 @@ export struct DiscoverTabView {
           sizeVp: 22,
           compact: true,
           animate: true,
-          enableAnimations: this.enableAnimations
+          enableAnimations: this.enableAnimations,
+          appIconArtwork: this.appIconArtwork,
+          isDark: this.palette.isDark
         })
         Text(this.pullPillLabel())
           .fontSize(12)
@@ -657,12 +663,12 @@ export struct DiscoverTabView {
         .backgroundColor(this.palette.subtleSurface)
 
         Stack({ alignContent: Alignment.Center }) {
-          RefreshActionIcon({ palette: this.palette, sizeVp: 15, loading: this.hotLoading,
+          RefreshActionIcon({ palette: this.palette, sizeVp: 16, loading: this.hotLoading,
             failed: this.hotError.length > 0 || this.hotChallenge, animate: this.enableAnimations })
         }
-        .width(30)
-        .height(30)
-        .borderRadius(15)
+        .width(44)
+        .height(44)
+        .borderRadius(this.palette.isLightweight ? 0 : 22)
         .enabled(!this.hotLoading)
         .accessibilityText('刷新热门话题')
         .stateStyles({
@@ -696,26 +702,22 @@ export struct DiscoverTabView {
         .justifyContent(FlexAlign.Center)
         .padding({ top: 12, bottom: 12 })
       } else if ((this.hotChallenge || this.hotError.length > 0) && this.hotTop10().length === 0) {
-        LinDoStatusNotice({
+        LinDoLoadFailure({
           message: this.hotError.length > 0 ? this.hotError : '需要完成站点安全验证',
-          iconName: this.hotChallenge ? 'ShieldCheck' : 'InfoCircle',
           actionLabel: this.hotChallenge ? LinDoCopy.GO_VERIFY : LinDoCopy.RETRY,
-          actionIconName: this.hotChallenge ? 'ShieldCheck' : 'Refresh',
-          emphasizeAction: this.hotChallenge,
-          showAction: true,
-          secondaryActionLabel: this.hotChallenge ? LinDoCopy.RETRY : '',
-          secondaryActionIconName: this.hotChallenge ? 'Refresh' : '',
           palette: this.palette,
           compact: true,
-          onAction: () => {
-            if (this.hotChallenge) {
-              this.onTriggerVerify();
-            } else {
-              this.onRefreshHot();
-            }
-          },
-          onSecondaryAction: () => {
+          challengeRequired: this.hotChallenge,
+          echRoutingMode: this.echRoutingMode,
+          enableNetworkSwitch: true,
+          onRetry: () => {
             this.onRefreshHot();
+          },
+          onVerify: () => {
+            this.onTriggerVerify();
+          },
+          onSwitchModeAndRetry: (nextMode: string) => {
+            this.onSwitchNetworkModeAndRetry(nextMode);
           }
         })
       } else if (this.hotTop10().length === 0) {

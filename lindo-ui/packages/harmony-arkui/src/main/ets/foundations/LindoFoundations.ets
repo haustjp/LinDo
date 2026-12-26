@@ -9,10 +9,10 @@ import {
   LindoBrandThemeSpec,
   LindoMetrics
 } from '../tokens/LindoTokens';
-import { LindoBrandVariant, LindoIconRegistry } from './LindoExtensibility';
+import { LindoBrandMarkStyle, LindoBrandVariant, LindoIconRegistry } from './LindoExtensibility';
 import { lindoChromeFp, LindoThemeState } from './LindoTheme';
 
-export { LindoBrandVariant };
+export { LindoBrandMarkStyle, LindoBrandVariant };
 
 /**
  * LD-ICON: 24x24 linear round-cap vector icon renderer (157 built-in + custom registered icons).
@@ -134,6 +134,9 @@ interface BrandMarkColors {
   readonly border: string;
   readonly glyph: string;
   readonly glow: string;
+  readonly goldTop: string;
+  readonly goldBottom: string;
+  readonly flameCore: string;
   readonly dot: string;
 }
 
@@ -145,20 +148,39 @@ function resolveBrandMarkColors(variant: LindoBrandVariant, isDark: boolean): Br
     case 'ivory_glass':
       return {
         bgTop: '#FFFFFF',
-        bgBottom: '#F1EFE9',
-        border: '#1F161A22',
-        glyph: '#1A1F29',
-        glow: '#40F59E0B',
-        dot: '#D97706'
+        bgBottom: '#EBF0F7',
+        border: '#1711141C',
+        glyph: '#141821',
+        glow: '#4DFFAA33',
+        goldTop: '#FFB83B',
+        goldBottom: '#D65A0A',
+        flameCore: '#FFF5C4',
+        dot: '#F28418'
       };
+    case 'sunset_gold':
+      return {
+        bgTop: '#201830',
+        bgBottom: '#090811',
+        border: '#1CFFFFFF',
+        glyph: '#FFFFFF',
+        glow: '#7AFF8A5C',
+        goldTop: '#FFD166',
+        goldBottom: '#E04E78',
+        flameCore: '#FFF6E8',
+        dot: '#FF8456'
+      };
+    case 'champagne_gold':
     case 'obsidian_gold':
       return {
-        bgTop: '#16171C',
-        bgBottom: '#0B0C10',
-        border: '#2EF5C05C',
-        glyph: '#F4F1E8',
-        glow: '#4DF5C05C',
-        dot: '#F5C05C'
+        bgTop: '#191C22',
+        bgBottom: '#08090C',
+        border: '#1CFFFFFF',
+        glyph: '#FFFFFF',
+        glow: '#7AF2C453',
+        goldTop: '#FFF0B8',
+        goldBottom: '#D69724',
+        flameCore: '#FFFFFF',
+        dot: '#F2C453'
       };
     case 'midnight_cobalt':
       return {
@@ -167,29 +189,36 @@ function resolveBrandMarkColors(variant: LindoBrandVariant, isDark: boolean): Br
         border: '#3360A5FA',
         glyph: '#EFF6FF',
         glow: '#4D60A5FA',
+        goldTop: '#93C5FD',
+        goldBottom: '#3B82F6',
+        flameCore: '#EFF6FF',
         dot: '#60A5FA'
       };
     case 'amber_dawn':
     default:
       return {
-        bgTop: '#241B14',
-        bgBottom: '#141114',
-        border: '#38F5A623',
-        glyph: '#FBF7F0',
-        glow: '#5CF59E0B',
-        dot: '#F59E0B'
+        bgTop: '#1A1F2B',
+        bgBottom: '#07090D',
+        border: '#1CFFFFFF',
+        glyph: '#FFFFFF',
+        glow: '#7AFFB340',
+        goldTop: '#FFE282',
+        goldBottom: '#EB7216',
+        flameCore: '#FFFDF2',
+        dot: '#FFB038'
       };
   }
 }
 
 /**
- * LD-BRAND: Brand v4 "Lin · 双叶 Pro" vector emblem + optional wordmark.
+ * LD-BRAND: Brand v5 "书页托光" (default `markStyle='emblem'`) & preserved Brand v4 "Lin" (`markStyle='lin'`) vector emblem + optional wordmark.
  * Defaults to Amber Dawn in Dark Mode and Ivory Glass in Light Mode.
  */
 @Component
 export struct LindoBrandMark {
   @Consume('lindoTheme') @Watch('redraw') theme: LindoThemeState;
   @Prop @Watch('redraw') variant: LindoBrandVariant = 'auto';
+  @Prop @Watch('redraw') markStyle: LindoBrandMarkStyle = 'emblem';
   @Prop sizeVp: number = 28;
   @Prop showWordmark: boolean = false;
 
@@ -203,6 +232,22 @@ export struct LindoBrandMark {
     } catch (_err) {
       return vp * 3;
     }
+  }
+
+  private fillRoundRect(x: number, y: number, w: number, h: number, r: number): void {
+    const cr: number = Math.min(r, w / 2, h / 2);
+    this.ctx.beginPath();
+    this.ctx.moveTo(x + cr, y);
+    this.ctx.lineTo(x + w - cr, y);
+    this.ctx.quadraticCurveTo(x + w, y, x + w, y + cr);
+    this.ctx.lineTo(x + w, y + h - cr);
+    this.ctx.quadraticCurveTo(x + w, y + h, x + w - cr, y + h);
+    this.ctx.lineTo(x + cr, y + h);
+    this.ctx.quadraticCurveTo(x, y + h, x, y + h - cr);
+    this.ctx.lineTo(x, y + cr);
+    this.ctx.quadraticCurveTo(x, y, x + cr, y);
+    this.ctx.closePath();
+    this.ctx.fill();
   }
 
   private redraw(): void {
@@ -219,7 +264,7 @@ export struct LindoBrandMark {
 
     this.ctx.save();
     // Rounded squircle tile background
-    const r: number = 24 * s;
+    const r: number = 22.5 * s;
     this.ctx.beginPath();
     this.ctx.moveTo(r, 0);
     this.ctx.lineTo(wPx - r, 0);
@@ -238,50 +283,157 @@ export struct LindoBrandMark {
     this.ctx.fillStyle = grad;
     this.ctx.fill();
 
-    // Subtle warm radial glow behind the "i" lumen dot
-    const glowGrad: CanvasGradient = this.ctx.createRadialGradient(47 * s, 28 * s, 2 * s, 47 * s, 28 * s, 36 * s);
+    const glowCenterX: number = this.markStyle === 'lin' ? 47 * s : 35 * s;
+    const glowCenterY: number = this.markStyle === 'lin' ? 28 * s : 30 * s;
+    const glowRadius: number = this.markStyle === 'lin' ? 36 * s : 64 * s;
+    const glowGrad: CanvasGradient = this.ctx.createRadialGradient(
+      glowCenterX,
+      glowCenterY,
+      2 * s,
+      glowCenterX,
+      glowCenterY,
+      glowRadius
+    );
     glowGrad.addColorStop(0, colors.glow);
     glowGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
     this.ctx.fillStyle = glowGrad;
     this.ctx.fill();
 
     this.ctx.strokeStyle = colors.border;
-    this.ctx.lineWidth = Math.max(1, 2 * s);
+    this.ctx.lineWidth = Math.max(1, 1.8 * s);
     this.ctx.stroke();
 
-    // Stylized "Lin" geometry (L stem + luminous i dot + twin-leaf n arch)
-    this.ctx.strokeStyle = colors.glyph;
-    this.ctx.lineCap = 'round';
-    this.ctx.lineJoin = 'round';
-    this.ctx.lineWidth = 7.2 * s;
+    const goldGrad: CanvasGradient = this.ctx.createLinearGradient(25 * s, 16 * s, 85 * s, 82 * s);
+    goldGrad.addColorStop(0, colors.goldTop);
+    goldGrad.addColorStop(0.5, colors.dot);
+    goldGrad.addColorStop(1, colors.goldBottom);
 
-    // L
-    this.ctx.beginPath();
-    this.ctx.moveTo(22 * s, 28 * s);
-    this.ctx.lineTo(22 * s, 72 * s);
-    this.ctx.lineTo(39 * s, 72 * s);
-    this.ctx.stroke();
+    if (this.markStyle === 'lin') {
+      // Preserved Brand v4 "Lin" geometry
+      this.ctx.strokeStyle = colors.glyph;
+      this.ctx.lineCap = 'round';
+      this.ctx.lineJoin = 'round';
+      this.ctx.lineWidth = 7.2 * s;
 
-    // i stem
-    this.ctx.beginPath();
-    this.ctx.moveTo(47 * s, 44 * s);
-    this.ctx.lineTo(47 * s, 72 * s);
-    this.ctx.stroke();
+      this.ctx.beginPath();
+      this.ctx.moveTo(22 * s, 28 * s);
+      this.ctx.lineTo(22 * s, 72 * s);
+      this.ctx.lineTo(39 * s, 72 * s);
+      this.ctx.stroke();
 
-    // n arch
-    this.ctx.beginPath();
-    this.ctx.moveTo(58 * s, 72 * s);
-    this.ctx.lineTo(58 * s, 50 * s);
-    this.ctx.quadraticCurveTo(58 * s, 42 * s, 68 * s, 42 * s);
-    this.ctx.quadraticCurveTo(78 * s, 42 * s, 78 * s, 52 * s);
-    this.ctx.lineTo(78 * s, 72 * s);
-    this.ctx.stroke();
+      this.ctx.beginPath();
+      this.ctx.moveTo(47 * s, 44 * s);
+      this.ctx.lineTo(47 * s, 72 * s);
+      this.ctx.stroke();
 
-    // Luminous "i" sun dot
-    this.ctx.fillStyle = colors.dot;
-    this.ctx.beginPath();
-    this.ctx.arc(47 * s, 29 * s, 5.2 * s, 0, Math.PI * 2);
-    this.ctx.fill();
+      this.ctx.beginPath();
+      this.ctx.moveTo(58 * s, 72 * s);
+      this.ctx.lineTo(58 * s, 50 * s);
+      this.ctx.quadraticCurveTo(58 * s, 42 * s, 68 * s, 42 * s);
+      this.ctx.quadraticCurveTo(78 * s, 42 * s, 78 * s, 52 * s);
+      this.ctx.lineTo(78 * s, 72 * s);
+      this.ctx.stroke();
+
+      this.ctx.fillStyle = colors.dot;
+      this.ctx.beginPath();
+      this.ctx.arc(47 * s, 29 * s, 5.2 * s, 0, Math.PI * 2);
+      this.ctx.fill();
+    } else {
+      // Brand v5 "书页托光": Candle (i) + Coffee Cup (n) + Open Book (L)
+      this.ctx.fillStyle = colors.glyph;
+      this.fillRoundRect(30.7 * s, 40.5 * s, 8.6 * s, 21.0 * s, 3.4 * s);
+      this.ctx.fillStyle = goldGrad;
+      this.fillRoundRect(30.7 * s, 40.5 * s, 8.6 * s, 5.2 * s, 2.6 * s);
+
+      this.ctx.fillStyle = goldGrad;
+      this.ctx.beginPath();
+      this.ctx.moveTo(35.0 * s, 16.5 * s);
+      this.ctx.bezierCurveTo(35.0 * s, 16.5 * s, 41.8 * s, 25.4 * s, 41.8 * s, 30.8 * s);
+      this.ctx.bezierCurveTo(41.8 * s, 34.6 * s, 38.8 * s, 37.6 * s, 35.0 * s, 37.6 * s);
+      this.ctx.bezierCurveTo(31.2 * s, 37.6 * s, 28.2 * s, 34.6 * s, 28.2 * s, 30.8 * s);
+      this.ctx.bezierCurveTo(28.2 * s, 25.4 * s, 35.0 * s, 16.5 * s, 35.0 * s, 16.5 * s);
+      this.ctx.closePath();
+      this.ctx.fill();
+
+      this.ctx.fillStyle = colors.flameCore;
+      this.ctx.beginPath();
+      this.ctx.moveTo(35.0 * s, 25.0 * s);
+      this.ctx.bezierCurveTo(35.0 * s, 25.0 * s, 37.9 * s, 29.1 * s, 37.9 * s, 31.5 * s);
+      this.ctx.bezierCurveTo(37.9 * s, 33.1 * s, 36.6 * s, 34.4 * s, 35.0 * s, 34.4 * s);
+      this.ctx.bezierCurveTo(33.4 * s, 34.4 * s, 32.1 * s, 33.1 * s, 32.1 * s, 31.5 * s);
+      this.ctx.bezierCurveTo(32.1 * s, 29.1 * s, 35.0 * s, 25.0 * s, 35.0 * s, 25.0 * s);
+      this.ctx.closePath();
+      this.ctx.fill();
+
+      this.ctx.fillStyle = colors.glyph;
+      this.ctx.beginPath();
+      this.ctx.moveTo(51.3 * s, 42.4 * s);
+      this.ctx.lineTo(67.3 * s, 42.4 * s);
+      this.ctx.bezierCurveTo(68.6 * s, 42.4 * s, 69.6 * s, 43.4 * s, 69.6 * s, 44.7 * s);
+      this.ctx.lineTo(69.6 * s, 53.0 * s);
+      this.ctx.bezierCurveTo(69.6 * s, 57.8 * s, 65.7 * s, 61.5 * s, 60.9 * s, 61.5 * s);
+      this.ctx.lineTo(57.7 * s, 61.5 * s);
+      this.ctx.bezierCurveTo(52.9 * s, 61.5 * s, 49.0 * s, 57.8 * s, 49.0 * s, 53.0 * s);
+      this.ctx.lineTo(49.0 * s, 44.7 * s);
+      this.ctx.bezierCurveTo(49.0 * s, 43.4 * s, 50.0 * s, 42.4 * s, 51.3 * s, 42.4 * s);
+      this.ctx.closePath();
+      this.ctx.fill();
+
+      this.ctx.strokeStyle = colors.glyph;
+      this.ctx.lineCap = 'round';
+      this.ctx.lineWidth = 3.9 * s;
+      this.ctx.beginPath();
+      this.ctx.moveTo(69.3 * s, 45.8 * s);
+      this.ctx.lineTo(72.0 * s, 45.8 * s);
+      this.ctx.bezierCurveTo(74.7 * s, 45.8 * s, 76.8 * s, 47.8 * s, 76.8 * s, 50.4 * s);
+      this.ctx.bezierCurveTo(76.8 * s, 53.0 * s, 74.7 * s, 55.0 * s, 72.0 * s, 55.0 * s);
+      this.ctx.lineTo(69.0 * s, 55.0 * s);
+      this.ctx.stroke();
+
+      this.ctx.fillStyle = goldGrad;
+      this.fillRoundRect(53.0 * s, 45.9 * s, 12.6 * s, 3.1 * s, 1.55 * s);
+
+      this.ctx.strokeStyle = goldGrad;
+      this.ctx.lineCap = 'round';
+      this.ctx.lineWidth = 2.6 * s;
+      this.ctx.globalAlpha = 0.90;
+      this.ctx.beginPath();
+      this.ctx.moveTo(56.2 * s, 37.4 * s);
+      this.ctx.bezierCurveTo(56.2 * s, 34.5 * s, 60.0 * s, 34.0 * s, 60.0 * s, 30.8 * s);
+      this.ctx.stroke();
+
+      this.ctx.lineWidth = 2.1 * s;
+      this.ctx.globalAlpha = 0.52;
+      this.ctx.beginPath();
+      this.ctx.moveTo(63.2 * s, 38.0 * s);
+      this.ctx.bezierCurveTo(63.2 * s, 35.8 * s, 65.8 * s, 35.4 * s, 65.8 * s, 33.0 * s);
+      this.ctx.stroke();
+      this.ctx.globalAlpha = 1.0;
+
+      this.ctx.fillStyle = colors.glyph;
+      this.ctx.beginPath();
+      this.ctx.moveTo(16.2 * s, 68.4 * s);
+      this.ctx.bezierCurveTo(25.4 * s, 64.6 * s, 38.6 * s, 65.0 * s, 48.5 * s, 70.6 * s);
+      this.ctx.lineTo(48.5 * s, 80.0 * s);
+      this.ctx.bezierCurveTo(38.6 * s, 74.8 * s, 25.6 * s, 74.4 * s, 17.6 * s, 77.4 * s);
+      this.ctx.bezierCurveTo(16.5 * s, 77.8 * s, 15.3 * s, 77.0 * s, 15.3 * s, 75.8 * s);
+      this.ctx.lineTo(15.3 * s, 69.8 * s);
+      this.ctx.bezierCurveTo(15.3 * s, 69.2 * s, 15.6 * s, 68.6 * s, 16.2 * s, 68.4 * s);
+      this.ctx.closePath();
+      this.ctx.fill();
+
+      this.ctx.fillStyle = goldGrad;
+      this.ctx.beginPath();
+      this.ctx.moveTo(83.8 * s, 68.4 * s);
+      this.ctx.bezierCurveTo(74.6 * s, 64.6 * s, 61.4 * s, 65.0 * s, 51.5 * s, 70.6 * s);
+      this.ctx.lineTo(51.5 * s, 80.0 * s);
+      this.ctx.bezierCurveTo(61.4 * s, 74.8 * s, 74.4 * s, 74.4 * s, 82.4 * s, 77.4 * s);
+      this.ctx.bezierCurveTo(83.5 * s, 77.8 * s, 84.7 * s, 77.0 * s, 84.7 * s, 75.8 * s);
+      this.ctx.lineTo(84.7 * s, 69.8 * s);
+      this.ctx.bezierCurveTo(84.7 * s, 69.2 * s, 84.4 * s, 68.6 * s, 83.8 * s, 68.4 * s);
+      this.ctx.closePath();
+      this.ctx.fill();
+    }
 
     this.ctx.restore();
   }

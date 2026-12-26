@@ -1,6 +1,6 @@
 import { GlassTitleBar } from '../ui/GlassTitleBar';
 import { RefreshActionIcon } from '../ui/RefreshActionIcon';
-import { TopicRow } from '../components/TopicRow';
+import { PrivateMessageRow } from '../ui/PrivateMessageRow';
 import { LinDoCopy } from '../core/copy/LinDoCopy';
 import {
   NotificationFilterKey,
@@ -65,7 +65,9 @@ const NOTIF_FILTERS: NotifFilterTab[] = [
 const PM_BOXES: PmBoxTab[] = [
   new PmBoxTab('inbox', '收件箱'),
   new PmBoxTab('sent', '已发送'),
-  new PmBoxTab('archive', '归档')
+  new PmBoxTab('new', '新消息'),
+  new PmBoxTab('unread', '未读'),
+  new PmBoxTab('archive', '已归档')
 ];
 
 const CHAT_FILTER_TABS: string[] = ['全部', '私聊', '频道', '未读'];
@@ -106,6 +108,7 @@ export struct MessagesTabView {
   @Prop pendingNotifications: boolean = false;
   @Prop @Watch('returnNotificationsToTop') notificationsTopSignal: number = 0;
   @Prop @Watch('returnPmToTop') pmTopSignal: number = 0;
+  @Prop chatTopSignal: number = 0;
   onNotificationPosition: (away: boolean) => void = () => {};
   @Prop notificationsInitialized: boolean = false;
   @Prop @Watch('maybeAutoFetchForEmptyFilter') notificationsLoadingMore: boolean = false;
@@ -119,8 +122,10 @@ export struct MessagesTabView {
   @Prop pmInitialized: boolean = false;
   @Prop pmHasMore: boolean = false;
   @Prop pmError: string = '';
+  @Prop echRoutingMode: string = 'ech_force_direct';
 
   onRequireLogin: () => void = () => {};
+  onSwitchNetworkModeAndRetry: (nextMode: string) => void = () => {};
   onSelectSubTab: (tab: MessagesViewTabKey) => void = () => {};
   onSelectFilter: (filter: NotificationFilterKey) => void = () => {};
   onRefreshNotifications: () => void = () => {};
@@ -144,6 +149,7 @@ export struct MessagesTabView {
   onSubOverlayChanged: (active: boolean) => void = () => {};
 
   @State private subTab: MessagesViewTabKey = 'notifications';
+  @State private localChatTopSignal: number = 0;
   @State @Watch('rebuildNotificationIndex') private notifFilter: NotificationFilterKey = 'all';
   @State private chatFilter: string = '全部';
   @State private chatRefreshSignal: number = 0;
@@ -232,6 +238,13 @@ export struct MessagesTabView {
   onExternalSubTabChanged(): void {
     if (this.selectedSubTab !== this.subTab) {
       this.subTab = this.selectedSubTab;
+    }
+    if (this.selectedSubTab === 'notifications') {
+      this.returnNotificationsToTop();
+    } else if (this.selectedSubTab === 'pm') {
+      this.returnPmToTop();
+    } else {
+      this.localChatTopSignal += 1;
     }
   }
 
@@ -509,9 +522,12 @@ export struct MessagesTabView {
     this.onOpenPmTopic(live, floor);
   }
 
-  private classifyNotificationCategory(t: number): NotificationFilterKey {
+  private classifyNotificationCategory(t: number, chatChannelId: number = 0): NotificationFilterKey {
     // 对齐 Android `DiscourseNotificationKind` 枚举分类
-    if (t === 2 || t === 3 || t === 9 || t === 11 || t === 38 || t === 802) {
+    if (t === 40 && chatChannelId > 0) {
+      return 'mentions';
+    }
+    if (t === 2 || t === 3 || t === 9 || t === 11 || t === 35 || t === 38 || t === 802) {
       return 'replies';
     }
     if (t === 5 || t === 19 || t === 25 || t === 39 || t === 40 || t === 43 || t === 803 || t === 900) {
@@ -521,6 +537,10 @@ export struct MessagesTabView {
       return 'mentions';
     }
     return 'system';
+  }
+
+  private isPrivateMessageNotification(t: number): boolean {
+    return t === 6 || t === 7 || t === 16;
   }
 
   private handleNotificationTap(item: NotificationItem): void {
@@ -541,7 +561,8 @@ export struct MessagesTabView {
       return;
     }
     if (item.topicId > 0) {
-      const focusFooter: boolean = item.badgeId <= 0 && this.classifyNotificationCategory(t) === 'reactions';
+      const focusFooter: boolean = item.badgeId <= 0 &&
+        this.classifyNotificationCategory(t, item.chatChannelId) === 'reactions';
       this.onOpenTopicFloor(item.topicId, Math.max(1, item.postNumber), focusFooter);
       return;
     }
@@ -560,10 +581,10 @@ export struct MessagesTabView {
     for (let i = 0; i < this.notifications.length; i++) {
       const item: NotificationItem = this.notifications[i];
       if (this.notifFilter === 'unread') {
-        if (!item.read) {
+        if (!item.read && !this.isPrivateMessageNotification(item.notificationType)) {
           out.push(item);
         }
-      } else if (this.classifyNotificationCategory(item.notificationType) === this.notifFilter) {
+      } else if (this.classifyNotificationCategory(item.notificationType, item.chatChannelId) === this.notifFilter) {
         out.push(item);
       }
     }
@@ -618,6 +639,13 @@ export struct MessagesTabView {
     }
     this.subTab = tab;
     this.onSelectSubTab(tab);
+    if (tab === 'notifications') {
+      this.returnNotificationsToTop();
+    } else if (tab === 'pm') {
+      this.returnPmToTop();
+    } else {
+      this.localChatTopSignal += 1;
+    }
     if (!this.isLoggedIn) {
       return;
     }
@@ -676,6 +704,16 @@ export struct MessagesTabView {
     ).combine(TransitionEffect.IDENTITY);
   }
 
+  private headerTabUnreadCount(tab: MessagesViewTabKey): number {
+    if (tab === 'notifications') {
+      return Math.max(this.globalUnreadCount, this.countUnread());
+    }
+    if (tab === 'pm') {
+      return Math.max(this.unreadPmCount, this.countUnreadPmNotifications(), this.countUnreadPmTopics());
+    }
+    return this.chatUnreadCount;
+  }
+
   @Builder
   private topNavTabItem(tab: MessagesViewTabKey, label: string) {
     Row() {
@@ -689,20 +727,19 @@ export struct MessagesTabView {
           Row().width(14).height(3).borderRadius(1.5).backgroundColor(this.palette.tabIndicatorColor)
         }
       }
-      if (tab === 'chat') {
-        Stack({ alignContent: Alignment.Start }) {
-          if (this.chatUnreadCount > 0) {
-            Text(this.chatUnreadCount > 99 ? '99+' : this.chatUnreadCount.toString())
-              .fontSize(10).lineHeight(11).fontWeight(FontWeight.Bold).fontColor(Color.White)
-              .height(16).constraintSize({ minWidth: 16 })
-              .padding({ left: this.chatUnreadCount < 10 ? 4 : 4.5, right: this.chatUnreadCount < 10 ? 4 : 4.5 })
-              .textAlign(TextAlign.Center)
-              .borderRadius(this.palette.isLightweight ? 3 : 8)
-              .backgroundColor(this.palette.isLightweight ? '#E05A56' : '#D92D3F')
-              .accessibilityText(this.chatUnreadCount.toString() + ' 条未读聊天')
-          }
-        }
-        .constraintSize({ minWidth: 29 * this.fontScale }).margin({ left: 4 })
+      if (this.headerTabUnreadCount(tab) > 0) {
+        Text(this.headerTabUnreadCount(tab) > 99 ? '99+' : this.headerTabUnreadCount(tab).toString())
+          .fontSize(10).lineHeight(11).fontWeight(FontWeight.Bold).fontColor(Color.White)
+          .height(16).constraintSize({ minWidth: 16 })
+          .padding({
+            left: this.headerTabUnreadCount(tab) < 10 ? 4 : 4.5,
+            right: this.headerTabUnreadCount(tab) < 10 ? 4 : 4.5
+          })
+          .textAlign(TextAlign.Center)
+          .borderRadius(this.palette.isLightweight ? 3 : 8)
+          .backgroundColor(this.palette.isLightweight ? '#E05A56' : '#D92D3F')
+          .margin({ left: 4 })
+          .accessibilityText(this.headerTabUnreadCount(tab).toString() + ' 条未读' + label)
       }
     }
     .height(48).padding({ left: 3, right: 3 })
@@ -798,17 +835,20 @@ export struct MessagesTabView {
         .width('100%')
         .justifyContent(FlexAlign.Center)
       } else if (this.notificationsError.length > 0 && this.notifications.length === 0) {
-        Column() {
-          LinDoStatusNotice({
+        Column({ space: 10 }) {
+          LinDoLoadFailure({
             message: this.notificationsError,
-            iconName: 'InfoCircle',
-            actionLabel: LinDoCopy.RETRY,
-            actionIconName: 'Refresh',
-            emphasizeAction: false,
-            showAction: true,
             palette: this.palette,
-            onAction: () => {
+            echRoutingMode: this.echRoutingMode,
+            enableNetworkSwitch: true,
+            onRetry: () => {
               this.onRefreshNotifications();
+            },
+            onVerify: () => {
+              this.onTriggerVerify();
+            },
+            onSwitchModeAndRetry: (nextMode: string) => {
+              this.onSwitchNetworkModeAndRetry(nextMode);
             }
           })
         }
@@ -1034,17 +1074,20 @@ export struct MessagesTabView {
         .width('100%')
         .justifyContent(FlexAlign.Center)
       } else if (this.pmError.length > 0 && this.pmTopics.length === 0) {
-        Column() {
-          LinDoStatusNotice({
+        Column({ space: 10 }) {
+          LinDoLoadFailure({
             message: this.pmError,
-            iconName: 'InfoCircle',
-            actionLabel: LinDoCopy.RETRY,
-            actionIconName: 'Refresh',
-            emphasizeAction: false,
-            showAction: true,
             palette: this.palette,
-            onAction: () => {
+            echRoutingMode: this.echRoutingMode,
+            enableNetworkSwitch: true,
+            onRetry: () => {
               this.onRefreshPm();
+            },
+            onVerify: () => {
+              this.onTriggerVerify();
+            },
+            onSwitchModeAndRetry: (nextMode: string) => {
+              this.onSwitchNetworkModeAndRetry(nextMode);
             }
           })
         }
@@ -1058,7 +1101,11 @@ export struct MessagesTabView {
               LinDoEmptyState({
                 message: this.pmBox === 'sent'
                   ? '暂无已发送私信'
-                  : (this.pmBox === 'archive' ? '暂无归档私信' : LinDoCopy.EMPTY_PRIVATE_MESSAGES),
+                  : (this.pmBox === 'new'
+                    ? '暂无新私信'
+                    : (this.pmBox === 'unread'
+                      ? '暂无未读私信'
+                      : (this.pmBox === 'archive' ? '暂无已归档私信' : LinDoCopy.EMPTY_PRIVATE_MESSAGES))),
                 actionLabel: this.pmBox === 'inbox' ? LinDoCopy.MSG_WRITE_PM : '',
                 showMascot: this.pmBox === 'inbox',
                 palette: this.palette,
@@ -1094,45 +1141,22 @@ export struct MessagesTabView {
             ForEach(this.pmTopics, (pm: TopicSummary) => {
               ListItem() {
                 Column() {
-                  Row({ space: 0 }) {
-                    TopicRow({
-                      topic: this.resolveLivePm(pm.id, pm),
-                      palette: this.palette,
-                      fontScale: this.fontScale,
-                      selected: this.isWideSplit && this.selectedTopicId === pm.id,
-                      isCompact: true,
-                      isWideSplit: this.isWideSplit,
-                      showDivider: false,
-                      isVisitedRead: this.isPmVisitedRead(pm.id, pm),
-                      onOpenTopic: (t: TopicSummary) => {
-                        this.openPrivateMessageRow(t);
-                      },
-                      onInspectUser: (uname: string) => {
-                        this.onInspectUser(uname);
-                      }
-                    })
-                      .layoutWeight(1)
-
-                    if (this.pmBox === 'inbox' || this.pmBox === 'archive') {
-                      Stack({ alignContent: Alignment.Center }) {
-                        LinDoIcon({
-                          name: this.pmBox === 'archive' ? 'Inbox' : 'Archive',
-                          sizeVp: 18,
-                          color: this.palette.inkSecondary
-                        })
-                      }
-                      .width(44)
-                      .height(44)
-                      .margin({ right: 6 })
-                      .id('pm_row_move_' + pm.id.toString())
-                      .accessibilityText(this.pmBox === 'archive' ? '移回收件箱' : '归档私信')
-                      .onClick(() => {
-                        this.pendingMovePm = this.resolveLivePm(pm.id, pm);
-                      })
+                  PrivateMessageRow({
+                    message: this.resolveLivePm(pm.id, pm),
+                    ownerUsername: this.currentUsername,
+                    palette: this.palette,
+                    fontScale: this.fontScale,
+                    selected: this.isWideSplit && this.selectedTopicId === pm.id,
+                    archived: this.pmBox === 'archive',
+                    showMoveAction: this.pmBox === 'inbox' || this.pmBox === 'archive',
+                    isVisitedRead: this.isPmVisitedRead(pm.id, pm),
+                    onOpen: () => {
+                      this.openPrivateMessageRow(pm);
+                    },
+                    onMove: () => {
+                      this.pendingMovePm = this.resolveLivePm(pm.id, pm);
                     }
-                  }
-                  .width('100%')
-                  .alignItems(VerticalAlign.Center)
+                  })
 
                   if (!this.isPmLastById(pm.id)) {
                     Divider()
@@ -1250,6 +1274,7 @@ export struct MessagesTabView {
         embeddedDirectoryMode: true,
         externalFilter: this.chatFilter,
         directoryRefreshSignal: this.chatRefreshSignal,
+        directoryTopSignal: this.chatTopSignal + this.localChatTopSignal,
         onChangeChannel: (chId: number) => {
           if (chId > 0) {
             this.onOpenChatChannel(chId, 0);

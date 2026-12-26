@@ -38,7 +38,11 @@ import { channelRows } from "../lib/communityTools";
 import { publishForumBadges, subscribeForumBadges } from "../lib/notifications/forumBadges";
 import { fetchUserBadges } from "../lib/topics/api";
 import { ProfileSettingsView } from "../screens/ProfileScreen";
-import { ProfileBadgesTwoRow, pickTwoRowBadges } from "../screens/profile/ProfileBadgesTwoRow";
+import {
+  ProfileBadgesTwoRow,
+  pickTwoRowBadges,
+  splitTwoRowBadgesWithPeek,
+} from "../screens/profile/ProfileBadgesTwoRow";
 import { PublicUserCardModal } from "../screens/UserAndMediaModals";
 import { SiteBadgesModal } from "../screens/UpdateNotice";
 import { classifyNotificationCategory, notificationFallbackVerb, resolveNotificationCornerIcon } from "../screens/sharedUi";
@@ -839,7 +843,7 @@ describe("我的页面", () => {
     const inspected: GrantedBadge[] = [];
     let openedAll = 0;
 
-    // 1. 0 badges -> single [徽章 >] fallback pill
+    // 1. 0 badges -> single [徽章 >] fallback pill and no right-edge fade
     let container = mountElement(
       React.createElement(ProfileBadgesTwoRow, {
         badges: [],
@@ -854,13 +858,16 @@ describe("我的页面", () => {
     ) as HTMLButtonElement | null;
     expect(emptyAllBtn).not.toBeNull();
     expect(emptyAllBtn?.textContent).toContain("徽章");
+    expect(
+      container.querySelector('[data-testid="profile-badges-right-fade"]'),
+    ).toBeNull();
     act(() => {
       emptyAllBtn?.click();
     });
     expect(openedAll).toBe(1);
     unmountActive();
 
-    // 2. Pure 2-row budget check across narrow width & large font scale
+    // 2. Pure 2-row peek layout checks (0 badges, 1-row static, 2-row static, overflow peek bound)
     const manyBadges: GrantedBadge[] = Array.from({ length: 12 }, (_, idx) => ({
       id: idx + 1,
       name: idx % 2 === 0 ? `社区荣誉徽章编号${idx + 1}` : `Badge ${idx + 1}`,
@@ -872,11 +879,46 @@ describe("我的页面", () => {
       count: idx === 0 ? 3 : 1,
       grantedAt: "2026-01-01T00:00:00Z",
     }));
+    const emptyLayout = splitTwoRowBadgesWithPeek([], 320, 0, 1);
+    expect(emptyLayout).toEqual({ row0: [], row1: [], totalInRow0: true, overflows: false });
+
+    const oneRowStatic = splitTwoRowBadgesWithPeek(manyBadges.slice(0, 1), 420, 1, 1);
+    expect(oneRowStatic.overflows).toBe(false);
+    expect(oneRowStatic.totalInRow0).toBe(true);
+    expect(oneRowStatic.row0.map((b) => b.id)).toEqual([1]);
+
+    const twoRowStatic = splitTwoRowBadgesWithPeek(manyBadges.slice(0, 3), 300, 3, 1);
+    expect(twoRowStatic.overflows).toBe(false);
+    expect(twoRowStatic.totalInRow0).toBe(false);
+    expect(twoRowStatic.row0.length + twoRowStatic.row1.length).toBe(3);
+
+    const overflowLayout = splitTwoRowBadgesWithPeek(manyBadges, 280, manyBadges.length, 1);
+    expect(overflowLayout.overflows).toBe(true);
+    expect(overflowLayout.totalInRow0).toBe(false);
+    expect(overflowLayout.row0.length).toBeGreaterThanOrEqual(1);
+    expect(overflowLayout.row1.length).toBeGreaterThanOrEqual(1);
+    expect(overflowLayout.row0.length + overflowLayout.row1.length).toBeLessThan(manyBadges.length);
+
     const narrowPicked = pickTwoRowBadges(manyBadges, 240, manyBadges.length, 1.28);
     expect(narrowPicked.length).toBeGreaterThanOrEqual(1);
     expect(narrowPicked.length).toBeLessThan(manyBadges.length);
 
-    // 3. Render with badges -> click badge invokes onInspectBadge, click total pill invokes onOpenAll
+    // 3. Static few badges DOM must NOT show right fade
+    container = mountElement(
+      React.createElement(ProfileBadgesTwoRow, {
+        badges: manyBadges.slice(0, 1),
+        onInspectBadge: (badge: GrantedBadge) => inspected.push(badge),
+        onOpenAll: () => {
+          openedAll += 1;
+        },
+      }),
+    );
+    expect(
+      container.querySelector('[data-testid="profile-badges-right-fade"]'),
+    ).toBeNull();
+    unmountActive();
+
+    // 4. Render with overflowing badges -> right fade shown, scroll transitions left/right fade, measured non-overflow clears right fade
     container = mountElement(
       React.createElement(ProfileBadgesTwoRow, {
         badges: manyBadges,
@@ -892,12 +934,45 @@ describe("我的页面", () => {
     expect(totalBtn).not.toBeNull();
     expect(totalBtn?.textContent).toContain("全部 12 枚");
     expect(totalBtn?.className).toContain("whitespace-nowrap");
+    expect(
+      container.querySelector('[data-testid="profile-badges-right-fade"]'),
+    ).not.toBeNull();
+
+    const scroller = container.querySelector(
+      '[data-testid="profile-badges-two-row"] .overflow-x-auto',
+    ) as HTMLDivElement | null;
+    expect(scroller).not.toBeNull();
+    if (scroller) {
+      Object.defineProperty(scroller, "clientWidth", { configurable: true, value: 300 });
+      Object.defineProperty(scroller, "scrollWidth", { configurable: true, value: 420 });
+      scroller.scrollLeft = 60;
+      act(() => {
+        scroller.dispatchEvent(new Event("scroll"));
+      });
+      expect(container.querySelector('[data-testid="profile-badges-left-fade"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="profile-badges-right-fade"]')).not.toBeNull();
+
+      scroller.scrollLeft = 120;
+      act(() => {
+        scroller.dispatchEvent(new Event("scroll"));
+      });
+      expect(container.querySelector('[data-testid="profile-badges-left-fade"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="profile-badges-right-fade"]')).toBeNull();
+
+      // Measured non-overflowing viewport clears right fade even when scrollLeft === 0
+      Object.defineProperty(scroller, "scrollWidth", { configurable: true, value: 290 });
+      scroller.scrollLeft = 0;
+      act(() => {
+        scroller.dispatchEvent(new Event("scroll"));
+      });
+      expect(container.querySelector('[data-testid="profile-badges-right-fade"]')).toBeNull();
+    }
 
     const badgeBtns = Array.from(container.querySelectorAll("button")).filter(
       (btn) => btn !== totalBtn,
     );
     expect(badgeBtns.length).toBeGreaterThanOrEqual(1);
-    expect(badgeBtns.length).toBeLessThanOrEqual(manyBadges.length);
+    expect(badgeBtns.length).toBeLessThan(manyBadges.length);
 
     act(() => {
       badgeBtns[0].click();
@@ -905,5 +980,35 @@ describe("我的页面", () => {
     });
     expect(inspected.map((b) => b.id)).toEqual([1]);
     expect(openedAll).toBe(2);
+  });
+
+  it("ProfileBadgesTwoRow renders a zero-CLS 2-row skeleton while loading and respects Two-Tier Motion", () => {
+    let container = mountElement(
+      React.createElement(ProfileBadgesTwoRow, {
+        badges: [],
+        loading: true,
+        enableAnimations: false,
+        onOpenAll: () => {},
+      }),
+    );
+    const skeleton = container.querySelector('[data-testid="profile-badges-skeleton"]');
+    expect(skeleton).not.toBeNull();
+    expect(skeleton?.getAttribute("aria-busy")).toBe("true");
+    // Two rows reserve exact height before badges arrive, and default motion mode stays static (no shimmer class)
+    const rows = skeleton?.querySelectorAll(".flex.flex-nowrap.items-center");
+    expect(rows?.length).toBe(2);
+    expect(container.querySelector(".lindo-shimmer")).toBeNull();
+    unmountActive();
+
+    container = mountElement(
+      React.createElement(ProfileBadgesTwoRow, {
+        badges: [],
+        loading: true,
+        enableAnimations: true,
+        onOpenAll: () => {},
+      }),
+    );
+    expect(container.querySelector('[data-testid="profile-badges-skeleton"]')).not.toBeNull();
+    expect(container.querySelector(".lindo-shimmer")).not.toBeNull();
   });
 });

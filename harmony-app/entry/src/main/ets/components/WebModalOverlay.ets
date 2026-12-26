@@ -33,6 +33,7 @@ import {
 import { SessionStore } from '../core/storage/SessionStore';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
 import { APP_STORAGE_KEYBOARD_HEIGHT_VP, BackNavigationBridge, WebModalMode } from '../ui/layout/LayoutMetrics';
+import { VerificationFaqSheetDialog } from '../ui/VerificationFaqControls';
 import { LinDoIcon } from './LinDoIcon';
 
 /**
@@ -76,7 +77,6 @@ export struct WebModalOverlay {
   private pendingPromptResult: JsResult | null = null;
   @StorageProp(APP_STORAGE_KEYBOARD_HEIGHT_VP) private keyboardHeightVp: number = 0;
   @State private canGoBack: boolean = false;
-  @State private storedAnimationsEnabled: boolean = true;
   private backInterceptorId: number = -1;
   private controllerAttached: boolean = false;
   private lastLoadedModalKey: string = '';
@@ -108,10 +108,11 @@ export struct WebModalOverlay {
   private settleRtRotated: boolean = false;
   private settleTimerId: number = -1;
   @State private challengeLooping: boolean = false;
+  @State private rescueBannerDismissed: boolean = false;
+  @State private showVerifyFaqDialog: boolean = false;
 
   aboutToAppear(): void {
     this.disposed = false;
-    this.storedAnimationsEnabled = SessionStore.loadPreferences().enableAnimations;
     this.currentTitle = this.title;
     this.currentUrl = this.resolvedInitialUrl();
     this.lastLoadedModalKey = this.mode + '|' + this.currentUrl;
@@ -129,6 +130,8 @@ export struct WebModalOverlay {
     this.loginCompactScale = false;
     this.renderExited = false;
     this.challengeWidgetBlocked = false;
+    this.rescueBannerDismissed = false;
+    this.showVerifyFaqDialog = false;
     this.switchingToSystemNetwork = false;
     this.jsPromptVisible = false;
     this.jsPromptMessage = '';
@@ -273,6 +276,10 @@ export struct WebModalOverlay {
   }
 
   private handleSystemBack(): boolean {
+    if (this.showVerifyFaqDialog) {
+      this.showVerifyFaqDialog = false;
+      return true;
+    }
     if (this.jsPromptVisible) {
       this.cancelPendingJsPrompt();
       return true;
@@ -307,6 +314,8 @@ export struct WebModalOverlay {
     this.loginSlowHintVisible = false;
     this.loginRetryConfirmVisible = false;
     this.loginCompactScale = false;
+    this.showVerifyFaqDialog = false;
+    this.rescueBannerDismissed = false;
     this.resetPostLoginSettleState();
     this.cancelPendingJsPrompt();
     this.syncBridgeGatesForMode(this.mode);
@@ -1830,6 +1839,18 @@ export struct WebModalOverlay {
                 })
               }
 
+              if (this.mode === 'login') {
+                Stack({ alignContent: Alignment.Center }) {
+                  LinDoIcon({ name: 'InfoCircle', sizeVp: 17, color: this.palette.inkSecondary })
+                }
+                .width(44)
+                .height(44)
+                .accessibilityText('登录与验证常见问题')
+                .onClick(() => {
+                  this.showVerifyFaqDialog = true;
+                })
+              }
+
               Stack({ alignContent: Alignment.Center }) {
                 LinDoIcon({ name: 'Refresh', sizeVp: 17, color: this.palette.inkSecondary })
               }
@@ -1862,8 +1883,13 @@ export struct WebModalOverlay {
             .width('100%')
             .height(2)
 
-            if (this.activeWidgetBlockedHint().length > 0) {
+            if (!this.rescueBannerDismissed && this.activeWidgetBlockedHint().length > 0) {
               Row({ space: 8 }) {
+                Row()
+                  .width(6)
+                  .height(6)
+                  .borderRadius(3)
+                  .backgroundColor(this.palette.brandGold)
                 Text(this.activeWidgetBlockedHint())
                   .fontSize(11.5)
                   .fontColor(this.palette.inkSecondary)
@@ -1879,11 +1905,12 @@ export struct WebModalOverlay {
                         ? (this.switchingToSystemNetwork ? '切换中…' : '开启内置直连')
                         : '重新加载'))))
                   .fontSize(11.5)
-                  .fontWeight(600)
-                  .fontColor(this.palette.onAccent)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.isDark ? '#F3B353' : '#B86E08')
                   .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                  .borderRadius(12)
-                  .backgroundColor(this.palette.brandGold)
+                  .borderRadius(this.palette.isLightweight ? 0 : 999)
+                  .backgroundColor(withHexAlpha(this.palette.brandGold, this.palette.isDark ? '29' : '1F'))
+                  .border({ width: 0.5, color: withHexAlpha(this.palette.brandGold, this.palette.isDark ? '61' : '57') })
                   .onClick(() => {
                     const reverseMode: string = this.reverseRescueTargetMode();
                     if (this.canOfferForceDirectSwitch()) {
@@ -1904,10 +1931,20 @@ export struct WebModalOverlay {
                       }
                     }
                   })
+
+                Stack({ alignContent: Alignment.Center }) {
+                  LinDoIcon({ name: 'Close', sizeVp: 14, color: this.palette.inkTertiary })
+                }
+                .width(36)
+                .height(36)
+                .accessibilityText('关闭切换提示')
+                .onClick(() => {
+                  this.rescueBannerDismissed = true;
+                })
               }
               .width('100%')
-              .padding({ left: 14, right: 12, top: 8, bottom: 8 })
-              .backgroundColor(withHexAlpha(this.palette.brandGold, this.palette.isDark ? '1E' : '14'))
+              .padding({ left: 14, right: 6, top: 6, bottom: 6 })
+              .backgroundColor(this.palette.isDark ? '#1D1B17' : '#FFFBF3')
               .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
               .alignItems(VerticalAlign.Center)
             }
@@ -1994,6 +2031,16 @@ export struct WebModalOverlay {
 
       if (this.jsPromptVisible) {
         this.renderJsPromptOverlay()
+      }
+
+      if (this.showVerifyFaqDialog) {
+        VerificationFaqSheetDialog({
+          palette: this.palette,
+          enableAnimations: this.enableAnimations,
+          onDismiss: () => {
+            this.showVerifyFaqDialog = false;
+          }
+        })
       }
     }
     .width('100%')

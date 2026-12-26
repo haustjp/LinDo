@@ -27,8 +27,13 @@ type GlassRole = 'navigation' | 'popup';
 
 // Lindo can use dark colors while the system is light (and vice versa).
 // The labels use our palette, so the native backplate needs a matching tint.
-function glassTint(dark: boolean): string {
-  return dark ? '#A3101217' : '#ADFAFBFD';
+function glassTint(palette: LinDoPalette): string {
+  const alpha: string = palette.isDark ? 'A3' : 'AD';
+  const rawCanvas: string = typeof palette.canvas === 'string' ? palette.canvas.replace('#', '').trim() : '';
+  const rgb6: string = rawCanvas.length === 6
+    ? rawCanvas
+    : (rawCanvas.length === 8 ? rawCanvas.slice(2) : (palette.isDark ? '101217' : 'FAFBFD'));
+  return '#' + alpha + rgb6;
 }
 
 export function immersiveMaterial(palette: LinDoPalette, role: GlassRole): uiMaterial.ImmersiveMaterial | undefined {
@@ -38,7 +43,7 @@ export function immersiveMaterial(palette: LinDoPalette, role: GlassRole): uiMat
   if (deviceInfo.apiAvailable('26.0.0')) {
     return new uiMaterial.ImmersiveMaterial({
       style: role === 'popup' ? uiMaterial.ImmersiveStyle.THICK : uiMaterial.ImmersiveStyle.THIN,
-      materialColor: role === 'navigation' ? glassTint(palette.isDark) : undefined,
+      materialColor: role === 'navigation' ? glassTint(palette) : undefined,
       applyShadow: false
     });
   }
@@ -89,7 +94,7 @@ export class TitleGlass implements AttributeModifier<CommonAttribute> {
       if (deviceInfo.apiAvailable('26.0.0')) {
         component.systemMaterial(new uiMaterial.ImmersiveMaterial({
           style: this.shadow ? uiMaterial.ImmersiveStyle.REGULAR : uiMaterial.ImmersiveStyle.THIN,
-          materialColor: glassTint(this.palette.isDark),
+          materialColor: glassTint(this.palette),
           applyShadow: false,
           interactive: this.interactive,
           lightEffect: this.interactive ? { color: undefined } : null

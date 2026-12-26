@@ -18,6 +18,7 @@ export class PinnedTopicEntry {
   tags: string[];
   authorUsername: string;
   authorAvatarTemplate: string;
+  opVerified: boolean;
 
   constructor(
     topicId: number,
@@ -28,7 +29,8 @@ export class PinnedTopicEntry {
     categoryRestricted: boolean = false,
     tags: string[] = [],
     authorUsername: string = '',
-    authorAvatarTemplate: string = ''
+    authorAvatarTemplate: string = '',
+    opVerified: boolean = false
   ) {
     this.topicId = topicId;
     this.title = title;
@@ -39,6 +41,7 @@ export class PinnedTopicEntry {
     this.tags = tags.slice();
     this.authorUsername = authorUsername;
     this.authorAvatarTemplate = authorAvatarTemplate;
+    this.opVerified = opVerified;
   }
 
   static fromJsonRecord(rec: Record<string, Object> | null): PinnedTopicEntry | null {
@@ -65,7 +68,8 @@ export class PinnedTopicEntry {
       readBool(rec, 'categoryRestricted', false),
       tags,
       readStr(rec, 'authorUsername', ''),
-      readStr(rec, 'authorAvatarTemplate', '')
+      readStr(rec, 'authorAvatarTemplate', ''),
+      readBool(rec, 'opVerified', false)
     );
   }
 }
@@ -146,7 +150,8 @@ export class PinnedTopicsStore {
     categoryRestricted: boolean = false,
     tags: string[] = [],
     authorUsername: string = '',
-    authorAvatarTemplate: string = ''
+    authorAvatarTemplate: string = '',
+    opVerified: boolean = false
   ): boolean {
     const tidInt: number = Math.floor(topicId);
     if (tidInt <= 0) {
@@ -164,7 +169,7 @@ export class PinnedTopicsStore {
         ',"tags":' + HarmonyRustSync.encodeStrArr(tags) +
         ',"authorUsername":' + HarmonyRustSync.encodeStr(authorUsername) +
         ',"authorAvatarTemplate":' + HarmonyRustSync.encodeStr(authorAvatarTemplate) +
-        ',"opVerified":false}'
+        ',"opVerified":' + (opVerified ? 'true' : 'false') + '}'
     );
     if (res === null) {
       return false;
@@ -183,7 +188,8 @@ export class PinnedTopicsStore {
     categoryRestricted: boolean = false,
     tags: string[] = [],
     authorUsername: string = '',
-    authorAvatarTemplate: string = ''
+    authorAvatarTemplate: string = '',
+    opVerified: boolean = false
   ): boolean {
     const tidInt: number = Math.floor(topicId);
     if (tidInt <= 0) {
@@ -201,7 +207,7 @@ export class PinnedTopicsStore {
         ',"tags":' + HarmonyRustSync.encodeStrArr(tags) +
         ',"authorUsername":' + HarmonyRustSync.encodeStr(authorUsername) +
         ',"authorAvatarTemplate":' + HarmonyRustSync.encodeStr(authorAvatarTemplate) +
-        ',"opVerified":false}'
+        ',"opVerified":' + (opVerified ? 'true' : 'false') + '}'
     );
     if (res === null) {
       return false;
@@ -223,7 +229,8 @@ export class PinnedTopicsStore {
     categoryRestricted: boolean = false,
     tags: string[] = [],
     authorUsername: string = '',
-    authorAvatarTemplate: string = ''
+    authorAvatarTemplate: string = '',
+    opVerified: boolean = false
   ): boolean {
     const tidInt: number = Math.floor(topicId);
     if (tidInt <= 0) {
@@ -240,7 +247,7 @@ export class PinnedTopicsStore {
         ',"tags":' + HarmonyRustSync.encodeStrArr(tags) +
         ',"authorUsername":' + HarmonyRustSync.encodeStr(authorUsername) +
         ',"authorAvatarTemplate":' + HarmonyRustSync.encodeStr(authorAvatarTemplate) +
-        ',"opVerified":false}'
+        ',"opVerified":' + (opVerified ? 'true' : 'false') + '}'
     );
     if (!readBool(res, 'updated', false)) {
       return false;

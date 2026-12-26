@@ -2,9 +2,11 @@ import { createPortal } from "react-dom";
 import {
   DESKTOP_UNREAD_BACKOFF_BASE_MS,
   DESKTOP_UNREAD_BACKOFF_MAX_MS,
+  DESKTOP_UNREAD_BACKGROUND_POLL_INTERVAL_MS,
   DESKTOP_UNREAD_FOCUS_DELAY_MS,
   DESKTOP_UNREAD_FOCUS_MIN_INTERVAL_MS,
   DESKTOP_UNREAD_POLL_INTERVAL_MS,
+  DESKTOP_UNREAD_POLL_LIVE_FALLBACK_INTERVAL_MS,
   localReplySlot,
   mergePostPreservingBadges,
   mergeTopicDetailInPlace,
@@ -15,9 +17,11 @@ import {
 export {
   DESKTOP_UNREAD_BACKOFF_BASE_MS,
   DESKTOP_UNREAD_BACKOFF_MAX_MS,
+  DESKTOP_UNREAD_BACKGROUND_POLL_INTERVAL_MS,
   DESKTOP_UNREAD_FOCUS_DELAY_MS,
   DESKTOP_UNREAD_FOCUS_MIN_INTERVAL_MS,
   DESKTOP_UNREAD_POLL_INTERVAL_MS,
+  DESKTOP_UNREAD_POLL_LIVE_FALLBACK_INTERVAL_MS,
   mergePostPreservingBadges,
   normalizeDefaultFeedSort,
   resolveInitialFeedSort,
@@ -87,7 +91,8 @@ import { clearTopicDetailCache, fetchSiteCategories, getCachedCategories, getCac
 import { bootstrapApp, checkBetaAppUpdateInRust, deleteLocalDraftInRust, downloadAndInstallUpdateInRust, downloadAndOpenSiteAttachment, fetchPinnedTopicOpMetadata, isSiteAttachmentUrl, MAX_PINNED_TOPICS, normalizePinnedTopicList, openInAppForumPanel, recordReadFloorInRust, savePinnedTopicsInRust, savePreferencesToRust, setDesktopAppIcon, setChatBadgeInRust } from "./lib/bootstrap";
 import { deleteCloudDraft } from "./lib/drafts/api";
 import { desktopScreenTrack, flushTopicTimingsNow, pauseAndDropPendingTimings, resumeTimingsAfterVerify } from "./lib/timings/api";
-import { resetNotificationReadState, drainPendingMarkReads, getShortCachedUnreadCount, invalidateNotificationShortCache, recordConfirmedTopicFloorForNotifications } from "./lib/notifications/api";
+import { resetNotificationReadState, drainPendingMarkReads, getShortCachedUnreadCount, getLatestCachedUnreadNotification, invalidateNotificationShortCache, recordConfirmedTopicFloorForNotifications } from "./lib/notifications/api";
+import { evaluateAndNotifyMessages, resetLocalNotificationState } from "./lib/notifications/localSystemNotify";
 import { fetchCustomRangeTopTopics, fetchPostsByIds, fetchTopicDetail, fetchTopicFeed, fetchUserBadges, refreshCurrentUserSession, seedForumBadges } from "./lib/topics/api";
 import { hasViewerParticipatedInTopic, isLotteryTopicTags } from "./lib/mappers/discourseMappers";
 import { openOrCreateDirectMessageChannel } from "./lib/posts/api";
@@ -129,6 +134,7 @@ import {
 } from "./components/ProfileWorkbench";
 import { diagLog, recordBreadcrumb, setUiSettingsCollector } from "./lib/diagnostics";
 import {
+  isWindowActive,
   setModalMotionPaused,
   setWindowFocusedState,
 } from "./lib/scrollActivity";
@@ -429,9 +435,31 @@ export const App: React.FC = () => {
   msgSummaryRef.current = msgSummary;
   const msgTargetFloorRef = useRef<number | null>(null);
   msgTargetFloorRef.current = msgTargetFloor;
-  const [inspectedUsername, setInspectedUsername] = useState<string | null>(null);
+  const [inspectedUserState, setInspectedUserState] = useState<{
+    username: string;
+    hideChatAction: boolean;
+  } | null>(null);
+  const inspectedUsername = inspectedUserState?.username ?? null;
+  const inspectedUserHideChat = inspectedUserState?.hideChatAction ?? false;
+  const setInspectedUsername = useCallback((uname: string | null) => {
+    setInspectedUserState(uname ? { username: uname, hideChatAction: false } : null);
+  }, []);
+  const inspectUserFromChat = useCallback(
+    (uname: string, opts?: { hideChatAction?: boolean }) => {
+      setInspectedUserState(
+        uname ? { username: uname, hideChatAction: Boolean(opts?.hideChatAction) } : null
+      );
+    },
+    []
+  );
+  const [messagesActiveSubTab, setMessagesActiveSubTab] = useState<"NOTIFICATIONS" | "PM" | "CHAT">("NOTIFICATIONS");
+  const [requestedMessagesSubTab, setRequestedMessagesSubTab] = useState<
+    "NOTIFICATIONS" | "PM" | "CHAT" | null
+  >(null);
   const [inspectedBadge, setInspectedBadge] = useState<GrantedBadge | null>(null);
   const [profileBadges, setProfileBadges] = useState<GrantedBadge[]>([]);
+  const [profileBadgesLoading, setProfileBadgesLoading] = useState(false);
+  const [profileBadgesLoadedOwner, setProfileBadgesLoadedOwner] = useState("");
   const profileBadgesOwnerRef = useRef<string>("");
   const profileBadgesInFlightOwnerRef = useRef<string>("");
   useEffect(() => {
@@ -440,12 +468,15 @@ export const App: React.FC = () => {
       profileBadgesOwnerRef.current = "";
       profileBadgesInFlightOwnerRef.current = "";
       setProfileBadges([]);
+      setProfileBadgesLoadedOwner("");
+      setProfileBadgesLoading(false);
       return;
     }
     if (profileBadgesOwnerRef.current && profileBadgesOwnerRef.current !== owner) {
       profileBadgesOwnerRef.current = "";
       profileBadgesInFlightOwnerRef.current = "";
       setProfileBadges([]);
+      setProfileBadgesLoadedOwner("");
     }
     if (
       currentTab !== "PROFILE" ||
@@ -456,17 +487,26 @@ export const App: React.FC = () => {
     }
     let cancelled = false;
     profileBadgesInFlightOwnerRef.current = owner;
+    setProfileBadgesLoading(true);
     fetchUserBadges(owner, true)
       .then((list) => {
         if (!cancelled && profileBadgesInFlightOwnerRef.current === owner) {
           profileBadgesOwnerRef.current = owner;
           setProfileBadges(list);
+          setProfileBadgesLoadedOwner(owner);
         }
       })
-      .catch(() => {})
+      .catch(() => {
+        if (!cancelled && profileBadgesInFlightOwnerRef.current === owner) {
+          setProfileBadgesLoadedOwner(owner);
+        }
+      })
       .finally(() => {
         if (profileBadgesInFlightOwnerRef.current === owner) {
           profileBadgesInFlightOwnerRef.current = "";
+          if (!cancelled) {
+            setProfileBadgesLoading(false);
+          }
         }
       });
     return () => {
@@ -532,8 +572,9 @@ export const App: React.FC = () => {
     setFeedCollapsed(false);
     setChatCollapsed(false);
     if (channel != null) setChatChannel(channel);
+    else requestMessagesTabTap();
     setChatOpen(true);
-  }, []);
+  }, [requestMessagesTabTap]);
   const feedCollapsed = narrowChat ? !!chatChannel : feedCollapsedState && (currentTab !== "DISCOVER" || (isWideLayout && discoverReading));
   const feedCollapsedRef = useRef(feedCollapsed);
   feedCollapsedRef.current = feedCollapsed;
@@ -643,6 +684,61 @@ export const App: React.FC = () => {
     if (!communityOwner || switchingBusy) return;
     void setChatBadgeInRust(communityOwner, chatUnreadCount).catch(() => {});
   }, [communityOwner, chatUnreadCount, switchingBusy]);
+
+  const localNotifyContextRef = useRef({
+    currentTab,
+    viewingChat,
+    messagesActiveSubTab,
+  });
+  localNotifyContextRef.current = { currentTab, viewingChat, messagesActiveSubTab };
+  const localNotifyOwnerRef = useRef<string>("");
+  useEffect(() => {
+    if (!isAuthorized || !currentUser?.username) {
+      setRequestedMessagesSubTab(null);
+      if (localNotifyOwnerRef.current) {
+        localNotifyOwnerRef.current = "";
+        void resetLocalNotificationState();
+      }
+      return;
+    }
+    if (!homeReady || switchingBusy) return;
+    const owner = currentUser.username;
+    localNotifyOwnerRef.current = owner;
+    const ctx = localNotifyContextRef.current;
+    const activeSurface: "messages_notifications" | "messages_pm" | "messages_chat" | "other" =
+      ctx.currentTab !== "MESSAGES"
+        ? "other"
+        : ctx.viewingChat || ctx.messagesActiveSubTab === "CHAT"
+          ? "messages_chat"
+          : ctx.messagesActiveSubTab === "PM"
+            ? "messages_pm"
+            : "messages_notifications";
+    const latestNotif = notifications > 0 ? getLatestCachedUnreadNotification() : null;
+    void evaluateAndNotifyMessages({
+      owner,
+      notifications,
+      privateMessages,
+      chatUnread: chatUnreadCount,
+      appInForeground: isWindowActive(),
+      activeSurface,
+      enabled: true,
+      forumReady: homeReady,
+      chatReady: chatList.ready,
+      latestNotificationId: latestNotif?.id ?? 0,
+      latestActor: latestNotif?.actor ?? "",
+      latestTitle: latestNotif?.title ?? "",
+    });
+  }, [
+    isAuthorized,
+    currentUser?.username,
+    homeReady,
+    switchingBusy,
+    notifications,
+    privateMessages,
+    chatUnreadCount,
+    chatList.ready,
+    uiSignals.notifRefreshSeq,
+  ]);
   const [siteWindowRescue, setSiteWindowRescue] = useState<SiteWindowRescueEvent | null>(null);
   const [rescueSwitching, setRescueSwitching] = useState(false);
   const [lastVerifiedAtMs, setLastVerifiedAtMs] = useState<number | null>(null);
@@ -877,7 +973,7 @@ export const App: React.FC = () => {
     ) => {
       const normalized = normalizeDesktopAppIcon(iconKey);
       const isBundledNative =
-        normalized === "lin_amber" || (normalized === "lin_auto" && systemDarkNow);
+        normalized === "emblem_amber" || (normalized === "emblem_auto" && systemDarkNow);
       if (isBundledNative) {
         return setDesktopAppIcon(normalized, "");
       }
@@ -899,7 +995,7 @@ export const App: React.FC = () => {
     if (!hasBootstrapped) return;
     const activeIcon = normalizeDesktopAppIcon(preferences.appIcon);
     const isBundledNative =
-      activeIcon === "lin_amber" || (activeIcon === "lin_auto" && systemPrefersDark);
+      activeIcon === "emblem_amber" || (activeIcon === "emblem_auto" && systemPrefersDark);
     const stamp = `${activeIcon}|${systemPrefersDark}|${platform}`;
     if (lastSyncedNativeIconRef.current === stamp) return;
     if (isBundledNative) {
@@ -2669,6 +2765,29 @@ export const App: React.FC = () => {
       setWindowFocusedState,
       dispatchVerification,
       launchOrAppendComposer,
+      onOpenMessagesFromNotification: (routeTab) => {
+        if (!isAuthorizedRef.current) return;
+        const mapped: "NOTIFICATIONS" | "PM" | "CHAT" =
+          routeTab === "pm" ? "PM" : routeTab === "chat" ? "CHAT" : "NOTIFICATIONS";
+        setShowGlobalSearch(false);
+        setInspectedUsername(null);
+        setInspectedBadge(null);
+        setShowSiteBadgesModal(false);
+        setLightboxState(null);
+        setEnhancedTopic(null);
+        setCommunity(null);
+        setCurrentTab("MESSAGES");
+        setNarrowShowingReader(false);
+        setFeedCollapsed(false);
+        if (mapped === "CHAT") {
+          setChatChannel(undefined);
+          openChat();
+        } else {
+          setChatOpen(false);
+          setRequestedMessagesSubTab(mapped);
+        }
+        requestMessagesTabTap();
+      },
     },
     composerReq
   );
@@ -2980,10 +3099,10 @@ export const App: React.FC = () => {
   const messageSyncOwner = useRef("");
   messageSyncOwner.current = !pauseMessageSync && homeReady ? communityOwner : "";
   const syncUnreadNotificationsSilently = useCallback(
-    async (opts?: { minIntervalMs?: number; force?: boolean }) => {
+    async (opts?: { minIntervalMs?: number; force?: boolean; allowHidden?: boolean }) => {
       const owner = messageSyncOwner.current;
       if (!owner || !inMainApp || !feedPollCtxRef.current.isAuthorized) return;
-      if (typeof document !== "undefined" && document.hidden) return;
+      if (!opts?.allowHidden && typeof document !== "undefined" && document.hidden) return;
       if (unreadSyncInFlightRef.current) return;
       const minIntervalMs = opts?.minIntervalMs ?? DESKTOP_UNREAD_FOCUS_MIN_INTERVAL_MS;
       const now = Date.now();
@@ -3023,8 +3142,11 @@ export const App: React.FC = () => {
     [inMainApp, signalUnreadNotificationsRefresh]
   );
 
-  // Disciplined lightweight foreground unread-notification sync across ALL tabs (60s steady cadence, paused when hidden)
-  // plus a 1.5s-deferred window focus/visibility check (30s dedupe) to avoid foreground burst collisions and 429s.
+  // Adaptive unread-notification sync across ALL tabs:
+  // - 90s reconciliation when Discourse MessageBus long-polling is live (`!topicFallbackNeeded`)
+  // - 30s foreground fallback when MessageBus is unavailable/suspended
+  // - 60s calm background sync while hidden/minimized so desktop OS notifications still deliver
+  // - 1.5s-deferred window focus/visibility check (10s dedupe) to catch fresh messages promptly without bursts
   useEffect(() => {
     if (!inMainApp || !isAuthorized || !homeReady) return;
     unreadSyncConsecutiveFailuresRef.current = 0;
@@ -3032,12 +3154,24 @@ export const App: React.FC = () => {
     let focusDelayTimer: ReturnType<typeof setTimeout> | null = null;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
+    const currentIntervalMs = () => {
+      if (typeof document !== "undefined" && document.hidden) {
+        return DESKTOP_UNREAD_BACKGROUND_POLL_INTERVAL_MS;
+      }
+      return discourseMessageBus.topicFallbackNeeded
+        ? DESKTOP_UNREAD_POLL_INTERVAL_MS
+        : DESKTOP_UNREAD_POLL_LIVE_FALLBACK_INTERVAL_MS;
+    };
     const schedule = () => {
-      if (disposed || document.hidden) return;
+      if (disposed) return;
       clearTimeout(timer);
-      const due = Math.max(lastUnreadSyncAtRef.current + DESKTOP_UNREAD_POLL_INTERVAL_MS, unreadSyncRetryAtRef.current);
+      const interval = currentIntervalMs();
+      const due = Math.max(lastUnreadSyncAtRef.current + interval, unreadSyncRetryAtRef.current);
       timer = setTimeout(async () => {
-        await syncUnreadNotificationsSilently({ minIntervalMs: DESKTOP_UNREAD_POLL_INTERVAL_MS });
+        await syncUnreadNotificationsSilently({
+          minIntervalMs: currentIntervalMs(),
+          allowHidden: true,
+        });
         schedule();
       }, Math.max(5_000, due - Date.now()));
     };
@@ -3045,8 +3179,8 @@ export const App: React.FC = () => {
     const onForeground = () => {
       clearTimeout(timer);
       if (focusDelayTimer) clearTimeout(focusDelayTimer);
-      if (document.hidden) return;
       schedule();
+      if (typeof document !== "undefined" && document.hidden) return;
       focusDelayTimer = setTimeout(() => {
         focusDelayTimer = null;
         void syncUnreadNotificationsSilently({ minIntervalMs: DESKTOP_UNREAD_FOCUS_MIN_INTERVAL_MS });
@@ -3066,12 +3200,13 @@ export const App: React.FC = () => {
   // Disciplined Discourse MessageBus live subscription for near-real-time notifications & active topic updates
   useEffect(() => {
     if (!inMainApp || !isAuthorized || !homeReady || !currentUser?.userId) return;
+    discourseMessageBus.resetForSession();
     const unsubNotif = discourseMessageBus.subscribe(
       `/notification/${currentUser.userId}`,
       () => {
         // Push totals can describe a read we have already applied locally.
         invalidateNotificationShortCache();
-        void syncUnreadNotificationsSilently({ force: true });
+        void syncUnreadNotificationsSilently({ force: true, allowHidden: true });
       }
     );
     return () => {
@@ -4703,6 +4838,7 @@ export const App: React.FC = () => {
               if (tab === currentTab) {
                 if (narrowChat && chatChannel) {
                   setChatChannel(undefined);
+                  requestMessagesTabTap();
                   return;
                 }
                 if (!isWideLayout && narrowShowingReader) {
@@ -4792,6 +4928,9 @@ export const App: React.FC = () => {
               }
               setCurrentTab(tab);
               setNarrowShowingReader(false);
+              if (tab === "MESSAGES") {
+                requestMessagesTabTap();
+              }
             }}
             onPublishClick={() => {
               if (!isAuthorized) {
@@ -4818,6 +4957,8 @@ export const App: React.FC = () => {
             refreshRef={chatRefreshRef} narrow={narrowChat} listCollapsed={feedCollapsed} onToggleList={toggleFeedCollapse}
             obscured={readerCollapsed || Boolean(composerReq || showGlobalSearch || lightboxState || enhancedTopic || showAuthModal || showQrLoginModal || showLogoutConfirm || showCloseAllTabsConfirm || showSiteBadgesModal || inspectedUsername || inspectedBadge || guestPrompt || betaModalInfo || community || feature) || verifyActive}
             nudgeNonce={uiSignals.notifRefreshSeq}
+            directoryTopNonce={uiSignals.messagesTabTapSeq}
+            onInspectUser={inspectUserFromChat}
             onWeb={openCommunityWeb} onVerify={handleReactiveVerify}
             verifyNeeded={cfAttentionNeeded} lastVerifiedAtMs={lastVerifiedAtMs}
           >
@@ -4841,6 +4982,12 @@ export const App: React.FC = () => {
                 isDark={isDark}
                 currentUser={currentUser}
                 profileBadges={profileBadges}
+                profileBadgesLoading={
+                  isAuthorized &&
+                  Boolean(currentUser?.username?.trim()) &&
+                  profileBadges.length === 0 &&
+                  (profileBadgesLoading || profileBadgesLoadedOwner !== (currentUser?.username?.trim() || ""))
+                }
                 savedAccounts={savedAccounts}
                 preferences={preferences}
                 readFloors={readFloors}
@@ -5042,6 +5189,9 @@ export const App: React.FC = () => {
                       tabActivateNonce={uiSignals.messagesTabTapSeq}
                       jumpNonce={uiSignals.messageJumpSeq}
                       manualRefreshNonce={uiSignals.messagesManualRefreshSeq}
+                      requestedSubTab={requestedMessagesSubTab}
+                      onConsumeRequestedSubTab={() => setRequestedMessagesSubTab(null)}
+                      onActiveSubTabChange={setMessagesActiveSubTab}
                       onRefreshStateChange={setMessagesRefreshState}
                       initialComposeRecipient={pendingPmRecipient}
                       onConsumeInitialRecipient={() => setPendingPmRecipient(null)}
@@ -5506,6 +5656,9 @@ export const App: React.FC = () => {
                 tabActivateNonce={uiSignals.messagesTabTapSeq}
                 jumpNonce={uiSignals.messageJumpSeq}
                 manualRefreshNonce={uiSignals.messagesManualRefreshSeq}
+                requestedSubTab={requestedMessagesSubTab}
+                onConsumeRequestedSubTab={() => setRequestedMessagesSubTab(null)}
+                onActiveSubTabChange={setMessagesActiveSubTab}
                 onRefreshStateChange={setMessagesRefreshState}
                 initialComposeRecipient={pendingPmRecipient}
                 onConsumeInitialRecipient={() => setPendingPmRecipient(null)}
@@ -6157,7 +6310,7 @@ export const App: React.FC = () => {
             setNarrowShowingReader(false);
             setCurrentTab("MESSAGES");
           }}
-          onStartChat={handleStartDirectChat}
+          onStartChat={inspectedUserHideChat ? undefined : handleStartDirectChat}
           onOpenTopic={(tid, title, floor) => {
             // 用户名片内打开话题：开启增强阅读时关闭名片并改用增强阅读弹窗。
             if (preferencesRef.current.enhanceReading === true) {

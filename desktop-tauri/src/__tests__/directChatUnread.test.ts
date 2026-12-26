@@ -528,7 +528,7 @@ it("without MessageBus, updates the combined badge silently and keeps forum and 
     await tick(1600);
     expect(badge()).toContain("3");
     pending = 2;
-    await tick(60_000);
+    await tick(30_000);
     expect(reads).toEqual([true, true]);
     expect(badge()).toContain("5");
     expect(chatBadges.at(-1)).toBe(2);
@@ -587,7 +587,7 @@ it("chat timers stay silent in the open directory and preserve server Retry-Afte
   try {
     await render(false);
     expect(background).toEqual([false]);
-    await tick(60_001);
+    await tick(30_001);
     expect(background).toEqual([false, true]);
     expect(el.textContent).toBe("2");
     await render(true);

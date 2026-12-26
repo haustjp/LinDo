@@ -1,12 +1,16 @@
 import { bundleManager } from '@kit.AbilityKit';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { DiagnosticLogger } from '../core/diagnostics/DiagnosticLogger';
-import { SessionStore } from '../core/storage/SessionStore';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
 import { HARMONY_LIST_FLING_SPEED_LIMIT, HARMONY_LIST_FRICTION } from './layout/LayoutMetrics';
 import { LinDoIcon } from '../components/LinDoIcon';
 
 export type AppIconArtworkKey =
+  | 'emblem_auto'
+  | 'emblem_amber'
+  | 'emblem_ceramic'
+  | 'emblem_sunset'
+  | 'emblem_champagne'
   | 'lin_auto'
   | 'lin_amber'
   | 'lin_ceramic'
@@ -17,8 +21,56 @@ export type AppIconArtworkKey =
   | 'wink'
   | 'surprised'
   | 'sleepy'
-  | 'official';
-export type AppIconBgKey = 'system' | 'white' | 'black' | 'amber';
+  | 'official'
+  | 'code'
+  | 'feather'
+  | 'bolt'
+  | 'chat';
+export type AppIconBgKey = 'system' | 'white' | 'black' | 'amber' | 'blue' | 'green';
+
+export function isBrandV5Artwork(key: AppIconArtworkKey): boolean {
+  return key === 'emblem_auto' ||
+    key === 'emblem_amber' ||
+    key === 'emblem_ceramic' ||
+    key === 'emblem_sunset' ||
+    key === 'emblem_champagne';
+}
+
+/**
+ * One-time startup reconciler for HarmonyOS NEXT (API 26+): if the v5 full reset
+ * staged a pending desktop icon reset, clears any previously enabled alternate icon
+ * back to the bundled Brand v5 default (`''`), then marks the reset complete.
+ */
+export async function reconcilePendingDesktopIconReset(
+  hasPending: () => boolean,
+  clearPending: () => void
+): Promise<void> {
+  if (!hasPending()) {
+    return;
+  }
+  if (!deviceInfo.apiAvailable('26.0.0')) {
+    clearPending();
+    return;
+  }
+  try {
+    const icons: bundleManager.AlternateIconInfo[] = await bundleManager.getAlternateIcons();
+    const activeIcon: string = icons.find((icon: bundleManager.AlternateIconInfo) => icon.enabled)?.iconName ?? '';
+    if (activeIcon.length > 0 && hasPending()) {
+      try {
+        await bundleManager.setAlternateIcon('');
+      } catch (error) {
+        const code: number = (error as BusinessError).code;
+        if (code !== 17700309) {
+          DiagnosticLogger.warn('SYSTEM', 'DesktopIcon', 'Failed to reset alternate icon to v5 default: ' + code);
+          return;
+        }
+      }
+    }
+    clearPending();
+  } catch (error) {
+    DiagnosticLogger.warn('SYSTEM', 'DesktopIcon', 'Cannot reconcile pending desktop icon reset: ' + (error as BusinessError).code);
+  }
+}
 
 export function isBrandV4Artwork(key: AppIconArtworkKey): boolean {
   return key === 'lin_auto' ||
@@ -26,6 +78,25 @@ export function isBrandV4Artwork(key: AppIconArtworkKey): boolean {
     key === 'lin_ceramic' ||
     key === 'lin_sunset' ||
     key === 'lin_champagne';
+}
+
+export function isFullBleedBrandArtwork(key: AppIconArtworkKey): boolean {
+  return isBrandV5Artwork(key) || isBrandV4Artwork(key);
+}
+
+export function isOfficeRemixArtwork(key: AppIconArtworkKey): boolean {
+  return key === 'code' || key === 'feather' || key === 'bolt' || key === 'chat';
+}
+
+export function isMascotArtwork(key: AppIconArtworkKey): boolean {
+  return key === 'happy' || key === 'classic' || key === 'wink' || key === 'surprised' || key === 'sleepy';
+}
+
+export function resolveDisplayedArtwork(key: AppIconArtworkKey, hideMascot: boolean): AppIconArtworkKey {
+  if (hideMascot && isMascotArtwork(key)) {
+    return 'official';
+  }
+  return key;
 }
 
 export class AppIconArtworkSpec {
@@ -51,40 +122,54 @@ export class AppIconBgSpec {
 }
 
 export const APP_ICON_ARTWORKS: AppIconArtworkSpec[] = [
+  new AppIconArtworkSpec('emblem_auto', '书页自动', false),
+  new AppIconArtworkSpec('emblem_amber', '朝阳琥珀', false),
+  new AppIconArtworkSpec('emblem_ceramic', '曦白琉璃', false),
+  new AppIconArtworkSpec('emblem_sunset', '霞光暮金', false),
+  new AppIconArtworkSpec('emblem_champagne', '清朗香槟', false),
   new AppIconArtworkSpec('lin_auto', 'Lin 自动', false),
-  new AppIconArtworkSpec('lin_amber', '朝阳琥珀', false),
-  new AppIconArtworkSpec('lin_ceramic', '曦白琉璃', false),
-  new AppIconArtworkSpec('lin_sunset', '霞光暮金', false),
-  new AppIconArtworkSpec('lin_champagne', '清朗香槟', false),
+  new AppIconArtworkSpec('lin_amber', 'Lin 琥珀', false),
+  new AppIconArtworkSpec('lin_ceramic', 'Lin 琉璃', false),
+  new AppIconArtworkSpec('lin_sunset', 'Lin 暮金', false),
+  new AppIconArtworkSpec('lin_champagne', 'Lin 香槟', false),
   new AppIconArtworkSpec('happy', '开心', false),
   new AppIconArtworkSpec('classic', '经典', true),
   new AppIconArtworkSpec('wink', '眨眼', false),
   new AppIconArtworkSpec('surprised', '惊讶', false),
   new AppIconArtworkSpec('sleepy', '困困', false),
-  new AppIconArtworkSpec('official', 'LINUX DO', false)
+  new AppIconArtworkSpec('official', 'LINUX DO', false),
+  new AppIconArtworkSpec('code', '代码', false),
+  new AppIconArtworkSpec('feather', '羽毛', false),
+  new AppIconArtworkSpec('bolt', '闪电', false),
+  new AppIconArtworkSpec('chat', '对话', false)
 ];
 
 export const APP_ICON_BGS: AppIconBgSpec[] = [
   new AppIconBgSpec('system', '跟随系统'),
   new AppIconBgSpec('white', '白底'),
   new AppIconBgSpec('black', '黑底'),
-  new AppIconBgSpec('amber', '经典金底')
+  new AppIconBgSpec('amber', '经典金底'),
+  new AppIconBgSpec('blue', '海蓝底'),
+  new AppIconBgSpec('green', '翠绿底')
 ];
 
 export function normalizeAppIconArtwork(raw: string): AppIconArtworkKey {
   if (
+    raw === 'emblem_auto' || raw === 'emblem_amber' || raw === 'emblem_ceramic' ||
+    raw === 'emblem_sunset' || raw === 'emblem_champagne' ||
     raw === 'lin_auto' || raw === 'lin_amber' || raw === 'lin_ceramic' ||
     raw === 'lin_sunset' || raw === 'lin_champagne' ||
     raw === 'happy' || raw === 'classic' || raw === 'wink' ||
-    raw === 'surprised' || raw === 'sleepy' || raw === 'official'
+    raw === 'surprised' || raw === 'sleepy' || raw === 'official' ||
+    raw === 'code' || raw === 'feather' || raw === 'bolt' || raw === 'chat'
   ) {
     return raw;
   }
-  return 'lin_auto';
+  return 'emblem_auto';
 }
 
 export function normalizeAppIconBg(raw: string, artwork: AppIconArtworkKey): AppIconBgKey {
-  if (isBrandV4Artwork(artwork)) {
+  if (isFullBleedBrandArtwork(artwork)) {
     return 'system';
   }
   if (raw === 'white' || raw === 'black' || raw === 'system') {
@@ -92,6 +177,18 @@ export function normalizeAppIconBg(raw: string, artwork: AppIconArtworkKey): App
   }
   if (raw === 'amber' && artwork === 'classic') {
     return 'amber';
+  }
+  if (raw === 'blue' && artwork === 'bolt') {
+    return 'blue';
+  }
+  if (raw === 'green' && artwork === 'chat') {
+    return 'green';
+  }
+  if (artwork === 'bolt') {
+    return 'blue';
+  }
+  if (artwork === 'chat') {
+    return 'green';
   }
   return 'system';
 }
@@ -106,18 +203,24 @@ export function resolveIconTileBgHex(bg: AppIconBgKey, systemDark: boolean): str
   if (bg === 'amber') {
     return '#F6B73C';
   }
+  if (bg === 'blue') {
+    return '#1677FF';
+  }
+  if (bg === 'green') {
+    return '#07C160';
+  }
   return systemDark ? '#121212' : '#FFFFFF';
 }
 
 export function resolveIconDisplayLabel(artwork: AppIconArtworkKey, bg: AppIconBgKey): string {
-  let artLabel: string = 'Lin 自动';
+  let artLabel: string = '书页自动';
   for (let i = 0; i < APP_ICON_ARTWORKS.length; i++) {
     if (APP_ICON_ARTWORKS[i].key === artwork) {
       artLabel = APP_ICON_ARTWORKS[i].label;
       break;
     }
   }
-  if (isBrandV4Artwork(artwork)) {
+  if (isFullBleedBrandArtwork(artwork)) {
     return artLabel;
   }
   let bgLabel: string = '跟随系统';
@@ -131,13 +234,47 @@ export function resolveIconDisplayLabel(artwork: AppIconArtworkKey, bg: AppIconB
 }
 
 /**
- * 纯图案层渲染器（5 款 Brand v4 Lin + 6 款既有 Lindo 图案）。
+ * 纯图案层渲染器（5 款 Brand v5 书页托光 + 5 款保留 Brand v4 Lin + 6 款既有 Lindo 图案）。
  */
 @Component
 export struct LinDoIconArtworkView {
-  @Prop artwork: AppIconArtworkKey = 'lin_auto';
+  @Prop artwork: AppIconArtworkKey = 'emblem_auto';
   @Prop sizeVp: number = 36;
   @Prop isDark: boolean = false;
+  @Prop hideMascot: boolean = false;
+  @Prop glyphTintHex: string = '';
+
+  private effectiveArtwork(): AppIconArtworkKey {
+    return resolveDisplayedArtwork(this.artwork, this.hideMascot);
+  }
+
+  private officeGlyphName(): string {
+    const art: AppIconArtworkKey = this.effectiveArtwork();
+    if (art === 'code') {
+      return 'Code';
+    }
+    if (art === 'feather') {
+      return 'Edit';
+    }
+    if (art === 'bolt') {
+      return 'Flame';
+    }
+    return 'MessageCircle';
+  }
+
+  private officeGlyphColor(): string {
+    if (this.glyphTintHex.length > 0) {
+      return this.glyphTintHex;
+    }
+    const art: AppIconArtworkKey = this.effectiveArtwork();
+    if (art === 'bolt') {
+      return '#1677FF';
+    }
+    if (art === 'chat') {
+      return '#07C160';
+    }
+    return this.isDark ? '#F3F4F6' : '#18181B';
+  }
 
   private exprResource(): Resource | null {
     if (this.artwork === 'happy') {
@@ -155,7 +292,22 @@ export struct LinDoIconArtworkView {
     return null;
   }
 
-  private brandV4Resource(): Resource {
+  private fullBleedBrandResource(): Resource {
+    if (this.artwork === 'emblem_amber') {
+      return $r('app.media.lindo_emblem_amber');
+    }
+    if (this.artwork === 'emblem_ceramic') {
+      return $r('app.media.lindo_emblem_ceramic');
+    }
+    if (this.artwork === 'emblem_sunset') {
+      return $r('app.media.lindo_emblem_sunset');
+    }
+    if (this.artwork === 'emblem_champagne') {
+      return $r('app.media.lindo_emblem_champagne');
+    }
+    if (this.artwork === 'emblem_auto') {
+      return this.isDark ? $r('app.media.lindo_emblem_amber') : $r('app.media.lindo_emblem_ceramic');
+    }
     if (this.artwork === 'lin_amber') {
       return $r('app.media.lindo_lin_amber');
     }
@@ -172,18 +324,28 @@ export struct LinDoIconArtworkView {
   }
 
   build() {
-    if (isBrandV4Artwork(this.artwork)) {
-      Image(this.brandV4Resource())
+    if (isFullBleedBrandArtwork(this.effectiveArtwork())) {
+      Image(this.fullBleedBrandResource())
         .width(this.sizeVp)
         .height(this.sizeVp)
         .borderRadius(this.sizeVp * 0.225)
         .objectFit(ImageFit.Contain)
-    } else if (this.artwork === 'official') {
+    } else if (isOfficeRemixArtwork(this.effectiveArtwork())) {
+      Stack({ alignContent: Alignment.Center }) {
+        LinDoIcon({
+          name: this.officeGlyphName(),
+          sizeVp: Math.max(14, Math.round(this.sizeVp * 0.72)),
+          color: this.officeGlyphColor()
+        })
+      }
+      .width(this.sizeVp)
+      .height(this.sizeVp)
+    } else if (this.effectiveArtwork() === 'official') {
       Image($r('app.media.linuxdo_mark'))
         .width(this.sizeVp)
         .height(this.sizeVp)
         .objectFit(ImageFit.Contain)
-    } else if (this.artwork === 'classic') {
+    } else if (this.effectiveArtwork() === 'classic') {
       Image($r('app.media.lindo_mark'))
         .width(this.sizeVp)
         .height(this.sizeVp)
@@ -208,30 +370,45 @@ export struct LinDoIconArtworkView {
 }
 
 /**
- * 25% 圆角桌面图标瓷砖（1:1 对齐 Android `LinDoLauncherIconTile`）。
+ * 25% 圆角桌面图标瓷砖（1:1 对齐 Android `LinDoLauncherIconTile`，轻量主题采用直角）。
  */
 @Component
 export struct LinDoLauncherIconTile {
-  @Prop artwork: AppIconArtworkKey = 'lin_auto';
+  @Prop artwork: AppIconArtworkKey = 'emblem_auto';
   @Prop bgKey: AppIconBgKey = 'system';
   @Prop sizeVp: number = 28;
   @Prop systemDark: boolean = false;
+  @Prop isLightweight: boolean = false;
+  @Prop hideMascot: boolean = false;
 
   private radiusVp(): number {
-    return this.sizeVp * 0.25;
+    return this.isLightweight ? 0 : this.sizeVp * 0.25;
   }
 
   private padVp(): number {
     return this.sizeVp * 0.14;
   }
 
+  private resolvedBg(): AppIconBgKey {
+    return normalizeAppIconBg(this.bgKey, this.artwork);
+  }
+
+  private tileGlyphTint(): string {
+    const bg: AppIconBgKey = this.resolvedBg();
+    if (bg === 'blue' || bg === 'green' || bg === 'black' || (bg === 'system' && this.systemDark)) {
+      return '#FFFFFF';
+    }
+    return '#18181B';
+  }
+
   build() {
-    if (isBrandV4Artwork(this.artwork)) {
+    if (isFullBleedBrandArtwork(resolveDisplayedArtwork(this.artwork, this.hideMascot))) {
       Stack({ alignContent: Alignment.Center }) {
         LinDoIconArtworkView({
           artwork: this.artwork,
           sizeVp: this.sizeVp,
-          isDark: this.systemDark
+          isDark: this.systemDark,
+          hideMascot: this.hideMascot
         })
       }
       .width(this.sizeVp)
@@ -243,13 +420,15 @@ export struct LinDoLauncherIconTile {
         LinDoIconArtworkView({
           artwork: this.artwork,
           sizeVp: Math.max(12, this.sizeVp - this.padVp() * 2),
-          isDark: this.systemDark
+          isDark: this.systemDark,
+          hideMascot: this.hideMascot,
+          glyphTintHex: isOfficeRemixArtwork(this.artwork) ? this.tileGlyphTint() : ''
         })
       }
       .width(this.sizeVp)
       .height(this.sizeVp)
       .borderRadius(this.radiusVp())
-      .backgroundColor(resolveIconTileBgHex(normalizeAppIconBg(this.bgKey, this.artwork), this.systemDark))
+      .backgroundColor(resolveIconTileBgHex(this.resolvedBg(), this.systemDark))
       .border({ width: 0.5, color: '#1F000000' })
     }
   }
@@ -263,23 +442,21 @@ export struct LinDoAppIconPage {
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
   @Prop topAvoidVp: number = 0;
   @Prop bottomAvoidVp: number = 0;
-  @Prop @Watch('onCurrentIconPropChanged') currentArtwork: AppIconArtworkKey = 'lin_auto';
+  @Prop @Watch('onCurrentIconPropChanged') currentArtwork: AppIconArtworkKey = 'emblem_auto';
   @Prop @Watch('onCurrentIconPropChanged') currentBg: AppIconBgKey = 'system';
   @Prop enableAnimations: boolean = true;
   onApplyIcon: (artwork: AppIconArtworkKey, bg: AppIconBgKey) => void = () => {};
   onClose: () => void = () => {};
   onToast: (msg: string) => void = () => {};
 
-  @State private draftArtwork: AppIconArtworkKey = 'lin_auto';
+  @State private draftArtwork: AppIconArtworkKey = 'emblem_auto';
   @State private draftBg: AppIconBgKey = 'system';
   @State private appliedBanner: string = '';
   @State private desktopIconName: string | undefined = undefined;
   @State private applying: boolean = false;
   private supportsDesktopIcons: boolean = deviceInfo.apiAvailable('26.0.0');
-  @State private storedAnimationsEnabled: boolean = true;
 
   aboutToAppear(): void {
-    this.storedAnimationsEnabled = SessionStore.loadPreferences().enableAnimations;
     this.syncDraftFromCurrent();
     if (this.supportsDesktopIcons) {
       this.applying = true;
@@ -301,10 +478,10 @@ export struct LinDoAppIconPage {
   }
 
   private desiredDesktopIcon(artwork: AppIconArtworkKey, bg: AppIconBgKey): string {
-    if (artwork === 'lin_auto') {
+    if (artwork === 'emblem_auto' || isOfficeRemixArtwork(artwork)) {
       return '';
     }
-    if (isBrandV4Artwork(artwork)) {
+    if (isFullBleedBrandArtwork(artwork)) {
       return artwork;
     }
     return artwork + '_' + bg;
@@ -348,7 +525,16 @@ export struct LinDoAppIconPage {
   }
 
   private isBgAllowed(bgKey: AppIconBgKey): boolean {
-    return bgKey !== 'amber' || this.draftArtwork === 'classic';
+    if (bgKey === 'amber') {
+      return this.draftArtwork === 'classic';
+    }
+    if (bgKey === 'blue') {
+      return this.draftArtwork === 'bolt';
+    }
+    if (bgKey === 'green') {
+      return this.draftArtwork === 'chat';
+    }
+    return true;
   }
 
   private circleBgPreviewHex(bgKey: AppIconBgKey): string {
@@ -493,7 +679,7 @@ export struct LinDoAppIconPage {
               .fontColor(this.palette.inkPrimary)
               .width('100%')
 
-            ForEach([0, 1, 2, 3], (rowIdx: number) => {
+            ForEach([0, 1, 2, 3, 4, 5, 6], (rowIdx: number) => {
               Row({ space: 8 }) {
                 ForEach(this.rowArtworks(rowIdx), (spec: AppIconArtworkSpec) => {
                   Column({ space: 7 }) {
@@ -502,7 +688,8 @@ export struct LinDoAppIconPage {
                         artwork: spec.key,
                         bgKey: this.draftBg,
                         sizeVp: 58,
-                        systemDark: this.palette.isDark
+                        systemDark: this.palette.isDark,
+                        isLightweight: this.palette.isLightweight
                       })
                     }
                     .width(66)
@@ -548,8 +735,8 @@ export struct LinDoAppIconPage {
             }, (rowIdx: number) => rowIdx.toString())
           }
 
-          // 底色选项（仅经典/零度娘/LINUX DO 图标展示底色；Brand v4 Lin 已内置完整渐变底板）
-          if (!isBrandV4Artwork(this.draftArtwork)) {
+          // 底色选项（仅经典/零度娘/LINUX DO 图标展示底色；Brand v5 书页托光与 Brand v4 Lin 已内置完整渐变底板）
+          if (!isFullBleedBrandArtwork(this.draftArtwork)) {
           Column({ space: 10 }) {
             Text('底色')
               .fontSize(15)

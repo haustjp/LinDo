@@ -397,15 +397,26 @@ public enum LindoBrandVariant: String, Sendable, CaseIterable {
     case auto
     case amberDawn = "amber_dawn"
     case ivoryGlass = "ivory_glass"
+    case sunsetGold = "sunset_gold"
+    case champagneGold = "champagne_gold"
     case obsidianGold = "obsidian_gold"
     case midnightCobalt = "midnight_cobalt"
 }
 
-/// LD-BRAND: Brand v4 "Lin · 双叶 Pro" vector emblem + optional "Lindo" wordmark.
+/// Brand artwork style for `LindoBrandMark`.
+public enum LindoBrandMarkStyle: String, Sendable, CaseIterable {
+    /// Brand v5 「书页托光」 (default: Open Book + Glowing Candle + Coffee Cup).
+    case emblem
+    /// Preserved Brand v4 「Lin」 monogram mark.
+    case lin
+}
+
+/// LD-BRAND: Brand v5 "书页托光" (default) & preserved Brand v4 "Lin" vector emblem + optional "Lindo" wordmark.
 public struct LindoBrandMark: View {
     @Environment(\.lindoTheme) private var theme
 
     public let variant: LindoBrandVariant
+    public let markStyle: LindoBrandMarkStyle
     public let size: CGFloat
     public let showWordmark: Bool
     /// Optional UI automation identifier exposed via `.accessibilityIdentifier(...)`.
@@ -413,17 +424,19 @@ public struct LindoBrandMark: View {
 
     public init(
         variant: LindoBrandVariant = .auto,
+        markStyle: LindoBrandMarkStyle = .emblem,
         size: CGFloat = 28,
         showWordmark: Bool = false,
         accessibilityId: String? = nil
     ) {
         self.variant = variant
+        self.markStyle = markStyle
         self.size = size
         self.showWordmark = showWordmark
         self.accessibilityId = accessibilityId
     }
 
-    private func resolvedColors() -> (bgTop: Color, bgBottom: Color, border: Color, glyph: Color, glow: Color, dot: Color) {
+    private func resolvedColors() -> (bgTop: Color, bgBottom: Color, border: Color, glyph: Color, glow: Color, goldTop: Color, goldBottom: Color, flameCore: Color, dot: Color) {
         let resolved: LindoBrandVariant = variant == .auto
             ? (theme.palette.isDark ? .amberDawn : .ivoryGlass)
             : variant
@@ -431,6 +444,8 @@ public struct LindoBrandMark: View {
         let darkSurface = LindoTokens.resolvePalette(isDark: true, preset: .lindoDefault).surface
         let charcoalSurface = LindoTokens.resolvePalette(isDark: true, preset: .softCharcoal).surface
         let gold = LindoBrandTheme.officialGold
+        let orange = LindoBrandTheme.warmOrange
+        let purple = LindoBrandTheme.softPurple
         let cobalt = LindoBrandTheme.geekBlue
         switch resolved {
         case .ivoryGlass:
@@ -439,17 +454,35 @@ public struct LindoBrandMark: View {
                 lightSurface.canvas,
                 lightSurface.hairline,
                 lightSurface.inkPrimary,
-                gold.swatch.opacity(0.25),
+                gold.swatch.opacity(0.28),
+                gold.accent(isDark: true),
+                gold.accent(isDark: false),
+                lightSurface.elevatedSurface,
                 gold.accent(isDark: false)
             )
-        case .obsidianGold:
+        case .sunsetGold:
+            return (
+                purple.chipBg(isDark: true),
+                darkSurface.navBarSurface,
+                darkSurface.hairline,
+                darkSurface.inkPrimary,
+                orange.accent(isDark: true).opacity(0.42),
+                gold.accent(isDark: true),
+                orange.swatch,
+                darkSurface.inkPrimary,
+                orange.accent(isDark: true)
+            )
+        case .champagneGold, .obsidianGold:
             let goldAccent = gold.accent(isDark: true)
             return (
                 charcoalSurface.elevatedSurface,
                 charcoalSurface.navBarSurface,
                 goldAccent.opacity(0.20),
                 charcoalSurface.inkPrimary,
-                goldAccent.opacity(0.30),
+                goldAccent.opacity(0.36),
+                goldAccent,
+                gold.swatch,
+                charcoalSurface.inkPrimary,
                 goldAccent
             )
         case .midnightCobalt:
@@ -459,16 +492,22 @@ public struct LindoBrandMark: View {
                 darkSurface.navBarSurface,
                 cobaltAccent.opacity(0.20),
                 darkSurface.inkPrimary,
-                cobaltAccent.opacity(0.30),
+                cobaltAccent.opacity(0.34),
+                cobaltAccent,
+                cobalt.swatch,
+                darkSurface.inkPrimary,
                 cobaltAccent
             )
         case .amberDawn, .auto:
             return (
-                gold.chipBg(isDark: true),
+                darkSurface.elevatedSurface,
                 darkSurface.navBarSurface,
-                gold.swatch.opacity(0.22),
+                darkSurface.hairline,
                 darkSurface.inkPrimary,
-                gold.swatch.opacity(0.36),
+                gold.swatch.opacity(0.42),
+                gold.accent(isDark: true),
+                orange.swatch,
+                darkSurface.inkPrimary,
                 gold.swatch
             )
         }
@@ -480,7 +519,7 @@ public struct LindoBrandMark: View {
             Canvas { ctx, sz in
                 let s = sz.width / 100.0
                 let rect = CGRect(origin: .zero, size: sz)
-                let rounded = Path(roundedRect: rect, cornerRadius: 24 * s, style: .continuous)
+                let rounded = Path(roundedRect: rect, cornerRadius: 22.5 * s, style: .continuous)
 
                 ctx.fill(
                     rounded,
@@ -494,36 +533,135 @@ public struct LindoBrandMark: View {
                     rounded,
                     with: .radialGradient(
                         Gradient(colors: [c.glow, .clear]),
-                        center: CGPoint(x: 47 * s, y: 28 * s),
+                        center: CGPoint(x: (markStyle == .lin ? 47 : 35) * s, y: (markStyle == .lin ? 28 : 30) * s),
                         startRadius: 2 * s,
-                        endRadius: 36 * s
+                        endRadius: (markStyle == .lin ? 36 : 64) * s
                     )
                 )
-                ctx.stroke(rounded, with: .color(c.border), lineWidth: max(0.75, 2 * s))
+                ctx.stroke(rounded, with: .color(c.border), lineWidth: max(0.75, 1.8 * s))
 
-                let stroke = StrokeStyle(lineWidth: 7.2 * s, lineCap: .round, lineJoin: .round)
+                let goldGrad = GraphicsContext.Shading.linearGradient(
+                    Gradient(colors: [c.goldTop, c.dot, c.goldBottom]),
+                    startPoint: CGPoint(x: 25 * s, y: 16 * s),
+                    endPoint: CGPoint(x: 85 * s, y: 82 * s)
+                )
 
-                var letterL = Path()
-                letterL.move(to: CGPoint(x: 22 * s, y: 28 * s))
-                letterL.addLine(to: CGPoint(x: 22 * s, y: 72 * s))
-                letterL.addLine(to: CGPoint(x: 39 * s, y: 72 * s))
-                ctx.stroke(letterL, with: .color(c.glyph), style: stroke)
+                if markStyle == .lin {
+                    let stroke = StrokeStyle(lineWidth: 7.2 * s, lineCap: .round, lineJoin: .round)
 
-                var stemI = Path()
-                stemI.move(to: CGPoint(x: 47 * s, y: 44 * s))
-                stemI.addLine(to: CGPoint(x: 47 * s, y: 72 * s))
-                ctx.stroke(stemI, with: .color(c.glyph), style: stroke)
+                    var letterL = Path()
+                    letterL.move(to: CGPoint(x: 22 * s, y: 28 * s))
+                    letterL.addLine(to: CGPoint(x: 22 * s, y: 72 * s))
+                    letterL.addLine(to: CGPoint(x: 39 * s, y: 72 * s))
+                    ctx.stroke(letterL, with: .color(c.glyph), style: stroke)
 
-                var archN = Path()
-                archN.move(to: CGPoint(x: 58 * s, y: 72 * s))
-                archN.addLine(to: CGPoint(x: 58 * s, y: 50 * s))
-                archN.addQuadCurve(to: CGPoint(x: 68 * s, y: 42 * s), control: CGPoint(x: 58 * s, y: 42 * s))
-                archN.addQuadCurve(to: CGPoint(x: 78 * s, y: 52 * s), control: CGPoint(x: 78 * s, y: 42 * s))
-                archN.addLine(to: CGPoint(x: 78 * s, y: 72 * s))
-                ctx.stroke(archN, with: .color(c.glyph), style: stroke)
+                    var stemI = Path()
+                    stemI.move(to: CGPoint(x: 47 * s, y: 44 * s))
+                    stemI.addLine(to: CGPoint(x: 47 * s, y: 72 * s))
+                    ctx.stroke(stemI, with: .color(c.glyph), style: stroke)
 
-                let dotRect = CGRect(x: (47 - 5.2) * s, y: (29 - 5.2) * s, width: 10.4 * s, height: 10.4 * s)
-                ctx.fill(Path(ellipseIn: dotRect), with: .color(c.dot))
+                    var archN = Path()
+                    archN.move(to: CGPoint(x: 58 * s, y: 72 * s))
+                    archN.addLine(to: CGPoint(x: 58 * s, y: 50 * s))
+                    archN.addQuadCurve(to: CGPoint(x: 68 * s, y: 42 * s), control: CGPoint(x: 58 * s, y: 42 * s))
+                    archN.addQuadCurve(to: CGPoint(x: 78 * s, y: 52 * s), control: CGPoint(x: 78 * s, y: 42 * s))
+                    archN.addLine(to: CGPoint(x: 78 * s, y: 72 * s))
+                    ctx.stroke(archN, with: .color(c.glyph), style: stroke)
+
+                    let dotRect = CGRect(x: (47 - 5.2) * s, y: (29 - 5.2) * s, width: 10.4 * s, height: 10.4 * s)
+                    ctx.fill(Path(ellipseIn: dotRect), with: .color(c.dot))
+                } else {
+                    // Brand v5 「书页托光」: Candle (i) + Coffee Cup (n) + Open Book (L)
+                    let candleBody = Path(
+                        roundedRect: CGRect(x: 30.7 * s, y: 40.5 * s, width: 8.6 * s, height: 21.0 * s),
+                        cornerRadius: 3.4 * s
+                    )
+                    ctx.fill(candleBody, with: .color(c.glyph))
+                    let candleTop = Path(
+                        roundedRect: CGRect(x: 30.7 * s, y: 40.5 * s, width: 8.6 * s, height: 5.2 * s),
+                        cornerRadius: 2.6 * s
+                    )
+                    ctx.fill(candleTop, with: goldGrad)
+
+                    var flameOuter = Path()
+                    flameOuter.move(to: CGPoint(x: 35.0 * s, y: 16.5 * s))
+                    flameOuter.addCurve(to: CGPoint(x: 41.8 * s, y: 30.8 * s), control1: CGPoint(x: 35.0 * s, y: 16.5 * s), control2: CGPoint(x: 41.8 * s, y: 25.4 * s))
+                    flameOuter.addCurve(to: CGPoint(x: 35.0 * s, y: 37.6 * s), control1: CGPoint(x: 41.8 * s, y: 34.6 * s), control2: CGPoint(x: 38.8 * s, y: 37.6 * s))
+                    flameOuter.addCurve(to: CGPoint(x: 28.2 * s, y: 30.8 * s), control1: CGPoint(x: 31.2 * s, y: 37.6 * s), control2: CGPoint(x: 28.2 * s, y: 34.6 * s))
+                    flameOuter.addCurve(to: CGPoint(x: 35.0 * s, y: 16.5 * s), control1: CGPoint(x: 28.2 * s, y: 25.4 * s), control2: CGPoint(x: 35.0 * s, y: 16.5 * s))
+                    flameOuter.closeSubpath()
+                    ctx.fill(flameOuter, with: goldGrad)
+
+                    var flameInner = Path()
+                    flameInner.move(to: CGPoint(x: 35.0 * s, y: 25.0 * s))
+                    flameInner.addCurve(to: CGPoint(x: 37.9 * s, y: 31.5 * s), control1: CGPoint(x: 35.0 * s, y: 25.0 * s), control2: CGPoint(x: 37.9 * s, y: 29.1 * s))
+                    flameInner.addCurve(to: CGPoint(x: 35.0 * s, y: 34.4 * s), control1: CGPoint(x: 37.9 * s, y: 33.1 * s), control2: CGPoint(x: 36.6 * s, y: 34.4 * s))
+                    flameInner.addCurve(to: CGPoint(x: 32.1 * s, y: 31.5 * s), control1: CGPoint(x: 33.4 * s, y: 34.4 * s), control2: CGPoint(x: 32.1 * s, y: 33.1 * s))
+                    flameInner.addCurve(to: CGPoint(x: 35.0 * s, y: 25.0 * s), control1: CGPoint(x: 32.1 * s, y: 29.1 * s), control2: CGPoint(x: 35.0 * s, y: 25.0 * s))
+                    flameInner.closeSubpath()
+                    ctx.fill(flameInner, with: .color(c.flameCore.opacity(0.95)))
+
+                    var cup = Path()
+                    cup.move(to: CGPoint(x: 51.3 * s, y: 42.4 * s))
+                    cup.addLine(to: CGPoint(x: 67.3 * s, y: 42.4 * s))
+                    cup.addCurve(to: CGPoint(x: 69.6 * s, y: 44.7 * s), control1: CGPoint(x: 68.6 * s, y: 42.4 * s), control2: CGPoint(x: 69.6 * s, y: 43.4 * s))
+                    cup.addLine(to: CGPoint(x: 69.6 * s, y: 53.0 * s))
+                    cup.addCurve(to: CGPoint(x: 60.9 * s, y: 61.5 * s), control1: CGPoint(x: 69.6 * s, y: 57.8 * s), control2: CGPoint(x: 65.7 * s, y: 61.5 * s))
+                    cup.addLine(to: CGPoint(x: 57.7 * s, y: 61.5 * s))
+                    cup.addCurve(to: CGPoint(x: 49.0 * s, y: 53.0 * s), control1: CGPoint(x: 52.9 * s, y: 61.5 * s), control2: CGPoint(x: 49.0 * s, y: 57.8 * s))
+                    cup.addLine(to: CGPoint(x: 49.0 * s, y: 44.7 * s))
+                    cup.addCurve(to: CGPoint(x: 51.3 * s, y: 42.4 * s), control1: CGPoint(x: 49.0 * s, y: 43.4 * s), control2: CGPoint(x: 50.0 * s, y: 42.4 * s))
+                    cup.closeSubpath()
+                    ctx.fill(cup, with: .color(c.glyph))
+
+                    var handle = Path()
+                    handle.move(to: CGPoint(x: 69.3 * s, y: 45.8 * s))
+                    handle.addLine(to: CGPoint(x: 72.0 * s, y: 45.8 * s))
+                    handle.addCurve(to: CGPoint(x: 76.8 * s, y: 50.4 * s), control1: CGPoint(x: 74.7 * s, y: 45.8 * s), control2: CGPoint(x: 76.8 * s, y: 47.8 * s))
+                    handle.addCurve(to: CGPoint(x: 72.0 * s, y: 55.0 * s), control1: CGPoint(x: 76.8 * s, y: 53.0 * s), control2: CGPoint(x: 74.7 * s, y: 55.0 * s))
+                    handle.addLine(to: CGPoint(x: 69.0 * s, y: 55.0 * s))
+                    ctx.stroke(handle, with: .color(c.glyph), style: StrokeStyle(lineWidth: 3.9 * s, lineCap: .round))
+
+                    let crema = Path(
+                        roundedRect: CGRect(x: 53.0 * s, y: 45.9 * s, width: 12.6 * s, height: 3.1 * s),
+                        cornerRadius: 1.55 * s
+                    )
+                    ctx.fill(crema, with: goldGrad)
+
+                    var steam1 = Path()
+                    steam1.move(to: CGPoint(x: 56.2 * s, y: 37.4 * s))
+                    steam1.addCurve(to: CGPoint(x: 60.0 * s, y: 30.8 * s), control1: CGPoint(x: 56.2 * s, y: 34.5 * s), control2: CGPoint(x: 60.0 * s, y: 34.0 * s))
+                    ctx.stroke(steam1, with: goldGrad, style: StrokeStyle(lineWidth: 2.6 * s, lineCap: .round))
+
+                    var steam2 = Path()
+                    steam2.move(to: CGPoint(x: 63.2 * s, y: 38.0 * s))
+                    steam2.addCurve(to: CGPoint(x: 65.8 * s, y: 33.0 * s), control1: CGPoint(x: 63.2 * s, y: 35.8 * s), control2: CGPoint(x: 65.8 * s, y: 35.4 * s))
+                    var softCtx = ctx
+                    softCtx.opacity = 0.52
+                    softCtx.stroke(steam2, with: goldGrad, style: StrokeStyle(lineWidth: 2.1 * s, lineCap: .round))
+
+                    var leftWing = Path()
+                    leftWing.move(to: CGPoint(x: 16.2 * s, y: 68.4 * s))
+                    leftWing.addCurve(to: CGPoint(x: 48.5 * s, y: 70.6 * s), control1: CGPoint(x: 25.4 * s, y: 64.6 * s), control2: CGPoint(x: 38.6 * s, y: 65.0 * s))
+                    leftWing.addLine(to: CGPoint(x: 48.5 * s, y: 80.0 * s))
+                    leftWing.addCurve(to: CGPoint(x: 17.6 * s, y: 77.4 * s), control1: CGPoint(x: 38.6 * s, y: 74.8 * s), control2: CGPoint(x: 25.6 * s, y: 74.4 * s))
+                    leftWing.addCurve(to: CGPoint(x: 15.3 * s, y: 75.8 * s), control1: CGPoint(x: 16.5 * s, y: 77.8 * s), control2: CGPoint(x: 15.3 * s, y: 77.0 * s))
+                    leftWing.addLine(to: CGPoint(x: 15.3 * s, y: 69.8 * s))
+                    leftWing.addCurve(to: CGPoint(x: 16.2 * s, y: 68.4 * s), control1: CGPoint(x: 15.3 * s, y: 69.2 * s), control2: CGPoint(x: 15.6 * s, y: 68.6 * s))
+                    leftWing.closeSubpath()
+                    ctx.fill(leftWing, with: .color(c.glyph))
+
+                    var rightWing = Path()
+                    rightWing.move(to: CGPoint(x: 83.8 * s, y: 68.4 * s))
+                    rightWing.addCurve(to: CGPoint(x: 51.5 * s, y: 70.6 * s), control1: CGPoint(x: 74.6 * s, y: 64.6 * s), control2: CGPoint(x: 61.4 * s, y: 65.0 * s))
+                    rightWing.addLine(to: CGPoint(x: 51.5 * s, y: 80.0 * s))
+                    rightWing.addCurve(to: CGPoint(x: 82.4 * s, y: 77.4 * s), control1: CGPoint(x: 61.4 * s, y: 74.8 * s), control2: CGPoint(x: 74.4 * s, y: 74.4 * s))
+                    rightWing.addCurve(to: CGPoint(x: 84.7 * s, y: 75.8 * s), control1: CGPoint(x: 83.5 * s, y: 77.8 * s), control2: CGPoint(x: 84.7 * s, y: 77.0 * s))
+                    rightWing.addLine(to: CGPoint(x: 84.7 * s, y: 69.8 * s))
+                    rightWing.addCurve(to: CGPoint(x: 83.8 * s, y: 68.4 * s), control1: CGPoint(x: 84.7 * s, y: 69.2 * s), control2: CGPoint(x: 84.4 * s, y: 68.6 * s))
+                    rightWing.closeSubpath()
+                    ctx.fill(rightWing, with: goldGrad)
+                }
             }
             .frame(width: size, height: size)
 

@@ -10,9 +10,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { currentRecoveryEpoch, updateDesktopSessionContext } from "../lib/session/desktopSessionContext";
 import { getEchStatus } from "../lib/bootstrap";
+import { discourseMessageBus } from "../lib/messageBus";
 import { resumeTimingsAfterVerify } from "../lib/timings/api";
 import { diagLog, observeRuntimePerf } from "../lib/diagnostics";
 import { guestBoot, readGuestChoice } from "../lib/guestAndLinks";
+import {
+  normalizeLocalNotificationRouteTab,
+  takePendingOpenMessagesTab,
+} from "../lib/notifications/localSystemNotify";
 import { measureDisplayRefresh, observeScrollActivity } from "../lib/scrollActivity";
 import type { VerifyPillEvent } from "../lib/verificationStatus";
 import type {
@@ -59,6 +64,7 @@ export interface UseTauriEventBridgeDeps {
   setWindowFocusedState: (focused: boolean) => void;
   dispatchVerification: Dispatch<any>;
   launchOrAppendComposer: (req: ComposerLaunchRequest) => void;
+  onOpenMessagesFromNotification?: (routeTab: "notifications" | "pm" | "chat") => void;
 }
 
 export function useTauriEventBridge(deps: UseTauriEventBridgeDeps, composerReq: ComposerLaunchRequest | null) {
@@ -148,6 +154,7 @@ export function useTauriEventBridge(deps: UseTauriEventBridgeDeps, composerReq: 
             d.setReadingSyncVerifyNeeded(false);
             d.setReadingSyncDismissed(false);
             resumeTimingsAfterVerify();
+            discourseMessageBus.onVerifiedOrRecovered();
             if (d.manualVerifyInFlight.current) return;
             d.recoveryStarted.current = currentRecoveryEpoch();
             d.recoveryRead.current =
@@ -201,6 +208,12 @@ export function useTauriEventBridge(deps: UseTauriEventBridgeDeps, composerReq: 
             const needed = Boolean(ev.payload);
             d.setReadingSyncVerifyNeeded(needed);
             if (needed) d.setReadingSyncDismissed(false);
+          }),
+          listen<boolean>("lindo://reading-sync-recovered", () => {
+            const d = depsRef.current;
+            d.setReadingSyncVerifyNeeded(false);
+            d.setReadingSyncDismissed(false);
+            resumeTimingsAfterVerify();
           }),
           listen("lindo://cf-origin-without-challenge", () => {
             depsRef.current.setGlobalNotice("已连接到站点");
@@ -271,6 +284,11 @@ export function useTauriEventBridge(deps: UseTauriEventBridgeDeps, composerReq: 
           listen<boolean>("lindo://window-focus", (ev) => {
             depsRef.current.setWindowFocusedState(Boolean(ev.payload));
           }),
+          listen<{ routeTab?: string }>("lindo://open-messages-tab", (ev) => {
+            void takePendingOpenMessagesTab();
+            const routeTab = normalizeLocalNotificationRouteTab(ev.payload?.routeTab);
+            depsRef.current.onOpenMessagesFromNotification?.(routeTab);
+          }),
         ]);
 
         const registered: Array<() => void> = [];
@@ -310,6 +328,12 @@ export function useTauriEventBridge(deps: UseTauriEventBridgeDeps, composerReq: 
           if (!cancelled) {
             depsRef.current.bootRanRef.current = true;
             diagLog("INFO", "SYSTEM", "Bootstrap", `已读取本机会话 (authorized=${boot.isAuthorized})`);
+            if (boot.isAuthorized) {
+              const pendingTab = await takePendingOpenMessagesTab();
+              if (!cancelled && pendingTab) {
+                depsRef.current.onOpenMessagesFromNotification?.(pendingTab);
+              }
+            }
           }
         }
       } catch (err) {

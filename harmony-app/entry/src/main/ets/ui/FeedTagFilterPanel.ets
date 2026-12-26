@@ -81,10 +81,13 @@ export struct FeedTagFilterPanel {
   private remote: SearchTagItem[] = [];
   private timer: number = -1;
   private generation: number = 0;
+  private hasEditedSinceOpen: boolean = false;
   @State private composing: boolean = false;
 
   aboutToAppear(): void {
     this.draft = cleanFeedTag(this.selectedTag);
+    this.hasEditedSinceOpen = false;
+    this.query = '';
     this.reloadPool();
   }
 
@@ -107,6 +110,11 @@ export struct FeedTagFilterPanel {
 
   private edit(value: string): void {
     this.composing = false;
+    if (!this.hasEditedSinceOpen && cleanFeedTag(value) === cleanFeedTag(this.selectedTag)) {
+      this.draft = value;
+      return;
+    }
+    this.hasEditedSinceOpen = true;
     this.draft = value;
     this.cancelSearch();
     this.query = cleanFeedTag(value);

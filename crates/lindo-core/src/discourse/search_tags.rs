@@ -1111,24 +1111,26 @@ fn build_category_allowed_tags_url(params: &Value) -> String {
     if clean_q.is_empty() && prioritize_recent {
         url.push_str("&prioritizeRecentTags=true");
     }
+    let mut seen_ids: HashSet<i64> = HashSet::new();
     let selected_ids: Vec<i64> = params
         .get("selectedTagIds")
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
                 .filter_map(Value::as_i64)
-                .filter(|&id| id > 0)
+                .filter(|&id| id > 0 && seen_ids.insert(id))
                 .collect()
         })
         .unwrap_or_default();
+    let mut seen_tags: HashSet<String> = HashSet::new();
     let selected_tags: Vec<String> = params
         .get("selectedTags")
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
                 .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+                .map(|s| s.trim().trim_start_matches('#').trim())
+                .filter(|s| !s.is_empty() && seen_tags.insert(s.to_lowercase()))
                 .map(ToOwned::to_owned)
                 .collect()
         })

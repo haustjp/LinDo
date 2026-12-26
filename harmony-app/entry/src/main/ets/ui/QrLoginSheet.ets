@@ -2,7 +2,6 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { inputMethod } from '@kit.IMEKit';
 import { image } from '@kit.ImageKit';
 import { generateBarcode, scanCore } from '@kit.ScanKit';
-import { SessionStore } from '../core/storage/SessionStore';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
 import {
   APP_STORAGE_KEYBOARD_HEIGHT_VP,
@@ -33,6 +32,7 @@ export struct QrLoginSheet {
   @Prop qrBusy: boolean = false;
   @Prop qrStatusMsg: string = '';
   @Prop qrInputText: string = '';
+  @Prop deepLinkMaskedToken: boolean = false;
   @Prop needsVerify: boolean = false;
   @Prop enableAnimations: boolean = true;
 
@@ -40,6 +40,7 @@ export struct QrLoginSheet {
   onRegenerateQr: () => void = () => {};
   onCopyGeneratedUri: () => void = () => {};
   onChangeInputText: (val: string) => void = () => {};
+  onSwitchToManualPaste: () => void = () => {};
   onRedeemInput: () => void = () => {};
   onScanCamera: () => void = () => {};
   onPickFromAlbum: () => void = () => {};
@@ -51,7 +52,6 @@ export struct QrLoginSheet {
   @State private renderErrorMsg: string = '';
   @State private localHintMsg: string = '';
   @State private copiedHint: boolean = false;
-  @State private storedAnimationsEnabled: boolean = true;
   @StorageProp(APP_STORAGE_KEYBOARD_HEIGHT_VP) private keyboardHeightVp: number = 0;
   private copiedTimerId: number = -1;
   private renderSeq: number = 0;
@@ -74,7 +74,6 @@ export struct QrLoginSheet {
 
   aboutToAppear(): void {
     this.disposed = false;
-    this.storedAnimationsEnabled = SessionStore.loadPreferences().enableAnimations;
     this.renderQrPixelMap();
   }
 
@@ -554,19 +553,52 @@ export struct QrLoginSheet {
                       .width('100%')
                       .margin({ bottom: 12 })
 
-                    TextArea({ text: this.qrInputText, placeholder: '粘贴 lindo://qr-login?... 登录口令' })
+                    if (this.deepLinkMaskedToken) {
+                      Column({ space: 10 }) {
+                        LinDoIcon({ name: 'ShieldCheck', sizeVp: 26, color: this.palette.brandGold })
+                        Text('已收到深链登录口令（已隐藏明文防截屏泄露）')
+                          .fontSize(13.5)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(this.palette.inkPrimary)
+                          .textAlign(TextAlign.Center)
+                        Text('请点击下方「确认登录」直接完成登录，或切换为手动粘贴其他口令。')
+                          .fontSize(12)
+                          .lineHeight(18)
+                          .fontColor(this.palette.inkSecondary)
+                          .textAlign(TextAlign.Center)
+                        Text('切换手动粘贴')
+                          .fontSize(12.5)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(this.palette.activeChipText)
+                          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                          .onClick(() => {
+                            this.localHintMsg = '';
+                            this.onSwitchToManualPaste();
+                          })
+                      }
                       .width('100%')
                       .layoutWeight(1)
-                      .fontSize(13)
-                      .fontColor(this.palette.inkPrimary)
-                      .placeholderColor(this.palette.inkTertiary)
+                      .padding(16)
+                      .justifyContent(FlexAlign.Center)
+                      .alignItems(HorizontalAlign.Center)
+                      .borderRadius(this.palette.isLightweight ? 0 : 12)
                       .backgroundColor(this.palette.cardSurface)
                       .border({ width: 1, color: this.palette.hairline })
-                      .borderRadius(12)
-                      .onChange((val: string) => {
-                        this.localHintMsg = '';
-                        this.onChangeInputText(val);
-                      })
+                    } else {
+                      TextArea({ text: this.qrInputText, placeholder: '粘贴 lindo://qr-login?... 登录口令' })
+                        .width('100%')
+                        .layoutWeight(1)
+                        .fontSize(13)
+                        .fontColor(this.palette.inkPrimary)
+                        .placeholderColor(this.palette.inkTertiary)
+                        .backgroundColor(this.palette.cardSurface)
+                        .border({ width: 1, color: this.palette.hairline })
+                        .borderRadius(this.palette.isLightweight ? 0 : 12)
+                        .onChange((val: string) => {
+                          this.localHintMsg = '';
+                          this.onChangeInputText(val);
+                        })
+                    }
 
                     Column({ space: 10 }) {
                       if (!this.qrBusy) {

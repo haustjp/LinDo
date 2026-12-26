@@ -207,6 +207,77 @@ export function applyImmersivePaperPalette(
       base.isLightweight
     );
   }
+  if (paperMode === 'theme') {
+    if (base.isLightweight) {
+      return base;
+    }
+    if (base.isDark) {
+      return new LinDoPalette(
+        true,
+        base.themeKey,
+        '#15171A',
+        '#15171A',
+        '#1B1D21',
+        '#15171A',
+        '#22252A',
+        '#22252A',
+        '#1B1D21',
+        '#2B2F35',
+        base.inkPrimary,
+        base.inkBody,
+        base.inkBody,
+        base.inkSecondary,
+        base.inkTertiary,
+        base.hairline,
+        base.accent,
+        base.onAccent,
+        base.brandGold,
+        base.logoDoColor,
+        base.tabIndicatorColor,
+        base.activeChipBg,
+        base.activeChipText,
+        base.publishBtnBg,
+        base.publishBtnContent,
+        base.successContainer,
+        base.onSuccessContainer,
+        base.dangerText,
+        base.dangerBg,
+        base.isLightweight
+      );
+    }
+    return new LinDoPalette(
+      false,
+      base.themeKey,
+      '#F3EFE6',
+      '#EFEAE0',
+      '#F7F4EC',
+      '#F3EFE6',
+      '#FAF8F2',
+      '#EBE5D8',
+      '#F7F4EC',
+      '#E4DDD0',
+      base.inkPrimary,
+      base.inkBody,
+      base.inkBody,
+      base.inkSecondary,
+      base.inkTertiary,
+      base.hairline,
+      base.accent,
+      base.onAccent,
+      base.brandGold,
+      base.logoDoColor,
+      base.tabIndicatorColor,
+      base.activeChipBg,
+      base.activeChipText,
+      base.publishBtnBg,
+      base.publishBtnContent,
+      base.successContainer,
+      base.onSuccessContainer,
+      base.dangerText,
+      base.dangerBg,
+      base.isLightweight
+    );
+  }
   return base;
 }
 
@@ -229,6 +300,65 @@ function formatReaderMetric(value: number): string {
     return (value / 1000).toFixed(1) + 'k';
   }
   return Math.max(0, Math.round(value)).toString();
+}
+
+/**
+ * 沉浸阅读极简悬浮单行顶栏 (`LindoImmersiveFloatingTopBar`)：
+ * 对齐 Android `ReaderModeComponents.kt:314`，替代常规顶栏而不是堆叠在其下方。
+ */
+@Component
+export struct LindoImmersiveFloatingTopBar {
+  @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
+  @Prop topAvoidVp: number = 0;
+  @Prop horizontalInsetVp: number = 0;
+  @Prop showBackButton: boolean = true;
+  @Prop enableAnimations: boolean = true;
+
+  onBack: () => void = () => {};
+  onOpenSettings: () => void = () => {};
+  onExitImmersive: () => void = () => {};
+
+  build() {
+    Row({ space: 8 }) {
+      if (this.showBackButton) {
+        Stack({ alignContent: Alignment.Center }) {
+          LinDoIcon({ name: 'ArrowLeft', sizeVp: 18, color: this.palette.inkPrimary })
+        }
+        .width(40)
+        .height(40)
+        .borderRadius(this.palette.isLightweight ? 0 : 20)
+        .attributeModifier(new TitleGlass(this.palette,
+          this.palette.isLightweight ? this.palette.cardSurface : (this.palette.isDark ? '#D4161922' : '#DEFAFBFD'),
+          { width: 0.65, color: this.palette.hairline },
+          { radius: 8, color: this.palette.isDark ? '#33000000' : '#0F0F172A', offsetX: 0, offsetY: 2 }, false, false))
+        .accessibilityText('返回')
+        .onClick(() => {
+          this.onBack();
+        })
+      }
+
+      Column() {
+        LindoImmersiveReaderActiveBar({
+          palette: this.palette,
+          onOpenSettings: () => {
+            this.onOpenSettings();
+          },
+          onExitImmersive: () => {
+            this.onExitImmersive();
+          }
+        })
+      }
+      .layoutWeight(1)
+    }
+    .width('100%')
+    .padding({
+      left: 12 + this.horizontalInsetVp,
+      right: 12 + this.horizontalInsetVp,
+      top: this.topAvoidVp + 6,
+      bottom: 6
+    })
+    .alignItems(VerticalAlign.Center)
+  }
 }
 
 /**
@@ -278,7 +408,7 @@ export struct LindoImmersiveReaderActiveBar {
     }
     .width('100%')
     .padding({ left: 14, right: 14, top: 6, bottom: 6 })
-    .borderRadius(16)
+    .borderRadius(this.palette.isLightweight ? 0 : 16)
     .attributeModifier(new TitleGlass(this.palette, this.palette.isLightweight ? this.palette.cardSurface : (this.palette.isDark ? '#D4161922' : '#DEFAFBFD'),
       { width: 0.65, color: this.palette.hairline },
       { radius: 8, color: this.palette.isDark ? '#33000000' : '#0F0F172A', offsetX: 0, offsetY: 2 }, false, false))
@@ -502,7 +632,7 @@ export struct LindoTopicMapCard {
   @Prop @Watch('onDetailChanged') detail: TopicDetail = new TopicDetail();
   @Prop postCount: number = 1;
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
-  @Prop enableAnimations: boolean = false;
+  @Prop enableAnimations: boolean = true;
 
   onInspectUser: (username: string) => void = () => {};
   onOpenUrl: (url: string) => void = () => {};
@@ -739,7 +869,7 @@ export struct LinearParentPostExpanderSection {
   @Prop bodyFontDeltaFp: number = 0;
   @Prop isLoggedIn: boolean = false;
   @Prop bottomAvoidVp: number = 0;
-  @Prop enableAnimations: boolean = false;
+  @Prop enableAnimations: boolean = true;
 
   onJumpToFloor: (targetFloor: number, returnToFloor: number) => void = () => {};
   onOpenTopicFloor: (topicId: number, postNumber: number) => void = () => {};

@@ -38,6 +38,7 @@ export struct TopicExportSheet {
   @State private fetchedForTopicId: number = 0;
   @State private busy: boolean = false;
   @State private statusText: string = '';
+  @State private sheetWidthVp: number = 420;
 
   @State private printMarkup: string = '';
   private printController: webview.WebviewController = new webview.WebviewController();
@@ -324,11 +325,10 @@ export struct TopicExportSheet {
             .layoutWeight(1)
             .maxLines(1)
           Stack({ alignContent: Alignment.Center }) {
-            LinDoIcon({ name: 'Close', sizeVp: 16, color: this.palette.inkSecondary })
+            LinDoIcon({ name: 'Close', sizeVp: 17, color: this.palette.inkSecondary })
           }
-          .width(28)
-          .height(28)
-          .borderRadius(14)
+          .width(44)
+          .height(44)
           .onClick(() => {
             if (!this.busy) {
               this.onDismiss();
@@ -449,69 +449,145 @@ export struct TopicExportSheet {
 
         Divider().color(this.palette.hairline).strokeWidth(0.5)
 
-        // Footer buttons
-        Row({ space: 6 }) {
-          Row().layoutWeight(1)
-
-          if (this.selectedFormat === 'markdown') {
-            Text('复制 Markdown')
-              .fontSize(12.8)
-              .fontColor(this.palette.inkSecondary)
-              .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-              .borderRadius(999)
-              .onClick(() => {
-                this.handleCopyMarkdown();
-              })
-          } else {
-            Text('打印 / PDF')
-              .fontSize(13).fontColor(this.palette.activeChipText)
-              .padding({ left: 8, right: 8, top: 10, bottom: 10 })
-              .enabled(!this.busy && !this.printMarkup)
-              .onClick(() => this.preparePrint())
-          }
-
-          Text('取消')
-            .fontSize(12.8)
-            .fontColor(this.palette.inkTertiary)
-            .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-            .borderRadius(999)
-            .onClick(() => {
-              if (!this.busy) {
-                this.onDismiss();
+        // Footer buttons (narrow < 400vp wraps onto 2 rows so buttons never truncate)
+        if (this.sheetWidthVp < 400) {
+          Column({ space: 8 }) {
+            Row() {
+              if (this.selectedFormat === 'markdown') {
+                Text('复制 Markdown')
+                  .fontSize(12.8)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.activeChipText)
+                  .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                  .borderRadius(this.palette.isLightweight ? 0 : 999)
+                  .backgroundColor(this.palette.subtleSurface)
+                  .onClick(() => {
+                    this.handleCopyMarkdown();
+                  })
+              } else {
+                Text('打印 / PDF')
+                  .fontSize(12.8)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.activeChipText)
+                  .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                  .borderRadius(this.palette.isLightweight ? 0 : 999)
+                  .backgroundColor(this.palette.subtleSurface)
+                  .enabled(!this.busy && !this.printMarkup)
+                  .onClick(() => this.preparePrint())
               }
-            })
+            }
+            .width('100%')
+            .justifyContent(FlexAlign.End)
 
-          Row() {
-            Text(
-              this.busy
-                ? '处理中…'
-                : (this.selectedFormat === 'markdown' ? '保存 .md' : '保存 HTML')
-            )
-              .fontSize(12.8)
-              .fontWeight(600)
-              .fontColor(this.palette.publishBtnContent)
-              .maxLines(1)
+            Row({ space: 8 }) {
+              Row().layoutWeight(1)
+              Text('取消')
+                .fontSize(12.8)
+                .fontColor(this.palette.inkTertiary)
+                .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+                .borderRadius(this.palette.isLightweight ? 0 : 999)
+                .onClick(() => {
+                  if (!this.busy) {
+                    this.onDismiss();
+                  }
+                })
+
+              Row() {
+                Text(
+                  this.busy
+                    ? '处理中…'
+                    : (this.selectedFormat === 'markdown' ? '保存 .md' : '保存 HTML')
+                )
+                  .fontSize(12.8)
+                  .fontWeight(600)
+                  .fontColor(this.palette.publishBtnContent)
+                  .maxLines(1)
+              }
+              .height(36)
+              .padding({ left: 16, right: 16 })
+              .borderRadius(this.palette.isLightweight ? 0 : 18)
+              .backgroundColor(this.palette.publishBtnBg)
+              .alignItems(VerticalAlign.Center)
+              .justifyContent(FlexAlign.Center)
+              .opacity(this.busy ? 0.65 : 1.0)
+              .onClick(() => {
+                this.handleConfirmExport();
+              })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
           }
-          .height(36)
-          .padding({ left: 16, right: 16 })
-          .borderRadius(18)
-          .backgroundColor(this.palette.publishBtnBg)
+          .width('100%')
+        } else {
+          Row({ space: 6 }) {
+            Row().layoutWeight(1)
+
+            if (this.selectedFormat === 'markdown') {
+              Text('复制 Markdown')
+                .fontSize(12.8)
+                .fontColor(this.palette.inkSecondary)
+                .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+                .borderRadius(this.palette.isLightweight ? 0 : 999)
+                .onClick(() => {
+                  this.handleCopyMarkdown();
+                })
+            } else {
+              Text('打印 / PDF')
+                .fontSize(13).fontColor(this.palette.activeChipText)
+                .padding({ left: 8, right: 8, top: 10, bottom: 10 })
+                .enabled(!this.busy && !this.printMarkup)
+                .onClick(() => this.preparePrint())
+            }
+
+            Text('取消')
+              .fontSize(12.8)
+              .fontColor(this.palette.inkTertiary)
+              .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+              .borderRadius(this.palette.isLightweight ? 0 : 999)
+              .onClick(() => {
+                if (!this.busy) {
+                  this.onDismiss();
+                }
+              })
+
+            Row() {
+              Text(
+                this.busy
+                  ? '处理中…'
+                  : (this.selectedFormat === 'markdown' ? '保存 .md' : '保存 HTML')
+              )
+                .fontSize(12.8)
+                .fontWeight(600)
+                .fontColor(this.palette.publishBtnContent)
+                .maxLines(1)
+            }
+            .height(36)
+            .padding({ left: 16, right: 16 })
+            .borderRadius(this.palette.isLightweight ? 0 : 18)
+            .backgroundColor(this.palette.publishBtnBg)
+            .alignItems(VerticalAlign.Center)
+            .justifyContent(FlexAlign.Center)
+            .opacity(this.busy ? 0.65 : 1.0)
+            .onClick(() => {
+              this.handleConfirmExport();
+            })
+          }
+          .width('100%')
           .alignItems(VerticalAlign.Center)
-          .justifyContent(FlexAlign.Center)
-          .opacity(this.busy ? 0.65 : 1.0)
-          .onClick(() => {
-            this.handleConfirmExport();
-          })
         }
-        .width('100%')
-        .alignItems(VerticalAlign.Center)
       }
       .width('90%')
       .constraintSize({ maxWidth: 460 })
       .padding({ left: 18, right: 18, top: 16, bottom: 16 })
-      .borderRadius(16)
+      .borderRadius(this.palette.isLightweight ? 0 : 16)
       .backgroundColor(this.palette.cardSurface)
       .border({ width: 0.7, color: this.palette.hairline })
+      .onSizeChange((_oldS: SizeOptions, newS: SizeOptions) => {
+        const w: number = Number(newS.width);
+        if (Number.isFinite(w) && w > 0 && Math.abs(w - this.sheetWidthVp) > 2) {
+          this.sheetWidthVp = w;
+        }
+      })
       .shadow({
         radius: 28,
         color: this.palette.isDark ? '#66000000' : '#260F172A',

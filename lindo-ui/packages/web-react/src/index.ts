@@ -46,6 +46,7 @@ export { LindoIconSvg, type LindoIconSvgProps } from "./foundations/LindoIconSvg
 export {
   LindoBrandMark,
   type LindoBrandMarkProps,
+  type LindoBrandMarkStyle,
   type LindoBrandVariant,
 } from "./foundations/LindoBrandMark";
 export { LindoDivider, type LindoDividerProps } from "./foundations/LindoDivider";

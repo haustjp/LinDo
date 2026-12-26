@@ -1,6 +1,5 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { LinDoCopy } from '../core/copy/LinDoCopy';
-import { SessionStore } from '../core/storage/SessionStore';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme/LinDoPalette';
 import { UpdateCheckInfo } from '../core/update/AppUpdateManager';
 import { HARMONY_LIST_FLING_SPEED_LIMIT, HARMONY_LIST_FRICTION } from './layout/LayoutMetrics';
@@ -23,11 +22,9 @@ export struct LindoAppUpdateDialog {
   onSkipRelease: (tagName: string) => void = () => {};
   onClose: () => void = () => {};
 
-  @State private storedAnimationsEnabled: boolean = true;
   @State private linkCopied: boolean = false;
 
   aboutToAppear(): void {
-    this.storedAnimationsEnabled = SessionStore.loadPreferences().enableAnimations;
     this.linkCopied = false;
   }
 
@@ -151,28 +148,33 @@ export struct LindoAppUpdateDialog {
 
       Column({ space: 14 }) {
         Row({ space: 10 }) {
-          Stack({ alignContent: Alignment.Center }) {
-            LinDoIcon({
-              name: this.hasUpdate() ? 'Download' : 'ShieldCheck',
-              sizeVp: 19,
-              color: this.hasUpdate() ? this.palette.brandGold : this.palette.accent
-            })
-          }
-          .width(36)
-          .height(36)
-          .borderRadius(10)
-          .backgroundColor(withHexAlpha(
-            this.hasUpdate() ? this.palette.brandGold : this.palette.accent,
-            this.palette.isDark ? '24' : '16'
-          ))
+          LinDoIcon({
+            name: this.hasUpdate() ? 'Download' : 'ShieldCheck',
+            sizeVp: 21,
+            color: this.hasUpdate() ? this.palette.brandGold : this.palette.accent
+          })
 
           Column({ space: 3 }) {
-            Text(this.dialogTitle())
-              .fontSize(15)
-              .fontWeight(600)
-              .fontColor(this.palette.inkPrimary)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Row({ space: 6 }) {
+              Text(this.dialogTitle())
+                .fontSize(15)
+                .fontWeight(600)
+                .fontColor(this.palette.inkPrimary)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .flexShrink(1)
+              if (this.isBetaChannel()) {
+                Text('BETA')
+                  .fontSize(10)
+                  .fontWeight(700)
+                  .fontColor(this.palette.brandGold)
+                  .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                  .borderRadius(this.palette.isLightweight ? 0 : 4)
+                  .backgroundColor(withHexAlpha(this.palette.brandGold, this.palette.isDark ? '28' : '18'))
+              }
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
             Text(this.subtitleText())
               .fontSize(12)
               .fontColor(this.palette.inkTertiary)
@@ -182,11 +184,24 @@ export struct LindoAppUpdateDialog {
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)
 
+          if (!this.checking && !this.isPreview()) {
+            Stack({ alignContent: Alignment.Center }) {
+              LinDoIcon({ name: 'ExternalLink', sizeVp: 16, color: this.palette.inkSecondary })
+            }
+            .width(44)
+            .height(44)
+            .accessibilityText('在浏览器中查看发布页')
+            .onClick(() => {
+              this.onDownload(this.targetDownloadUrl());
+            })
+          }
+
           Stack({ alignContent: Alignment.Center }) {
             LinDoIcon({ name: 'Close', sizeVp: 17, color: this.palette.inkSecondary })
           }
-          .width(32)
-          .height(32)
+          .width(44)
+          .height(44)
+          .accessibilityText(LinDoCopy.CLOSE)
           .onClick(() => {
             this.onClose();
           })

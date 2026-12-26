@@ -142,6 +142,8 @@ export function buildCustomRangeTopSearchQuery(
 export class TagChoices {
   browseOptions: SearchTagItem[] = [];
   tags: string[] = [];
+  tagIds: Record<string, number> = {};
+  tagCounts: Record<string, number> = {};
   disabled: string[] = [];
   disabledReasons: string[] = [];
   requiredGroup: string = '';

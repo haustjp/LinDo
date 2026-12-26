@@ -465,6 +465,7 @@ export async function publishTopic(params: {
   raw: string;
   categoryId: number;
   tags: string[];
+  tagIds?: Record<string, number>;
   typingDurationMs?: number;
   composerOpenDurationMs?: number;
 }): Promise<{ topicId: number; pendingReview: boolean }> {
@@ -476,6 +477,7 @@ export async function publishTopic(params: {
       raw: params.raw,
       categoryId: params.categoryId,
       tags: params.tags,
+      tagIds: params.tagIds,
       archetype: "regular",
       isWarning: false,
       draftKey: "new_topic",
@@ -530,7 +532,7 @@ export async function publishReply(params: {
 
 export async function updateTopicMetadata(
   topicId: number,
-  changes: { title?: string; categoryId?: number; tags?: string[] }
+  changes: { title?: string; categoryId?: number; tags?: string[]; tagIds?: Record<string, number> }
 ): Promise<string | undefined> {
   try {
     const res = await LindoDiscourseClient.updateTopicMetadata({
@@ -538,6 +540,7 @@ export async function updateTopicMetadata(
       title: changes.title,
       categoryId: changes.categoryId,
       tags: changes.tags,
+      tagIds: changes.tagIds,
       includeCategoryAndTags: changes.categoryId !== undefined || changes.tags !== undefined,
     });
     clearTopicDetailCache();

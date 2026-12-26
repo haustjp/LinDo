@@ -882,17 +882,12 @@ fn step_poll_message_bus(
             ),
         };
     }
-    let trimmed_body = resp.body.trim();
-    let messages = if trimmed_body.is_empty() {
-        json!([])
-    } else {
-        match serde_json::from_str::<Value>(trimmed_body) {
-            Ok(v) if v.is_array() => v,
-            _ => {
-                return DiscourseStepOutput::Error {
-                    error: DiscourseError::invalid_payload("MessageBus 响应非有效数组"),
-                };
-            }
+    let messages = match crate::net::message_bus_policy::parse_message_bus_response_body(&resp.body) {
+        Ok(arr) => Value::Array(arr),
+        Err(_) => {
+            return DiscourseStepOutput::Error {
+                error: DiscourseError::invalid_payload("MessageBus 响应非有效数组"),
+            };
         }
     };
     DiscourseStepOutput::Done {

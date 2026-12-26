@@ -75,6 +75,9 @@ export const MessagesView: React.FC<{
   tabActivateNonce?: number;
   jumpNonce?: number;
   manualRefreshNonce?: number;
+  requestedSubTab?: "NOTIFICATIONS" | "PM" | "CHAT" | null;
+  onConsumeRequestedSubTab?: () => void;
+  onActiveSubTabChange?: (sub: "NOTIFICATIONS" | "PM" | "CHAT") => void;
   onRefreshStateChange?: (state: { loading: boolean; failed: boolean }) => void;
   initialComposeRecipient?: string | null;
   onConsumeInitialRecipient?: () => void;
@@ -113,6 +116,9 @@ export const MessagesView: React.FC<{
   tabActivateNonce = 0,
   jumpNonce = 0,
   manualRefreshNonce = 0,
+  requestedSubTab,
+  onConsumeRequestedSubTab,
+  onActiveSubTabChange,
   onRefreshStateChange,
   initialComposeRecipient,
   onConsumeInitialRecipient,
@@ -687,28 +693,53 @@ export const MessagesView: React.FC<{
 
   const lastHandledTabActivateRef = useRef(tabActivateNonce);
   useEffect(() => {
+    const effective: "NOTIFICATIONS" | "PM" | "CHAT" =
+      subTab === "CHAT" ? "CHAT" : subTab === "PM" || subTab === "COMPOSE_PM" ? "PM" : "NOTIFICATIONS";
+    onActiveSubTabChange?.(effective);
+  }, [subTab, onActiveSubTabChange]);
+
+  useEffect(() => {
+    if (!requestedSubTab || !isAuthorized) return;
+    pmResume.current = null;
+    if (requestedSubTab === "CHAT") {
+      onOpenChat();
+    } else {
+      const switchingTab = requestedSubTab !== subTab;
+      chat?.onLeave();
+      setSubTab(requestedSubTab);
+      if (switchingTab || loading) {
+        scrollToTopAfterLoadRef.current = true;
+      }
+      snapListToTop();
+    }
+    onConsumeRequestedSubTab?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestedSubTab, isAuthorized]);
+
+  useEffect(() => {
     if (tabActivateNonce === lastHandledTabActivateRef.current) return;
     lastHandledTabActivateRef.current = tabActivateNonce;
     if (!isAuthorized || subTab === "COMPOSE_PM" || subTab === "CHAT") return;
+    pmResume.current = null;
     if (subTab === "PM") {
       snapListToTop();
-      if (pmBox === "inbox" && pmUnreadCount > visibleUnreadPmCount) {
+      if (loading) {
         scrollToTopAfterLoadRef.current = true;
-        if (!loading) {
-          void loadPms(pmBox);
-        }
+      } else if (pmBox === "inbox" && pmUnreadCount > visibleUnreadPmCount) {
+        scrollToTopAfterLoadRef.current = true;
+        void loadPms(pmBox);
       }
       return;
     }
     snapListToTop();
-    if (unreadCount > visibleUnreadCount || silentSyncFailedRef.current) {
+    if (loading) {
       scrollToTopAfterLoadRef.current = true;
-      if (!loading) {
-        lastAutoSyncForUnreadRef.current = { unread: unreadCount, nonce: notifRefreshNonce };
-        silentSyncFailedRef.current = false;
-        invalidateNotificationShortCache();
-        void loadNotifications(true, items.length > 0);
-      }
+    } else if (unreadCount > visibleUnreadCount || silentSyncFailedRef.current) {
+      scrollToTopAfterLoadRef.current = true;
+      lastAutoSyncForUnreadRef.current = { unread: unreadCount, nonce: notifRefreshNonce };
+      silentSyncFailedRef.current = false;
+      invalidateNotificationShortCache();
+      void loadNotifications(true, items.length > 0);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tabActivateNonce, isAuthorized, subTab, pmBox, loading, unreadCount, visibleUnreadCount, pmUnreadCount, visibleUnreadPmCount, notifRefreshNonce]);
@@ -989,10 +1020,17 @@ export const MessagesView: React.FC<{
                   aria-pressed={active}
                   onClick={() => {
                     const go = () => {
-                      if (t.key === "CHAT") onOpenChat();
-                      else {
+                      pmResume.current = null;
+                      if (t.key === "CHAT") {
+                        onOpenChat();
+                      } else {
+                        const switchingTab = t.key !== subTab;
                         chat?.onLeave();
                         setSubTab(t.key);
+                        if (switchingTab || loading) {
+                          scrollToTopAfterLoadRef.current = true;
+                        }
+                        snapListToTop();
                       }
                     };
                     if (subTab === "COMPOSE_PM") guardPmExit(go);
@@ -1051,6 +1089,7 @@ export const MessagesView: React.FC<{
                 type="button"
                 onClick={() => {
                   setCatFilter(f.key as any);
+                  snapListToTop();
                   if (
                     f.key === "UNREAD" &&
                     isAuthorized &&

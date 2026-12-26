@@ -201,6 +201,17 @@ export function getShortCachedUnreadCount(): number | null {
   return shortNotifCache.items.filter((x) => !x.read && !isPrivateNotice(x)).length;
 }
 
+export function getLatestCachedUnreadNotification(): { id: number; actor: string; title: string } | null {
+  if (!shortNotifCache) return null;
+  const hit = shortNotifCache.items.find((x) => !x.read && !isPrivateNotice(x));
+  if (!hit) return null;
+  return {
+    id: hit.id,
+    actor: (hit.actorUsername || "").trim(),
+    title: (hit.title || "").trim(),
+  };
+}
+
 
 export interface NotificationPageResult {
   items: NotificationItem[];

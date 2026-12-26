@@ -379,15 +379,15 @@ describe("Foreground unread notification parsing and live badge sync", () => {
     expect(inboxRequests).toEqual([false, true, true]);
   });
 
-  it("App syncs high-priority unread badge on 60s cadence + 1.5s-deferred focus with 0 MessageBus probes, no tab-switch spam, and 429 backoff", async () => {
+  it("App syncs high-priority unread badge on 30s fallback cadence + 1.5s-deferred focus with single-shot MessageBus 404 circuit-breaker, no tab-switch spam, and 429 backoff", async () => {
     vi.useFakeTimers();
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
     mockWindows("main");
 
     expect(discourseMessageBus.topicFallbackNeeded).toBe(true);
-    expect(DESKTOP_UNREAD_POLL_INTERVAL_MS).toBe(60_000);
-    expect(DESKTOP_UNREAD_FOCUS_MIN_INTERVAL_MS).toBe(30_000);
+    expect(DESKTOP_UNREAD_POLL_INTERVAL_MS).toBe(30_000);
+    expect(DESKTOP_UNREAD_FOCUS_MIN_INTERVAL_MS).toBe(10_000);
     expect(DESKTOP_UNREAD_FOCUS_DELAY_MS).toBe(1_500);
     expect(DESKTOP_UNREAD_BACKOFF_BASE_MS).toBe(60_000);
 
@@ -419,6 +419,9 @@ describe("Foreground unread notification parsing and live badge sync", () => {
         if (args?.op === "fetch_chat_channels") {
           return { directMessageChannels: [], publicChannels: [], channelTracking: {} };
         }
+        if (args?.op === "fetch_notifications_page") {
+          return { items: [], nextPageUrl: null };
+        }
         if (args?.op === "fetch_current_session") {
           sessionPollCount += 1;
           if (nextSessionStatus !== 200) {
@@ -447,7 +450,14 @@ describe("Foreground unread notification parsing and live badge sync", () => {
         }
         if (args?.op === "poll_message_bus") {
           messageBusHits += 1;
-          throw JSON.stringify({ code: "not_found", messageZh: "Not Found", status: 404, retryable: false, isChallenge: false, isUnauthenticated: false });
+          return {
+            messages: [],
+            unsupported: true,
+            suspended: true,
+            liveConfirmed: false,
+            fallbackPollingNeeded: true,
+            nextDelayMs: 0,
+          };
         }
         return {};
       }
@@ -463,8 +473,9 @@ describe("Foreground unread notification parsing and live badge sync", () => {
       await vi.advanceTimersByTimeAsync(5_000);
     });
     expect(sessionPollCount).toBe(1);
-    // Cold-start must NOT fire even a single wasted /message-bus/ 404 probe (parity with Android 09df02c)
-    expect(messageBusHits).toBe(0);
+    // Rust Core returns `unsupported: true` on the single discovery check -> circuit-breaks immediately (<= 1 call, never loops)
+    expect(messageBusHits).toBeLessThanOrEqual(1);
+    expect(discourseMessageBus.topicFallbackNeeded).toBe(true);
 
     // Switch away from HOME to DISCOVER tab — switching tabs must NOT fire a redundant session poll!
     const discoverBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("aside button")).find(
@@ -480,9 +491,9 @@ describe("Foreground unread notification parsing and live badge sync", () => {
     // Simulate a new high-priority reply arriving on server
     highPriorityUnread = 1;
 
-    // 1. Advancing the 60s foreground interval refreshes unread badge even on DISCOVER tab
+    // 1. Advancing the 30s foreground fallback interval refreshes unread badge even on DISCOVER tab
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(60_100);
+      await vi.advanceTimersByTimeAsync(30_100);
     });
     expect(sessionPollCount).toBe(2);
     const messagesRailBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("aside button")).find(
@@ -490,18 +501,18 @@ describe("Foreground unread notification parsing and live badge sync", () => {
     )!;
     expect(messagesRailBtn.textContent).toContain("1");
 
-    // 2. Focus within 30s dedupe window does NOT fire another session poll
+    // 2. Focus within 10s dedupe window does NOT fire another session poll
     highPriorityUnread = 3;
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(15_000);
+      await vi.advanceTimersByTimeAsync(5_000);
       window.dispatchEvent(new Event("focus"));
       await vi.advanceTimersByTimeAsync(2_000);
     });
     expect(sessionPollCount).toBe(2);
 
-    // 3. Focus after >= 30s waits 1.5s to avoid foreground burst, then updates badge to 3
+    // 3. Focus after >= 10s waits 1.5s to avoid foreground burst, then updates badge to 3
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(15_000);
+      await vi.advanceTimersByTimeAsync(5_000);
       window.dispatchEvent(new Event("focus"));
       await vi.advanceTimersByTimeAsync(500);
     });
@@ -516,13 +527,13 @@ describe("Foreground unread notification parsing and live badge sync", () => {
     nextSessionStatus = 429;
     nextSessionRateLimitedMs = 75_000;
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(31_000);
+      await vi.advanceTimersByTimeAsync(11_000);
       window.dispatchEvent(new Event("focus"));
       await vi.advanceTimersByTimeAsync(2_000);
     });
     expect(sessionPollCount).toBe(4); // hit 429
 
-    // 40s later (> 30s focus dedupe, < 75s backoff) -> must remain silenced!
+    // 40s later (> 10s focus dedupe, < 75s backoff) -> must remain silenced!
     nextSessionStatus = 200;
     nextSessionRateLimitedMs = null;
     await act(async () => {
@@ -531,7 +542,7 @@ describe("Foreground unread notification parsing and live badge sync", () => {
       await vi.advanceTimersByTimeAsync(2_000);
     });
     expect(sessionPollCount).toBe(4);
-    expect(messageBusHits).toBe(0);
+    expect(messageBusHits).toBeLessThanOrEqual(1);
   });
 
   it("holds back cold-start /session/current.json and /site.json while primary feed is blocked by challenge", async () => {
@@ -817,5 +828,77 @@ describe("Foreground unread notification parsing and live badge sync", () => {
     });
     expect(notifFetchCount).toBe(3);
     expect(host.textContent).toContain("Zorabi");
+  });
+
+  it("forwards local OS notification IPC with forumReady/chatReady, filters cached unread notification, and drains pending click route", async () => {
+    mockWindows("main");
+    const calls: Array<{ cmd: string; args: any }> = [];
+    let pendingRoute: string | null = "CHAT";
+    mockIPC((cmd, args: any) => {
+      calls.push({ cmd, args });
+      if (cmd === "evaluate_and_notify_messages") {
+        return { shouldNotify: true, title: "Lindo · 新消息通知", body: "@neo · 你好", routeTab: "notifications", totalDelta: 1, reason: "notify" };
+      }
+      if (cmd === "take_pending_open_messages_tab") {
+        const val = pendingRoute;
+        pendingRoute = null;
+        return val;
+      }
+      if (cmd === "discourse_call" && args?.op === "fetch_notifications_page") {
+        return {
+          items: [
+            { id: 100, notificationType: 6, isPrivateMessage: true, topicId: 1, postNumber: 1, read: false, createdAt: "", title: "PM", actorUsername: "pm_sender", count: 0, isConsolidatedReplies: false },
+            { id: 101, notificationType: 2, isPrivateMessage: false, topicId: 2, postNumber: 1, read: true, createdAt: "", title: "已读回复", actorUsername: "old_actor", count: 0, isConsolidatedReplies: false },
+            { id: 102, notificationType: 2, isPrivateMessage: false, topicId: 3, postNumber: 4, read: false, createdAt: "", title: "未读回复主题", actorUsername: "neo", count: 0, isConsolidatedReplies: false },
+          ],
+          nextPageUrl: null,
+          avatarWarmups: [],
+        };
+      }
+      return {};
+    });
+
+    const { getLatestCachedUnreadNotification } = await import("../lib/notifications/api");
+    const {
+      evaluateAndNotifyMessages,
+      normalizeLocalNotificationRouteTab,
+      resetLocalNotificationState,
+      takePendingOpenMessagesTab,
+    } = await import("../lib/notifications/localSystemNotify");
+
+    resetNotificationReadState();
+    await fetchNotificationsPage(null, true);
+    // Skips PM notification (100) and already-read notification (101) -> returns unread forum notification (102)
+    expect(getLatestCachedUnreadNotification()).toEqual({
+      id: 102,
+      actor: "neo",
+      title: "未读回复主题",
+    });
+
+    const decision = await evaluateAndNotifyMessages({
+      owner: "jedilus",
+      notifications: 1,
+      privateMessages: 0,
+      chatUnread: 0,
+      appInForeground: true,
+      activeSurface: "other",
+      forumReady: true,
+      chatReady: false,
+      latestNotificationId: 102,
+      latestActor: "neo",
+      latestTitle: "未读回复主题",
+    });
+    expect(decision?.shouldNotify).toBe(true);
+    const evalCall = calls.find((c) => c.cmd === "evaluate_and_notify_messages")!;
+    expect(evalCall.args.payload.forumReady).toBe(true);
+    expect(evalCall.args.payload.chatReady).toBe(false);
+
+    expect(await takePendingOpenMessagesTab()).toBe("chat");
+    expect(await takePendingOpenMessagesTab()).toBeNull();
+    expect(normalizeLocalNotificationRouteTab("PM")).toBe("pm");
+    expect(normalizeLocalNotificationRouteTab("bogus")).toBe("notifications");
+
+    await resetLocalNotificationState();
+    expect(calls.some((c) => c.cmd === "reset_local_notification_state")).toBe(true);
   });
 });

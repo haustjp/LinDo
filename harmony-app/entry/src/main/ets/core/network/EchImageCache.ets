@@ -391,6 +391,10 @@ export class EchImageCache {
       && !/\.gif(?:[?#]|$)/i.test(url);
   }
 
+  static clearMemoryCaches(): void {
+    EchImageCache.animatedPosterMap.clear();
+  }
+
   static clearDiskCache(): number {
     EchImageCache.cacheEpoch += 1;
     EchImageCache.inFlight.forEach((job: ImageJob) => EchImageCache.queue.cancel(job.slot));
@@ -879,7 +883,7 @@ export class EchImageCache {
       }
       if (webRes.ok && webRes.base64.length > 0) {
         try {
-          const pngBytes: Uint8Array = EchImageCache.base64Helper.decodeSync(webRes.base64);
+          const pngBytes: Uint8Array = await EchImageCache.base64Helper.decode(webRes.base64);
           if (EchImageCache.isPngBytes(pngBytes)) {
             const pngBuf: ArrayBuffer = EchImageCache.sliceExactArrayBuffer(pngBytes);
             await EchImageCache.writeFile(rasterPath, pngBuf, stale);
@@ -1519,7 +1523,7 @@ export class EchImageCache {
       const bin: BinaryFetchResult = await ArkWebApiBridge.shared().fetchBinaryBase64Detailed(url, abandoned, onAttempt);
       if (bin.ok && bin.base64.length > 0) {
         try {
-          const decoded: Uint8Array = EchImageCache.base64Helper.decodeSync(bin.base64);
+          const decoded: Uint8Array = await EchImageCache.base64Helper.decode(bin.base64);
           if (EchImageCache.isValidImagePayload(decoded)) {
             return new NetStackImageAttempt(200, decoded, false, false);
           }
@@ -1590,7 +1594,7 @@ export class EchImageCache {
       const bin: BinaryFetchResult = await ArkWebApiBridge.shared().fetchBinaryBase64Detailed(url, abandoned, onAttempt);
       if (bin.ok && bin.base64.length > 0) {
         try {
-          const decoded: Uint8Array = EchImageCache.base64Helper.decodeSync(bin.base64);
+          const decoded: Uint8Array = await EchImageCache.base64Helper.decode(bin.base64);
           if (EchImageCache.isValidImagePayload(decoded)) {
             return new NetStackImageAttempt(200, decoded, false, false);
           }

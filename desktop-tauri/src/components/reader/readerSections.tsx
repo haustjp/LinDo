@@ -341,16 +341,26 @@ export function LazyReaderLoad({ label, load, onScrollUp = false }: {
     if (onScrollUp && root) {
       let previousTop = root.scrollTop;
       let touchY = 0;
+      let lastCheckAt = -Infinity;
+      const scheduleCheck = () => {
+        if (started) return;
+        // Cheap scrollTop pre-gate avoids 240Hz synchronous getBoundingClientRect() when far down a long topic.
+        if (root.scrollTop > 900) return;
+        const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+        if (now - lastCheckAt < 60 && root.scrollTop > 2) return;
+        lastCheckAt = now;
+        check();
+      };
       const scroll = () => {
-        if (root.scrollTop < previousTop) check();
+        if (root.scrollTop < previousTop) scheduleCheck();
         previousTop = root.scrollTop;
       };
       // At the very top a wheel or touch gesture can arrive without a scroll event.
-      const wheel = (e: WheelEvent) => { if (!e.ctrlKey && e.deltaY < 0) check(); };
+      const wheel = (e: WheelEvent) => { if (!e.ctrlKey && e.deltaY < 0) scheduleCheck(); };
       const touchStart = (e: TouchEvent) => { touchY = e.touches[0]?.clientY ?? 0; };
       const touchMove = (e: TouchEvent) => {
         const y = e.touches[0]?.clientY ?? touchY;
-        if (e.touches.length === 1 && y > touchY) check();
+        if (e.touches.length === 1 && y > touchY) scheduleCheck();
         touchY = y;
       };
       root.addEventListener("scroll", scroll, { passive: true });
@@ -819,6 +829,88 @@ export function normalizeUserSignatureHtml(rawSignature?: string | null): string
   return trimmed;
 }
 
+// Shared module-level observer for all mounted PostSignature elements:
+// avoids N IntersectionObservers, N visibilitychange listeners, and mid-scroll React setState re-renders.
+const signatureRegistry = new Map<HTMLDivElement, { playAnimated: boolean; inViewport: boolean }>();
+let sharedSignatureObserver: IntersectionObserver | null = null;
+let sharedSignatureVisibilityHooked = false;
+
+function syncSingleSignaturePlayback(el: HTMLDivElement, playAnimated: boolean, inViewport: boolean): void {
+  const docVisible = typeof document === "undefined" || !document.hidden;
+  const shouldRun = playAnimated && inViewport && docVisible;
+  if (inViewport) {
+    el.removeAttribute("data-sig-offscreen");
+  } else {
+    el.setAttribute("data-sig-offscreen", "1");
+  }
+  el.classList.toggle("lindo-post-signature--static", !shouldRun);
+  const svgs = el.querySelectorAll("svg");
+  if (svgs.length > 0) {
+    svgs.forEach((svg) => {
+      try {
+        const animSvg = svg as SVGSVGElement & {
+          pauseAnimations?: () => void;
+          unpauseAnimations?: () => void;
+        };
+        if (!shouldRun) {
+          animSvg.pauseAnimations?.();
+        } else {
+          animSvg.unpauseAnimations?.();
+        }
+      } catch {
+        // ignore SVG SMIL API absence in jsdom
+      }
+    });
+  }
+}
+
+function handleSharedSignatureVisibilityChange(): void {
+  for (const [el, state] of signatureRegistry.entries()) {
+    syncSingleSignaturePlayback(el, state.playAnimated, state.inViewport);
+  }
+}
+
+function registerSignatureElement(el: HTMLDivElement, playAnimated: boolean): () => void {
+  const entry = { playAnimated, inViewport: true };
+  signatureRegistry.set(el, entry);
+  syncSingleSignaturePlayback(el, playAnimated, true);
+  if (typeof IntersectionObserver !== "undefined") {
+    if (!sharedSignatureObserver) {
+      sharedSignatureObserver = new IntersectionObserver(
+        (entries) => {
+          for (const ioEntry of entries) {
+            const target = ioEntry.target as HTMLDivElement;
+            const rec = signatureRegistry.get(target);
+            if (!rec) continue;
+            if (rec.inViewport !== ioEntry.isIntersecting) {
+              rec.inViewport = ioEntry.isIntersecting;
+              syncSingleSignaturePlayback(target, rec.playAnimated, rec.inViewport);
+            }
+          }
+        },
+        { rootMargin: "96px 0px" }
+      );
+    }
+    sharedSignatureObserver.observe(el);
+  }
+  if (!sharedSignatureVisibilityHooked && typeof document !== "undefined") {
+    sharedSignatureVisibilityHooked = true;
+    document.addEventListener("visibilitychange", handleSharedSignatureVisibilityChange);
+  }
+  return () => {
+    signatureRegistry.delete(el);
+    sharedSignatureObserver?.unobserve(el);
+    if (signatureRegistry.size === 0) {
+      sharedSignatureObserver?.disconnect();
+      sharedSignatureObserver = null;
+      if (sharedSignatureVisibilityHooked && typeof document !== "undefined") {
+        sharedSignatureVisibilityHooked = false;
+        document.removeEventListener("visibilitychange", handleSharedSignatureVisibilityChange);
+      }
+    }
+  };
+}
+
 export const MemoizedPostSignature = React.memo<{
   rawSignature: string;
   playAnimated: boolean;
@@ -827,7 +919,6 @@ export const MemoizedPostSignature = React.memo<{
 }>(
   ({ rawSignature, playAnimated, currentTopicId, onCookedClick }) => {
     const sigRef = useRef<HTMLDivElement | null>(null);
-    const [inViewport, setInViewport] = useState(true);
     const markup = useMemo(() => {
       const normalized = normalizeUserSignatureHtml(rawSignature);
       const html = normalized && prepareCookedHtml(normalized, { currentTopicId }).trim();
@@ -843,58 +934,17 @@ export const MemoizedPostSignature = React.memo<{
 
     useEffect(() => {
       const el = sigRef.current;
-      if (!el || !markup || typeof IntersectionObserver === "undefined") return;
-      const io = new IntersectionObserver(
-        (entries) => {
-          const entry = entries[0];
-          if (entry) {
-            setInViewport(entry.isIntersecting);
-          }
-        },
-        { rootMargin: "96px 0px" }
-      );
-      io.observe(el);
-      return () => io.disconnect();
-    }, [markup]);
-
-    useEffect(() => {
-      const el = sigRef.current;
       if (!el || !markup) return;
-      const syncSvgPlayback = () => {
-        const docVisible = typeof document === "undefined" || !document.hidden;
-        const shouldRun = playAnimated && inViewport && docVisible;
-        el.querySelectorAll("svg").forEach((svg) => {
-          try {
-            const animSvg = svg as SVGSVGElement & {
-              pauseAnimations?: () => void;
-              unpauseAnimations?: () => void;
-            };
-            if (!shouldRun) {
-              animSvg.pauseAnimations?.();
-            } else {
-              animSvg.unpauseAnimations?.();
-            }
-          } catch {
-            // ignore SVG SMIL API absence in jsdom
-          }
-        });
-      };
-      syncSvgPlayback();
-      document.addEventListener("visibilitychange", syncSvgPlayback);
-      return () => {
-        document.removeEventListener("visibilitychange", syncSvgPlayback);
-      };
-    }, [markup, playAnimated, inViewport]);
+      return registerSignatureElement(el, playAnimated);
+    }, [markup, playAnimated]);
 
     if (!markup) return null;
-    const effectivePlay = playAnimated && inViewport;
     return (
       <div
         ref={sigRef}
         data-post-signature="1"
-        data-sig-offscreen={inViewport ? undefined : "1"}
         onClick={onCookedClick}
-        className={`lindo-post-signature${effectivePlay ? "" : " lindo-post-signature--static"}`}
+        className={`lindo-post-signature${playAnimated ? "" : " lindo-post-signature--static"}`}
         dangerouslySetInnerHTML={markup}
       />
     );

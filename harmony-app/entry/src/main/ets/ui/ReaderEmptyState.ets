@@ -1,18 +1,19 @@
 import { LengthMetricsUnit } from '@kit.ArkUI';
 import { LinDoCopy } from '../core/copy/LinDoCopy';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette } from '../core/theme/LinDoPalette';
+import { LinDoIcon } from '../components/LinDoIcon';
 import { AppIconArtworkKey, LinDoIconArtworkView } from './LinDoAppIcon';
 
 /**
  * 阅读区未选帖空态背景与统一 App Logo 组合（1:1 对齐 Android `ReaderEmptyState.kt`）：
- * - 限宽 560×400vp Canvas：径向 brandGold 柔光 (0.07 -> 0) + 圆形衰减 18vp 点阵；
- * - 居中两张倾斜 (-17° / +13°) 纸页（fill=lerp(canvas, brandGold, 0.08)，3 条淡入行线，brandGold V-notch 书签）；
- * - 92×92vp 统一 App Logo（`LinDoIconArtworkView`）+ `"选一篇帖子，开始阅读"`。
+ * - 极简主题或 hideMascot 时渲染精简 56vp 书本图标 + 文案（0 Canvas 开销）；
+ * - 常规模式渲染限宽 560×400vp Canvas 柔光点阵 + 倾斜纸页 + 92×92vp 统一 App Logo。
  */
 @Component
 export struct ReaderEmptyState {
   @Prop @Watch('onPaletteChange') palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
-  @Prop appIconArtwork: AppIconArtworkKey = 'lin_auto';
+  @Prop appIconArtwork: AppIconArtworkKey = 'emblem_auto';
+  @Prop hideMascot: boolean = false;
 
   private bgSettings: RenderingContextSettings = new RenderingContextSettings(true);
   private bgCtx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.bgSettings, LengthMetricsUnit.PX);
@@ -194,55 +195,78 @@ export struct ReaderEmptyState {
   }
 
   build() {
-    Stack({ alignContent: Alignment.Center }) {
-      Canvas(this.bgCtx)
-        .width('100%')
-        .height('100%')
-        .constraintSize({ maxWidth: 560, maxHeight: 400 })
-        .onReady(() => {
-          this.bgReady = true;
-          this.drawBackdrop();
-        })
-        .onAreaChange((_oldArea: Area, newArea: Area) => {
-          this.bgW = this.toPx(Number(newArea.width));
-          this.bgH = this.toPx(Number(newArea.height));
-          if (this.bgReady) {
-            this.drawBackdrop();
-          }
-          if (this.paperReady) {
-            this.drawTiltedPapers();
-          }
-        })
-
-      Column({ space: 12 }) {
+    if (this.hideMascot || this.palette.isLightweight) {
+      Column({ space: 14 }) {
         Stack({ alignContent: Alignment.Center }) {
-          Canvas(this.paperCtx)
-            .width(220)
-            .height(133)
-            .onReady(() => {
-              this.paperReady = true;
-              this.drawTiltedPapers();
-            })
-
-          LinDoIconArtworkView({
-            artwork: this.palette.isLightweight ? 'official' : this.appIconArtwork,
-            sizeVp: 92,
-            isDark: this.palette.isDark
-          })
+          LinDoIcon({ name: 'BookOpen', sizeVp: 26, color: this.palette.inkTertiary })
         }
-        .width(220)
-        .height(133)
+        .width(56)
+        .height(56)
+        .borderRadius(this.palette.isLightweight ? 0 : 16)
+        .backgroundColor(this.palette.subtleSurface)
+        .border({ width: 0.5, color: this.palette.hairline })
 
         Text(LinDoCopy.EMPTY_READER_PLACEHOLDER)
-          .fontSize(16)
+          .fontSize(15)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.inkSecondary)
       }
+      .width('100%')
+      .height('100%')
+      .justifyContent(FlexAlign.Center)
       .alignItems(HorizontalAlign.Center)
+      .backgroundColor(this.palette.canvas)
+    } else {
+      Stack({ alignContent: Alignment.Center }) {
+        Canvas(this.bgCtx)
+          .width('100%')
+          .height('100%')
+          .constraintSize({ maxWidth: 560, maxHeight: 400 })
+          .onReady(() => {
+            this.bgReady = true;
+            this.drawBackdrop();
+          })
+          .onAreaChange((_oldArea: Area, newArea: Area) => {
+            this.bgW = this.toPx(Number(newArea.width));
+            this.bgH = this.toPx(Number(newArea.height));
+            if (this.bgReady) {
+              this.drawBackdrop();
+            }
+            if (this.paperReady) {
+              this.drawTiltedPapers();
+            }
+          })
+
+        Column({ space: 12 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            Canvas(this.paperCtx)
+              .width(220)
+              .height(133)
+              .onReady(() => {
+                this.paperReady = true;
+                this.drawTiltedPapers();
+              })
+
+            LinDoIconArtworkView({
+              artwork: this.appIconArtwork,
+              sizeVp: 92,
+              isDark: this.palette.isDark
+            })
+          }
+          .width(220)
+          .height(133)
+
+          Text(LinDoCopy.EMPTY_READER_PLACEHOLDER)
+            .fontSize(16)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.inkSecondary)
+        }
+        .alignItems(HorizontalAlign.Center)
+      }
+      .width('100%')
+      .height('100%')
+      .clip(true)
+      .backgroundColor(this.palette.canvas)
     }
-    .width('100%')
-    .height('100%')
-    .clip(true)
-    .backgroundColor(this.palette.canvas)
   }
 }

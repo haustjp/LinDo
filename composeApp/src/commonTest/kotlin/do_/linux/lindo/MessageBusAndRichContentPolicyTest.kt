@@ -121,14 +121,14 @@ class MessageBusAndRichContentPolicyTest {
             assertEquals(25_000L, dRl)
             assertEquals(1, pollLog.size, "Must respect global rate-limit cooldown")
 
-            // 4. 429 / 403 exponential backoff (45s -> 90s -> capped 180s)
+            // 4. 429 / 403 exponential backoff (60s -> 120s -> capped 180s)
             globalRateLimitMs = 0L
             nextResp = 429 to "Too Many Requests"
             val d429First = client.pollOnceInternal()
-            assertEquals(45_000L, d429First)
+            assertEquals(60_000L, d429First)
             assertEquals(1, client.consecutiveFailures)
             val d429Second = client.pollOnceInternal()
-            assertEquals(90_000L, d429Second)
+            assertEquals(120_000L, d429Second)
             assertEquals(2, client.consecutiveFailures)
             nextResp = 403 to "Forbidden"
             val d403Third = client.pollOnceInternal()

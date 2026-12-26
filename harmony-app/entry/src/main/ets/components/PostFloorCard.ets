@@ -39,6 +39,8 @@ import { LinDoIcon } from './LinDoIcon';
 import { PostGrantedBadgeIcon, SmartAvatar, UserTitleTag } from '../ui/components/SmartAvatarAndBadges';
 import { LinDoWaveDots } from '../ui/LinDoMascot';
 import { EchImage } from './EchImage';
+import { TopicExportEngine } from '../core/export/TopicExportEngine';
+import { extractInlineReplyImageUrls, formatExactPostTime } from '../ui/InlineReplyHelpers';
 import { PostRichContent } from './PostRichContent';
 import { PostSignatureView } from './PostSignatureView';
 import { LinearParentPostExpanderSection } from '../ui/ReaderModeComponents';
@@ -525,8 +527,14 @@ export struct PostFloorCard {
   @Prop immersiveReaderActive: boolean = false;
   @Prop bodyFontFamily: string = '';
   @Prop bodyFontDeltaFp: number = 0;
+  @Prop paneWidthVp: number = 390;
+  @Prop showExactPostTime: boolean = false;
+  @Prop compactAdjacentReplyQuote: boolean = true;
+  @Prop previousPostNumber: number = 0;
+  @Prop @Watch('onExternalExpandChanged') externalChildRepliesExpanded: boolean = false;
 
   resolveStreamIds: () => number[] = () => [];
+  onToggleChildRepliesExpanded: ((postId: number, expanded: boolean) => void) | null = null;
   onToggleLike: (post: PostItem, reactionId: string) => void = () => {};
   onToggleBookmark: (post: PostItem) => void = () => {};
   onOpenBookmarkReminder: (post: PostItem) => void = () => {};
@@ -552,6 +560,9 @@ export struct PostFloorCard {
 
   @State private showReactionPicker: boolean = false;
   @State private showMoreActions: boolean = false;
+  @State private showCopyContentMenu: boolean = false;
+  @State private copiedContentFeedback: boolean = false;
+  @State private openChildMoreMenuId: number = 0;
   @State private copiedFloorLink: boolean = false;
   @State private showBoostComposer: boolean = false;
   @State private showBoostEmojiBar: boolean = false;
@@ -574,6 +585,7 @@ export struct PostFloorCard {
   private lastPostId: number = 0;
   private likeBounceTimerId: number = -1;
   private copyLinkTimerId: number = -1;
+  private copyContentTimerId: number = -1;
   private disposed: boolean = false;
 
   aboutToAppear(): void {
@@ -581,6 +593,12 @@ export struct PostFloorCard {
     this.lastPostId = this.post.id;
     this.maybeFetchReplyParent();
     this.applyDefaultExpandIfNeeded();
+    if (this.externalChildRepliesExpanded && !this.childRepliesExpanded) {
+      this.childRepliesExpanded = true;
+      if (this.localChildReplies.length < this.post.replyCount && this.remoteChildReplies.length === 0 && !this.childRepliesLoading) {
+        this.fetchRemoteChildReplies(true);
+      }
+    }
   }
 
   aboutToDisappear(): void {
@@ -592,6 +610,21 @@ export struct PostFloorCard {
     if (this.copyLinkTimerId >= 0) {
       clearTimeout(this.copyLinkTimerId);
       this.copyLinkTimerId = -1;
+    }
+    if (this.copyContentTimerId >= 0) {
+      clearTimeout(this.copyContentTimerId);
+      this.copyContentTimerId = -1;
+    }
+  }
+
+  private onExternalExpandChanged(): void {
+    if (this.externalChildRepliesExpanded) {
+      if (!this.childRepliesExpanded) {
+        this.childRepliesExpanded = true;
+      }
+      if (this.localChildReplies.length < this.post.replyCount && this.remoteChildReplies.length === 0 && !this.childRepliesLoading) {
+        this.fetchRemoteChildReplies(true);
+      }
     }
   }
 
@@ -666,12 +699,15 @@ export struct PostFloorCard {
       this.boostsExpandedAll = false;
       this.showReactionPicker = false;
       this.showMoreActions = false;
+      this.showCopyContentMenu = false;
+      this.copiedContentFeedback = false;
+      this.openChildMoreMenuId = 0;
       this.showBoostComposer = false;
       this.showBoostEmojiBar = false;
       this.boostText = '';
       this.boostSubmitting = false;
       this.remoteChildReplies = [];
-      this.childRepliesExpanded = false;
+      this.childRepliesExpanded = this.externalChildRepliesExpanded;
       this.childRepliesLoading = false;
       this.childRepliesError = '';
       this.childLikeOverrides = new Map<number, boolean>();
@@ -680,6 +716,9 @@ export struct PostFloorCard {
       this.likeBounceScale = 1.0;
       this.maybeFetchReplyParent();
       this.applyDefaultExpandIfNeeded();
+      if (this.externalChildRepliesExpanded && this.localChildReplies.length < this.post.replyCount && !this.childRepliesLoading) {
+        this.fetchRemoteChildReplies(true);
+      }
     }
   }
 
@@ -994,11 +1033,83 @@ export struct PostFloorCard {
     return Math.max(this.post.replyCount, this.localChildReplies.length, this.remoteChildReplies.length);
   }
 
+  private formattedTimestamp(isoRaw: string): string {
+    return this.showExactPostTime ? formatExactPostTime(isoRaw) : formatRelativeTime(isoRaw);
+  }
+
   private childMetaLabel(cr: PostItem): string {
-    return cr.postNumber.toString() + ' 楼 · ' + formatRelativeTime(cr.createdAtIso);
+    return cr.postNumber.toString() + ' 楼 · ' + this.formattedTimestamp(cr.createdAtIso);
+  }
+
+  private copyPostBody(target: PostItem, asMarkdown: boolean, updateButtonState: boolean): void {
+    const content: string = asMarkdown
+      ? TopicExportEngine.cookedHtmlToMarkdown(target.cookedHtml)
+      : TopicExportEngine.cookedHtmlToPlainText(target.cookedHtml);
+    if (content.trim().length === 0) {
+      this.onToast('该楼层暂无可复制的正文');
+      return;
+    }
+    try {
+      const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, content);
+      pasteboard.getSystemPasteboard().setData(data).then(() => {
+        if (this.disposed) {
+          return;
+        }
+        this.onToast(asMarkdown ? '已复制本楼 Markdown' : '已复制本楼纯文本');
+        if (updateButtonState) {
+          this.copiedContentFeedback = true;
+          if (this.copyContentTimerId >= 0) {
+            clearTimeout(this.copyContentTimerId);
+          }
+          this.copyContentTimerId = setTimeout(() => {
+            this.copyContentTimerId = -1;
+            if (!this.disposed) {
+              this.copiedContentFeedback = false;
+            }
+          }, 1500);
+        }
+      }).catch(() => {
+        if (!this.disposed) {
+          this.onToast('复制失败');
+        }
+      });
+    } catch (_err) {
+      this.onToast('复制失败');
+    }
+  }
+
+  private copySpecificFloorLink(postNumber: number): void {
+    const url: string = 'https://linux.do/t/topic/' + this.topicId.toString() + '/' + postNumber.toString();
+    try {
+      const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, url);
+      pasteboard.getSystemPasteboard().setData(data).then(() => {
+        if (!this.disposed) {
+          this.onToast('已复制楼层链接');
+        }
+      }).catch(() => {
+        if (!this.disposed) {
+          this.onToast('复制失败');
+        }
+      });
+    } catch (_err) {
+      this.onToast('复制失败');
+    }
+  }
+
+  private openInlineChildImages(urls: string[], idx: number): void {
+    const items: RichImageItem[] = [];
+    for (let i = 0; i < urls.length; i++) {
+      items.push(new RichImageItem(urls[i], '', 0, 0, urls[i]));
+    }
+    if (items.length > 0) {
+      this.onOpenImages(items, Math.max(0, Math.min(items.length - 1, idx)));
+    }
   }
 
   private isChildLiked(cr: PostItem): boolean {
+    if (this.childLikeTick < 0) {
+      return cr.likedByMe;
+    }
     const override: boolean | undefined = this.childLikeOverrides.get(cr.id);
     if (override !== undefined) {
       return override;
@@ -1007,6 +1118,9 @@ export struct PostFloorCard {
   }
 
   private displayChildLikes(cr: PostItem): number {
+    if (this.childLikeTick < 0) {
+      return cr.likeCount;
+    }
     const override: number | undefined = this.childLikeCountOverrides.get(cr.id);
     if (override !== undefined) {
       return override;
@@ -1137,9 +1251,15 @@ export struct PostFloorCard {
   private async toggleChildReplies(): Promise<void> {
     if (this.childRepliesExpanded) {
       this.childRepliesExpanded = false;
+      if (this.onToggleChildRepliesExpanded !== null) {
+        this.onToggleChildRepliesExpanded(this.post.id, false);
+      }
       return;
     }
     this.childRepliesExpanded = true;
+    if (this.onToggleChildRepliesExpanded !== null) {
+      this.onToggleChildRepliesExpanded(this.post.id, true);
+    }
     if (this.remoteChildReplies.length === 0) {
       await this.fetchRemoteChildReplies();
     }
@@ -1237,10 +1357,28 @@ export struct PostFloorCard {
   }
 
   private floorTimeMetaLabel(): string {
+    const t: string = this.formattedTimestamp(this.post.createdAtIso);
     if (this.post.postNumber > 1) {
-      return this.post.postNumber.toString() + ' 楼 · ' + formatRelativeTime(this.post.createdAtIso);
+      return this.post.postNumber.toString() + ' 楼 · ' + t;
     }
-    return formatRelativeTime(this.post.createdAtIso);
+    return t;
+  }
+
+  private isCompactAdjacentReplyBanner(): boolean {
+    return this.compactAdjacentReplyQuote &&
+      this.previousPostNumber > 0 &&
+      this.post.replyToPostNumber === this.previousPostNumber;
+  }
+
+  private shouldStackFooterReactionsAbove(): boolean {
+    const rxCount: number = this.displayReactions().length;
+    return rxCount > 0 &&
+      this.effectiveReplyCount() > 0 &&
+      (this.paneWidthVp < 460 || (this.paneWidthVp < 560 && rxCount >= 3));
+  }
+
+  private footerActionButtonWidth(): number {
+    return this.paneWidthVp < 360 ? 40 : 44;
   }
 
   build() {
@@ -1523,6 +1661,24 @@ export struct PostFloorCard {
                 onToast: (msg: string) => {
                   this.onToast(msg);
                 }
+              })
+            } else if (this.isCompactAdjacentReplyBanner()) {
+              Row({ space: 6 }) {
+                Text('↩ 回复 ' + (this.replyBannerAuthor().length > 0 ? ('@' + this.replyBannerAuthor()) : ('#' + this.post.replyToPostNumber.toString())) + ' · #' + this.post.replyToPostNumber.toString())
+                  .fontSize(12 * this.fontScale)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.inkTertiary)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .flexShrink(1)
+              }
+              .width('100%')
+              .margin({ top: 5 })
+              .padding({ left: 8, top: 2, bottom: 2 })
+              .border({ width: { left: 2 }, color: this.palette.hairline })
+              .alignItems(VerticalAlign.Center)
+              .onClick(() => {
+                this.onJumpToFloor(this.post.replyToPostNumber, this.post.postNumber);
               })
             } else {
               Row({ space: 8 }) {
@@ -2040,211 +2196,57 @@ export struct PostFloorCard {
             .transition(this.panelTransition())
           }
 
-          // 单行统一底栏（1:1 对齐 Android：左=表态芯片+子回复数，右=♡/🚀/⋯/↩）
-          Row() {
-            Scroll() {
-              Row({ space: 10 }) {
-                ForEach(this.displayReactions(), (rc: PostReactionChip) => {
-                  Row({ space: 5 }) {
-                    PostReactionGlyph({
-                      reactionId: rc.id,
-                      sizeVp: 18,
-                      active: this.isReactionMine(rc.id),
-                      palette: this.palette
-                    })
-                    Text(rc.count.toString())
-                      .fontSize(13.5)
-                      .fontWeight(this.isReactionMine(rc.id) ? FontWeight.Bold : FontWeight.Medium)
-                      .fontColor(this.isReactionMine(rc.id) ? this.palette.brandGold :
-                        (this.canReactToPost() ? this.palette.inkSecondary : withHexAlpha(this.palette.inkSecondary, 'B8')))
-                  }
-                  .height(30)
-                  .padding({ left: this.isReactionMine(rc.id) ? 8 : 2, right: this.isReactionMine(rc.id) ? 8 : 2 })
-                  .borderRadius(15)
-                  .backgroundColor(this.isReactionMine(rc.id) ? withHexAlpha(this.palette.activeChipBg, 'A6') : Color.Transparent)
-                  .alignItems(VerticalAlign.Center)
-                  .onClick(() => {
-                    if (!this.canReactToPost()) {
-                      this.onToast(this.reactionBlockedToast());
-                      return;
-                    }
-                    this.triggerLikeBounce();
-                    this.onToggleLike(this.post, rc.id);
-                  })
-                  .gesture(
-                    LongPressGesture({ repeat: false })
-                      .onAction(() => {
-                        this.onInspectReactionUsers(this.post);
-                      })
-                  )
-                }, (rc: PostReactionChip) =>
-                  rc.id + '_' + rc.count.toString() + '_' + (this.isReactionMine(rc.id) ? '1' : '0') + '_' +
-                    this.emojiCatalogVersion.toString())
-
-                if (this.displayReactions().length > 0 && this.effectiveReplyCount() > 0) {
-                  Text('·')
-                    .fontSize(13)
-                    .fontColor(withHexAlpha(this.palette.inkTertiary, 'A6'))
-                }
-
-                if (this.effectiveReplyCount() > 0) {
-                  Row({ space: 3.5 }) {
-                    Text(this.effectiveReplyCount().toString() + ' 条回复')
-                      .fontSize(12.8)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.childRepliesExpanded ? this.palette.brandGold : this.palette.inkSecondary)
-                    LinDoIcon({
-                      name: this.childRepliesExpanded ? 'ChevronUp' : 'ChevronDown',
-                      sizeVp: 13.5,
-                      color: this.childRepliesExpanded ? this.palette.brandGold : this.palette.inkTertiary
-                    })
-                  }
-                  .height(30)
-                  .padding({ left: 4, right: 4 })
-                  .alignItems(VerticalAlign.Center)
-                  .onClick(() => {
-                    this.toggleChildReplies();
-                  })
-                }
+          // 单行/双行自适应底栏（沉浸模式仅留子回复折叠；窄屏 LD-102 表情独占上行 + 右缘渐隐，底行专留 N 条回复 + 互动按钮）
+          if (this.immersiveReaderActive) {
+            if (this.effectiveReplyCount() > 0) {
+              Row() {
+                this.renderChildRepliesToggle()
               }
+              .width('100%')
+              .padding({ top: 4 })
               .alignItems(VerticalAlign.Center)
             }
-            .scrollable(ScrollDirection.Horizontal)
-            .align(Alignment.Start)
-            .scrollBar(BarState.Off)
-            .friction(HARMONY_LIST_FRICTION)
-            .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
-            .layoutWeight(1)
-
-            // 右侧交互按钮群
-            Row({ space: 0 }) {
-              Stack({ alignContent: Alignment.Center }) {
-                if (this.post.myReactionId.length > 0 && this.post.myReactionId !== 'heart') {
-                  PostReactionGlyph({
-                    reactionId: this.post.myReactionId,
-                    sizeVp: 18,
-                    active: true,
-                    palette: this.palette
-                  })
-                } else {
-                  LinDoIcon({
-                    name: this.post.likedByMe || this.post.myReactionId.length > 0 ? 'HeartFilled' : 'Heart',
-                    sizeVp: 19,
-                    color: !this.canReactToPost() ? this.palette.inkTertiary :
-                      (this.post.likedByMe || this.post.myReactionId.length > 0 ? '#E11D48' :
-                        (this.showReactionPicker ? this.palette.brandGold : this.palette.inkSecondary))
-                  })
-                }
+          } else if (this.shouldStackFooterReactionsAbove()) {
+            Column({ space: 2 }) {
+              this.renderReactionStrip(true)
+              Row() {
+                this.renderChildRepliesToggle()
+                Blank()
+                this.renderFloorActionButtons()
               }
-              .width(48)
-              .height(48)
-              .accessibilityText(!this.canReactToPost() ? this.reactionBlockedToast() :
-                (this.post.likedByMe || this.post.myReactionId.length > 0 ? '取消表态' : '点赞，长按选择表情'))
-              .opacity(this.canReactToPost() ? 1.0 : 0.36)
-              .scale({ x: this.likeBounceScale, y: this.likeBounceScale })
-              .onClick(() => {
-                if (this.showReactionPicker) {
-                  this.showReactionPicker = false;
-                  return;
-                }
-                if (!this.canReactToPost()) {
-                  this.onToast(this.reactionBlockedToast());
-                  return;
-                }
-                this.triggerLikeBounce();
-                this.onToggleLike(this.post, this.post.myReactionId.length > 0 ? this.post.myReactionId : 'heart');
-              })
-              .gesture(
-                LongPressGesture({ repeat: false })
-                  .onAction(() => {
-                    this.toggleReactionPicker();
-                  })
-              )
-
-              if (this.canShowBoostAction()) {
-                Stack({ alignContent: Alignment.Center }) {
-                  LinDoIcon({
-                    name: 'BoostRocket',
-                    sizeVp: 20,
-                    color: this.showBoostComposer ? this.palette.accent : this.palette.inkSecondary
-                  })
-                }
-                .width(48)
-                .height(48)
-                .accessibilityText('小火箭 Boost')
-                .onClick(() => {
-                  this.showBoostComposer = !this.showBoostComposer;
-                  if (!this.showBoostComposer) {
-                    this.showBoostEmojiBar = false;
-                  } else {
-                    this.showReactionPicker = false;
-                  }
-                })
-              }
-
-              if (this.post.bookmarked && this.post.postNumber > 1) {
-                Stack({ alignContent: Alignment.Center }) {
-                  LinDoIcon({
-                    name: 'BookmarkFilled',
-                    sizeVp: 16,
-                    color: this.palette.brandGold
-                  })
-                }
-                .width(36)
-                .height(48)
-                .accessibilityText('编辑收藏')
-                .onClick(() => {
-                  this.onOpenBookmarkReminder(this.post);
-                })
-              }
-
-              Stack({ alignContent: Alignment.Center }) {
-                LinDoIcon({
-                  name: this.copiedFloorLink ? 'Check' : 'MoreHoriz',
-                  sizeVp: 19,
-                  color: this.copiedFloorLink || this.showMoreActions ? this.palette.brandGold : this.palette.inkSecondary
-                })
-              }
-              .width(48)
-              .height(48)
-              .accessibilityText('更多操作')
-              .bindPopup(this.showMoreActions, {
-                builder: this.floorMoreMenu(),
-                placement: Placement.Top,
-                enableArrow: false,
-                popupColor: useImmersiveGlass(this.palette.isLightweight) ? undefined : this.palette.cardSurface,
-                systemMaterial: this.showMoreActions ?
-                  immersiveMaterial(this.palette, 'popup') : undefined,
-                onStateChange: (ev) => {
-                  if (!ev.isVisible) {
-                    this.showMoreActions = false;
-                  }
-                }
-              })
-              .onClick(() => {
-                this.showMoreActions = !this.showMoreActions;
-              })
-
-              Stack({ alignContent: Alignment.Center }) {
-                LinDoIcon({
-                  name: 'Reply',
-                  sizeVp: 18.5,
-                  color: this.palette.inkSecondary
-                })
-              }
-              .width(48)
-              .height(48)
-              .opacity(this.canReplyInTopic() ? 1 : 0.38)
-              .enabled(this.canReplyInTopic())
-              .accessibilityText(this.canReplyInTopic() ? '回复本楼' : '当前话题不可回复')
-              .onClick(() => {
-                this.onReplyFloor(this.post, '');
-              })
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
             }
+            .width('100%')
+          } else {
+            Row() {
+              Row({ space: 0 }) {
+                if (this.displayReactions().length > 0) {
+                  Stack({ alignContent: Alignment.End }) {
+                    this.renderReactionStrip(false)
+                  }
+                  .flexShrink(1)
+                }
+                if (this.effectiveReplyCount() > 0) {
+                  if (this.displayReactions().length > 0) {
+                    Text('·')
+                      .fontSize(13)
+                      .fontColor(withHexAlpha(this.palette.inkTertiary, 'A6'))
+                      .padding({ left: 5, right: 5 })
+                      .flexShrink(0)
+                  }
+                  this.renderChildRepliesToggle()
+                }
+                Blank()
+              }
+              .layoutWeight(1)
+              .alignItems(VerticalAlign.Center)
+
+              this.renderFloorActionButtons()
+            }
+            .width('100%')
             .alignItems(VerticalAlign.Center)
           }
-          .width('100%')
-          .alignItems(VerticalAlign.Center)
 
           // 展开子回复列表（合并本地已加载 + 远端 `/posts/{id}/replies.json`；平铺阅读模式下强制默认折叠，可按需原地展开）
           if (this.childRepliesExpanded) {
@@ -2333,6 +2335,28 @@ export struct PostFloorCard {
                             .width('100%')
                         }
 
+                        if (extractInlineReplyImageUrls(cr.cookedHtml, 3).length > 0) {
+                          Row({ space: 6 }) {
+                            ForEach(extractInlineReplyImageUrls(cr.cookedHtml, 3), (imgUrl: string, imgIdx: number) => {
+                              Stack() {
+                                EchImage({
+                                  url: imgUrl,
+                                  imgWidth: 54,
+                                  imgHeight: 54,
+                                  radiusVp: this.palette.isLightweight ? 0 : 8,
+                                  fit: ImageFit.Cover,
+                                  placeholderBg: this.palette.subtleSurface
+                                })
+                              }
+                              .onClick(() => {
+                                this.openInlineChildImages(extractInlineReplyImageUrls(cr.cookedHtml, 3), imgIdx);
+                              })
+                            }, (imgUrl: string, imgIdx: number) => 'cri_' + cr.id.toString() + '_' + imgIdx.toString() + '_' + imgUrl)
+                          }
+                          .margin({ top: 5 })
+                          .alignItems(VerticalAlign.Center)
+                        }
+
                         Row({ space: 14 }) {
                           Row({ space: 4 }) {
                             LinDoIcon({
@@ -2363,8 +2387,36 @@ export struct PostFloorCard {
                               this.onReplyFloor(cr, '');
                             })
                           }
+
+                          Stack({ alignContent: Alignment.Center }) {
+                            LinDoIcon({
+                              name: 'MoreHoriz',
+                              sizeVp: 14,
+                              color: this.openChildMoreMenuId === cr.id ? this.palette.brandGold : this.palette.inkTertiary
+                            })
+                          }
+                          .width(28)
+                          .height(24)
+                          .accessibilityText('子回复更多操作')
+                          .bindPopup(this.openChildMoreMenuId === cr.id, {
+                            builder: this.childReplyMoreMenu(cr),
+                            placement: Placement.Top,
+                            enableArrow: false,
+                            popupColor: useImmersiveGlass(this.palette.isLightweight) ? undefined : this.palette.cardSurface,
+                            systemMaterial: this.openChildMoreMenuId === cr.id ?
+                              immersiveMaterial(this.palette, 'popup') : undefined,
+                            onStateChange: (ev) => {
+                              if (!ev.isVisible && this.openChildMoreMenuId === cr.id) {
+                                this.openChildMoreMenuId = 0;
+                              }
+                            }
+                          })
+                          .onClick(() => {
+                            this.openChildMoreMenuId = this.openChildMoreMenuId === cr.id ? 0 : cr.id;
+                          })
                         }
                         .padding({ top: 5 })
+                        .alignItems(VerticalAlign.Center)
                       }
                       .layoutWeight(1)
                       .alignItems(HorizontalAlign.Start)
@@ -2377,7 +2429,7 @@ export struct PostFloorCard {
                   .onClick(() => {
                     this.onJumpToFloor(cr.postNumber, this.post.postNumber);
                   })
-                }, (cr: PostItem) => 'cr_' + cr.id.toString() + '_' + this.childLikeTick.toString())
+                }, (cr: PostItem) => 'cr_' + cr.id.toString())
               }
             }
             .width('calc(100% - 8vp)')
@@ -2401,6 +2453,322 @@ export struct PostFloorCard {
       .backgroundColor(this.floorRowBg())
       .animation({ duration: this.enableAnimations ? 260 : 0, curve: Curve.EaseOut })
     }
+  }
+
+  @Builder
+  private renderReactionStrip(expandFullWidth: boolean) {
+    Stack({ alignContent: Alignment.End }) {
+      Scroll() {
+        Row({ space: 10 }) {
+          ForEach(this.displayReactions(), (rc: PostReactionChip) => {
+            Row({ space: 5 }) {
+              PostReactionGlyph({
+                reactionId: rc.id,
+                sizeVp: 18,
+                active: this.isReactionMine(rc.id),
+                palette: this.palette
+              })
+              Text(rc.count.toString())
+                .fontSize(13.5)
+                .fontWeight(this.isReactionMine(rc.id) ? FontWeight.Bold : FontWeight.Medium)
+                .fontColor(this.isReactionMine(rc.id) ? this.palette.brandGold :
+                  (this.canReactToPost() ? this.palette.inkSecondary : withHexAlpha(this.palette.inkSecondary, 'B8')))
+            }
+            .height(30)
+            .padding({ left: this.isReactionMine(rc.id) ? 8 : 2, right: this.isReactionMine(rc.id) ? 8 : 2 })
+            .borderRadius(this.palette.isLightweight ? 0 : 15)
+            .backgroundColor(this.isReactionMine(rc.id) ? withHexAlpha(this.palette.activeChipBg, 'A6') : Color.Transparent)
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => {
+              if (!this.canReactToPost()) {
+                this.onToast(this.reactionBlockedToast());
+                return;
+              }
+              this.triggerLikeBounce();
+              this.onToggleLike(this.post, rc.id);
+            })
+            .gesture(
+              LongPressGesture({ repeat: false })
+                .onAction(() => {
+                  this.onInspectReactionUsers(this.post);
+                })
+            )
+          }, (rc: PostReactionChip) =>
+            rc.id + '_' + rc.count.toString() + '_' + (this.isReactionMine(rc.id) ? '1' : '0') + '_' +
+              this.emojiCatalogVersion.toString())
+          Column().width(expandFullWidth ? 10 : 4)
+        }
+        .alignItems(VerticalAlign.Center)
+      }
+      .scrollable(ScrollDirection.Horizontal)
+      .align(Alignment.Start)
+      .scrollBar(BarState.Off)
+      .friction(HARMONY_LIST_FRICTION)
+      .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
+      .width(expandFullWidth ? '100%' : 'auto')
+
+      if (this.displayReactions().length >= 3) {
+        Row()
+          .width(20)
+          .height(30)
+          .hitTestBehavior(HitTestMode.None)
+          .linearGradient({
+            direction: GradientDirection.Right,
+            colors: [
+              [withHexAlpha(this.floorRowBg(), '00'), 0.0],
+              [this.floorRowBg(), 1.0]
+            ]
+          })
+      }
+    }
+    .width(expandFullWidth ? '100%' : 'auto')
+  }
+
+  @Builder
+  private renderChildRepliesToggle() {
+    Row({ space: 3.5 }) {
+      Text(this.effectiveReplyCount().toString() + ' 条回复')
+        .fontSize(12.8)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.childRepliesExpanded ? this.palette.brandGold : this.palette.inkSecondary)
+        .maxLines(1)
+      LinDoIcon({
+        name: this.childRepliesExpanded ? 'ChevronUp' : 'ChevronDown',
+        sizeVp: 13.5,
+        color: this.childRepliesExpanded ? this.palette.brandGold : this.palette.inkTertiary
+      })
+    }
+    .height(32)
+    .padding({ left: 4, right: 4 })
+    .flexShrink(0)
+    .alignItems(VerticalAlign.Center)
+    .onClick(() => {
+      this.toggleChildReplies();
+    })
+  }
+
+  @Builder
+  private floorCopyContentMenu() {
+    Column({ space: 2 }) {
+      this.floorMenuRow('Copy', '复制纯文本', this.palette.inkPrimary, () => {
+        this.showCopyContentMenu = false;
+        this.copyPostBody(this.post, false, true);
+      })
+      this.floorMenuRow('FileText', '复制 Markdown', this.palette.inkPrimary, () => {
+        this.showCopyContentMenu = false;
+        this.copyPostBody(this.post, true, true);
+      })
+    }
+    .width(154)
+    .padding({ top: 6, bottom: 6 })
+  }
+
+  @Builder
+  private childReplyMoreMenu(cr: PostItem) {
+    Column({ space: 2 }) {
+      this.floorMenuRow('Copy', '复制纯文本', this.palette.inkPrimary, () => {
+        this.openChildMoreMenuId = 0;
+        this.copyPostBody(cr, false, false);
+      })
+      this.floorMenuRow('FileText', '复制 Markdown', this.palette.inkPrimary, () => {
+        this.openChildMoreMenuId = 0;
+        this.copyPostBody(cr, true, false);
+      })
+      if (this.canReplyInTopic()) {
+        this.floorMenuRow('Quote', '引用此回复', this.palette.inkPrimary, () => {
+          this.openChildMoreMenuId = 0;
+          const quoteMd: string = buildDiscourseQuote(cr.username, cr.postNumber, this.topicId, cr.cookedHtml);
+          this.onReplyFloor(cr, quoteMd);
+        })
+      }
+      if (this.isLoggedIn) {
+        this.floorMenuRow(
+          cr.bookmarked ? 'BookmarkFilled' : 'Bookmark',
+          cr.bookmarked ? '编辑书签' : '收藏回复',
+          cr.bookmarked ? this.palette.brandGold : this.palette.inkPrimary,
+          () => {
+            this.openChildMoreMenuId = 0;
+            this.onOpenBookmarkReminder(cr);
+          }
+        )
+      }
+      this.floorMenuRow('Link', '复制楼层链接', this.palette.inkPrimary, () => {
+        this.openChildMoreMenuId = 0;
+        this.copySpecificFloorLink(cr.postNumber);
+      })
+      if (cr.canEdit) {
+        this.floorMenuRow('Edit', '编辑回复', this.palette.inkPrimary, () => {
+          this.openChildMoreMenuId = 0;
+          this.onEditPost(cr);
+        })
+      }
+      if (cr.canDelete && cr.postNumber > 1) {
+        this.floorMenuRow('Trash', '删除回复', '#EF4444', () => {
+          this.openChildMoreMenuId = 0;
+          this.onDeletePost(cr);
+        })
+      }
+    }
+    .width(164)
+    .padding({ top: 6, bottom: 6 })
+  }
+
+  @Builder
+  private renderFloorActionButtons() {
+    Row({ space: 0 }) {
+      Stack({ alignContent: Alignment.Center }) {
+        if (this.post.myReactionId.length > 0 && this.post.myReactionId !== 'heart') {
+          PostReactionGlyph({
+            reactionId: this.post.myReactionId,
+            sizeVp: 18,
+            active: true,
+            palette: this.palette
+          })
+        } else {
+          LinDoIcon({
+            name: this.post.likedByMe || this.post.myReactionId.length > 0 ? 'HeartFilled' : 'Heart',
+            sizeVp: 19,
+            color: !this.canReactToPost() ? this.palette.inkTertiary :
+              (this.post.likedByMe || this.post.myReactionId.length > 0 ? '#E11D48' :
+                (this.showReactionPicker ? this.palette.brandGold : this.palette.inkSecondary))
+          })
+        }
+      }
+      .width(this.footerActionButtonWidth())
+      .height(44)
+      .accessibilityText(!this.canReactToPost() ? this.reactionBlockedToast() :
+        (this.post.likedByMe || this.post.myReactionId.length > 0 ? '取消表态' : '点赞，长按选择表情'))
+      .opacity(this.canReactToPost() ? 1.0 : 0.36)
+      .scale({ x: this.likeBounceScale, y: this.likeBounceScale })
+      .onClick(() => {
+        if (this.showReactionPicker) {
+          this.showReactionPicker = false;
+          return;
+        }
+        if (!this.canReactToPost()) {
+          this.onToast(this.reactionBlockedToast());
+          return;
+        }
+        this.triggerLikeBounce();
+        this.onToggleLike(this.post, this.post.myReactionId.length > 0 ? this.post.myReactionId : 'heart');
+      })
+      .gesture(
+        LongPressGesture({ repeat: false })
+          .onAction(() => {
+            this.toggleReactionPicker();
+          })
+      )
+
+      if (this.canShowBoostAction()) {
+        Stack({ alignContent: Alignment.Center }) {
+          LinDoIcon({
+            name: 'BoostRocket',
+            sizeVp: 19,
+            color: this.showBoostComposer ? this.palette.accent : this.palette.inkSecondary
+          })
+        }
+        .width(this.footerActionButtonWidth())
+        .height(44)
+        .accessibilityText('小火箭 Boost')
+        .onClick(() => {
+          this.showBoostComposer = !this.showBoostComposer;
+          if (!this.showBoostComposer) {
+            this.showBoostEmojiBar = false;
+          } else {
+            this.showReactionPicker = false;
+          }
+        })
+      }
+
+      if (this.post.bookmarked && this.post.postNumber > 1) {
+        Stack({ alignContent: Alignment.Center }) {
+          LinDoIcon({
+            name: 'BookmarkFilled',
+            sizeVp: 16,
+            color: this.palette.brandGold
+          })
+        }
+        .width(34)
+        .height(44)
+        .accessibilityText('编辑收藏')
+        .onClick(() => {
+          this.onOpenBookmarkReminder(this.post);
+        })
+      }
+
+      Stack({ alignContent: Alignment.Center }) {
+        LinDoIcon({
+          name: this.copiedContentFeedback ? 'Check' : 'Copy',
+          sizeVp: 17.5,
+          color: this.copiedContentFeedback || this.showCopyContentMenu ? this.palette.brandGold : this.palette.inkSecondary
+        })
+      }
+      .width(this.footerActionButtonWidth())
+      .height(44)
+      .accessibilityText('复制楼层内容')
+      .bindPopup(this.showCopyContentMenu, {
+        builder: this.floorCopyContentMenu(),
+        placement: Placement.Top,
+        enableArrow: false,
+        popupColor: useImmersiveGlass(this.palette.isLightweight) ? undefined : this.palette.cardSurface,
+        systemMaterial: this.showCopyContentMenu ?
+          immersiveMaterial(this.palette, 'popup') : undefined,
+        onStateChange: (ev) => {
+          if (!ev.isVisible) {
+            this.showCopyContentMenu = false;
+          }
+        }
+      })
+      .onClick(() => {
+        this.showMoreActions = false;
+        this.showCopyContentMenu = !this.showCopyContentMenu;
+      })
+
+      Stack({ alignContent: Alignment.Center }) {
+        LinDoIcon({
+          name: this.copiedFloorLink ? 'Check' : 'MoreHoriz',
+          sizeVp: 19,
+          color: this.copiedFloorLink || this.showMoreActions ? this.palette.brandGold : this.palette.inkSecondary
+        })
+      }
+      .width(this.footerActionButtonWidth())
+      .height(44)
+      .accessibilityText('更多操作')
+      .bindPopup(this.showMoreActions, {
+        builder: this.floorMoreMenu(),
+        placement: Placement.Top,
+        enableArrow: false,
+        popupColor: useImmersiveGlass(this.palette.isLightweight) ? undefined : this.palette.cardSurface,
+        systemMaterial: this.showMoreActions ?
+          immersiveMaterial(this.palette, 'popup') : undefined,
+        onStateChange: (ev) => {
+          if (!ev.isVisible) {
+            this.showMoreActions = false;
+          }
+        }
+      })
+      .onClick(() => {
+        this.showCopyContentMenu = false;
+        this.showMoreActions = !this.showMoreActions;
+      })
+
+      Stack({ alignContent: Alignment.Center }) {
+        LinDoIcon({
+          name: 'Reply',
+          sizeVp: 18.5,
+          color: this.palette.inkSecondary
+        })
+      }
+      .width(this.footerActionButtonWidth())
+      .height(44)
+      .opacity(this.canReplyInTopic() ? 1 : 0.38)
+      .enabled(this.canReplyInTopic())
+      .accessibilityText(this.canReplyInTopic() ? '回复本楼' : '当前话题不可回复')
+      .onClick(() => {
+        this.onReplyFloor(this.post, '');
+      })
+    }
+    .alignItems(VerticalAlign.Center)
   }
 
   @Builder
@@ -2465,6 +2833,14 @@ export struct PostFloorCard {
           this.onInspectRevisions(this.post);
         })
       }
+      this.floorMenuRow('Copy', '复制纯文本', this.palette.inkPrimary, () => {
+        this.showMoreActions = false;
+        this.copyPostBody(this.post, false, true);
+      })
+      this.floorMenuRow('FileText', '复制 Markdown', this.palette.inkPrimary, () => {
+        this.showMoreActions = false;
+        this.copyPostBody(this.post, true, true);
+      })
       this.floorMenuRow('Link', '复制楼层链接', this.palette.inkPrimary, () => {
         this.showMoreActions = false;
         this.copyFloorLink();

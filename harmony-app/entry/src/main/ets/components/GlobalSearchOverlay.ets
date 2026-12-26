@@ -35,6 +35,7 @@ import { SmartAvatar } from '../ui/components/SmartAvatarAndBadges';
 import {
   LinearPulseLoadingFooter,
   LinDoEmptyState,
+  LinDoLoadFailure,
   LinDoLoadingIndicator,
   LinDoStatusNotice
 } from '../ui/LinDoMascot';
@@ -212,12 +213,14 @@ export struct GlobalSearchOverlay {
   @Prop isLoggedIn: boolean = true;
   @Prop visitedTopicIds: number[] = [];
   @Prop enableAnimations: boolean = true;
+  @Prop echRoutingMode: string = 'ech_force_direct';
 
   onClose: () => void = () => {};
   onOpenTopicFloor: (topicId: number, postNumber: number) => void = () => {};
   onInspectUser: (username: string) => void = () => {};
   onChallengeRequired: () => void = () => {};
   onRequireLogin: () => void = () => {};
+  onSwitchNetworkModeAndRetry: (nextMode: string) => void = () => {};
   onSelectTag: ((tag: string) => void) | null = null;
 
   @State @Watch('updateDirectLink') private queryText: string = '';
@@ -240,6 +243,10 @@ export struct GlobalSearchOverlay {
   @State private selectedCategorySlug: string = '';
   @State private tagFilterText: string = '';
   @State private authorFilterText: string = '';
+  @State private authorSuggestions: TopicUser[] = [];
+  private authorSuggestTimerId: number = -1;
+  private authorSuggestSeq: number = 0;
+  private focusTimerId: number = -1;
 
   @State private loading: boolean = false;
   @State private loadingMore: boolean = false;
@@ -267,19 +274,69 @@ export struct GlobalSearchOverlay {
     if (this.initialQuery.trim().length > 0) {
       this.queryText = this.initialQuery.trim();
       this.executeSearch(true);
+    } else if (!this.hasSearched && this.queryText.trim().length === 0) {
+      this.focusTimerId = setTimeout(() => {
+        this.focusTimerId = -1;
+        try {
+          this.getUIContext().getFocusController().requestFocus('global_search_input');
+        } catch (_err) {
+          // ignore
+        }
+      }, 120);
     }
   }
 
   aboutToDisappear(): void {
     this.linkRequest += 1;
     this.directPreviewReqSeq += 1;
+    this.authorSuggestSeq += 1;
     this.clearDirectPreviewTimer();
+    this.clearAuthorSuggestTimer();
+    if (this.focusTimerId >= 0) {
+      clearTimeout(this.focusTimerId);
+      this.focusTimerId = -1;
+    }
     this.searchReqSeq += 1;
     try {
       inputMethod.getController().stopInputSession().catch(() => {});
     } catch (_err) {
       // Ignore if no active IME session.
     }
+  }
+
+  private clearAuthorSuggestTimer(): void {
+    if (this.authorSuggestTimerId >= 0) {
+      clearTimeout(this.authorSuggestTimerId);
+      this.authorSuggestTimerId = -1;
+    }
+  }
+
+  private scheduleAuthorSuggestions(raw: string): void {
+    this.clearAuthorSuggestTimer();
+    const clean: string = raw.trim().replace(/^@+/, '').trim();
+    if (clean.length === 0) {
+      this.authorSuggestSeq += 1;
+      this.authorSuggestions = [];
+      return;
+    }
+    const seq: number = ++this.authorSuggestSeq;
+    this.authorSuggestTimerId = setTimeout(() => {
+      this.authorSuggestTimerId = -1;
+      DiscourseClient.searchDirectoryUsers(clean, 1).then((res: ApiResult<GlobalSearchBundle>) => {
+        if (seq !== this.authorSuggestSeq) {
+          return;
+        }
+        if (res.ok && res.data !== null) {
+          this.authorSuggestions = res.data.users.slice(0, 6);
+        } else {
+          this.authorSuggestions = [];
+        }
+      }).catch(() => {
+        if (seq === this.authorSuggestSeq) {
+          this.authorSuggestions = [];
+        }
+      });
+    }, 260);
   }
 
   private dismissKeyboard(): void {
@@ -420,6 +477,8 @@ export struct GlobalSearchOverlay {
     }
   }
 
+  private skipNextAuthorSuggestFor: string = '';
+
   private searchPostsByAuthor(username: string): void {
     const clean: string = username.trim().replace(/^[@＠]+/, '').trim();
     if (clean.length === 0) {
@@ -430,7 +489,11 @@ export struct GlobalSearchOverlay {
     this.userScope = false;
     this.queryText = '';
     this.updateDirectLink();
+    this.clearAuthorSuggestTimer();
+    this.authorSuggestSeq += 1;
+    this.skipNextAuthorSuggestFor = clean;
     this.authorFilterText = clean;
+    this.authorSuggestions = [];
     this.showMoreFilters = true;
     this.executeSearch(true);
   }
@@ -649,7 +712,8 @@ export struct GlobalSearchOverlay {
     const seq: number = ++this.linkRequest;
     this.resolvingPost = true;
     try {
-      const result: ApiResult<PostItem> = await DiscourseClient.fetchPostById(route.postId, true);
+      // Explicit user tap on /p/<id> must run as foreground (background=false) so it wakes parked bridges and surfaces real errors
+      const result: ApiResult<PostItem> = await DiscourseClient.fetchPostById(route.postId, false);
       if (seq !== this.linkRequest) {
         return;
       }
@@ -658,8 +722,15 @@ export struct GlobalSearchOverlay {
         this.onOpenTopicFloor(result.data.topicId, Math.max(1, result.data.postNumber));
         return;
       }
+      this.resolvingPost = false;
+      this.hasSearched = true;
+      this.challengeRequired = result.challengeRequired;
+      this.errorMessage = result.errorMessage.trim().length > 0
+        ? result.errorMessage.trim()
+        : '暂时无法解析楼层，请稍后重试';
+      return;
     } catch (_err) {
-      // A failed background lookup stays inside the search panel.
+      // Fall through to generic fallback below.
     }
     if (seq === this.linkRequest) {
       this.resolvingPost = false;
@@ -1118,19 +1189,69 @@ export struct GlobalSearchOverlay {
             .placeholderColor(this.palette.inkTertiary)
             .backgroundColor(this.palette.cardSurface)
             .border({ width: 0.6, color: this.palette.hairline })
-            .borderRadius(8)
+            .borderRadius(this.palette.isLightweight ? 0 : 8)
             .height(34)
             .padding({ left: 10, right: 10 })
             .enterKeyType(EnterKeyType.Search)
             .onChange((v: string) => {
               this.authorFilterText = v;
+              if (this.skipNextAuthorSuggestFor.length > 0 && v === this.skipNextAuthorSuggestFor) {
+                this.skipNextAuthorSuggestFor = '';
+                this.clearAuthorSuggestTimer();
+                this.authorSuggestions = [];
+                return;
+              }
+              this.skipNextAuthorSuggestFor = '';
+              this.scheduleAuthorSuggestions(v);
             })
             .onSubmit(() => {
+              this.authorSuggestions = [];
               this.dismissKeyboard();
               if (this.canSubmitSearch()) {
                 this.executeSearch(true);
               }
             })
+
+          if (this.authorSuggestions.length > 0) {
+            Scroll() {
+              Row({ space: 6 }) {
+                ForEach(this.authorSuggestions, (au: TopicUser) => {
+                  Row({ space: 5 }) {
+                    SmartAvatar({
+                      avatarTemplate: au.avatarTemplate,
+                      username: au.username,
+                      primaryGroupName: au.primaryGroupName,
+                      flairUrl: '',
+                      sizeVp: 18,
+                      palette: this.palette
+                    })
+                    Text('@' + au.username)
+                      .fontSize(12)
+                      .fontColor(this.palette.inkPrimary)
+                      .maxLines(1)
+                  }
+                  .padding({ left: 8, right: 9, top: 4, bottom: 4 })
+                  .borderRadius(this.palette.isLightweight ? 0 : 12)
+                  .backgroundColor(this.palette.cardSurface)
+                  .border({ width: 0.5, color: this.palette.hairline })
+                  .alignItems(VerticalAlign.Center)
+                  .onClick(() => {
+                    this.clearAuthorSuggestTimer();
+                    this.authorSuggestSeq += 1;
+                    this.skipNextAuthorSuggestFor = au.username;
+                    this.authorFilterText = au.username;
+                    this.authorSuggestions = [];
+                    this.dismissKeyboard();
+                    this.executeSearch(true);
+                  })
+                }, (au: TopicUser) => 'ausug_' + au.username)
+              }
+              .padding({ top: 4, bottom: 2 })
+            }
+            .scrollable(ScrollDirection.Horizontal)
+            .scrollBar(BarState.Off)
+            .width('100%')
+          }
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start)
@@ -1461,10 +1582,7 @@ export struct GlobalSearchOverlay {
           .onClick(() => { this.executeSearch(true); })
         } else {
           Row({ space: 10 }) {
-            Stack() {
-              LinDoIcon({ name: 'Link', sizeVp: 15, color: this.palette.activeChipText })
-            }
-            .width(32).height(32).borderRadius(8).backgroundColor(this.palette.activeChipBg)
+            LinDoIcon({ name: 'Link', sizeVp: 18, color: this.palette.activeChipText })
             Column() {
               Text(this.directLabel())
                 .fontSize(13.8).fontWeight(600).fontColor(this.palette.inkPrimary)
@@ -1606,6 +1724,20 @@ export struct GlobalSearchOverlay {
               .width('100%')
             }
 
+            if (this.userScope && this.recentSearches.length === 0) {
+              Column({ space: 8 }) {
+                LinDoIcon({ name: 'Users', sizeVp: 28, color: this.palette.inkTertiary })
+                Text('输入用户名或昵称后点击搜索，快速查看佬友主页或 TA 发布的帖子')
+                  .fontSize(13)
+                  .lineHeight(19)
+                  .fontColor(this.palette.inkSecondary)
+                  .textAlign(TextAlign.Center)
+              }
+              .width('100%')
+              .padding({ left: 28, right: 28, top: 48, bottom: 24 })
+              .alignItems(HorizontalAlign.Center)
+            }
+
             if (!this.userScope) {
               Text('热门搜索关键词')
                 .fontSize(18)
@@ -1683,35 +1815,26 @@ export struct GlobalSearchOverlay {
         .justifyContent(FlexAlign.Center)
         .alignItems(HorizontalAlign.Center)
       } else if (this.errorMessage.length > 0) {
-        Column() {
-          LinDoStatusNotice({
+        Column({ space: 10 }) {
+          LinDoLoadFailure({
             message: this.errorMessage,
-            iconName: this.errorNoticeIconName(),
-            actionLabel: this.isGuestAuthBlocked()
-              ? LinDoCopy.GO_LOGIN
-              : (this.challengeRequired ? LinDoCopy.GO_VERIFY : LinDoCopy.RETRY),
-            actionIconName: this.isGuestAuthBlocked()
-              ? ''
-              : (this.challengeRequired ? 'ShieldCheck' : 'Refresh'),
-            emphasizeAction: this.isGuestAuthBlocked() || this.challengeRequired,
-            showAction: true,
-            secondaryActionLabel: this.challengeRequired && !this.isGuestAuthBlocked() ? LinDoCopy.RETRY : '',
-            secondaryActionIconName: this.challengeRequired && !this.isGuestAuthBlocked() ? 'Refresh' : '',
             palette: this.palette,
-            compact: false,
-            onAction: () => {
-              if (this.isGuestAuthBlocked()) {
-                this.onRequireLogin();
-              } else if (this.challengeRequired) {
-                this.onChallengeRequired();
-              } else {
-                DiscourseClient.prepareForManualRecovery();
-                this.executeSearch(true);
-              }
+            challengeRequired: this.challengeRequired,
+            isGuestLogin: this.isGuestAuthBlocked(),
+            echRoutingMode: this.echRoutingMode,
+            enableNetworkSwitch: !this.isGuestAuthBlocked(),
+            onRequireLogin: () => {
+              this.onRequireLogin();
             },
-            onSecondaryAction: () => {
+            onVerify: () => {
+              this.onChallengeRequired();
+            },
+            onRetry: () => {
               DiscourseClient.prepareForManualRecovery();
               this.executeSearch(true);
+            },
+            onSwitchModeAndRetry: (nextMode: string) => {
+              this.onSwitchNetworkModeAndRetry(nextMode);
             }
           })
         }
@@ -1753,35 +1876,50 @@ export struct GlobalSearchOverlay {
                   Scroll() {
                     Row({ space: 8 }) {
                       ForEach(this.users, (u: TopicUser) => {
-                        Row({ space: 6 }) {
-                          SmartAvatar({
-                            avatarTemplate: u.avatarTemplate,
-                            username: u.username,
-                            primaryGroupName: u.primaryGroupName,
-                            flairUrl: '',
-                            sizeVp: 18,
-                            palette: this.palette
-                          })
-                          Text('@' + u.username)
-                            .fontSize(12)
-                            .fontColor(this.palette.inkPrimary)
-                          if (u.trustLevel >= 0) {
-                            Text('Lv' + u.trustLevel.toString())
-                              .fontSize(10.5)
-                              .fontColor(this.palette.inkTertiary)
-                              .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                              .borderRadius(4)
-                              .backgroundColor(this.palette.cardSurface)
+                        Row({ space: 0 }) {
+                          Row({ space: 6 }) {
+                            SmartAvatar({
+                              avatarTemplate: u.avatarTemplate,
+                              username: u.username,
+                              primaryGroupName: u.primaryGroupName,
+                              flairUrl: '',
+                              sizeVp: 18,
+                              palette: this.palette
+                            })
+                            Text('@' + u.username)
+                              .fontSize(12)
+                              .fontColor(this.palette.inkPrimary)
+                            if (u.trustLevel >= 0) {
+                              Text('Lv' + u.trustLevel.toString())
+                                .fontSize(10.5)
+                                .fontColor(this.palette.inkTertiary)
+                                .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                                .borderRadius(this.palette.isLightweight ? 0 : 4)
+                                .backgroundColor(this.palette.cardSurface)
+                            }
                           }
+                          .padding({ left: 10, right: 8, top: 5, bottom: 5 })
+                          .alignItems(VerticalAlign.Center)
+                          .onClick(() => {
+                            this.dismissKeyboard();
+                            this.onInspectUser(u.username);
+                          })
+
+                          Column().width(0.5).height(14).backgroundColor(this.palette.hairline)
+
+                          Text('看帖')
+                            .fontSize(11.5)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(this.palette.activeChipText)
+                            .padding({ left: 8, right: 10, top: 5, bottom: 5 })
+                            .onClick(() => {
+                              this.searchPostsByAuthor(u.username);
+                            })
                         }
-                        .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                        .borderRadius(16)
+                        .borderRadius(this.palette.isLightweight ? 0 : 16)
                         .backgroundColor(this.palette.subtleSurface)
+                        .border({ width: 0.5, color: this.palette.hairline })
                         .alignItems(VerticalAlign.Center)
-                        .onClick(() => {
-                          this.dismissKeyboard();
-                          this.onInspectUser(u.username);
-                        })
                       }, (u: TopicUser) => 'su_' + u.username)
                     }
                     .padding({ left: 16, right: 16 })

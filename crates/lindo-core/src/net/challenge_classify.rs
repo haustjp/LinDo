@@ -186,10 +186,14 @@ pub fn requires_external_sticky_rotate_for_local_502(status: i32, raw_body: &str
 /// parameters can never misclassify normal reads/writes as telemetry.
 pub fn is_telemetry_poll_url(url: &str) -> bool {
     let trimmed = url.trim();
-    let without_origin = if let Some(rest) = trimmed.strip_prefix("https://linux.do/") {
-        rest
-    } else if let Some(rest) = trimmed.strip_prefix("https://www.linux.do/") {
-        rest
+    let without_origin = if let Some(rest) = trimmed.strip_prefix("https://") {
+        let Some((host, after_host)) = rest.split_once('/') else {
+            return false;
+        };
+        if !crate::net::message_bus_policy::is_allowed_message_bus_host(host) {
+            return false;
+        }
+        after_host
     } else if let Some(rest) = trimmed.strip_prefix('/') {
         rest
     } else {
@@ -203,12 +207,19 @@ pub fn is_telemetry_poll_url(url: &str) -> bool {
     clean_path == "topics/timings"
         || clean_path == "message-bus"
         || clean_path.starts_with("message-bus/")
+        || clean_path.contains("/message-bus/")
 }
 
 pub fn is_passive_background_poll_url(method: &str, url: &str) -> bool {
     let trimmed = url.trim();
-    let without_origin = if let Some(rest) = trimmed.strip_prefix("https://linux.do/") {
-        rest
+    let without_origin = if let Some(rest) = trimmed.strip_prefix("https://") {
+        let Some((host, after_host)) = rest.split_once('/') else {
+            return false;
+        };
+        if !crate::net::message_bus_policy::is_allowed_message_bus_host(host) {
+            return false;
+        }
+        after_host
     } else if let Some(rest) = trimmed.strip_prefix('/') {
         rest
     } else {
@@ -225,7 +236,8 @@ pub fn is_passive_background_poll_url(method: &str, url: &str) -> bool {
     if upper == "POST" {
         return clean_path == "topics/timings"
             || clean_path == "drafts.json"
-            || clean_path.starts_with("message-bus/");
+            || clean_path.starts_with("message-bus/")
+            || clean_path.contains("/message-bus/");
     }
     if upper == "GET" {
         if matches!(

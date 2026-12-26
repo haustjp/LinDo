@@ -290,6 +290,10 @@ check_dex_bytecode() {
   python3 scripts/verify_android_bytecode.py --skip-jvm --require-apk --apk "$target_apk" || return 1
 }
 
+# Always run Tier-0 Core Protection Guard first so any unintended edit to Auth/Verify/Session/ECH
+# files is surfaced loudly and verified against all 5 Core BDD invariant suites regardless of scope.
+run_gate "Tier-0 Core Boundary Protection Guard" "$ROOT_DIR/scripts/verify-core-boundary-guard.sh"
+
 if [[ "$RUN_DESKTOP_TS" == "true" ]]; then
   run_gate "Desktop TypeScript (tsc --noEmit) + Vitest" check_desktop_ts
   if [[ "$WITH_UI_LAYOUT" == "true" ]]; then

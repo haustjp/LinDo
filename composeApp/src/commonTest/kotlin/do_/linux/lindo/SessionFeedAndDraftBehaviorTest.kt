@@ -867,12 +867,20 @@ class SessionFeedAndDraftBehaviorTest {
             val challengeMd = LinuxDoRepository.fetchPostRawMarkdown(postId = 55, topicId = 10, postNumber = 2)
             assertNull(challengeMd, "HTML challenge page must never be treated as post Markdown")
 
-            assertTrue(LinuxDoRepository.updateTopicMetadata(10, " 新标题 ", 14, listOf("kotlin", "kmp")))
+            assertTrue(LinuxDoRepository.updateTopicMetadata(10, " 新标题 ", 14, listOf("kotlin", "kmp"), tagIds = mapOf("kotlin" to 51)))
             assertEquals("https://linux.do/t/-/10.json", putUrl)
-            assertEquals("新标题", putForm?.get("title"))
-            assertEquals("14", putForm?.get("category_id"))
-            assertEquals("kotlin", putForm?.get("tags[0]"))
-            assertEquals("kmp", putForm?.get("tags[1]"))
+            val putJson = kotlinx.serialization.json.Json.parseToJsonElement(
+                requireNotNull(putForm?.get("__lindo_json_body__"))
+            ) as kotlinx.serialization.json.JsonObject
+            assertEquals("新标题", (putJson["title"] as? kotlinx.serialization.json.JsonPrimitive)?.content)
+            assertEquals("14", (putJson["category_id"] as? kotlinx.serialization.json.JsonPrimitive)?.content)
+            val tagsArr = putJson["tags"] as? kotlinx.serialization.json.JsonArray
+            assertNotNull(tagsArr)
+            val firstTag = tagsArr[0] as kotlinx.serialization.json.JsonObject
+            val secondTag = tagsArr[1] as kotlinx.serialization.json.JsonObject
+            assertEquals("51", (firstTag["id"] as? kotlinx.serialization.json.JsonPrimitive)?.content)
+            assertEquals("kotlin", (firstTag["name"] as? kotlinx.serialization.json.JsonPrimitive)?.content)
+            assertEquals("kmp", (secondTag["name"] as? kotlinx.serialization.json.JsonPrimitive)?.content)
         }
     }
 

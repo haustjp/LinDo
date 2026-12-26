@@ -113,7 +113,16 @@ html.dark .lindo-chat { --chat-unread: rgb(14 116 144 / 22%); }
   color: var(--on-tonal-pill); font-weight: 650; width: 40px; height: 40px; border-radius: 50%;
 }
 .chat-portrait { display: inline-flex; flex: none; }
-.lite .chat-portrait, .lite .chat-mark { overflow: hidden; border-radius: 4px; }
+.lindo-chat button.chat-avatar-btn { padding: 0; border: 0; background: transparent; border-radius: 50%; flex: none; display: inline-flex; cursor: pointer; min-height: 0; }
+.lindo-chat button.chat-avatar-btn:enabled:hover, .lindo-chat button.chat-avatar-btn:enabled:active { background: transparent; opacity: .88; }
+.lindo-chat button.chat-author-btn { display: block; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--ink-primary); font-weight: 630; font-size: .93em; min-height: 0; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin-bottom: 3px; cursor: pointer; text-align: left; }
+.lindo-chat button.chat-author-btn:enabled:hover, .lindo-chat button.chat-author-btn:enabled:active { background: transparent; color: var(--ink-primary); text-decoration: underline; }
+.lindo-chat button.chat-header-person { display: inline-flex; align-items: center; gap: 10px; flex: 0 1 auto; min-width: 0; overflow: hidden; padding: 2px 4px 2px 0; border: 0; background: transparent; cursor: pointer; text-align: left; }
+.lindo-chat button.chat-header-person:enabled:hover, .lindo-chat button.chat-header-person:enabled:active { background: transparent; color: var(--ink-primary); }
+.lindo-chat button.chat-header-person:enabled:hover h3 { text-decoration: underline; }
+.lindo-chat .chat-header-person-text { display: flex; align-items: baseline; gap: 8px; flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.lindo-chat .chat-header-person-text small { max-width: 45%; flex-shrink: 1; }
+.lite .chat-portrait, .lite .chat-mark, .lite button.chat-avatar-btn { overflow: hidden; border-radius: 4px; }
 .chat-mark.channel { color: var(--ink-secondary); background: var(--subtle-surface); }
 .chat-room[aria-current=true] .chat-mark.channel { background: var(--tonal-pill); }
 .chat-overview { min-width: 0; flex: 1; }
