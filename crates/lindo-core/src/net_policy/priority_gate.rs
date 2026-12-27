@@ -431,6 +431,24 @@ pub fn transient_backoff_ms(attempt_idx: u8, jitter_unit: f64) -> u64 {
     (base_ms * factor).round() as u64
 }
 
+pub trait LoopTimestampMs {
+    fn into_epoch_ms_i64(self) -> i64;
+}
+
+impl LoopTimestampMs for u64 {
+    #[inline]
+    fn into_epoch_ms_i64(self) -> i64 {
+        self.min(i64::MAX as u64) as i64
+    }
+}
+
+impl LoopTimestampMs for i64 {
+    #[inline]
+    fn into_epoch_ms_i64(self) -> i64 {
+        self
+    }
+}
+
 /// Detects Cloudflare `HTTP 429 [cf-mitigated: challenge]` verification loops
 /// (delegates 100% to canonical `crate::net::verify_coordinator::ChallengeLoopDetectorState`).
 #[derive(Debug)]
@@ -489,11 +507,25 @@ impl ChallengeLoopDetector {
             .note_challenge_429(now_ms.min(i64::MAX as u64) as i64, false)
     }
 
-    pub fn is_loop_detected(&mut self, now_ms: u64) -> bool {
+    pub fn note_foreground_hard_challenge(&mut self, now_ms: u64) -> bool {
         self.inner
             .lock()
             .unwrap()
-            .is_loop_detected(now_ms.min(i64::MAX as u64) as i64)
+            .note_hard_challenge(now_ms.min(i64::MAX as u64) as i64, false)
+    }
+
+    pub fn post_pass_challenge_hit_count(&mut self, now_ms: u64) -> usize {
+        self.inner
+            .lock()
+            .unwrap()
+            .post_pass_challenge_hit_count(now_ms.min(i64::MAX as u64) as i64)
+    }
+
+    pub fn is_loop_detected(&mut self, now_ms: impl LoopTimestampMs) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .is_loop_detected(now_ms.into_epoch_ms_i64())
     }
 
     pub fn should_show_hint(&mut self, net_sig: &str, now_ms: u64) -> bool {

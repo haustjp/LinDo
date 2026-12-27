@@ -514,7 +514,7 @@ export const SettingRow: React.FC<{
       className="lindo-interactive flex min-h-[46px] w-full items-center justify-between gap-3 py-2.5 px-5 text-left"
     >
       <span
-        className="flex min-w-0 flex-1 items-center gap-3.5 text-[14.5px]"
+        className="flex min-w-0 flex-1 items-center gap-3.5 text-[14.5px] font-normal"
         style={{ color: "var(--ink-primary)" }}
       >
         <span className="inline-flex shrink-0" style={{ color: "var(--ink-secondary)" }}>
@@ -607,7 +607,7 @@ export const ToggleSettingRow: React.FC<{
               e.stopPropagation();
               if (!disabled) onChange(!checked);
             }}
-            className={`flex min-w-0 items-center gap-3.5 py-2.5 text-left text-[14.5px] ${
+            className={`flex min-w-0 items-center gap-3.5 py-2.5 text-left text-[14.5px] font-normal ${
               disabled ? "cursor-default" : "cursor-pointer"
             }`}
             style={{ color: "var(--ink-primary)" }}

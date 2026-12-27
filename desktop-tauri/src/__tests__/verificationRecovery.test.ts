@@ -413,7 +413,7 @@ it("shows the existing re-login action when a security window confirms an expire
   }
 });
 
-it("shows SideRail shield on reading-sync-verify-needed and triggers forceRefresh verification", async () => {
+it("never renders nagging SideRail shield or floating pill on reading-sync-verify-needed", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
   Object.defineProperty(window, "innerWidth", { value: 1280, configurable: true, writable: true });
@@ -435,14 +435,10 @@ it("shows SideRail shield on reading-sync-verify-needed and triggers forceRefres
     await act(async () => root.render(React.createElement(App)));
     expect(host.querySelector('[data-testid="siderail-shield-verify"]')).toBeNull();
     await act(async () => listeners.get("lindo://reading-sync-verify-needed")!({ payload: true }));
-    const shield = host.querySelector<HTMLButtonElement>('[data-testid="siderail-shield-verify"]');
-    expect(shield).toBeTruthy();
-    expect(shield?.getAttribute("title")).toBe("阅读计数同步受阻 · 点击刷新安全确认");
-    await act(async () => shield!.click());
-    expect(invoke).toHaveBeenCalledWith(
-      "site_verify",
-      expect.objectContaining({ manual: true, forceRefresh: true })
-    );
+    expect(host.querySelector('[data-testid="siderail-shield-verify"]')).toBeNull();
+    expect(host.querySelector('[data-testid="reading-sync-verify-pill"]')).toBeNull();
+    expect(host.textContent).not.toContain("阅读计数受阻");
+    expect(host.textContent).not.toContain("阅读计数同步受阻");
   } finally {
     await act(async () => root.unmount());
     host.remove();
@@ -1669,7 +1665,7 @@ it("site-window-rescue bar renders compact copy without embedded FAQ and invokes
   }
 });
 
-it("supports reverse rescue switching to smart_auto on non-macOS and dismisses narrow reading-sync pill via backend command", async () => {
+it("supports reverse rescue switching to smart_auto on non-macOS while keeping reading-sync pill retired", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
   Object.defineProperty(window, "innerWidth", { value: 640, configurable: true, writable: true });
@@ -1689,7 +1685,6 @@ it("supports reverse rescue switching to smart_auto on non-macOS and dismisses n
     if (cmd === "switch_network_mode_and_retry_site_window") {
       return { mode: "smart_auto", active: false, vpnYielded: false };
     }
-    if (cmd === "dismiss_reading_sync_verify_hint") return true;
     if (cmd === "site_request") return { status: 200, body: "{}" };
     return {};
   });
@@ -1722,16 +1717,180 @@ it("supports reverse rescue switching to smart_auto on non-macOS and dismisses n
       args: { targetMode: "smart_auto" },
     });
 
-    // Narrow window shows floating reading-sync pill and dispatches dismiss command on close
+    // Narrow window never shows retired floating reading-sync nagging pill
     await act(async () => listeners.get("lindo://reading-sync-verify-needed")!({ payload: true }));
-    expect(node.querySelector('[data-testid="reading-sync-verify-pill"]')).toBeTruthy();
-    const dismissBtn = node.querySelector<HTMLButtonElement>('[data-testid="reading-sync-verify-dismiss"]');
-    expect(dismissBtn).toBeTruthy();
-    await act(async () => dismissBtn!.click());
-    expect(calls.some((c) => c.cmd === "dismiss_reading_sync_verify_hint")).toBe(true);
     expect(node.querySelector('[data-testid="reading-sync-verify-pill"]')).toBeNull();
+    expect(node.querySelector('[data-testid="reading-sync-verify-dismiss"]')).toBeNull();
   } finally {
     await act(async () => root.unmount());
     node.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("passes forceRefresh: true when clicking 去验证 inside ComposerModal", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
+  Object.defineProperty(window, "innerWidth", { value: 1280, configurable: true, writable: true });
+  invoke.mockReset().mockImplementation(async (cmd: string, args?: any) => {
+    if (cmd === "bootstrap_state") {
+      return {
+        platform: "macos",
+        isAuthorized: true,
+        state: { currentUser: { id: 1, username: "writer", name: "Writer", trustLevel: 2 } },
+      };
+    }
+    if (cmd === "discourse_call") {
+      if (args?.op === "fetch_site_categories") {
+        return {
+          source: "site",
+          canCreateTag: false,
+          categories: [{ id: 4, name: "开发调优", slug: "develop", colorHex: "0088cc", canCreateTopic: true }],
+          rawRoot: {},
+        };
+      }
+      if (args?.op === "fetch_topic_feed") return { topics: [], hasMore: false };
+      if (args?.op === "fetch_category_allowed_tags") {
+        return {
+          options: [],
+          requiredGroup: null,
+          forbiddenMessage: null,
+          forbidden: false,
+          maxTagsPerTopic: 5,
+        };
+      }
+      if (args?.op === "create_topic") throw CHALLENGE_403_ERR;
+      return {};
+    }
+    if (cmd === "site_verify") return true;
+    if (cmd === "site_request") return { status: 200, body: '{"results":[]}' };
+    return {};
+  });
+  const node = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(node);
+  try {
+    await act(async () => root.render(React.createElement(App)));
+    await act(async () => listeners.get("lindo://tray-command")!({ payload: "new_topic" }));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+    const titleInput = document.body.querySelector<HTMLInputElement>('input[placeholder="话题标题"]');
+    const bodyTextarea = document.body.querySelector<HTMLTextAreaElement>("textarea");
+    expect(titleInput).toBeTruthy();
+    expect(bodyTextarea).toBeTruthy();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        titleInput!,
+        "测试标题不少于要求字数规范"
+      );
+      titleInput!.dispatchEvent(new Event("input", { bubbles: true }));
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+        bodyTextarea!,
+        "这是一段符合长度要求的测试正文内容。"
+      );
+      bodyTextarea!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const publishBtn = document.body.querySelector<HTMLButtonElement>('button[aria-label="发布"]');
+    expect(publishBtn).toBeTruthy();
+    await act(async () => publishBtn!.click());
+    const verifyBtn = [...document.body.querySelectorAll("button")].find(
+      (b) => b.textContent?.trim() === "去验证"
+    );
+    expect(verifyBtn).toBeTruthy();
+    await act(async () => verifyBtn!.click());
+    expect(invoke).toHaveBeenCalledWith(
+      "site_verify",
+      expect.objectContaining({ manual: true, forceRefresh: true })
+    );
+  } finally {
+    await act(async () => root.unmount());
+    node.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("recovers other verificationBlocked surfaces and delays auxiliary wakeups by 800ms on autoReplaying lindo://verified", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
+  Object.defineProperty(window, "innerWidth", { value: 1280, configurable: true, writable: true });
+  clearTopicDetailCache();
+
+  const timingsMod = await import("../lib/timings/api");
+  const msgBusMod = await import("../lib/messageBus");
+  const resumeSpy = vi.spyOn(timingsMod, "resumeTimingsAfterVerify");
+  const busSpy = vi.spyOn(msgBusMod.discourseMessageBus, "onVerifiedOrRecovered");
+
+  let feedCalls = 0;
+  invoke.mockReset().mockImplementation(async (cmd: string, args?: any) => {
+    if (cmd === "bootstrap_state") {
+      return {
+        platform: "macos",
+        isAuthorized: true,
+        state: { currentUser: { id: 1, username: "reader", name: "Reader", trustLevel: 2 } },
+      };
+    }
+    if (cmd === "discourse_call") {
+      if (args?.op === "fetch_site_categories") {
+        return { source: "site", canCreateTag: false, categories: [], rawRoot: {} };
+      }
+      if (args?.op === "fetch_topic_feed") {
+        feedCalls += 1;
+        if (feedCalls === 1) throw CHALLENGE_403_ERR;
+        return {
+          topics: [{ id: 501, title: "过盾后恢复的左栏话题", postsCount: 2, views: 10 }],
+          hasMore: false,
+        };
+      }
+      return {};
+    }
+    if (cmd === "site_request") return { status: 200, body: "{}" };
+    return {};
+  });
+
+  const node = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(node);
+  try {
+    await act(async () => root.render(React.createElement(App)));
+    expect(feedCalls).toBe(1);
+    expect(node.textContent).toContain("需要完成站点验证");
+    resumeSpy.mockClear();
+    busSpy.mockClear();
+
+    // Another in-flight request triggers Rust auto-verify (`autoReplaying: true, refreshBlocked: false`):
+    // the stuck HomeFeed surface MUST still recover immediately, while MessageBus & timings wakeups wait 800ms.
+    await act(async () => {
+      listeners.get("lindo://cf-attention-needed")!({ payload: true });
+    });
+    await act(async () => {
+      listeners.get("lindo://verified")!({
+        payload: { refreshBlocked: false, autoReplaying: true },
+      });
+    });
+
+    expect(feedCalls).toBe(2);
+    expect(node.textContent).toContain("过盾后恢复的左栏话题");
+    expect(resumeSpy).not.toHaveBeenCalled();
+    expect(busSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(790);
+    });
+    expect(resumeSpy).not.toHaveBeenCalled();
+    expect(busSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20);
+    });
+    expect(resumeSpy).toHaveBeenCalledTimes(1);
+    expect(busSpy).toHaveBeenCalledTimes(1);
+  } finally {
+    resumeSpy.mockRestore();
+    busSpy.mockRestore();
+    await act(async () => root.unmount());
+    node.remove();
+    clearTopicDetailCache();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
   }
 });

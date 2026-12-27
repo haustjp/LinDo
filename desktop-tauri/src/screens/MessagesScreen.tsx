@@ -12,7 +12,7 @@ LinDoIcons
 } from "../components/LinDoIcons";
 import { MascotIllustration } from "../components/MascotIllustration";
 import { archivePrivateMessage, fetchPrivateMessages, isPrivateThreadUnread, LINDO_AUTHOR_USERNAME, sendPrivateMessage, subscribeInboxRefresh, type PrivateMailbox, type PrivateMessageSummary } from "../lib/chat/api";
-import { fetchNotificationsPage, getShortCachedUnreadCount, hasLocalNotificationRead, invalidateNotificationShortCache, markAllNotificationsRead, markSingleNotificationRead } from "../lib/notifications/api";
+import { ensureNotificationOwner, fetchNotificationsPage, getSessionNotificationsSnapshot, getShortCachedUnreadCount, hasLocalNotificationRead, invalidateNotificationShortCache, markAllNotificationsRead, markSingleNotificationRead } from "../lib/notifications/api";
 import { fetchRecentTopicsForLinkPicker, searchTopicsForLinkPicker, type CommunitySearchHit } from "../lib/search/api";
 import { fetchSiteCustomEmojis } from "../lib/topics/api";
 import { handleTitlebarMouseDown, uploadMediaToSite } from "../lib/bootstrap";
@@ -147,9 +147,25 @@ export const MessagesView: React.FC<{
   >("ALL");
   const [pmBox, setPmBox] = useState<PrivateMailbox>("inbox");
 
-  const [items, setItems] = useState<NotificationItem[]>([]);
-  const [nextNotifsUrl, setNextNotifsUrl] = useState<string | null>(null);
-  const [hasMoreNotifs, setHasMoreNotifs] = useState(false);
+  const initialNotifSeedRef = useRef< {
+    owner: string;
+    snapshot: ReturnType<typeof getSessionNotificationsSnapshot>;
+  } | null>(null);
+  if (initialNotifSeedRef.current === null) {
+    const owner = isAuthorized ? (currentUser?.username?.trim().toLowerCase() ?? "") : "";
+    if (isAuthorized && owner) {
+      ensureNotificationOwner(owner);
+    }
+    initialNotifSeedRef.current = {
+      owner,
+      snapshot: isAuthorized ? getSessionNotificationsSnapshot(owner) : null,
+    };
+  }
+  const initialSnapshot = initialNotifSeedRef.current.snapshot;
+
+  const [items, setItems] = useState<NotificationItem[]>(() => initialSnapshot?.items ?? []);
+  const [nextNotifsUrl, setNextNotifsUrl] = useState<string | null>(() => initialSnapshot?.nextPageUrl ?? null);
+  const [hasMoreNotifs, setHasMoreNotifs] = useState(() => Boolean(initialSnapshot?.nextPageUrl));
   const [loadingMoreNotifs, setLoadingMoreNotifs] = useState(false);
   const [notifsLoadMoreErr, setNotifsLoadMoreErr] = useState<string | null>(null);
   const [pmList, setPmList] = useState<PrivateMessageSummary[]>([]);
@@ -320,7 +336,9 @@ export const MessagesView: React.FC<{
   }, [initialComposeRecipient, onConsumeInitialRecipient]);
 
   const messageListRequest = useRef(0);
-  const hasLoadedNotifsOnceRef = useRef(false);
+  const hasLoadedNotifsOnceRef = useRef(Boolean(initialSnapshot && initialSnapshot.items.length > 0));
+  const hasPaginatedNotifsRef = useRef(false);
+  const activeNotifOwnerRef = useRef(initialNotifSeedRef.current.owner);
   const silentSyncFailedRef = useRef(false);
   const scrollToTopAfterLoadRef = useRef(false);
   const lastAutoSyncForUnreadRef = useRef<{ unread: number; nonce: number }>({ unread: -1, nonce: -1 });
@@ -337,6 +355,7 @@ export const MessagesView: React.FC<{
   const loadNotifications = async (forceRefresh = false, silent = false) => {
     if (!isAuthorized) {
       hasLoadedNotifsOnceRef.current = false;
+      hasPaginatedNotifsRef.current = false;
       silentSyncFailedRef.current = false;
       scrollToTopAfterLoadRef.current = false;
       setItems([]);
@@ -348,6 +367,7 @@ export const MessagesView: React.FC<{
     }
     const generation = ++messageListRequest.current;
     if (!silent) {
+      hasPaginatedNotifsRef.current = false;
       setLoadingMorePms(false);
       setLoadingMoreNotifs(false);
       setNotifsLoadMoreErr(null);
@@ -362,7 +382,7 @@ export const MessagesView: React.FC<{
       if (generation !== messageListRequest.current) return;
       hasLoadedNotifsOnceRef.current = true;
       silentSyncFailedRef.current = false;
-      if (silent) {
+      if (silent && hasPaginatedNotifsRef.current) {
         setItems((prev) => {
           if (prev.length === 0) return page.items;
           const freshIds = new Set(page.items.map((x) => x.id));
@@ -408,6 +428,9 @@ export const MessagesView: React.FC<{
       if (generation !== messageListRequest.current) return;
       const existingIds = new Set(items.map((x) => x.id));
       const newlyAdded = page.items.filter((x) => !existingIds.has(x.id));
+      if (newlyAdded.length > 0) {
+        hasPaginatedNotifsRef.current = true;
+      }
       setItems((prev) => {
         const seen = new Set(prev.map((x) => x.id));
         return [...prev, ...page.items.filter((x) => !seen.has(x.id))];
@@ -648,6 +671,28 @@ export const MessagesView: React.FC<{
       scrollToTopAfterLoadRef.current = true;
       void loadPms(pmBox);
     } else if (subTab === "NOTIFICATIONS") {
+      const nextOwner = isAuthorized ? (currentUser?.username?.trim().toLowerCase() ?? "") : "";
+      if (isAuthorized && nextOwner) {
+        ensureNotificationOwner(nextOwner);
+      }
+      const ownerSwitched = activeNotifOwnerRef.current !== nextOwner;
+      activeNotifOwnerRef.current = nextOwner;
+      if (ownerSwitched) {
+        hasLoadedNotifsOnceRef.current = false;
+        hasPaginatedNotifsRef.current = false;
+        setItems([]);
+        setNextNotifsUrl(null);
+        setHasMoreNotifs(false);
+      }
+      const snapshot = isAuthorized ? getSessionNotificationsSnapshot(nextOwner) : null;
+      if (snapshot && (ownerSwitched || items.length === 0)) {
+        hasLoadedNotifsOnceRef.current = true;
+        setItems(snapshot.items);
+        setNextNotifsUrl(snapshot.nextPageUrl);
+        setHasMoreNotifs(Boolean(snapshot.nextPageUrl));
+      }
+      const hasSeededItems =
+        (!ownerSwitched && items.length > 0) || Boolean(snapshot && snapshot.items.length > 0);
       const pendingNonce = notifRefreshNonce !== lastHandledNotifNonceRef.current;
       if (pendingNonce) lastHandledNotifNonceRef.current = notifRefreshNonce;
       const cachedUnread = getShortCachedUnreadCount();
@@ -662,7 +707,7 @@ export const MessagesView: React.FC<{
         };
       }
       scrollToTopAfterLoadRef.current = true;
-      void loadNotifications(shouldForceFresh);
+      void loadNotifications(shouldForceFresh, hasSeededItems);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isAuthorized, subTab, pmBox, currentUser?.username, pmRefreshNonce]);

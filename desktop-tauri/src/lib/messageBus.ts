@@ -9,6 +9,7 @@
  * - Instant circuit-breaker on non-challenge 404/405/410 and 3-hit CF suspension, seamlessly falling back to adaptive polling.
  * - Supports calm hidden-window long-polling on Desktop so OS notifications still fire when minimized/covered.
  */
+import { recordDiagBreadcrumb } from "./diagnostics";
 import { DiscourseClientError, LindoDiscourseClient } from "./LindoDiscourseClient";
 
 export interface MessageBusEvent {
@@ -125,6 +126,10 @@ export class DiscourseMessageBusClient {
     if (this.handlers.size > 0) {
       this.ensureRunning(3_500);
     }
+  }
+
+  public getChannelCursor(channel: string): number | undefined {
+    return this.cursors.get(channel);
   }
 
   public subscribe(channel: string, handler: ChannelHandler, initialCursor = -1): () => void {
@@ -249,6 +254,10 @@ export class DiscourseMessageBusClient {
           }
           if (Number.isSafeInteger(mid) && mid >= 0 && this.cursors.has(ch)) {
             this.cursors.set(ch, mid);
+          }
+          if (ch.startsWith("/notification/") && msg?.lindoSuppressedEcho === true) {
+            recordDiagBreadcrumb("MessageBus", `suppressed echo#${mid}`);
+            continue;
           }
           const subs = this.handlers.get(ch);
           if (subs) {

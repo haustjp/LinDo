@@ -48,7 +48,7 @@ export async function sendTopicTimingsBatch(
     if (res.isChallenge && !res.isUnauthenticated) {
       return { deferMs: Math.max(30_000, res.retryAfterMs ?? 90_000), local: true };
     }
-    if (res.isUnauthenticated || res.status === 401 || res.status === 403 || res.status === 404) {
+    if (res.isUnauthenticated || res.status === 401 || res.status === 404) {
       return "drop";
     }
     return "retryable";

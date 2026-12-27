@@ -10,6 +10,13 @@ package do_.linux.lindo.ui.components
 import do_.linux.lindo.ui.*
 import do_.linux.lindo.ui.navigation.*
 import do_.linux.lindo.ui.theme.*
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -38,6 +45,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -54,7 +62,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -446,77 +456,127 @@ internal fun LinDoSettingRow(
     icon: ImageVector,
     title: String,
     value: String? = null,
+    valueColor: Color? = null,
+    valueFontWeight: FontWeight? = null,
+    info: String? = null,
     showDivider: Boolean = true,
     onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     trailing: (@Composable () -> Unit)? = null
 ) {
     val palette = LocalPalette.current
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(LinDoTokens.SettingRowHeight)
-            .let {
-                if (onClick != null) {
-                    it.pointerHoverIcon(PointerIcon.Hand).rowClickable(onClick = onClick)
-                } else {
-                    it
+    val animations = !palette.isLightweight && LocalLinDoAnimations.current
+    var infoOpen by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .heightIn(min = LinDoTokens.SettingRowHeight)
+                .let {
+                    if (onClick != null) {
+                        it.pointerHoverIcon(PointerIcon.Hand).rowClickable(role = Role.Button, onClick = onClick)
+                    } else {
+                        it
+                    }
                 }
-            }
-            .padding(horizontal = LinDoTokens.PageHorizontalPadding),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = title,
-            modifier = Modifier.size(LinDoTokens.IconM),
-            tint = palette.inkSecondary
-        )
-        Spacer(modifier = Modifier.width(14.dp))
-        Text(
-            text = title,
-            fontSize = LinDoTokens.Body,
-            fontWeight = FontWeight.Normal,
-            color = palette.inkPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
-        if (trailing != null) {
-            Spacer(modifier = Modifier.width(8.dp))
-            Row(
-                modifier = Modifier.widthIn(max = 176.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                trailing()
-            }
-        } else {
-            if (!value.isNullOrBlank()) {
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = value,
-                    fontSize = LinDoTokens.Sub,
-                    color = palette.inkTertiary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 148.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-            }
+                .padding(horizontal = LinDoTokens.PageHorizontalPadding, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Icon(
-                imageVector = LinDoIcons.ChevronRight,
+                imageVector = icon,
                 contentDescription = null,
-                modifier = Modifier.size(LinDoTokens.IconXS),
-                tint = palette.inkTertiary
+                modifier = Modifier.size(LinDoTokens.IconM),
+                tint = palette.inkSecondary
+            )
+            Spacer(modifier = Modifier.width(14.dp))
+            Text(
+                text = title,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Normal,
+                color = palette.inkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (trailing != null) {
+                Spacer(modifier = Modifier.width(8.dp))
+                Row(
+                    modifier = Modifier.widthIn(max = 176.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    trailing()
+                }
+            } else {
+                if (!value.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = value,
+                        fontSize = 13.sp,
+                        fontWeight = valueFontWeight ?: FontWeight.Normal,
+                        color = valueColor ?: palette.inkTertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 148.dp)
+                    )
+                }
+                if (!info.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = if (infoOpen) "收起说明" else "查看说明"
+                            ) { infoOpen = !infoOpen }
+                            .semantics { contentDescription = "查看「$title」说明" },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = LinDoIcons.InfoCircle,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp),
+                            tint = if (infoOpen) palette.activeChipText else palette.inkTertiary
+                        )
+                    }
+                }
+                if (!value.isNullOrBlank() || !info.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                Icon(
+                    imageVector = LinDoIcons.ChevronRight,
+                    contentDescription = null,
+                    modifier = Modifier.size(LinDoTokens.IconXS),
+                    tint = palette.inkTertiary
+                )
+            }
+        }
+        if (!info.isNullOrBlank()) {
+            AnimatedVisibility(
+                visible = infoOpen,
+                enter = if (animations) expandVertically(expandFrom = Alignment.Top) + fadeIn() else EnterTransition.None,
+                exit = if (animations) shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut() else ExitTransition.None
+            ) {
+                Text(
+                    text = info,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    color = palette.inkSecondary,
+                    modifier = Modifier.padding(
+                        start = 50.dp,
+                        end = LinDoTokens.PageHorizontalPadding,
+                        bottom = 10.dp
+                    )
+                )
+            }
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 50.dp, end = LinDoTokens.PageHorizontalPadding),
+                thickness = 0.5.dp,
+                color = palette.hairline
             )
         }
-    }
-    if (showDivider) {
-        HorizontalDivider(
-            modifier = Modifier.padding(start = 50.dp, end = LinDoTokens.PageHorizontalPadding),
-            thickness = 0.5.dp,
-            color = palette.hairline
-        )
     }
 }
 

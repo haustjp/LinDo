@@ -175,6 +175,189 @@ pub fn classify_runtime_bind_errno(
     }
 }
 
+pub const ACTIVE_ECH_DIRECT_TRANSIENT_MAX_RETRIES: u32 = 2;
+pub const ACTIVE_ECH_DIRECT_TRANSIENT_RETRY_MS: i64 = 700;
+
+pub const fn is_permanent_lockdown_bind_errno(errno: i32) -> bool {
+    matches!(errno, 1 | 13)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveEchDirectKeepaliveAction {
+    /// Keep existing local `EchDirect` gateway port & WebView `ProxyController` untouched and
+    /// re-probe after `+700ms` (probes 1..=2, ~1.4s grace across Doze wake / `cell <-> wifi` gaps).
+    KeepActiveAndRetry,
+    /// Physical NIC handle is present and bindable (`phys_handle != 0 && can_bind_phys`);
+    /// transient counter reset to 0, proceed with normal `EchDirect` reconcile (`updateNetwork`).
+    BindReady,
+    /// Permanent VPN lockdown (`EPERM=1` / `EACCES=13`) or transient retry budget (>2) exhausted;
+    /// yield `EchDirect` cleanly without holding stale keepalive.
+    YieldToSystem,
+    /// Not in active `ech_force_direct + vpn_now + has_ipv4_route + ech_direct_already_active`;
+    /// transient counter reset to 0, proceed with normal route decision.
+    NotApplicable,
+}
+
+impl ActiveEchDirectKeepaliveAction {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::KeepActiveAndRetry => "KeepActiveAndRetry",
+            Self::BindReady => "BindReady",
+            Self::YieldToSystem => "YieldToSystem",
+            Self::NotApplicable => "NotApplicable",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActiveEchDirectKeepaliveDecision {
+    pub action: ActiveEchDirectKeepaliveAction,
+    pub keep_active: bool,
+    pub should_yield: bool,
+    pub retry_after_ms: i64,
+    pub consecutive_transient_hits: u32,
+    pub reason: &'static str,
+}
+
+impl ActiveEchDirectKeepaliveDecision {
+    pub fn to_json(self) -> Value {
+        json!({
+            "decision": self.action.as_str(),
+            "action": self.action.as_str(),
+            "keepActive": self.keep_active,
+            "shouldYield": self.should_yield,
+            "retryAfterMs": self.retry_after_ms,
+            "consecutiveTransientHits": self.consecutive_transient_hits,
+            "reason": self.reason,
+        })
+    }
+}
+
+/// Single-track pure domain state machine protecting an already-live `EchDirect` gateway under
+/// `ech_force_direct + vpn_now` from tearing down & leaking session cookies into VPN `tun0` during
+/// brief `cell <-> wifi` Doze wake gaps (`phys_handle == 0`) or transient radio-wake bind errnos.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ActiveEchDirectKeepaliveState {
+    consecutive_transient_hits: u32,
+}
+
+impl ActiveEchDirectKeepaliveState {
+    pub const fn consecutive_transient_hits(&self) -> u32 {
+        self.consecutive_transient_hits
+    }
+
+    pub fn reset(&mut self) {
+        self.consecutive_transient_hits = 0;
+    }
+
+    pub fn evaluate(
+        &mut self,
+        mode: &str,
+        vpn_now: bool,
+        has_ipv4_route: bool,
+        ech_direct_already_active: bool,
+        phys_handle: u64,
+        can_bind_phys: bool,
+        bind_errno: i32,
+    ) -> ActiveEchDirectKeepaliveDecision {
+        let resolved_mode = parse_ech_routing_mode(mode);
+        if resolved_mode != "ech_force_direct" {
+            self.reset();
+            return ActiveEchDirectKeepaliveDecision {
+                action: ActiveEchDirectKeepaliveAction::NotApplicable,
+                keep_active: false,
+                should_yield: false,
+                retry_after_ms: 0,
+                consecutive_transient_hits: 0,
+                reason: "mode_not_force_direct",
+            };
+        }
+        if !has_ipv4_route {
+            self.reset();
+            return ActiveEchDirectKeepaliveDecision {
+                action: ActiveEchDirectKeepaliveAction::NotApplicable,
+                keep_active: false,
+                should_yield: false,
+                retry_after_ms: 0,
+                consecutive_transient_hits: 0,
+                reason: "no_ipv4_route",
+            };
+        }
+        if !vpn_now {
+            self.reset();
+            return ActiveEchDirectKeepaliveDecision {
+                action: ActiveEchDirectKeepaliveAction::NotApplicable,
+                keep_active: false,
+                should_yield: false,
+                retry_after_ms: 0,
+                consecutive_transient_hits: 0,
+                reason: "vpn_inactive",
+            };
+        }
+        if !ech_direct_already_active {
+            self.reset();
+            return ActiveEchDirectKeepaliveDecision {
+                action: ActiveEchDirectKeepaliveAction::NotApplicable,
+                keep_active: false,
+                should_yield: false,
+                retry_after_ms: 0,
+                consecutive_transient_hits: 0,
+                reason: "ech_direct_not_active",
+            };
+        }
+
+        if phys_handle != 0 && can_bind_phys {
+            self.reset();
+            return ActiveEchDirectKeepaliveDecision {
+                action: ActiveEchDirectKeepaliveAction::BindReady,
+                keep_active: false,
+                should_yield: false,
+                retry_after_ms: 0,
+                consecutive_transient_hits: 0,
+                reason: "physical_bind_ready",
+            };
+        }
+
+        if is_permanent_lockdown_bind_errno(bind_errno) {
+            self.reset();
+            return ActiveEchDirectKeepaliveDecision {
+                action: ActiveEchDirectKeepaliveAction::YieldToSystem,
+                keep_active: false,
+                should_yield: true,
+                retry_after_ms: 0,
+                consecutive_transient_hits: 0,
+                reason: "permanent_lockdown",
+            };
+        }
+
+        self.consecutive_transient_hits = self.consecutive_transient_hits.saturating_add(1);
+        let hits = self.consecutive_transient_hits;
+        if hits <= ACTIVE_ECH_DIRECT_TRANSIENT_MAX_RETRIES {
+            ActiveEchDirectKeepaliveDecision {
+                action: ActiveEchDirectKeepaliveAction::KeepActiveAndRetry,
+                keep_active: true,
+                should_yield: false,
+                retry_after_ms: ACTIVE_ECH_DIRECT_TRANSIENT_RETRY_MS,
+                consecutive_transient_hits: hits,
+                reason: if phys_handle == 0 {
+                    "phys_handle_missing"
+                } else {
+                    "transient_bind_failure"
+                },
+            }
+        } else {
+            ActiveEchDirectKeepaliveDecision {
+                action: ActiveEchDirectKeepaliveAction::YieldToSystem,
+                keep_active: false,
+                should_yield: true,
+                retry_after_ms: 0,
+                consecutive_transient_hits: hits,
+                reason: "transient_budget_exhausted",
+            }
+        }
+    }
+}
+
 pub fn decide_ech_gateway_route_full(
     mode: &str,
     vpn_now: bool,

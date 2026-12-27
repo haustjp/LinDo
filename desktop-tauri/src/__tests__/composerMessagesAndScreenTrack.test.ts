@@ -658,6 +658,16 @@ describe("P1-2: Real dwell-time ScreenTrack engine & official Discourse headers"
       ok: false, status: 403, isChallenge: false, isRateLimited: false, isUnauthenticated: false,
       localCooldown: false,
     });
+    expect(await sendTopicTimingsBatch(batch)).toBe("retryable");
+    invokeMock.mockResolvedValueOnce({
+      ok: false, status: 403, isChallenge: false, isRateLimited: false, isUnauthenticated: true,
+      localCooldown: false,
+    });
+    expect(await sendTopicTimingsBatch(batch)).toBe("drop");
+    invokeMock.mockResolvedValueOnce({
+      ok: false, status: 401, isChallenge: false, isRateLimited: false, isUnauthenticated: false,
+      localCooldown: false,
+    });
     expect(await sendTopicTimingsBatch(batch)).toBe("drop");
   });
 

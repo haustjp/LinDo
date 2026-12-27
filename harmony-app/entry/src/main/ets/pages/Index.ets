@@ -61,6 +61,7 @@ import { EchImageCache } from '../core/network/EchImageCache';
 import {
   APP_STORAGE_BRIDGE_MASK_DARK,
   APP_STORAGE_BRIDGE_MODAL_VISIBLE,
+  CoreVerifiedEventMeta,
   HarmonyLindoWebViewHost,
 } from '../core/network/HarmonyLindoWebViewHost';
 import { LindoDiscourseClient } from '../core/network/LindoDiscourseClient';
@@ -160,7 +161,6 @@ import { PinnedTopicsSheet } from '../ui/PinnedTopicsDrawer';
 import { QrLoginSheet, QrOverlayMode } from '../ui/QrLoginSheet';
 import {
   LinDoBottomToastPill,
-  ReadingSyncVerifyFloatingPill,
   SessionExpiredBannerPill,
   VerifyAttentionFloatingPill
 } from '../ui/SessionNoticeOverlays';
@@ -206,7 +206,6 @@ struct Index {
 
   // 外观与交互偏好
   @State private appearanceMode: AppearanceMode = 'system';
-  @State private readingSyncVerifyNeeded: boolean = false;
   @State private verifyAttentionNeeded: boolean = false;
   @State private sessionExpiredBannerUser: string = '';
   @State private qrDeepLinkMasked: boolean = false;
@@ -509,6 +508,7 @@ struct Index {
   // 轻提示条
   @State private toastBanner: string = '';
   private toastTimerId: number = -1;
+  private postVerifyAuxWakeTimerId: number = -1;
 
   aboutToAppear(): void {
     this.loopHintVisible = ArkWebApiBridge.shared().isLoopHintVisible();
@@ -534,23 +534,19 @@ struct Index {
         NetworkPolicyEngine.setVerifyAttentionNeeded(needed);
         this.verifyAttentionNeeded = needed;
       },
-      onReadingSyncVerifyChanged: (needed: boolean) => {
-        this.readingSyncVerifyNeeded = needed;
-        if (needed) {
-          DiagnosticLogger.warn('NETWORK', 'ReadingSync', 'Rust core reported reading-sync verification needed');
-          this.showToast('阅读进度同步受站点验证拦截，可点击下方「去验证」恢复同步');
-        }
+      onReadingSyncVerifyChanged: (_needed: boolean) => {
+        // Product decision: retire user-facing "阅读计数受阻" nagging UI; Connect timings queue & recover silently.
       },
       onReadingSyncRecovered: () => {
-        this.readingSyncVerifyNeeded = false;
         ArkWebApiBridge.shared().clearBackgroundChallengeCooldown(false);
+        this.bumpMediaRecoveryEpoch();
         TopicTimingsQueue.resumeAfterSilentRecovery();
       },
       onMessageBusRecovered: () => {
         HarmonyMessageBusClient.shared().onVerifiedOrRecovered();
       },
-      onCoreVerified: () => {
-        this.handleCoreSiteVerifyPassed();
+      onCoreVerified: (meta: CoreVerifiedEventMeta) => {
+        this.handleCoreSiteVerifyPassed(meta);
       },
       onOriginWithoutChallenge: () => {
         this.showToast('已返回原页面，可稍后重试');
@@ -703,6 +699,10 @@ struct Index {
     if (this.notifChatPollTimerId >= 0) {
       clearInterval(this.notifChatPollTimerId);
       this.notifChatPollTimerId = -1;
+    }
+    if (this.postVerifyAuxWakeTimerId >= 0) {
+      clearTimeout(this.postVerifyAuxWakeTimerId);
+      this.postVerifyAuxWakeTimerId = -1;
     }
   }
 
@@ -1080,26 +1080,33 @@ struct Index {
 
   /**
    * 验证通过 / 路由切换 / 金丝雀恢复时仅重拉单个当前可见且报错的前台视图，杜绝并发请求风暴（对齐 Android v1.1.63）。
+   * 当 `onlySettledErrors === true`（Rust 1x auto-replay 已在途）时，仅重拉已落入错误/挑战态的视图，跳过空白或加载中页面。
    */
-  private recoverSingleVisibleSurface(includeChallengeSurfaces: boolean): void {
+  private recoverSingleVisibleSurface(includeChallengeSurfaces: boolean, onlySettledErrors: boolean = false): void {
     if (this.showNativeChatPanel && !this.chatPausedForTopic) {
-      this.chatVerifyRestoreSignal += 1;
+      if (!onlySettledErrors) {
+        this.chatVerifyRestoreSignal += 1;
+      }
       return;
     }
     if (this.searchSessionMounted && this.showGlobalSearch) {
-      this.searchVerifyRetrySignal += 1;
+      if (!onlySettledErrors) {
+        this.searchVerifyRetrySignal += 1;
+      }
       return;
     }
     if (
       this.isReaderPaneVisible() &&
       this.activeTopicId > 0 &&
       !this.topicLoading &&
-      ((includeChallengeSurfaces && this.topicChallenge) || this.topicError.length > 0 || this.activeTopicDetail === null)
+      ((includeChallengeSurfaces && this.topicChallenge) ||
+        this.topicError.length > 0 ||
+        (!onlySettledErrors && this.activeTopicDetail === null))
     ) {
       this.openTopic(this.activeTopicId, this.highlightedPostNumber, true, false, false);
       return;
     }
-    if (includeChallengeSurfaces && this.currentUser === null && ArkWebApiBridge.shared().hasAuthCookie()) {
+    if (!onlySettledErrors && includeChallengeSurfaces && this.currentUser === null && ArkWebApiBridge.shared().hasAuthCookie()) {
       this.refreshSessionAndInitialData();
       return;
     }
@@ -1107,7 +1114,9 @@ struct Index {
       if (
         !this.feedLoading &&
         !this.feedRefreshing &&
-        ((includeChallengeSurfaces && this.feedChallenge) || this.feedError.length > 0 || this.topics.length === 0)
+        ((includeChallengeSurfaces && this.feedChallenge) ||
+          this.feedError.length > 0 ||
+          (!onlySettledErrors && this.topics.length === 0))
       ) {
         this.loadFeed(true, false);
       } else if (this.loadMoreError && !this.feedLoading && this.feedHasMore) {
@@ -1118,27 +1127,31 @@ struct Index {
     if (this.activeTab === 'discover') {
       if (
         !this.hotLoading &&
-        ((includeChallengeSurfaces && this.hotChallenge) || this.hotError.length > 0 || this.hotTopics.length === 0)
+        ((includeChallengeSurfaces && this.hotChallenge) ||
+          this.hotError.length > 0 ||
+          (!onlySettledErrors && this.hotTopics.length === 0))
       ) {
         this.loadHotTopics(true);
-      } else if (this.categories.length === 0 && !this.categoriesLoading) {
+      } else if (!onlySettledErrors && this.categories.length === 0 && !this.categoriesLoading) {
         this.loadCategories();
       }
       return;
     }
     if (this.activeTab === 'messages' && this.currentUser !== null) {
       if (this.messagesSubTab === 'notifications') {
-        if (!this.notificationsLoading && (this.notificationsError.length > 0 || !this.notificationsInitialized)) {
+        if (!this.notificationsLoading &&
+          (this.notificationsError.length > 0 || (!onlySettledErrors && !this.notificationsInitialized))) {
           this.loadNotifications(true);
         }
       } else if (this.messagesSubTab === 'pm') {
-        if (!this.pmLoading && (this.pmError.length > 0 || !this.pmInitialized)) {
+        if (!this.pmLoading &&
+          (this.pmError.length > 0 || (!onlySettledErrors && !this.pmInitialized))) {
           this.loadPrivateMessages(true);
         }
       }
       return;
     }
-    if (this.activeTab === 'profile' && this.currentUser !== null && !this.userBadgesLoaded) {
+    if (!onlySettledErrors && this.activeTab === 'profile' && this.currentUser !== null && !this.userBadgesLoaded) {
       this.ensureUserBadgesLoaded();
     }
   }
@@ -1297,6 +1310,10 @@ struct Index {
     if (this.postVerifyUnreadTimerId >= 0) {
       clearTimeout(this.postVerifyUnreadTimerId);
       this.postVerifyUnreadTimerId = -1;
+    }
+    if (this.postVerifyAuxWakeTimerId >= 0) {
+      clearTimeout(this.postVerifyAuxWakeTimerId);
+      this.postVerifyAuxWakeTimerId = -1;
     }
     this.closeBrowseTags();
     ArkWebApiBridge.shared().setChallengeHandler(null);
@@ -2552,15 +2569,17 @@ struct Index {
     if (this.currentUser === null) {
       return;
     }
+    const now: number = Date.now();
     const sessSeq: number = this.accountSessionSeq;
     const reqSeq: number = this.notifRequestSeq;
     if (this.notifPollInFlight || this.notificationsLoading || this.notificationsLoadingMore ||
-      Date.now() < this.notifPollNextAllowedMs ||
+      (this.lastNotifPollMs > 0 && now >= this.lastNotifPollMs && (now - this.lastNotifPollMs) < 8000) ||
+      now < this.notifPollNextAllowedMs ||
       DiscourseClient.isDirectChatSnapshotLocallyDeferred()) {
       return;
     }
     this.notifPollInFlight = true;
-    this.lastNotifPollMs = Date.now();
+    this.lastNotifPollMs = now;
     DiscourseClient.fetchNotificationsPage('', true).then((res: ApiResult<NotificationPageResult>) => {
       if (sessSeq !== this.accountSessionSeq || reqSeq !== this.notifRequestSeq || this.currentUser === null) {
         return;
@@ -3792,7 +3811,7 @@ struct Index {
       this.inspectUsername = '';
       this.openChatChannel(res.data, 0, target);
     } else if (res.challengeRequired) {
-      this.openWebModal('verify', LinDoCopy.WEB_MODAL_VERIFY_TITLE, 'https://linux.do/');
+      this.openWebModal('verify', LinDoCopy.WEB_MODAL_VERIFY_TITLE, 'https://linux.do/challenge', false, true);
     } else {
       this.showToast(res.errorMessage.length > 0 ? res.errorMessage : '无法向该用户发起聊天');
     }
@@ -4548,7 +4567,7 @@ struct Index {
       }
       this.showToast('已全部标为已读');
     } else if (res.challengeRequired) {
-      this.openWebModal('verify', LinDoCopy.WEB_MODAL_VERIFY_TITLE, 'https://linux.do/');
+      this.openWebModal('verify', LinDoCopy.WEB_MODAL_VERIFY_TITLE, 'https://linux.do/challenge', false, true);
     } else {
       this.showToast(res.errorMessage.length > 0 ? res.errorMessage : '操作失败');
     }
@@ -4757,13 +4776,40 @@ struct Index {
     this.showComposer = true;
   }
 
-  private handleCoreSiteVerifyPassed(): void {
+  private handleCoreSiteVerifyPassed(meta?: CoreVerifiedEventMeta): void {
+    const isSilent: boolean = meta !== undefined && meta.silent;
+    const isAutoReplaying: boolean = meta !== undefined && meta.autoReplaying;
+    const refreshBlocked: boolean = meta !== undefined ? meta.refreshBlocked : true;
     const now: number = Date.now();
     // M9: Deduplicate overlapping `lindo://verified` push event and `site_verify` completion.
-    if (now - this.lastCoreVerifyHandledAtMs < 1500) {
+    if (!isSilent) {
+      if (now - this.lastCoreVerifyHandledAtMs < 1500) {
+        return;
+      }
+      this.lastCoreVerifyHandledAtMs = now;
+    }
+    this.verifyAttentionNeeded = false;
+    NetworkPolicyEngine.setVerifyAttentionNeeded(false);
+    // Major 1: Synchronously clear verifying & background challenge cooldown BEFORE
+    // `bumpMediaRecoveryEpoch()` so `PostRichContent.canResumePostImage()` is already true.
+    ArkWebApiBridge.shared().clearPostVerifyCooldowns();
+    ArkWebApiBridge.shared().noteVerifyPassed(!isSilent).catch(() => {});
+    this.bumpMediaRecoveryEpoch();
+    const wakeVerifySessionSeq: number = this.accountSessionSeq;
+    if (this.postVerifyAuxWakeTimerId >= 0) {
+      clearTimeout(this.postVerifyAuxWakeTimerId);
+      this.postVerifyAuxWakeTimerId = -1;
+    }
+    this.postVerifyAuxWakeTimerId = setTimeout(() => {
+      this.postVerifyAuxWakeTimerId = -1;
+      if (wakeVerifySessionSeq === this.accountSessionSeq) {
+        HarmonyMessageBusClient.shared().onVerifiedOrRecovered();
+        TopicTimingsQueue.resumeAfterSilentRecovery();
+      }
+    }, 800);
+    if (isSilent) {
       return;
     }
-    this.lastCoreVerifyHandledAtMs = now;
     const hadFeedChallenge: boolean = this.feedChallenge;
     const hadTopicChallenge: boolean = this.topicChallenge;
     const hadHotChallenge: boolean = this.hotChallenge;
@@ -4771,23 +4817,8 @@ struct Index {
     this.topicChallenge = false;
     this.hotChallenge = false;
     this.qrNeedsVerify = false;
-    this.readingSyncVerifyNeeded = false;
-    this.verifyAttentionNeeded = false;
-    NetworkPolicyEngine.setVerifyAttentionNeeded(false);
-    // Major 1: Synchronously clear verifying & background challenge cooldown BEFORE
-    // `bumpMediaRecoveryEpoch()` so `PostRichContent.canResumePostImage()` is already true.
-    ArkWebApiBridge.shared().clearPostVerifyCooldowns();
-    ArkWebApiBridge.shared().noteVerifyPassed(true).catch(() => {});
     DiscourseClient.prepareForManualRecovery(false);
-    this.bumpMediaRecoveryEpoch();
     this.showToast('安全确认已通过');
-    const wakeVerifySessionSeq: number = this.accountSessionSeq;
-    setTimeout(() => {
-      if (wakeVerifySessionSeq === this.accountSessionSeq) {
-        HarmonyMessageBusClient.shared().onVerifiedOrRecovered();
-        TopicTimingsQueue.resumeAfterSilentRecovery();
-      }
-    }, 1500);
     const pendingOAuthUri: string = this.pendingBrowserOAuthUriAfterVerify;
     this.pendingBrowserOAuthUriAfterVerify = '';
     if (pendingOAuthUri.length > 0) {
@@ -4807,7 +4838,7 @@ struct Index {
       return;
     }
     if (!this.showWelcome) {
-      if (hadTopicChallenge && this.topicError.length === 0 && this.activeTopicDetail === null) {
+      if (hadTopicChallenge && this.topicError.length === 0 && (!isAutoReplaying || this.activeTopicDetail === null)) {
         this.topicError = '需要完成站点安全验证';
       }
       if (hadFeedChallenge && this.feedError.length === 0) {
@@ -4816,15 +4847,22 @@ struct Index {
       if (hadHotChallenge && this.hotError.length === 0) {
         this.hotError = '需要完成站点安全验证';
       }
-      this.recoverSingleVisibleSurface(true);
-      if (this.activeTab === 'profile' && this.currentUser !== null && !this.userBadgesLoaded) {
+      const onlySettledErrors: boolean = isAutoReplaying || !refreshBlocked;
+      this.recoverSingleVisibleSurface(true, onlySettledErrors);
+      if (!onlySettledErrors && this.activeTab === 'profile' && this.currentUser !== null && !this.userBadgesLoaded) {
         this.ensureUserBadgesLoaded();
       }
       this.schedulePostVerifyUnreadSync();
     }
   }
 
-  private openWebModal(mode: WebModalMode, title: string, url: string, compactSheet: boolean = false): void {
+  private openWebModal(
+    mode: WebModalMode,
+    title: string,
+    url: string,
+    compactSheet: boolean = false,
+    forceRefresh: boolean = false
+  ): void {
     if (mode === 'verify') {
       // Round 14 (🔴 #8a): Guard against double-tap re-entry BEFORE awaiting cold-start readiness so
       // duplicate clicks never fire a second `site_verify` or clear pending OAuth/QR callbacks.
@@ -4838,14 +4876,20 @@ struct Index {
           this.showToast('核心网络组件未就绪，请稍后重试');
           return;
         }
+        const cleanUrl: string = url.trim();
+        const effectiveForceRefresh: boolean =
+          forceRefresh || HarmonyLindoWebViewHost.isChallengeOrAuthPathUrl(cleanUrl);
+        const effectiveUrl: string = effectiveForceRefresh &&
+          (cleanUrl.length === 0 || cleanUrl === 'https://linux.do/' || cleanUrl === 'https://linux.do')
+          ? 'https://linux.do/challenge'
+          : cleanUrl;
         const verifyArgs: Record<string, Object> = {};
         verifyArgs['login'] = false;
         verifyArgs['isDark'] = this.palette.isDark;
         verifyArgs['manual'] = true;
-        verifyArgs['forceRefresh'] = false;
-        const cleanUrl: string = url.trim();
-        if (cleanUrl.startsWith('https://linux.do/')) {
-          verifyArgs['url'] = cleanUrl;
+        verifyArgs['forceRefresh'] = effectiveForceRefresh;
+        if (effectiveUrl.startsWith('https://linux.do/')) {
+          verifyArgs['url'] = effectiveUrl;
         }
         HarmonyLindoWebViewHost.shared().beginCoreExclusiveFlow();
         let flowReleased: boolean = false;
@@ -5515,7 +5559,6 @@ struct Index {
     this.hotRequestSeq += 1;
     this.notifRequestSeq += 1;
     this.currentUser = null;
-    this.readingSyncVerifyNeeded = false;
     ReaderDwellReadTracker.clearAll();
     LindoDiscourseClient.clearCache(false);
     // C7: Only clear Rust auth state on genuine logout (`isLogout === true`); during account switch or
@@ -5541,6 +5584,10 @@ struct Index {
     if (this.postVerifyUnreadTimerId >= 0) {
       clearTimeout(this.postVerifyUnreadTimerId);
       this.postVerifyUnreadTimerId = -1;
+    }
+    if (this.postVerifyAuxWakeTimerId >= 0) {
+      clearTimeout(this.postVerifyAuxWakeTimerId);
+      this.postVerifyAuxWakeTimerId = -1;
     }
     this.showComposer = false;
     this.activeTopicId = 0;
@@ -5942,14 +5989,19 @@ struct Index {
     // B-2: 保留楼层记忆至 refreshSessionAndInitialData 查明登录用户名后再按账号精准恢复或清空
     this.resetAccountScopedState(false);
     // C7/M4: Sync freshly logged-in web modal cookies into Rust BridgeEngine BEFORE refreshing session data,
-    // passing explicit readCookies + deferBrowserTSweep=true so Rust keeps authenticated state intact
-    // until `refreshSessionAndInitialData` resolves the real username.
+    // hydrating `CfClearanceAuthority` first if `cf_clearance` is present and passing explicit readCookies +
+    // deferBrowserTSweep=true so Rust keeps authenticated state intact until `refreshSessionAndInitialData` resolves username.
+    const loginRawCookies: string = ArkWebApiBridge.shared().readCookies();
+    const loginCf: string = HarmonyLindoWebViewHost.extractCookieValue(loginRawCookies, 'cf_clearance');
+    if (loginCf.length > 0) {
+      NetworkPolicyEngine.cfClearanceAuthority.noteVerifyRotated(loginCf);
+    }
     HarmonyLindoWebViewHost.shared().syncHostSessionAuth(
       true,
       '',
       0,
       ArkWebApiBridge.shared().getSessionGen(),
-      ArkWebApiBridge.shared().readCookies(),
+      loginRawCookies,
       true
     );
     this.pendingWebLoginFloorSync = true;
@@ -7814,7 +7866,7 @@ struct Index {
               this.handleSubmittedReplyOrEdit(tid, pnum, submittedPost);
             },
             onChallengeRequired: () => {
-              this.openWebModal('verify', LinDoCopy.WEB_MODAL_VERIFY_TITLE, 'https://linux.do/');
+              this.openWebModal('verify', LinDoCopy.WEB_MODAL_VERIFY_TITLE, 'https://linux.do/challenge', false, true);
             },
             onToast: (msg: string) => {
               this.showToast(msg);
@@ -8203,63 +8255,42 @@ struct Index {
         .transition(this.opacityFadeTransition())
       }
 
-      // 常驻非侵入「需安全确认」/「阅读计数受阻」悬浮胶囊（1:1 对齐 Android LinDoSessionNoticesOverlay，适配 IME 与宽屏/阅读器左对齐）
-      if ((this.verifyAttentionNeeded || (this.readingSyncVerifyNeeded && this.currentUser !== null)) &&
+      // 常驻非侵入「需安全确认」悬浮胶囊（已按产品决策移除「阅读计数受阻」打扰胶囊）
+      if (this.verifyAttentionNeeded &&
         !this.showWelcome && !this.bridgeModalVisible && this.webModalMode === 'none') {
         Stack({
           alignContent: (this.isWideSplitLayout() || this.mobileShowingDetail)
             ? Alignment.BottomStart
             : Alignment.BottomEnd
         }) {
-          if (this.verifyAttentionNeeded) {
-            VerifyAttentionFloatingPill({
-              palette: this.palette,
-              label: '需安全确认',
-              showQuickRefresh: true,
-              alignStart: this.isWideSplitLayout() || this.mobileShowingDetail,
-              bottomOffsetVp: this.keyboardHeightVp > 0
-                ? 14
-                : (this.mobileShowingDetail && !this.isWideSplitLayout()
-                  ? this.bottomAvoidVp + 68
-                  : floatingDockClearanceVp(this.bottomAvoidVp, this.palette.isLightweight) + 8),
-              onVerify: () => {
-                this.verifyAttentionNeeded = false;
-                NetworkPolicyEngine.setVerifyAttentionNeeded(false);
-                DiscourseClient.prepareForManualRecovery(false);
-                this.openWebModal('verify', '站点安全验证', 'https://linux.do/challenge');
-              },
-              onQuickRefresh: () => {
-                this.verifyAttentionNeeded = false;
-                NetworkPolicyEngine.setVerifyAttentionNeeded(false);
-                DiscourseClient.prepareForManualRecovery(false);
-                if (this.activeTopicId > 0 && (this.isWideSplitLayout() || this.mobileShowingDetail)) {
-                  this.openTopic(this.activeTopicId, this.highlightedPostNumber, true, false, false);
-                }
-                if (this.isWideSplitLayout() || !this.mobileShowingDetail) {
-                  this.loadFeed(true, true);
-                }
+          VerifyAttentionFloatingPill({
+            palette: this.palette,
+            label: '需安全确认',
+            showQuickRefresh: true,
+            alignStart: this.isWideSplitLayout() || this.mobileShowingDetail,
+            bottomOffsetVp: this.keyboardHeightVp > 0
+              ? 14
+              : (this.mobileShowingDetail && !this.isWideSplitLayout()
+                ? this.bottomAvoidVp + 68
+                : floatingDockClearanceVp(this.bottomAvoidVp, this.palette.isLightweight) + 8),
+            onVerify: () => {
+              this.verifyAttentionNeeded = false;
+              NetworkPolicyEngine.setVerifyAttentionNeeded(false);
+              DiscourseClient.prepareForManualRecovery(false);
+              this.openWebModal('verify', '站点安全验证', 'https://linux.do/challenge', false, true);
+            },
+            onQuickRefresh: () => {
+              this.verifyAttentionNeeded = false;
+              NetworkPolicyEngine.setVerifyAttentionNeeded(false);
+              DiscourseClient.prepareForManualRecovery(false);
+              if (this.activeTopicId > 0 && (this.isWideSplitLayout() || this.mobileShowingDetail)) {
+                this.openTopic(this.activeTopicId, this.highlightedPostNumber, true, false, false);
               }
-            })
-          } else if (this.readingSyncVerifyNeeded && this.currentUser !== null) {
-            ReadingSyncVerifyFloatingPill({
-              palette: this.palette,
-              alignStart: this.isWideSplitLayout() || this.mobileShowingDetail,
-              bottomOffsetVp: this.keyboardHeightVp > 0
-                ? 14
-                : (this.mobileShowingDetail && !this.isWideSplitLayout()
-                  ? this.bottomAvoidVp + 68
-                  : floatingDockClearanceVp(this.bottomAvoidVp, this.palette.isLightweight) + 8),
-              onVerify: () => {
-                this.readingSyncVerifyNeeded = false;
-                NetworkPolicyEngine.armReadingSyncForceVerify();
-                this.openWebModal('verify', '站点安全验证', 'https://linux.do/challenge');
-              },
-              onDismiss: () => {
-                this.readingSyncVerifyNeeded = false;
-                NetworkPolicyEngine.dismissReadingSyncVerifyNotice();
+              if (this.isWideSplitLayout() || !this.mobileShowingDetail) {
+                this.loadFeed(true, true);
               }
-            })
-          }
+            }
+          })
         }
         .width('100%')
         .height('100%')

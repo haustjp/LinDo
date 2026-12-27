@@ -143,6 +143,7 @@ pub fn start_gateway_with_mode(
     let upstream = UpstreamPool::new(Arc::clone(&doh))?;
 
     let mut guard = gateway_lock().lock();
+    upstream.set_chromium_major(tls_upstream::chromium_major_version());
     let server = GatewayServer::start_on_runtime(
         rt.handle(),
         Arc::clone(&ca),
@@ -276,6 +277,13 @@ pub fn notify_network_changed() {
 
 pub fn set_browser_major_version(major: u32) {
     tls_upstream::set_chromium_major_version(major);
+    let upstream = gateway_lock()
+        .lock()
+        .as_ref()
+        .map(|state| Arc::clone(&state.upstream));
+    if let Some(upstream) = upstream {
+        upstream.set_chromium_major(major);
+    }
 }
 
 pub(crate) fn verify_leaf_der_checked(leaf_der: &[u8], expected_host: &str) -> bool {

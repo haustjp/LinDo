@@ -648,4 +648,67 @@ class PinnedTopicsAndFeedbackUiTest {
             }
             assertTrue(dismissed)
         }
+
+    @Test
+    fun myTopicsSheetShowsUnifiedOrbitLoaderOnOpenAndRefreshAndMascotEmptyState() =
+        runDesktopComposeUiTest(width = 412, height = 840) {
+            UserApiKeyAuthManager.requireBrowserTransportOnly = true
+            val gate = kotlinx.coroutines.CompletableDeferred<String>()
+            var activeGate = gate
+            val callCount = AtomicInteger(0)
+            UserApiKeyAuthManager.webViewHttpExecutor = { url, _, _, _ ->
+                if (url.contains("/user_actions.json") && url.contains("filter=4")) {
+                    callCount.incrementAndGet()
+                    200 to activeGate.await()
+                } else {
+                    200 to "{}"
+                }
+            }
+
+            setContent {
+                TestTheme {
+                    UserMyTopicsSheet(
+                        username = "alice",
+                        browse = MobilePage<UserActivityItem>(),
+                        onDismiss = {},
+                        onSelectTopic = { _, _ -> }
+                    )
+                }
+            }
+
+            // 1. Initial load renders centered LinDoLoadingIndicator ("加载中") matching Bookmarks
+            waitForText("加载中")
+            edt { onNodeWithText("加载中").assertIsDisplayed() }
+
+            activeGate.complete(
+                """
+                {
+                  "user_actions": [
+                    {
+                      "action_type": 4,
+                      "topic_id": 88992,
+                      "title": "刷新前已加载的主题",
+                      "excerpt": "测试刷新加载态",
+                      "post_number": 1,
+                      "created_at": "2026-12-27T10:00:00Z",
+                      "username": "alice"
+                    }
+                  ]
+                }
+                """.trimIndent()
+            )
+            waitForText("刷新前已加载的主题")
+
+            // 2. Manual top-bar Refresh also renders centered LinDoLoadingIndicator ("加载中")
+            activeGate = kotlinx.coroutines.CompletableDeferred()
+            edt { onNodeWithContentDescription("刷新").performClick() }
+            waitForText("加载中")
+            edt { onNodeWithText("加载中").assertIsDisplayed() }
+
+            // 3. Completing refresh with empty list renders mascot empty state ("暂未发布过话题")
+            activeGate.complete("""{"user_actions":[]}""")
+            waitForText("暂未发布过话题")
+            edt { onNodeWithText("暂未发布过话题").assertIsDisplayed() }
+            assertEquals(2, callCount.get())
+        }
 }

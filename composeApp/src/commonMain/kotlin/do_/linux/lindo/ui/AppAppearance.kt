@@ -81,6 +81,8 @@ object PlatformSessionRecovery {
     @Volatile var preferredVerifyPageUrl: String? = null
     /** 平台静默过盾成功：UI 自动重试当前因站点验证失败的视图。 */
     var onSilentVerifyPassed: (() -> Unit)? = null
+    /** Rust `BridgeEngine` `lindo://verified` 带负载回调（支持区分 `autoReplaying` / `refreshBlocked` 防止过盾后双倍刷新突发）。 */
+    var onBridgeVerified: ((autoReplaying: Boolean, refreshBlocked: Boolean) -> Unit)? = null
     /** 长时间后台切回前台（>=60s）时，自动收起休眠前遗留的旧网络验证弹窗，避免拿着旧网络状态连续卡盾。 */
     var dismissStaleVerifyModalOnLongResume: (() -> Unit)? = null
     var cancelVerification: (() -> Unit)? = null

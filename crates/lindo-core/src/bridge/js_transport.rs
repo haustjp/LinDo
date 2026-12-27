@@ -68,9 +68,10 @@ pub(crate) const DESKTOP_VERIFY_PAGE_PROBE_JS: &str = r#"(function inspectDeskto
         }
         return { challenge: true, guest, hasPreload, reason: 'widget' };
     }
-    if (location.pathname === '/challenge') {
+    if (location.pathname === '/challenge' || location.pathname === '/__lindo_silent_challenge__') {
         const navigation = performance.getEntriesByType('navigation')[0];
-        if (navigation?.responseStatus === 404 && new URL(navigation.name).pathname === '/challenge')
+        const navPath = navigation?.name ? new URL(navigation.name).pathname : '';
+        if (navigation?.responseStatus === 404 && (navPath === '/challenge' || navPath === '/__lindo_silent_challenge__'))
             return { origin404: true };
     }
     return { forum: Boolean(hasPreload || renderedForum), guest, hasPreload };
@@ -112,7 +113,7 @@ pub(crate) const NEUTRALIZE_HIDDEN_BRIDGE_DOCUMENT_JS: &str = r#"try {
     const __isProtectedBridgeDoc = () => {
         if (location.origin !== 'https://linux.do' || location.hostname !== 'linux.do') return true;
         const __p = (location.pathname || '').toLowerCase();
-        if (/^\/(?:challenge|login|session\/otp)(?:\/|$)/.test(__p)) return true;
+        if (/^\/(?:challenge|__lindo_silent_challenge__|login|session\/otp)(?:\/|$)/.test(__p)) return true;
         if (document.querySelector('#challenge-running, #challenge-stage, #challenge-form, .cf-turnstile, iframe[src^="https://challenges.cloudflare.com/"]')) return true;
         if (/^(Just a moment|请稍候|Attention Required!?|Security Check)(?:\.{3}|…|\s*\|\s*Cloudflare)?$/i.test((document.title || '').trim())) return true;
         return false;
@@ -368,6 +369,8 @@ pub(crate) const DESKTOP_HTTP_BRIDGE_TEMPLATE_JS: &str = r#"(() => new Promise((
             }
 
             const hasUserApiKey = Object.keys(c.headers || {}).some((k) => k.toLowerCase() === 'user-api-key' && String(c.headers[k] || '').trim().length > 0);
+            const callerCsrfKey = Object.keys(c.headers || {}).find((k) => k.toLowerCase() === 'x-csrf-token' && String(c.headers[k] || '').trim().length > 0);
+            let usedCachedCsrf = Boolean(callerCsrfKey);
             if (isCancelledNow()) {
                 return finish({ netErr: 'aborted', phase: 'cancelled_before_dispatch', targetDispatched: false });
             }
@@ -376,7 +379,9 @@ pub(crate) const DESKTOP_HTTP_BRIDGE_TEMPLATE_JS: &str = r#"(() => new Promise((
                 let token = isOtp
                     ? null
                     : (window.__lindoCsrf || (!window.__lindoIgnoreDomCsrf && document.querySelector('meta[name="csrf-token"]')?.content));
-                if (!token) {
+                if (token) {
+                    usedCachedCsrf = true;
+                } else {
                     // Register a per-caller AbortController while awaiting shared CSRF so cancelling
                     // this write aborts immediately without poisoning other waiters' shared CSRF fetch
                     // and NEVER dispatches a ghost POST once CSRF resolves.
@@ -408,8 +413,10 @@ pub(crate) const DESKTOP_HTTP_BRIDGE_TEMPLATE_JS: &str = r#"(() => new Promise((
                         ...fc.err, responseSource: fc.err.localCooldown ? 'local' : 'csrf', targetDispatched: false
                     });
                     token = fc.token;
+                    usedCachedCsrf = false;
                 }
                 if (!token) return finish({ responseSource: 'local', targetDispatched: false, status: 422, body: '{"errors":["会话尚未就绪，请稍后再试"]}' });
+                if (callerCsrfKey && callerCsrfKey !== 'X-CSRF-Token') delete c.headers[callerCsrfKey];
                 c.headers['X-CSRF-Token'] = token;
             }
 
@@ -506,9 +513,81 @@ pub(crate) const DESKTOP_HTTP_BRIDGE_TEMPLATE_JS: &str = r#"(() => new Promise((
                 }
             }
 
-            if (write && !isOtp && !cfHeader && (outStatus === 403 || outStatus === 422) && /csrf|authenticity token/i.test(bodyText)) {
+            const hasCsrfHeader = Object.keys(c.headers || {}).some((k) => k.toLowerCase() === 'x-csrf-token');
+            const isCfChallengeReply = (hdr, body) =>
+                Boolean(hdr && String(hdr).toLowerCase().indexOf('challenge') !== -1) ||
+                /just a moment|cf-turnstile|_cf_chl_opt|challenge-platform/i.test(body || '');
+            const isNonIdempotentPostCreation = (rawUrl, method) => {
+                if (String(method || '').toUpperCase() !== 'POST') return false;
+                try {
+                    const p = new URL(rawUrl, location.origin).pathname.toLowerCase();
+                    return p === '/posts' || p === '/posts.json' || /^\/chat\/api\/channels\/\d+\/messages(?:\.json)?$/.test(p);
+                } catch (_) {
+                    return /\/posts(?:\.json)?(?:$|\?)/.test(String(rawUrl || ''));
+                }
+            };
+            if ((write || hasCsrfHeader) && !hasUserApiKey && !isOtp && !isCfChallengeReply(cfHeader, bodyText) && (outStatus === 403 || outStatus === 422) && /csrf|authenticity token/i.test(bodyText || '')) {
                 window.__lindoCsrf = null;
                 window.__lindoIgnoreDomCsrf = true;
+                if (usedCachedCsrf && !isNonIdempotentPostCreation(c.url, c.method) && !isCancelledNow() && deadlineMs - Date.now() > 1200) {
+                    phase = 'csrf_refresh';
+                    const csrfRetryCtrl = new AbortController();
+                    window.__lindoCoreActiveHttp[reqKey] = csrfRetryCtrl;
+                    const fcRetry = await new Promise((resCsrf, rejCsrf) => {
+                        if (isCancelledNow() || csrfRetryCtrl.signal.aborted) {
+                            return resCsrf({ cancelled: true });
+                        }
+                        const onAbort = () => resCsrf({ cancelled: true });
+                        csrfRetryCtrl.signal.addEventListener('abort', onAbort, { once: true });
+                        fetchFreshCsrf(false).then(
+                            (v) => { csrfRetryCtrl.signal.removeEventListener('abort', onAbort); resCsrf(v); },
+                            (e) => { csrfRetryCtrl.signal.removeEventListener('abort', onAbort); rejCsrf(e); }
+                        );
+                    });
+                    if (window.__lindoCoreActiveHttp[reqKey] === csrfRetryCtrl) {
+                        delete window.__lindoCoreActiveHttp[reqKey];
+                    }
+                    if (settled) return;
+                    if (fcRetry && fcRetry.cancelled) {
+                        return finish({ netErr: 'aborted', phase: 'csrf_cancelled', targetDispatched });
+                    }
+                    if (fcRetry && !fcRetry.err && fcRetry.token && !isCancelledNow() && deadlineMs - Date.now() > 800) {
+                        for (const k of Object.keys(c.headers || {})) {
+                            if (k.toLowerCase() === 'x-csrf-token' && k !== 'X-CSRF-Token') delete c.headers[k];
+                        }
+                        c.headers['X-CSRF-Token'] = fcRetry.token;
+                        phase = 'csrf_retry_fetch';
+                        const retrySig = makeScopedSignal(retryTimeoutMs);
+                        window.__lindoCoreActiveHttp[reqKey] = retrySig.ctrl;
+                        try {
+                            const rr = await fetch(c.url, {
+                                method: c.method,
+                                headers: c.headers,
+                                credentials: 'include',
+                                referrer: reqReferrer,
+                                referrerPolicy: 'strict-origin-when-cross-origin',
+                                cache: 'no-store',
+                                redirect: 'follow',
+                                body: typeof c.rawJsonBody === 'string' ? c.rawJsonBody : (c.form ? new URLSearchParams(c.form) : undefined),
+                                signal: retrySig.ctrl.signal
+                            });
+                            r = rr;
+                            outStatus = rr.status;
+                            responseStatus = outStatus;
+                            phase = 'csrf_retry_body';
+                            bodyText = await rr.text();
+                            cfHeader = rr.headers.get('cf-mitigated');
+                            csrfRefreshed = true;
+                            if (!isCfChallengeReply(cfHeader, bodyText) && (outStatus === 403 || outStatus === 422) && /csrf|authenticity token/i.test(bodyText || '')) {
+                                window.__lindoCsrf = null;
+                                window.__lindoIgnoreDomCsrf = true;
+                            }
+                        } finally {
+                            retrySig.cleanup();
+                            try { if (window.__lindoCoreActiveHttp[reqKey] === retrySig.ctrl) delete window.__lindoCoreActiveHttp[reqKey]; } catch (_) {}
+                        }
+                    }
+                }
             }
 
             return finish({

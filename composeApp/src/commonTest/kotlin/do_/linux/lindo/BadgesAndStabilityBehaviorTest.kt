@@ -1226,10 +1226,13 @@ class BadgesAndStabilityBehaviorTest {
                 "Compact disk snapshot must strip bloated HTML longDescription"
             )
 
-            // Simulate cold app restart: clear in-memory map, restore from disk JSON, and verify 0ms hit
+            // Simulate cold app restart: clear in-memory map, restore from disk JSON + re-register startup onPersist, and verify 0ms hit
             do_.linux.lindo.core.discourse.UserBadgeDiskCache.resetForTest()
             assertNull(LinuxDoRepository.getCachedUserBadges("jedilus"))
             do_.linux.lindo.core.discourse.UserBadgeDiskCache.restore(persistedJson)
+            do_.linux.lindo.core.discourse.UserBadgeDiskCache.onPersist = { encoded ->
+                diskBlob = encoded
+            }
             val restored = LinuxDoRepository.getCachedUserBadges("jedilus")
             assertNotNull(restored)
             assertEquals(1, restored.size)

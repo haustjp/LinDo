@@ -468,85 +468,6 @@ internal fun FlagPostDialog(
 }
 
 @Composable
-internal fun ReadingSyncVerifyPill(
-    modifier: Modifier,
-    onVerify: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val palette = LocalPalette.current
-    Row(
-        modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .testTag("reading_sync_verify_pill")
-                .shadow(
-                    elevation = 8.dp,
-                    shape = CircleShape,
-                    clip = false,
-                    ambientColor = Color.Black.copy(alpha = 0.28f),
-                    spotColor = Color.Black.copy(alpha = 0.38f)
-                )
-                .clip(CircleShape)
-                .background(palette.cardSurface.copy(alpha = 0.94f), CircleShape)
-                .border(0.5.dp, palette.hairline, CircleShape)
-                .clickable(onClick = onVerify)
-                .padding(horizontal = 13.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(palette.brandGold)
-            )
-            Text(
-                text = "阅读计数受阻 · 去验证",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                color = palette.inkPrimary,
-                maxLines = 1,
-                softWrap = false
-            )
-            Icon(
-                imageVector = LinDoIcons.ChevronRight,
-                contentDescription = "刷新阅读计数安全确认",
-                modifier = Modifier.size(13.dp),
-                tint = palette.inkTertiary
-            )
-        }
-        Box(
-            modifier = Modifier
-                .testTag("reading_sync_verify_dismiss")
-                .size(31.dp)
-                .shadow(
-                    elevation = 8.dp,
-                    shape = CircleShape,
-                    clip = false,
-                    ambientColor = Color.Black.copy(alpha = 0.28f),
-                    spotColor = Color.Black.copy(alpha = 0.38f)
-                )
-                .clip(CircleShape)
-                .background(palette.cardSurface.copy(alpha = 0.94f), CircleShape)
-                .border(0.5.dp, palette.hairline, CircleShape)
-                .clickable(onClick = onDismiss),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = LinDoIcons.Close,
-                contentDescription = "忽略阅读计数提示",
-                modifier = Modifier.size(14.dp),
-                tint = palette.inkSecondary
-            )
-        }
-    }
-}
-
-
-@Composable
 internal fun LinDoRootThemeShell(
     palette: LinDoThemePalette,
     homeReady: Boolean,
@@ -623,7 +544,6 @@ internal fun androidx.compose.foundation.layout.BoxScope.LinDoSessionNoticesOver
     mobileShowingDetail: Boolean,
     showVerificationStatus: Boolean,
     showVerifyAttentionPill: Boolean,
-    showReadingSyncPill: Boolean,
     forumStage: ForumConnectionStage,
     activeExpiredUser: String?,
     isVerificationModalOpen: () -> Boolean,
@@ -696,7 +616,6 @@ internal fun androidx.compose.foundation.layout.BoxScope.LinDoSessionNoticesOver
                         overlays.delayedVerifyPill = false
                         val customExpand = PlatformSessionRecovery.onExpandVerifyPill
                         if (PlatformSessionRecovery.verifySession != null) {
-                            overlays.siteVerifyFromReadingSyncPill = false
                             overlays.showSiteVerifySheet = true
                         } else if (customExpand != null) {
                             overlays.openingVerifyModal = true
@@ -708,7 +627,6 @@ internal fun androidx.compose.foundation.layout.BoxScope.LinDoSessionNoticesOver
                         } else if (hasEmbeddedWebLogin) {
                             openEmbeddedPage("https://linux.do/challenge#lindo-verify")
                         } else {
-                            overlays.siteVerifyFromReadingSyncPill = false
                             overlays.showSiteVerifySheet = true
                         }
                     }
@@ -776,39 +694,6 @@ internal fun androidx.compose.foundation.layout.BoxScope.LinDoSessionNoticesOver
                 }
             }
         }
-    } else if (showReadingSyncPill) {
-        ReadingSyncVerifyPill(
-            modifier = verifyPillMod,
-            onVerify = {
-                if (isVerificationModalOpen() || overlays.openingVerifyModal) return@ReadingSyncVerifyPill
-                do_.linux.lindo.core.network.NetworkPolicyEngine.armReadingSyncForceVerify()
-                do_.linux.lindo.core.network.NetworkPolicyEngine.verifyCoordinator.clearCooldownForManualVerify()
-                LinuxDoRepository.clearChallengeCooldown()
-                PlatformWebLoginHost.armOneShotForceRefresh(true)
-                do_.linux.lindo.core.network.NetworkPolicyEngine.clearUserDismissedVerify()
-                val customExpand = PlatformSessionRecovery.onExpandVerifyPill
-                if (PlatformSessionRecovery.verifySession != null) {
-                    overlays.siteVerifyFromReadingSyncPill = true
-                    overlays.showSiteVerifySheet = true
-                } else if (customExpand != null) {
-                    overlays.openingVerifyModal = true
-                    scope.launch {
-                        kotlinx.coroutines.delay(1_200L)
-                        overlays.openingVerifyModal = false
-                    }
-                    customExpand()
-                } else if (hasEmbeddedWebLogin) {
-                    openEmbeddedPage("https://linux.do/challenge#lindo-verify")
-                } else {
-                    overlays.siteVerifyFromReadingSyncPill = true
-                    overlays.showSiteVerifySheet = true
-                }
-            },
-            onDismiss = {
-                val currentCf = do_.linux.lindo.core.cf.CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]?.value
-                do_.linux.lindo.core.network.NetworkPolicyEngine.dismissReadingSyncVerifyHint(currentCf)
-            }
-        )
     }
 
     overlays.verificationFeedbackNotice?.let { noticeText ->
@@ -1610,16 +1495,15 @@ internal fun LinDoAuthAndWebOverlays(
             restoreVersionProvider = { siteVerificationRestoreVersion },
             onOpenBrowserVerify = {
                 overlays.showSiteVerifySheet = false
-                PlatformWebLoginHost.armOneShotForceRefresh(false)
                 if (hasEmbeddedWebLogin) {
                     onOpenEmbeddedPage(overlays.pendingVerifyTargetUrl)
                 } else {
+                    PlatformWebLoginHost.armOneShotForceRefresh(false)
                     UserApiKeyAuthManager.startBrowserOneClickAuth()
                 }
             },
             onRetryVerified = { versionBeforeVerify ->
                 overlays.showSiteVerifySheet = false
-                overlays.siteVerifyFromReadingSyncPill = false
                 PlatformSessionRecovery.preferredVerifyPageUrl = null
                 PlatformWebLoginHost.armOneShotForceRefresh(false)
                 PlatformSessionRecovery.verifying = false
@@ -1628,28 +1512,28 @@ internal fun LinDoAuthAndWebOverlays(
                 do_.linux.lindo.core.network.NetworkPolicyEngine.cf429Classifier.reset()
                 do_.linux.lindo.core.network.NetworkPolicyEngine.backgroundChallengeTracker.reset()
                 do_.linux.lindo.core.network.NetworkPolicyEngine.resetReadingSyncChallengeState()
-                do_.linux.lindo.core.connect.ScreenTrackEngine.clearSendBlock()
-                if (verifyWaiters.isEmpty()) {
+                val bridgeHostRegistered = do_.linux.lindo.core.NativeLindoCoreBridge.isWebViewHostRegistered()
+                if (verifyWaiters.isEmpty() && !bridgeHostRegistered) {
                     do_.linux.lindo.core.network.NetworkPolicyEngine.noteVerifyPassedForLoop()
                 }
                 LinuxDoRepository.clearChallengeCooldown()
                 LinuxDoRepository.clearLocalChallengeRateLimitCooldown()
                 LinuxDoRepository.armPostVerifyBackgroundQuietWindow()
-                LinuxDoRepository.resumePendingSessionCheck(afterVerification = true)
-                LinuxDoRepository.drainPendingNotificationReadsAsync()
-                LinuxDoRepository.drainPendingChatReadsAsync()
+                if (!bridgeHostRegistered) {
+                    do_.linux.lindo.core.connect.ScreenTrackEngine.clearSendBlock()
+                    LinuxDoRepository.resumePendingSessionCheck(afterVerification = true)
+                    LinuxDoRepository.drainPendingNotificationReadsAsync()
+                    LinuxDoRepository.drainPendingChatReadsAsync()
+                }
                 overlays.lastSiteVerifiedAtMs = System.currentTimeMillis()
                 overlays.verificationFeedbackNotice = "安全验证已刷新"
+                onFinishVerifyWaiters(VerificationDialogResult.Passed)
                 if (!hasEmbeddedWebLogin || siteVerificationRestoreVersion == versionBeforeVerify) {
-                    onFinishVerifyWaiters(VerificationDialogResult.Passed)
                     onIncrementSiteVerificationRestoreVersion()
                 }
             },
             onDismiss = {
-                val fromReadingSyncOnly = overlays.siteVerifyFromReadingSyncPill &&
-                    !do_.linux.lindo.core.network.NetworkPolicyEngine.verifyAttentionNeeded
                 overlays.showSiteVerifySheet = false
-                overlays.siteVerifyFromReadingSyncPill = false
                 PlatformSessionRecovery.preferredVerifyPageUrl = null
                 PlatformWebLoginHost.armOneShotForceRefresh(false)
                 if (!hasEmbeddedWebLogin) onFinishVerifyWaiters(VerificationDialogResult.Dismissed)
@@ -1657,15 +1541,12 @@ internal fun LinDoAuthAndWebOverlays(
                 if (!do_.linux.lindo.core.NativeLindoCoreBridge.isAsyncCoreStarted()) {
                     do_.linux.lindo.core.network.NetworkPolicyEngine.onVerificationFinishedWithoutPass()
                 }
-                if (!fromReadingSyncOnly) {
-                    do_.linux.lindo.core.network.NetworkPolicyEngine.recordUserDismissedVerify()
-                    PlatformSessionRecovery.verifyPillVisible = true
-                }
+                do_.linux.lindo.core.network.NetworkPolicyEngine.recordUserDismissedVerify()
+                PlatformSessionRecovery.verifyPillVisible = true
                 overlays.verificationFeedbackNotice = PlatformSessionRecovery.verificationMessage?.takeIf { it.isNotBlank() }
             },
             onCloseQuietly = {
                 overlays.showSiteVerifySheet = false
-                overlays.siteVerifyFromReadingSyncPill = false
                 PlatformSessionRecovery.preferredVerifyPageUrl = null
                 PlatformWebLoginHost.armOneShotForceRefresh(false)
                 if (!hasEmbeddedWebLogin) onFinishVerifyWaiters(VerificationDialogResult.OriginReachedWithoutChallenge)
@@ -1745,7 +1626,7 @@ internal fun LinDoAuthAndWebOverlays(
                         if (completingVerify) {
                             overlays.lastSiteVerifiedAtMs = System.currentTimeMillis()
                             val hadVerifyWaiters = verifyWaiters.isNotEmpty()
-                            if (!hadVerifyWaiters) {
+                            if (!hadVerifyWaiters && !do_.linux.lindo.core.NativeLindoCoreBridge.isWebViewHostRegistered()) {
                                 do_.linux.lindo.core.network.NetworkPolicyEngine.noteVerifyPassedForLoop()
                             }
                             if (PlatformSessionRecovery.checkForumConnection != null) {

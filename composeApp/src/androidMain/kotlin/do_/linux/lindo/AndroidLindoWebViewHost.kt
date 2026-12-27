@@ -35,11 +35,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
@@ -77,7 +81,7 @@ internal class AndroidLindoWebViewHost(
     private val getApiWebView: () -> WebView?,
     private val ensureApiWebView: suspend () -> WebView?,
     private val getCookieManager: () -> CookieManager,
-    private val runOnCookieIo: suspend (block: () -> Unit) -> Unit,
+    private val runOnCookieIo: suspend (block: suspend () -> Unit) -> Unit,
     private val runWithNavLock: suspend (block: suspend () -> Unit) -> Unit,
     private val openExternalBrowser: (String) -> Unit,
     private val onParkWebViewInTinyHost: () -> Unit,
@@ -86,7 +90,8 @@ internal class AndroidLindoWebViewHost(
     private val isKeystoreTemporarilyUnavailable: () -> Boolean = { false },
     private val onWebViewWedged: () -> Unit = {},
     private val awaitStartupAndProxyReady: suspend () -> Unit = {},
-    private val onClearForumClearance: (suspend () -> Unit)? = null
+    private val onClearForumClearance: (suspend () -> Unit)? = null,
+    private val onHiddenBridgeParkedCleanOrigin: () -> Unit = {}
 ) : LindoWebViewHostExecutor {
 
     private data class PendingEval(val nonce: String, val reaper: Job)
@@ -102,6 +107,7 @@ internal class AndroidLindoWebViewHost(
     private val consecutiveEvalTimeouts = java.util.concurrent.atomic.AtomicInteger(0)
     private var coreEventUnsub: (() -> Unit)? = null
     private var openUrlCallback: ((String) -> Boolean)? = null
+    @Volatile private var postVerifyWakeupJob: Job? = null
 
     private fun nextEvalNonce(): String {
         val bytes = ByteArray(16)
@@ -343,6 +349,8 @@ internal class AndroidLindoWebViewHost(
     }
 
     fun unregister() {
+        postVerifyWakeupJob?.cancel()
+        postVerifyWakeupJob = null
         failAllPendingEvals("AndroidLindoWebViewHost unregistered")
         coreEventUnsub?.invoke()
         coreEventUnsub = null
@@ -364,7 +372,7 @@ internal class AndroidLindoWebViewHost(
         }
     }
 
-    private fun handleCorePushEvent(event: String, payloadJson: String) {
+    internal fun handleCorePushEvent(event: String, payloadJson: String) {
         when (event) {
             "lindo://persist-session-cookies" -> {
                 val obj = runCatching { json.parseToJsonElement(payloadJson).jsonObject }.getOrNull() ?: return
@@ -473,31 +481,56 @@ internal class AndroidLindoWebViewHost(
                 }
             }
             "lindo://verified" -> {
+                val obj = runCatching { json.parseToJsonElement(payloadJson).jsonObject }.getOrNull()
+                val silent = obj?.get("silent")?.jsonPrimitive?.booleanOrNull == true
+                val autoReplaying = obj?.get("autoReplaying")?.jsonPrimitive?.booleanOrNull == true
+                val refreshBlocked = obj?.get("refreshBlocked")?.jsonPrimitive?.booleanOrNull ?: !autoReplaying
+                val delayAuxiliaryWakeups = !silent && (autoReplaying || !refreshBlocked)
                 NetworkPolicyEngine.syncVerifyAttentionFromCore(false)
                 NetworkPolicyEngine.syncReadingSyncVerifyFromCore(false)
                 NetworkPolicyEngine.clearVerifyAttentionAndSnooze()
                 NetworkPolicyEngine.cf429Classifier.reset()
                 NetworkPolicyEngine.backgroundChallengeTracker.reset()
                 NetworkPolicyEngine.resetReadingSyncChallengeState()
-                ScreenTrackEngine.clearSendBlock()
-                NetworkPolicyEngine.noteVerifyPassedForLoop()
-                LinuxDoRepository.clearChallengeCooldown()
+                // Rust `BridgeEngine` already records each pass once in `ChallengeLoopDetector`;
+                // never double-count `noteVerifyPassedForLoop()` on the host side.
+                LinuxDoRepository.clearChallengeCooldown(clearTimingsSendBlock = !delayAuxiliaryWakeups)
                 LinuxDoRepository.clearLocalChallengeRateLimitCooldown()
                 LinuxDoRepository.armPostVerifyBackgroundQuietWindow()
-                do_.linux.lindo.core.network.discourseMessageBus.onVerifiedOrRecovered()
                 runUiSafeStateWrite {
                     PlatformSessionRecovery.verifyPillVisible = false
                     PlatformSessionRecovery.verificationMessage = null
                     PlatformSessionRecovery.forumConnection.reset()
-                    // M6: Keep `onSilentVerifyPassed` inside UI-safe state write so Compose
-                    // `mutableStateOf` mutations never run directly on Rust's Tokio JNI thread.
-                    PlatformSessionRecovery.onSilentVerifyPassed?.invoke()
+                    // When `silent == true`, never trigger foreground UI reloads.
+                    // When `autoReplaying == true` (Rust 1x auto-replay is already in flight),
+                    // `onBridgeVerified` only recovers surfaces already sitting in a settled error state.
+                    if (!silent) {
+                        val bridgeHandler = PlatformSessionRecovery.onBridgeVerified
+                        if (bridgeHandler != null) {
+                            bridgeHandler(autoReplaying, refreshBlocked)
+                        } else {
+                            PlatformSessionRecovery.onSilentVerifyPassed?.invoke()
+                        }
+                    }
                 }
-                if (!LinuxDoRepository.rustBridgeOwnsSessionExpiry()) {
-                    LinuxDoRepository.resumePendingSessionCheck(afterVerification = true)
+                fun wakeAuxiliaryBackgroundWork() {
+                    ScreenTrackEngine.clearSendBlock()
+                    do_.linux.lindo.core.network.discourseMessageBus.onVerifiedOrRecovered()
+                    if (!LinuxDoRepository.rustBridgeOwnsSessionExpiry()) {
+                        LinuxDoRepository.resumePendingSessionCheck(afterVerification = true)
+                    }
+                    LinuxDoRepository.drainPendingNotificationReadsAsync()
+                    LinuxDoRepository.drainPendingChatReadsAsync()
                 }
-                LinuxDoRepository.drainPendingNotificationReadsAsync()
-                LinuxDoRepository.drainPendingChatReadsAsync()
+                postVerifyWakeupJob?.cancel()
+                if (delayAuxiliaryWakeups) {
+                    postVerifyWakeupJob = scope.launch {
+                        delay(800L)
+                        wakeAuxiliaryBackgroundWork()
+                    }
+                } else {
+                    wakeAuxiliaryBackgroundWork()
+                }
             }
             "lindo://session-login-hint" -> {
                 val obj = runCatching { json.parseToJsonElement(payloadJson).jsonObject }.getOrNull()
@@ -955,6 +988,9 @@ internal class AndroidLindoWebViewHost(
                         }
                     }
                     "evaluate" -> {
+                        if (!modalVisible) {
+                            awaitStartupAndProxyReady()
+                        }
                         val script = params["script"]?.jsonPrimitive?.contentOrNull ?: "null"
                         val wv = getApiWebView() ?: ensureApiWebView()
                         if (wv == null) {
@@ -1124,6 +1160,7 @@ $script
                         NativeLindoCoreBridge.completeWebViewCommand(reqId, true, "{}")
                     }
                     "parkHiddenFrame", "parkIdle" -> {
+                        val explicitParkHidden = method == "parkHiddenFrame"
                         if (!modalVisible && !bridgeModalVisible && !outerSiteVerifyActive.get()) {
                             withContext(Dispatchers.Main) {
                                 // 🟠 #3a (Round 14): Re-check modal/verify state on Main thread right
@@ -1141,20 +1178,26 @@ $script
                                 } else {
                                     urlNoQuery
                                 }.lowercase()
-                                val isActiveAuthOrChallenge = livePath == "/challenge" ||
-                                    livePath == "/challenge/" ||
-                                    livePath == "/login" ||
-                                    livePath == "/login/" ||
+                                val isActiveAuthOnly = livePath == "/login" ||
+                                    livePath.startsWith("/login/") ||
+                                    livePath == "/session/otp" ||
                                     livePath.startsWith("/session/otp/")
-                                // C3: Release heavy `/about` SPA V8 DOM memory back to lightweight
-                                // synthetic `/__lindo_bridge__` when parking idle outside modal/auth.
-                                if (wv != null &&
-                                    !loading &&
-                                    !isActiveAuthOrChallenge &&
+                                val isActiveChallenge = livePath == "/challenge" ||
+                                    livePath.startsWith("/challenge/") ||
+                                    livePath == "/__lindo_silent_challenge__" ||
+                                    livePath.startsWith("/__lindo_silent_challenge__/")
+                                if (wv != null && explicitParkHidden && liveUrl.endsWith("/__lindo_bridge__", ignoreCase = true)) {
+                                    // 0-RTT post-verify fast path: `/challenge` 404 was already neutralized
+                                    // and renamed via `history.replaceState(null, '', '/__lindo_bridge__')`.
+                                    onHiddenBridgeParkedCleanOrigin()
+                                } else if (wv != null &&
+                                    !isActiveAuthOnly &&
+                                    (explicitParkHidden || (!loading && !isActiveChallenge)) &&
                                     liveUrl.isNotBlank() &&
                                     liveUrl != "about:blank" &&
                                     !liveUrl.endsWith("/__lindo_bridge__", ignoreCase = true)
                                 ) {
+                                    if (loading) runCatching { wv.stopLoading() }
                                     wv.loadUrl("https://linux.do/__lindo_bridge__")
                                 }
                             }
@@ -1226,26 +1269,7 @@ $script
                     "setCookies" -> {
                         val incoming = (params["cookies"] as? JsonArray).orEmpty()
                         runOnCookieIo {
-                            val cm = getCookieManager()
-                            for (elem in incoming) {
-                                val obj = elem as? JsonObject ?: continue
-                                val name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                                val value = obj["value"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                                if (value.isBlank()) continue
-                                if (name == "_t" || name == "_forum_session") {
-                                    val maxAge = if (name == "_t") "; Max-Age=5184000" else ""
-                                    val spec = "$name=$value; Path=/$maxAge; Secure; HttpOnly; SameSite=Lax"
-                                    runCatching { cm.setCookie("https://linux.do", spec) }
-                                } else if (name == "cf_clearance") {
-                                    val domain = obj["domain"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                                    val hostOnly = obj["hostOnly"]?.jsonPrimitive?.booleanOrNull
-                                        ?: (!domain.startsWith("."))
-                                    val domainAttr = if (hostOnly) "" else "; Domain=.linux.do"
-                                    val spec = "cf_clearance=$value$domainAttr; Path=/; Max-Age=39600; Secure; HttpOnly; SameSite=None"
-                                    runCatching { cm.setCookie("https://linux.do", spec) }
-                                }
-                            }
-                            runCatching { cm.flush() }
+                            applyBridgeSetCookies(incoming, cookieManagerStoreOps(getCookieManager()))
                         }
                         NativeLindoCoreBridge.completeWebViewCommand(reqId, true, "{}")
                     }
@@ -1256,54 +1280,7 @@ $script
                             runCatching { customClear() }
                         } else {
                             runOnCookieIo {
-                                val cm = getCookieManager()
-                                val origins = listOf("https://linux.do", "https://www.linux.do")
-                                val hostOnlySpecs = listOf(
-                                    "cf_clearance=; Max-Age=0; Path=/; Secure; HttpOnly",
-                                    "cf_clearance=; Max-Age=0; Path=/; Secure",
-                                    "cf_clearance=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=None; Partitioned",
-                                    "cf_clearance=; Max-Age=0; Path=/; Secure; SameSite=None; Partitioned"
-                                )
-                                val allSpecs = hostOnlySpecs + listOf(
-                                    "cf_clearance=; Max-Age=0; Domain=.linux.do; Path=/; Secure; HttpOnly",
-                                    "cf_clearance=; Max-Age=0; Domain=.linux.do; Path=/; Secure",
-                                    "cf_clearance=; Max-Age=0; Domain=.linux.do; Path=/; Secure; HttpOnly; SameSite=None; Partitioned",
-                                    "cf_clearance=; Max-Age=0; Domain=.linux.do; Path=/; Secure; SameSite=None; Partitioned",
-                                    "cf_clearance=; Max-Age=0; Domain=linux.do; Path=/; Secure; HttpOnly"
-                                )
-                                if (keepValue.isNotEmpty()) {
-                                    for (origin in origins) {
-                                        for (spec in hostOnlySpecs) {
-                                            runCatching { cm.setCookie(origin, spec) }
-                                        }
-                                    }
-                                    val afterHostPurge = runCatching { cm.getCookie("https://linux.do").orEmpty() }.getOrDefault("")
-                                    val cfValues = afterHostPurge.split(';')
-                                        .map { it.trim() }
-                                        .filter { it.startsWith("cf_clearance=") }
-                                        .map { it.removePrefix("cf_clearance=").trim() }
-                                        .filter { it.isNotEmpty() }
-                                    if (cfValues.size != 1 || cfValues.first() != keepValue) {
-                                        for (origin in origins) {
-                                            for (spec in allSpecs) {
-                                                runCatching { cm.setCookie(origin, spec) }
-                                            }
-                                        }
-                                        runCatching {
-                                            cm.setCookie(
-                                                "https://linux.do",
-                                                "cf_clearance=$keepValue; Domain=.linux.do; Path=/; Max-Age=39600; Secure; HttpOnly; SameSite=None"
-                                            )
-                                        }
-                                    }
-                                } else {
-                                    for (origin in origins) {
-                                        for (spec in allSpecs) {
-                                            runCatching { cm.setCookie(origin, spec) }
-                                        }
-                                    }
-                                }
-                                runCatching { cm.flush() }
+                                clearForumClearanceCookies(keepValue, cookieManagerStoreOps(getCookieManager()))
                             }
                         }
                         NativeLindoCoreBridge.completeWebViewCommand(reqId, true, "{}")
@@ -1399,6 +1376,12 @@ $script
         }
     }
 
+    internal interface BridgeCookieStoreOps {
+        suspend fun setCookiesBatch(entries: List<Pair<String, String>>): Boolean
+        fun getCookieHeader(origin: String): String
+        fun flush()
+    }
+
     companion object {
         internal fun isAllowedLinuxDoUrl(rawUrl: String): Boolean {
             if (!rawUrl.startsWith("https://", ignoreCase = true)) return false
@@ -1467,6 +1450,145 @@ $script
                         put("path", path)
                         put("hostOnly", hostOnly)
                     })
+                }
+            }
+        }
+
+        private fun cookieManagerStoreOps(cm: CookieManager): BridgeCookieStoreOps = object : BridgeCookieStoreOps {
+            override suspend fun setCookiesBatch(entries: List<Pair<String, String>>): Boolean {
+                if (entries.isEmpty()) return true
+                return withTimeoutOrNull(1_500L) {
+                    suspendCancellableCoroutine<Unit> { cont ->
+                        val remaining = java.util.concurrent.atomic.AtomicInteger(entries.size)
+                        for ((origin, spec) in entries) {
+                            val dispatched = runCatching {
+                                cm.setCookie(origin, spec) {
+                                    if (remaining.decrementAndGet() == 0 && cont.isActive) {
+                                        cont.resume(Unit)
+                                    }
+                                }
+                                true
+                            }.getOrDefault(false)
+                            if (!dispatched && remaining.decrementAndGet() == 0 && cont.isActive) {
+                                cont.resume(Unit)
+                            }
+                        }
+                    }
+                } != null
+            }
+
+            override fun getCookieHeader(origin: String): String =
+                runCatching { cm.getCookie(origin).orEmpty() }.getOrDefault("")
+
+            override fun flush() {
+                runCatching { cm.flush() }
+            }
+        }
+
+        internal suspend fun applyBridgeSetCookies(incoming: List<JsonElement>, store: BridgeCookieStoreOps) {
+            val batch = ArrayList<Pair<String, String>>()
+            for (elem in incoming) {
+                val obj = elem as? JsonObject ?: continue
+                val name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val value = obj["value"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (value.isBlank()) continue
+                // Never write synthetic unpartitioned `cf_clearance` via `setCookies`:
+                // only session cookies (`_t`, `_forum_session`) are written here.
+                if (name == "_t" || name == "_forum_session") {
+                    val maxAge = if (name == "_t") "; Max-Age=5184000" else ""
+                    val spec = "$name=$value; Path=/$maxAge; Secure; HttpOnly; SameSite=Lax"
+                    batch += "https://linux.do" to spec
+                }
+            }
+            if (batch.isNotEmpty()) {
+                store.setCookiesBatch(batch)
+                store.flush()
+            }
+        }
+
+        private fun extractAllClearanceValues(header: String): List<String> =
+            header.split(';')
+                .map { it.trim() }
+                .filter { it.startsWith("cf_clearance=") }
+                .map { it.removePrefix("cf_clearance=").trim() }
+                .filter { it.isNotEmpty() }
+
+        internal fun buildHostOnlyClearanceExpiryBatch(origins: List<String>): List<Pair<String, String>> {
+            val entries = LinkedHashSet<Pair<String, String>>()
+            for (origin in origins) {
+                for (httpOnlyAttr in listOf("; HttpOnly", "")) {
+                    for (partitionAttr in listOf("", "; SameSite=None", "; SameSite=None; Partitioned")) {
+                        entries += origin to "cf_clearance=; Path=/; Secure$httpOnlyAttr$partitionAttr; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT"
+                    }
+                }
+            }
+            return entries.toList()
+        }
+
+        internal fun buildAllClearanceExpiryBatch(origins: List<String>): List<Pair<String, String>> {
+            val entries = LinkedHashSet<Pair<String, String>>(buildHostOnlyClearanceExpiryBatch(origins))
+            for (origin in origins) {
+                for (domainAttr in listOf("; Domain=.linux.do", "; Domain=linux.do")) {
+                    for (httpOnlyAttr in listOf("; HttpOnly", "")) {
+                        for (partitionAttr in listOf("", "; SameSite=None", "; SameSite=None; Partitioned")) {
+                            entries += origin to "cf_clearance=; Path=/$domainAttr; Secure$httpOnlyAttr$partitionAttr; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT"
+                        }
+                    }
+                }
+            }
+            return entries.toList()
+        }
+
+        internal suspend fun clearForumClearanceCookies(
+            keepValue: String,
+            store: BridgeCookieStoreOps,
+            maxRounds: Int = 5
+        ) {
+            val origins = listOf("https://linux.do", "https://www.linux.do")
+            val hostOnlyBatch = buildHostOnlyClearanceExpiryBatch(origins)
+            val allBatch = buildAllClearanceExpiryBatch(origins)
+            val boundedRounds = maxRounds.coerceIn(1, 5)
+
+            if (keepValue.isNotEmpty()) {
+                var cfValues = extractAllClearanceValues(store.getCookieHeader("https://linux.do"))
+                for (round in 1..boundedRounds) {
+                    val prevCount = cfValues.size
+                    val completed = store.setCookiesBatch(hostOnlyBatch)
+                    store.flush()
+                    cfValues = extractAllClearanceValues(store.getCookieHeader("https://linux.do"))
+                    if (!completed) break
+                    if ((cfValues.size == 1 && cfValues.first() == keepValue) || cfValues.size >= prevCount) {
+                        break
+                    }
+                }
+                val needFullReseed = cfValues.size != 1 || cfValues.first() != keepValue
+                if (needFullReseed) {
+                    for (round in 1..boundedRounds) {
+                        val prevCount = cfValues.size
+                        val completed = store.setCookiesBatch(allBatch)
+                        store.flush()
+                        cfValues = extractAllClearanceValues(store.getCookieHeader("https://linux.do"))
+                        if (!completed || cfValues.isEmpty() || cfValues.size >= prevCount) {
+                            break
+                        }
+                    }
+                    store.setCookiesBatch(
+                        listOf(
+                            "https://linux.do" to "cf_clearance=$keepValue; Domain=.linux.do; Path=/; Max-Age=39600; Secure; HttpOnly; SameSite=None; Partitioned"
+                        )
+                    )
+                    store.flush()
+                }
+            } else {
+                var cfValues = extractAllClearanceValues(store.getCookieHeader("https://linux.do"))
+                for (round in 1..boundedRounds) {
+                    val prevCount = cfValues.size
+                    val completed = store.setCookiesBatch(allBatch)
+                    store.flush()
+                    cfValues = extractAllClearanceValues(store.getCookieHeader("https://linux.do"))
+                    if (!completed || cfValues.isEmpty() || cfValues.size >= prevCount) {
+                        break
+                    }
                 }
             }
         }

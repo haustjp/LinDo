@@ -1980,11 +1980,14 @@ object LinuxDoRepository {
         if (!NetworkRecoveryPolicy.enabled || !url.startsWith("https://linux.do/") ||
             NetworkPolicyEngine.isLogoutExemptFromSessionRecovery(method, url)) return null
         val now = System.currentTimeMillis()
+        val isTopicTimingsPost = method == "POST" && url.substringBefore('?') == "https://linux.do/topics/timings"
         val reason = when {
-            method == "POST" && url.substringBefore('?') == "https://linux.do/topics/timings" &&
+            isTopicTimingsPost &&
                 timingBackoff.remaining(UserApiKeyAuthManager.sessionGeneration, now) > 0L -> "timings_backoff"
             isBackgroundReadWaiting(now) -> "server_wait"
-            isBackgroundChallengeCooldownActive(now) && !isInteractiveSearchTarget(method, url) -> "challenge"
+            isBackgroundChallengeCooldownActive(now) &&
+                !isInteractiveSearchTarget(method, url) &&
+                !isTopicTimingsPost -> "challenge"
             isPostVerifyBackgroundQuietActive(now) &&
                 !isActiveSessionInvalidationProbe(sessionCheck) &&
                 isPassiveBackgroundPollUrl(method, url) -> "post_verify_quiet"
@@ -2437,9 +2440,11 @@ object LinuxDoRepository {
         NetworkPolicyEngine.cf429Classifier.reset()
     }
 
-    internal fun clearChallengeCooldown() {
+    internal fun clearChallengeCooldown(clearTimingsSendBlock: Boolean = true) {
         challengeBlockedUntilMs.set(0L)
-        ScreenTrackEngine.clearSendBlock()
+        if (clearTimingsSendBlock) {
+            ScreenTrackEngine.clearSendBlock()
+        }
     }
 
     internal fun clearReadingTimingsBackoff() {
@@ -5352,7 +5357,7 @@ object LinuxDoRepository {
                 )
             )
         }
-        if (isBackgroundOp && isBackgroundChallengeCooldownActive()) {
+        if (isBackgroundOp && op != "send_topic_timings" && isBackgroundChallengeCooldownActive()) {
             val pauseReason = backgroundDispatchPause(
                 method = if (isReadOp) "GET" else "POST",
                 url = "https://linux.do/discourse/$op"
@@ -7549,7 +7554,7 @@ object LinuxDoRepository {
         val last = lastForegroundRequestFinishedAtMs.get()
         if (hasInFlightForegroundApi() || (last > 0L && nowMs - last in 0L until postForegroundBgGateMs) ||
             NetworkRecoveryPolicy.androidSigningIn || shouldPauseBackgroundSideTraffic() ||
-            isBackgroundReadWaiting(nowMs) || isBackgroundChallengeCooldownActive(nowMs) ||
+            isBackgroundReadWaiting(nowMs) ||
             isPostVerifyBackgroundQuietActive(nowMs) ||
             timingBackoff.remaining(UserApiKeyAuthManager.sessionGeneration, nowMs) > 0L ||
             hasActiveServerRateLimitWait(nowMs) || getTransientRateLimitRemainingMs(nowMs) > 0L
@@ -7578,7 +7583,7 @@ object LinuxDoRepository {
         if (!isLoggedIn) {
             return@withContext null
         }
-        if (shouldPauseBackgroundSideTraffic() || isBackgroundChallengeCooldownActive()) {
+        if (shouldPauseBackgroundSideTraffic()) {
             return@withContext ScreenTrackEngine.STATUS_SITE_VERIFICATION_REQUIRED
         }
         if (hasAccountMismatch() || isAuthFailureCooldownActive() ||
@@ -7631,6 +7636,8 @@ object LinuxDoRepository {
                 }
                 return@withContext ScreenTrackEngine.STATUS_SITE_VERIFICATION_REQUIRED
             }
+            if (f.isUnauthenticated) return@withContext 401
+            if (f.status == 403 || (f.status == 422 && f.retryable)) return@withContext 403
             if (f.status == 429) return@withContext 429
             return@withContext null
         }
@@ -7640,12 +7647,19 @@ object LinuxDoRepository {
         val statusCode = outcomeObj["status"]?.jsonPrimitive?.intOrNull
         if (outcomeObj["isChallenge"]?.jsonPrimitive?.booleanOrNull == true) {
             // 后台阅读时长上报撞盾：ScreenTrackEngine 自身挂起 90s，绝不 noteChallengeHit() 或暂停后台 GET；
-            // 仅在持续收到非 429 硬挑战时记录独立提示态，供用户按需点击刷新已失效的 cf_clearance。
+            // 绝不弹出“阅读计数受阻”提示条，保持非打断后台排队重试。
             if (statusCode != 429 && !do_.linux.lindo.core.NativeLindoCoreBridge.isAsyncCoreStarted()) {
                 val latestCf = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]?.value
                 NetworkPolicyEngine.noteTimingsHardChallenge(latestCf)
             }
             return@withContext ScreenTrackEngine.STATUS_SITE_VERIFICATION_REQUIRED
+        }
+        if (outcomeObj["isUnauthenticated"]?.jsonPrimitive?.booleanOrNull == true) {
+            return@withContext 401
+        }
+        if (outcomeObj["transientError"]?.jsonPrimitive?.booleanOrNull == true && statusCode == 422) {
+            // Non-challenge CSRF 422 marked transient by Rust Core must retry rather than permanently drop.
+            return@withContext 403
         }
         if (statusCode != null && statusCode in 200..299 &&
             outcomeObj["ok"]?.jsonPrimitive?.booleanOrNull == true

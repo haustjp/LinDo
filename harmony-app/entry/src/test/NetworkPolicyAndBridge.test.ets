@@ -457,6 +457,8 @@ export default function networkPolicyAndBridgeTest(): void {
       const det: ChallengeLoopDetector = new ChallengeLoopDetector();
       const t0: number = 500_000;
       det.noteVerifyPassed(t0);
+      det.noteChallenge429(t0 + 11_000);
+      expect(det.shouldRotateEchStickyIpOnChallenge429(true, false, t0 + 11_000)).assertFalse();
       det.noteChallenge429(t0 + 13_000);
       expect(det.shouldRotateEchStickyIpOnChallenge429(false, false, t0 + 13_000)).assertFalse();
       expect(det.shouldRotateEchStickyIpOnChallenge429(true, true, t0 + 13_000)).assertFalse();

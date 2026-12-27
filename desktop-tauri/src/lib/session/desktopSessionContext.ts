@@ -210,13 +210,15 @@ LindoDiscourseClient.setObserver({
       background ? "bg" : "fg",
       isChallenge
     );
+    const isMessageBus = op === "poll_message_bus";
     const isWrite =
-      op === "fetch_upload_short_urls" ||
-      op === "fetch_topic_ai_summary" ||
-      (!op.startsWith("fetch_") && !op.startsWith("search_"));
-    if (isWrite || status >= 400 || status === 0 || isChallenge) {
+      !isMessageBus &&
+      (op === "fetch_upload_short_urls" ||
+        op === "fetch_topic_ai_summary" ||
+        (!op.startsWith("fetch_") && !op.startsWith("search_")));
+    if (isMessageBus || isWrite || status >= 400 || status === 0 || isChallenge) {
       recordDiagBreadcrumb(
-        isWrite ? "Write" : "Discourse",
+        isMessageBus ? "MessageBus" : isWrite ? "Write" : "Discourse",
         `${op} -> ${status} (${durationMs}ms)${isChallenge ? " [cf]" : ""}`
       );
     }

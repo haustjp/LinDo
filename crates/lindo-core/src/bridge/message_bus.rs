@@ -697,16 +697,19 @@ impl BridgeEngine {
 
                 if status_code == 200 && !is_cf {
                     match parse_message_bus_response_body(body) {
-                        Ok(messages) => {
+                        Ok(mut messages) => {
                             let had_messages = messages
                                 .iter()
                                 .any(|m| m.get("channel").and_then(Value::as_str) != Some("/__status"));
-                            let step = self
-                                .inner
-                                .lock()
-                                .unwrap()
-                                .message_bus
-                                .record_poll_outcome(MessageBusPollOutcome::Success { had_messages }, now_after);
+                            let step = {
+                                let mut rt = self.inner.lock().unwrap();
+                                rt.message_bus
+                                    .annotate_poll_messages(&mut messages, now_after);
+                                rt.message_bus.record_poll_outcome(
+                                    MessageBusPollOutcome::Success { had_messages },
+                                    now_after,
+                                )
+                            };
                             return Ok(json!({
                                 "messages": messages,
                                 "deferred": false,

@@ -44,7 +44,7 @@ export interface ComposerModalProps {
     pendingReview?: boolean;
   }) => void;
   lastVerifiedAtMs?: number | null;
-  onTriggerVerify: () => void;
+  onTriggerVerify: (opts?: { forceRefresh?: boolean }) => void;
 }
 
 export function normalizeDraftText(text: string): string {

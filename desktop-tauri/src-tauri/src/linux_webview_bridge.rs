@@ -366,6 +366,25 @@ fn install_linux_webview_hooks(wv: &WebviewWindow, app: &AppHandle, is_bridge_ho
             // Read the URI on the same WebKit object that delivered the title.
             let app_title = app_for_events.clone();
             inner.connect_title_notify(move |view| {
+                if let Some(raw_title) = view.title() {
+                    if let Some(target_mode) =
+                        crate::platform_bridge_state::RESCUE_BAR_TRACKER
+                            .consume_title_command(&raw_title)
+                    {
+                        let app_for_switch = app_title.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Some(eng) = app_for_switch
+                                .try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>()
+                            {
+                                let host = crate::tauri_host(&app_for_switch);
+                                let _ = eng
+                                    .switch_site_window_network_mode(&host, &target_mode)
+                                    .await;
+                            }
+                        });
+                        return;
+                    }
+                }
                 if view.title().is_some_and(|t| crate::platform_bridge::is_cloudflare_challenge_title(&t))
                     && view.uri().and_then(|s| Url::parse(&s).ok())
                         .is_some_and(|url| crate::platform_bridge::is_verification_origin(&url))
@@ -436,6 +455,17 @@ fn install_linux_webview_hooks(wv: &WebviewWindow, app: &AppHandle, is_bridge_ho
                 }
                 LoadEvent::Finished => {
                     BRIDGE_RUNTIME_STATE.bridge_loading.store(false, Ordering::Relaxed);
+                    if let Some(spec) = crate::platform_bridge_state::RESCUE_BAR_TRACKER.active() {
+                        let js =
+                            crate::platform_bridge_state::build_rescue_bar_sync_js(Some(&spec));
+                        #[allow(deprecated)]
+                        web_view.run_javascript_in_world(
+                            &js,
+                            ISOLATED_WORLD_NAME,
+                            None::<&gio::Cancellable>,
+                            |_res| {},
+                        );
+                    }
                     if let Some(eng) =
                         app_load.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>()
                     {
@@ -568,6 +598,7 @@ fn ensure_bridge_window(app: &AppHandle) -> Result<WebviewWindow, String> {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if !crate::EXPLICIT_QUIT_REQUESTED.load(Ordering::SeqCst) {
                     api.prevent_close();
+                    crate::platform_bridge_state::RESCUE_BAR_TRACKER.clear();
                     BRIDGE_RUNTIME_STATE.verify_cancelled.store(true, Ordering::SeqCst);
                     let _ = wv_clone.hide();
                     if let Some(eng) =
@@ -1147,28 +1178,6 @@ fn purge_storage_auth_js(wv: &WebviewWindow) {
 
 
 
-fn build_forum_clearance_cookie(value: String, host_only: bool) -> LinuxForumCookie {
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    LinuxForumCookie {
-        name: "cf_clearance".to_string(),
-        value,
-        domain: if host_only {
-            "linux.do".to_string()
-        } else {
-            ".linux.do".to_string()
-        },
-        path: "/".to_string(),
-        http_only: true,
-        secure: true,
-        same_site: SameSite::None,
-        expires_unix: Some(now_secs + 39_600),
-        max_age_secs: 39_600,
-    }
-}
-
 fn build_host_only_forum_cookie(
     name: String,
     value: String,
@@ -1263,11 +1272,21 @@ pub async fn native_call(
             Ok(json!({}))
         }
         "hide" => {
+            crate::platform_bridge_state::RESCUE_BAR_TRACKER.clear();
             BRIDGE_RUNTIME_STATE.challenge.begin_round();
             BRIDGE_RUNTIME_STATE.post_challenge_navs.store(0, Ordering::Relaxed);
             if let Some(wv) = app.get_webview_window(BRIDGE_WINDOW_LABEL) {
+                let _ = eval_fire_and_forget_in_world(
+                    &wv,
+                    crate::platform_bridge_state::build_rescue_bar_sync_js(None),
+                    Some(ISOLATED_WORLD_NAME),
+                );
                 wv.hide().map_err(|err| err.to_string())?;
             }
+            Ok(json!({}))
+        }
+        "parkHiddenFrame" => {
+            crate::platform_bridge_state::RESCUE_BAR_TRACKER.clear();
             Ok(json!({}))
         }
         "status" => {
@@ -1479,22 +1498,21 @@ pub async fn native_call(
                 .cloned()
                 .unwrap_or_default();
 
-            let target_entries: Vec<(String, String, bool)> = incoming
+            let target_entries: Vec<(String, String)> = incoming
                 .iter()
                 .filter_map(|i| {
                     let name = i.get("name")?.as_str()?;
                     let val = i.get("value")?.as_str()?;
-                    let host_only = i.get("hostOnly").and_then(|v| v.as_bool()).unwrap_or(false);
-                    if val.is_empty() || !matches!(name, "_t" | "_forum_session" | "cf_clearance") {
+                    if val.is_empty() || !matches!(name, "_t" | "_forum_session") {
                         None
                     } else {
-                        Some((name.to_string(), val.to_string(), host_only))
+                        Some((name.to_string(), val.to_string()))
                     }
                 })
                 .collect();
 
             let target_names: std::collections::HashSet<String> =
-                target_entries.iter().map(|(n, _, _)| n.clone()).collect();
+                target_entries.iter().map(|(n, _)| n.clone()).collect();
             if target_names.is_empty() {
                 return Ok(json!({}));
             }
@@ -1506,13 +1524,9 @@ pub async fn native_call(
                 .collect();
             delete_forum_cookies_best_effort(&wv, "setCookies", to_delete).await?;
 
-            for (name, val, host_only) in target_entries {
-                let ck = if name == "cf_clearance" {
-                    build_forum_clearance_cookie(val, host_only)
-                } else {
-                    let persistent = name == "_t";
-                    build_host_only_forum_cookie(name.clone(), val, persistent)
-                };
+            for (name, val) in target_entries {
+                let persistent = name == "_t";
+                let ck = build_host_only_forum_cookie(name.clone(), val, persistent);
                 if let Err(err) = set_forum_cookie_async(&wv, ck).await {
                     log::warn!("[linux_webview_bridge] setCookies failed for {name}: {err}");
                     return Err(err);
@@ -1675,7 +1689,26 @@ pub async fn native_call(
             delete_forum_cookies_best_effort(&wv, method, to_delete).await?;
             Ok(json!({}))
         }
-        "setRescueButton" => Ok(json!({})),
+        "setRescueButton" => {
+            let visible = params.get("visible").and_then(|v| v.as_bool()).unwrap_or(false);
+            let login = params.get("login").and_then(|v| v.as_bool()).unwrap_or(false);
+            let target_mode = params.get("targetMode").and_then(|v| v.as_str());
+            let label = params.get("label").and_then(|v| v.as_str());
+            let reason = params.get("reason").and_then(|v| v.as_str());
+            let spec = crate::platform_bridge_state::RESCUE_BAR_TRACKER
+                .set_rescue_bar(visible, target_mode, label, reason);
+            if let Some(wv) = app.get_webview_window(BRIDGE_WINDOW_LABEL) {
+                let _ = wv.set_title(crate::platform_bridge_state::format_rescue_window_title(
+                    visible, login,
+                ));
+                let _ = eval_fire_and_forget_in_world(
+                    &wv,
+                    crate::platform_bridge_state::build_rescue_bar_sync_js(spec.as_ref()),
+                    Some(ISOLATED_WORLD_NAME),
+                );
+            }
+            Ok(json!({}))
+        }
         "setVerifyMask" => {
             let visible = params.get("visible").and_then(|v| v.as_bool()).unwrap_or(false);
             let origin_reached = params.get("originReached").and_then(|v| v.as_bool()).unwrap_or(false);

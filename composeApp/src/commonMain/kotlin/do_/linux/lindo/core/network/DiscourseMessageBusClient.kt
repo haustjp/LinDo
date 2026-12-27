@@ -229,6 +229,11 @@ class DiscourseMessageBusClient(
             if (mid >= 0L && cursors.containsKey(ch)) {
                 cursors[ch] = mid
             }
+            if (ch.startsWith("/notification/") &&
+                obj["lindoSuppressedEcho"]?.jsonPrimitive?.booleanOrNull == true
+            ) {
+                continue
+            }
             handlers[ch]?.forEach { fn ->
                 runCatching { fn(data, mid) }
             }

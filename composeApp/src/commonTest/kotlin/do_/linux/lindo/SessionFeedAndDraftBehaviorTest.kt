@@ -1152,14 +1152,19 @@ class SessionFeedAndDraftBehaviorTest {
         assertNotNull(firstBatch)
         assertEquals(setOf(1, 2, 3), firstBatch.timingsMs.keys)
 
-        // Transient 403 (e.g. stale CSRF before refresh) must re-enqueue for retry, NOT permanently drop!
-        ScreenTrackEngine.onBatchSendResult(firstBatch, statusCode = 403, nowMs = 2_300L)
-        assertTrue(ScreenTrackEngine.hasPendingWork(), "403 on timings must retry after backoff rather than permanently dropping unread floors")
-        assertFalse(ScreenTrackEngine.isPostConfirmedReadByServer(555, 2))
+        // Even across > MAX_TOPIC_RETRIES (5 consecutive 403s, e.g. CSRF / WAF gate), Connect reading
+        // batches must NEVER drop or lose unread floor tracking!
+        var clockMs = 2_300L
+        var currentBatch = firstBatch!!
+        repeat(5) { hitIndex ->
+            ScreenTrackEngine.onBatchSendResult(currentBatch, statusCode = 403, nowMs = clockMs)
+            assertTrue(ScreenTrackEngine.hasPendingWork(), "403 hit #${hitIndex + 1} on timings must retry after backoff rather than dropping unread floors")
+            assertFalse(ScreenTrackEngine.isPostConfirmedReadByServer(555, 2))
+            clockMs += 45_000L
+            currentBatch = assertNotNull(ScreenTrackEngine.popNextSendableBatch(nowMs = clockMs))
+        }
 
-        val retryBatch = ScreenTrackEngine.popNextSendableBatch(nowMs = 8_000L)
-        assertNotNull(retryBatch)
-        ScreenTrackEngine.onBatchSendResult(retryBatch, statusCode = 200, nowMs = 8_100L)
+        ScreenTrackEngine.onBatchSendResult(currentBatch, statusCode = 200, nowMs = clockMs + 100L)
         assertTrue(ScreenTrackEngine.isPostConfirmedReadByServer(555, 2))
         assertTrue(ScreenTrackEngine.isPostConfirmedReadByServer(555, 3))
         assertTrue(ScreenTrackEngine.serverConfirmedReadVersion > v0)

@@ -59,7 +59,7 @@ pub(crate) static EXPLICIT_QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
 pub mod attachments;
 pub mod commands;
 pub mod deeplink;
-#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 pub mod platform_bridge_state;
 #[cfg(test)]
 mod tests;

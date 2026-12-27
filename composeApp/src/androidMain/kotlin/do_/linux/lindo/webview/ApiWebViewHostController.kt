@@ -234,6 +234,9 @@ internal suspend fun MainActivity.fetchBinaryViaWebViewBridge(
                 val ready = withTimeoutOrNull(4500L) { apiWebViewReady.await() } == true
                 if (!ready) return null
             }
+            if (do_.linux.lindo.ech.EchGatewayManager.hasPendingProxyOverride()) {
+                do_.linux.lindo.ech.EchGatewayManager.awaitPendingProxyOverride(1_500L)
+            }
             apiWebViewNavBarrier?.let { if (!it.await()) return null }
             val liveWv = withContext(Dispatchers.Main) {
                 val wv = apiWebView ?: return@withContext null
@@ -382,6 +385,9 @@ internal suspend fun MainActivity.executeHttpViaRustBridgeEngine(
     // so backgrounded app state never wakes non-timings background traffic.
     if (!UserPresenceService.isForeground && isBackground && !isSilentTiming && !isApiKeyRevoke) {
         return 0 to "[BRIDGE_DIAG:app_paused] skippedInBg=true"
+    }
+    if (do_.linux.lindo.ech.EchGatewayManager.hasPendingProxyOverride()) {
+        do_.linux.lindo.ech.EchGatewayManager.awaitPendingProxyOverride(1_500L)
     }
     val requestAccount = UserApiKeyAuthManager.sessionGeneration
     val verifyWindowAtDispatch = lastCompletedVerificationWindow

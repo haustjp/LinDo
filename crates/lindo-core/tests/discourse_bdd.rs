@@ -138,7 +138,8 @@ fn bdd_connect_html_parser_utf8_script_rawtext_and_session_baseline() {
     );
     assert_eq!(normalize_short_upload_key("https://evil.example/uploads/short-url/x.png"), None);
 
-    // send_topic_timings keeps background + Discourse-Present + X-SILENCE-LOGGER headers
+    // send_topic_timings defaults includePresentHeader to false (official Discourse screen-track.js),
+    // keeps background + X-SILENCE-LOGGER headers, and treats non-challenge BAD CSRF 403/422 as transientError=true
     let mut captured_req: Option<HttpRequestSpec> = None;
     let timing_res = run_sans_io_script(
         "bdd_connect",
@@ -154,6 +155,35 @@ fn bdd_connect_html_parser_utf8_script_rawtext_and_session_baseline() {
     let req = captured_req.unwrap();
     assert!(req.is_background);
     assert_eq!(req.headers.get("X-SILENCE-LOGGER").map(String::as_str), Some("true"));
+    assert!(
+        !req.headers.contains_key("Discourse-Present"),
+        "send_topic_timings must omit Discourse-Present by default to match official screen-track.js"
+    );
+
+    for (csrf_status, csrf_body) in [
+        (403, r#"{"errors":["BAD CSRF"]}"#),
+        (422, r#"{"errors":["Invalid authenticity token"]}"#),
+    ] {
+        let csrf_res = run_sans_io_script(
+            "bdd_connect",
+            "send_topic_timings",
+            json!({ "topicId": 1234, "topicTimeMs": 5000, "timings": { "1": 3000 } }),
+            |_| HttpResponseInput {
+                status: csrf_status,
+                body: csrf_body.into(),
+                is_challenge: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(csrf_res["ok"], false);
+        assert_eq!(csrf_res["isChallenge"], false);
+        assert_eq!(csrf_res["isUnauthenticated"], false);
+        assert_eq!(
+            csrf_res["transientError"], true,
+            "non-challenge CSRF {csrf_status} must be marked transientError=true so platforms requeue timings instead of dropping Connect reading time"
+        );
+    }
 }
 
 #[test]

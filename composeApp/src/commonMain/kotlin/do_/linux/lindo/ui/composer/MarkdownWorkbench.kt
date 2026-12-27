@@ -115,6 +115,7 @@ import do_.linux.lindo.ui.components.LocalIsWebModalActive
 import do_.linux.lindo.ui.components.LocalLinDoNetworkRestoreVersion
 import do_.linux.lindo.ui.components.LocalOpenInAppWebUrl
 import do_.linux.lindo.ui.components.LocalSiteVerificationRestoreVersion
+import do_.linux.lindo.ui.components.PlatformWebLoginHost
 import lindo.composeapp.generated.resources.*
 import do_.linux.lindo.ui.components.SmartAvatar
 import kotlinx.coroutines.CancellationException
@@ -200,6 +201,8 @@ internal fun LinDoMarkdownWorkbench(
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
+    val openWebUrl = LocalOpenInAppWebUrl.current
+    val siteVerificationRestoreVersion = LocalSiteVerificationRestoreVersion.current
     val currentOnRawValueChange by rememberUpdatedState(onRawValueChange)
     val currentEnabled by rememberUpdatedState(enabled)
 
@@ -397,6 +400,16 @@ internal fun LinDoMarkdownWorkbench(
     var uploadStatusText by remember { mutableStateOf<String?>(null) }
     var uploadStatusIsError by remember { mutableStateOf(false) }
     var lastUploadedImage by remember { mutableStateOf<UploadedMediaResult?>(null) }
+    var lastUploadVerifyRestoreVer by remember { mutableIntStateOf(siteVerificationRestoreVersion) }
+    LaunchedEffect(siteVerificationRestoreVersion) {
+        if (siteVerificationRestoreVersion != lastUploadVerifyRestoreVer) {
+            lastUploadVerifyRestoreVer = siteVerificationRestoreVersion
+            if (uploadStatusText.isVerificationRecoverableError()) {
+                uploadStatusText = null
+                uploadStatusIsError = false
+            }
+        }
+    }
     // (id, fileName, placeholder, isDone, isError)
     val recentBatchUploads = remember { mutableStateListOf<Pair<String, String>>() }
     val currentOnUploadingChange by rememberUpdatedState(onUploadingChange)
@@ -856,10 +869,17 @@ internal fun LinDoMarkdownWorkbench(
                     message = uploadStatusText ?: LinDoComposerCopy.IMAGE_INSERTED.text,
                     state = when {
                         isUploadingMedia -> LinDoMascotState.Loading
-                        uploadStatusIsError || uploadStatusText.isSiteVerificationError() -> LinDoMascotState.NetworkError
+                        uploadStatusIsError || uploadStatusText.isVerificationRecoverableError() -> LinDoMascotState.NetworkError
                         else -> LinDoMascotState.Success
                     },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f),
+                    onVerifyClick = openWebUrl?.let { openUrl ->
+                        {
+                            PlatformWebLoginHost.armOneShotForceRefresh(true)
+                            openUrl("https://linux.do/challenge#lindo-verify-force")
+                        }
+                    },
+                    verifyActionTestTag = "workbench_upload_go_verify"
                 )
                 if (latestImg != null && latestImg.isImage && latestImg.width > 0 && latestImg.height > 0) {
                     listOf("100%", "75%", "50%").forEach { pct ->

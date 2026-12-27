@@ -567,7 +567,8 @@ impl BridgeEngine {
             };
             let session_switched_or_logged_out =
                 (user_changed && !same_token_profile_hydration)
-                    || (prev_t.is_some() && !effective_logged_in);
+                    || (prev_t.is_some() && !effective_logged_in)
+                    || ((host_gen_advanced || host_epoch_reset) && !effective_logged_in);
             (
                 gen,
                 (user_changed && !same_token_profile_hydration) || !effective_logged_in,
@@ -1719,6 +1720,7 @@ impl BridgeEngine {
             rt.pending_verified_csrf = None;
             rt.last_seeded_token = "__unseeded__".to_string();
             rt.fallback_t_token = None;
+            rt.message_bus.on_session_changed();
         }
 
         native_call("navigate", json!({ "url": "about:blank" }), 10).await?;

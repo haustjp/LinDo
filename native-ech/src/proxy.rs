@@ -35,6 +35,98 @@ pub(crate) fn sanitize_local_mitm_response_headers(headers: &mut http::HeaderMap
     headers.remove(http::header::ALT_SVC);
 }
 
+pub const SILENT_CHALLENGE_SENTINEL_PATH: &str = "/__lindo_silent_challenge__";
+const UPSTREAM_CHALLENGE_PATH: &str = "/challenge";
+
+fn strip_cf_clearance_from_cookie_value(raw: &[u8]) -> Option<http::HeaderValue> {
+    fn trim_ascii_ws(mut s: &[u8]) -> &[u8] {
+        while let Some((&first, rest)) = s.split_first() {
+            if first == b' ' || first == b'\t' {
+                s = rest;
+            } else {
+                break;
+            }
+        }
+        while let Some((&last, rest)) = s.split_last() {
+            if last == b' ' || last == b'\t' {
+                s = rest;
+            } else {
+                break;
+            }
+        }
+        s
+    }
+
+    let mut kept: Vec<&[u8]> = Vec::new();
+    for part in raw.split(|&b| b == b';') {
+        let trimmed = trim_ascii_ws(part);
+        if trimmed.is_empty() {
+            continue;
+        }
+        let name = match trimmed.iter().position(|&b| b == b'=') {
+            Some(eq_idx) => trim_ascii_ws(&trimmed[..eq_idx]),
+            None => trimmed,
+        };
+        if name == b"cf_clearance" {
+            continue;
+        }
+        kept.push(trimmed);
+    }
+    if kept.is_empty() {
+        return None;
+    }
+    let total_len: usize = kept.iter().map(|s| s.len()).sum::<usize>() + (kept.len() - 1) * 2;
+    let mut out = Vec::with_capacity(total_len);
+    for (idx, seg) in kept.iter().enumerate() {
+        if idx > 0 {
+            out.extend_from_slice(b"; ");
+        }
+        out.extend_from_slice(seg);
+    }
+    http::HeaderValue::from_bytes(&out).ok()
+}
+
+/// Rewrites `/__lindo_silent_challenge__` (with or without query string) on MITM'd forum requests
+/// to `/challenge` and strips ONLY `cf_clearance` from outbound `Cookie` header(s) on that single
+/// wire request so silent background renewal triggers a fresh Cloudflare `Set-Cookie: cf_clearance`
+/// without ever deleting the user's live `cf_clearance` from the browser CookieStore.
+pub(crate) fn rewrite_silent_challenge_request<B>(host: &str, req: &mut Request<B>) -> bool {
+    if !should_mitm_host(host) || req.uri().path() != SILENT_CHALLENGE_SENTINEL_PATH {
+        return false;
+    }
+    let new_pq_str = match req
+        .uri()
+        .path_and_query()
+        .and_then(|pq| pq.as_str().strip_prefix(SILENT_CHALLENGE_SENTINEL_PATH))
+    {
+        Some(suffix) if !suffix.is_empty() => format!("{UPSTREAM_CHALLENGE_PATH}{suffix}"),
+        _ => UPSTREAM_CHALLENGE_PATH.to_string(),
+    };
+    let Ok(new_pq) = new_pq_str.parse::<http::uri::PathAndQuery>() else {
+        return false;
+    };
+    let mut parts = req.uri().clone().into_parts();
+    parts.path_and_query = Some(new_pq);
+    let Ok(new_uri) = http::Uri::from_parts(parts) else {
+        return false;
+    };
+    *req.uri_mut() = new_uri;
+
+    if req.headers().contains_key(http::header::COOKIE) {
+        let rewritten_cookies: Vec<http::HeaderValue> = req
+            .headers()
+            .get_all(http::header::COOKIE)
+            .iter()
+            .filter_map(|val| strip_cf_clearance_from_cookie_value(val.as_bytes()))
+            .collect();
+        req.headers_mut().remove(http::header::COOKIE);
+        for val in rewritten_cookies {
+            req.headers_mut().append(http::header::COOKIE, val);
+        }
+    }
+    true
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UpstreamProxyScheme {
     Http,
@@ -1170,11 +1262,12 @@ async fn handle_proxy_client(
 
         let host_arc: Arc<str> = Arc::from(host.as_str());
         let route_mode_for_service = Arc::clone(&route_mode);
-        let service = service_fn(move |req: Request<Incoming>| {
+        let service = service_fn(move |mut req: Request<Incoming>| {
             let host_inner = Arc::clone(&host_arc);
             let up_inner = Arc::clone(&upstream);
             let req_mode = route_mode_for_service.read().clone();
             async move {
+                rewrite_silent_challenge_request(&host_inner, &mut req);
                 #[cfg(any(target_os = "android", test))]
                 let sent = crate::session_evidence::sent(&host_inner, &req);
                 let send_res = match req_mode {

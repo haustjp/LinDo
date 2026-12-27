@@ -247,6 +247,101 @@ data class EchRouteDecision(
     val yielded: Boolean
 )
 
+enum class ActiveEchDirectKeepaliveAction {
+    KEEP_ACTIVE_AND_RETRY,
+    BIND_READY,
+    YIELD_TO_SYSTEM,
+    NOT_APPLICABLE;
+
+    companion object {
+        fun fromWire(raw: String?): ActiveEchDirectKeepaliveAction = when (raw) {
+            "KeepActiveAndRetry" -> KEEP_ACTIVE_AND_RETRY
+            "BindReady" -> BIND_READY
+            "YieldToSystem" -> YIELD_TO_SYSTEM
+            else -> NOT_APPLICABLE
+        }
+    }
+}
+
+data class ActiveEchDirectKeepaliveDecision(
+    val action: ActiveEchDirectKeepaliveAction,
+    val keepActive: Boolean,
+    val shouldYield: Boolean,
+    val retryAfterMs: Long,
+    val consecutiveTransientHits: Int,
+    val reason: String
+)
+
+/**
+ * Single-track Rust Core active-`EchDirect` transient keepalive evaluator
+ * (`ug_evaluate_active_ech_direct_keepalive` in `crates/lindo-core/src/net/ech_routing.rs`).
+ *
+ * Called unconditionally on every reconcile pass so Rust Core tracks transient Doze-wake /
+ * `cell <-> wifi` `physHandle == 0L` or `ENONET(64)/ENETUNREACH(101)` gaps (~1.4s grace across
+ * 2 `+700ms` retries) and immediately resets when `physHandle` recovers, VPN turns off, or
+ * user/rescue-bar switches `mode` away from `FORCE_DIRECT`.
+ */
+fun evaluateActiveEchDirectKeepaliveFromCore(
+    mode: EchRoutingMode,
+    vpnNow: Boolean,
+    echDirectAlreadyActive: Boolean,
+    physHandle: Long,
+    canBindPhys: Boolean,
+    bindErrno: Int = 0,
+    hasIpv4Route: Boolean = true,
+    scope: String = "android"
+): ActiveEchDirectKeepaliveDecision {
+    val res = NativeLindoCoreBridge.callSyncObjectOrNull(
+        "ug_evaluate_active_ech_direct_keepalive",
+        buildJsonObject {
+            put("scope", scope)
+            put("mode", mode.prefValue)
+            put("vpnNow", vpnNow)
+            put("hasIpv4Route", hasIpv4Route)
+            put("echDirectAlreadyActive", echDirectAlreadyActive)
+            put("physHandle", physHandle)
+            put("canBindPhys", canBindPhys)
+            put("bindErrno", if (physHandle == 0L || canBindPhys) 0 else bindErrno)
+        }
+    ) ?: return ActiveEchDirectKeepaliveDecision(
+        action = ActiveEchDirectKeepaliveAction.NOT_APPLICABLE,
+        keepActive = false,
+        shouldYield = false,
+        retryAfterMs = 0L,
+        consecutiveTransientHits = 0,
+        reason = "core_unavailable"
+    )
+    val actionStr = res["decision"]?.jsonPrimitive?.contentOrNull
+        ?: res["action"]?.jsonPrimitive?.contentOrNull
+    val action = ActiveEchDirectKeepaliveAction.fromWire(actionStr)
+    val keepActive = res["keepActive"]?.jsonPrimitive?.booleanOrNull
+        ?: (action == ActiveEchDirectKeepaliveAction.KEEP_ACTIVE_AND_RETRY)
+    val shouldYield = res["shouldYield"]?.jsonPrimitive?.booleanOrNull
+        ?: (action == ActiveEchDirectKeepaliveAction.YIELD_TO_SYSTEM)
+    val retryAfterMs = (res["retryAfterMs"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L)
+        .let { if (keepActive && it <= 0L) 700L else it }
+    val hits = res["consecutiveTransientHits"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0
+    val reason = res["reason"]?.jsonPrimitive?.contentOrNull.orEmpty()
+    return ActiveEchDirectKeepaliveDecision(
+        action = action,
+        keepActive = keepActive,
+        shouldYield = shouldYield,
+        retryAfterMs = retryAfterMs,
+        consecutiveTransientHits = hits,
+        reason = reason
+    )
+}
+
+fun resetActiveEchDirectKeepaliveInCore(scope: String = "android") {
+    if (!NativeLindoCoreBridge.loaded) return
+    runCatching {
+        NativeLindoCoreBridge.callSync(
+            "ug_reset_active_ech_direct_keepalive",
+            buildJsonObject { put("scope", scope) }
+        )
+    }
+}
+
 /**
  * Detects RFC 2544 / Clash / Mihomo / Sing-box Fake-IP & TUN ranges (`198.18.0.0/15` and `172.19.0.0/16`)
  * via `crates/lindo-core` (`ug_is_fake_or_tun_ipv4`).
@@ -382,13 +477,16 @@ fun decideInPlaceNetworkSwitchFromCore(
     echSupported: Boolean = EchRoutingPolicy.snapshot.supported,
     echMode: EchRoutingMode = EchRoutingPolicy.mode,
     proxyOrVpnActive: Boolean = EchRoutingPolicy.snapshot.vpnActive || EchRoutingPolicy.snapshot.upstreamFakeIpDetected,
-    vpnYielded: Boolean = EchRoutingPolicy.snapshot.vpnLockdownYielded
+    vpnYielded: Boolean = EchRoutingPolicy.snapshot.vpnLockdownYielded,
+    hasIneffectiveClearanceOrLoop: Boolean = NetworkPolicyEngine.verifyCoordinator.hasUnresolvedIneffectiveClearance() ||
+        NetworkPolicyEngine.challengeLoopDetector.isLoopDetected()
 ): InPlaceNetworkSwitchDecision {
     if (!NativeLindoCoreBridge.loaded) return InPlaceNetworkSwitchDecision()
     val res = runCatching {
         NativeLindoCoreBridge.callSyncObject(
             "ug_decide_in_place_network_switch",
             buildJsonObject {
+                put("scope", LindoDiscourseClient.SCOPE)
                 put("isBackground", isBackground)
                 put("isOffline", isOffline)
                 put("httpStatus", httpStatus)
@@ -399,6 +497,7 @@ fun decideInPlaceNetworkSwitchFromCore(
                 put("echMode", echMode.prefValue)
                 put("proxyOrVpnActive", proxyOrVpnActive)
                 put("vpnYielded", vpnYielded)
+                put("hasIneffectiveClearanceOrLoop", hasIneffectiveClearanceOrLoop)
             }
         )
     }.getOrNull() ?: return InPlaceNetworkSwitchDecision()
@@ -462,6 +561,7 @@ object EchRoutingPolicy {
         onRotateStickyIpForChallenge = null
         clearNetworkMemory = null
         leafVerifier = null
+        resetActiveEchDirectKeepaliveInCore("android")
         runUiSafeStateWrite {
             mode = EchRoutingMode.FORCE_DIRECT
             snapshot = EchRuntimeSnapshot()

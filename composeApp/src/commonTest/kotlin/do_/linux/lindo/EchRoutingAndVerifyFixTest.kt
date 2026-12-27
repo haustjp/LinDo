@@ -588,12 +588,18 @@ class EchRoutingAndVerifyFixTest {
         UserApiKeyAuthManager.requireBrowserTransportOnly = true
         UserApiKeyAuthManager.platformHandlesChallengeAndRateLimit = true
         var networkCalls = 0
-        UserApiKeyAuthManager.webViewHttpExecutor = { _, _, _, headers ->
-            networkCalls++
-            if (headers["Discourse-Background"] == "true") {
-                429 to "${CF_MITIGATED_CHALLENGE_PREFIX}<html><head><title>Just a moment...</title></head></html>"
+        var timingsNetworkCalls = 0
+        UserApiKeyAuthManager.webViewHttpExecutor = { url, _, _, headers ->
+            if (url.contains("/topics/timings") || url.contains("/session/csrf.json")) {
+                timingsNetworkCalls++
+                if (url.contains("/session/csrf.json")) 200 to """{"csrf":"tok_csrf"}""" else 200 to "{}"
             } else {
-                200 to """{"topic_list":{"topics":[]},"users":[]}"""
+                networkCalls++
+                if (headers["Discourse-Background"] == "true") {
+                    429 to "${CF_MITIGATED_CHALLENGE_PREFIX}<html><head><title>Just a moment...</title></head></html>"
+                } else {
+                    200 to """{"topic_list":{"topics":[]},"users":[]}"""
+                }
             }
         }
         try {
@@ -604,12 +610,24 @@ class EchRoutingAndVerifyFixTest {
             assertEquals(1, networkCalls)
             assertTrue(LinuxDoRepository.isBackgroundChallengeCooldownActive())
 
-            // 2. Subsequent background GET, queued concurrent background read, silent timings POST, and MessageBus poll
-            //    all short-circuit locally without hitting the network during cooldown
+            // 2. Subsequent background GET and MessageBus poll short-circuit locally during cooldown,
+            //    while Connect `POST /topics/timings` is NOT starved by unrelated background GET cooldown!
             assertFailsWith<ApiReadException> {
                 LinuxDoRepository.fetchTopics(background = true)
             }
             CookieSentinel.ingestRawCookieString("_t=valid_tok", domain = "linux.do", hostOnly = true)
+            LinuxDoRepository.updateCsrfToken("tok_csrf")
+            val mb = LinuxDoRepository.pollMessageBus("client1", mapOf("/latest" to 1L))
+            assertEquals(403, mb?.first)
+            assertEquals(1, networkCalls, "Background reads and MessageBus must stay paused during background challenge cooldown")
+
+            // Rejected background GET work must not spend the foreground burst budget.
+            // The first background call above used one of six slots.
+            val now = System.currentTimeMillis()
+            repeat(5) { assertEquals(0L, NetworkPolicyEngine.slidingWindowPacer.reserveDelayMs(now)) }
+            assertTrue(NetworkPolicyEngine.slidingWindowPacer.reserveDelayMs(now) > 0L)
+            NetworkPolicyEngine.slidingWindowPacer.reset()
+
             val timingsCode = LinuxDoRepository.sendTopicTimings(
                 do_.linux.lindo.core.connect.ConsolidatedTimingBatch(
                     topicId = 3328943,
@@ -617,16 +635,8 @@ class EchRoutingAndVerifyFixTest {
                     timingsMs = mutableMapOf(1 to 4_000)
                 )
             )
-            assertEquals(do_.linux.lindo.core.connect.ScreenTrackEngine.STATUS_SITE_VERIFICATION_REQUIRED, timingsCode)
-            val mb = LinuxDoRepository.pollMessageBus("client1", mapOf("/latest" to 1L))
-            assertEquals(403, mb?.first)
-            assertEquals(1, networkCalls, "Background reads and silent timings must stay paused during background challenge cooldown")
-
-            // Rejected work (including the timings POST) must not spend the foreground burst budget.
-            // The first background call above used one of six slots.
-            val now = System.currentTimeMillis()
-            repeat(5) { assertEquals(0L, NetworkPolicyEngine.slidingWindowPacer.reserveDelayMs(now)) }
-            assertTrue(NetworkPolicyEngine.slidingWindowPacer.reserveDelayMs(now) > 0L)
+            assertEquals(200, timingsCode, "Unrelated background challenge cooldown must not short-circuit POST /topics/timings")
+            assertTrue(timingsNetworkCalls >= 1)
             NetworkPolicyEngine.slidingWindowPacer.reset()
 
             // 3. Foreground request is NEVER blocked, and its healthy 2xx clears the cooldown immediately

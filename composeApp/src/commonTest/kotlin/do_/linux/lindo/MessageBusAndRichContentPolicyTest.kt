@@ -152,6 +152,67 @@ class MessageBusAndRichContentPolicyTest {
     }
 
     @Test
+    fun messageBusSuppressedNotificationEchoAdvancesCursorWithoutFiringSubscriber() = runTest {
+        val pollCursors = CopyOnWriteArrayList<Map<String, Long>>()
+        var nextResp: Pair<Int, String>? = 200 to """
+            {
+              "liveConfirmed": true,
+              "nextDelayMs": 2000,
+              "messages": [
+                {"channel":"/__status","data":{"/notification/42":105,"/topic/900":8}},
+                {"channel":"/notification/42","message_id":106,"lindoSuppressedEcho":true,"data":{"unread_notifications":0,"all_unread_notifications_count":0}},
+                {"channel":"/topic/900","message_id":9,"data":{"type":"created","id":9002}}
+              ]
+            }
+        """.trimIndent()
+
+        val client = DiscourseMessageBusClient(
+            pollTransport = { _, cursors ->
+                pollCursors.add(cursors.toMap())
+                nextResp
+            },
+            isForegroundProvider = { true },
+            rateLimitRemainingMsProvider = { 0L },
+            shouldPauseProvider = { false },
+            initialDelayMs = 60_000L,
+            steadyIntervalMs = 2_000L
+        )
+        val notifEvents = CopyOnWriteArrayList<Pair<Long, JsonElement?>>()
+        val topicEvents = CopyOnWriteArrayList<Pair<Long, JsonElement?>>()
+        val unsubNotif = client.subscribe("/notification/42") { data, id -> notifEvents.add(id to data) }
+        val unsubTopic = client.subscribe("/topic/900") { data, id -> topicEvents.add(id to data) }
+
+        try {
+            // 1. Self-echo on /notification/42 MUST advance cursor to 106 while suppressing callback
+            client.pollOnceInternal()
+            assertEquals(106L, client.cursorFor("/notification/42"))
+            assertEquals(9L, client.cursorFor("/topic/900"))
+            assertEquals(0, notifEvents.size, "Suppressed /notification/* self-echo must NOT fire subscriber")
+            assertEquals(1, topicEvents.size, "Non-notification channels in same batch must still fire")
+
+            // 2. Subsequent actionable notification starts from cursor 106, advances to 107, and fires callback
+            nextResp = 200 to """
+                {
+                  "liveConfirmed": true,
+                  "nextDelayMs": 2000,
+                  "messages": [
+                    {"channel":"/notification/42","message_id":107,"data":{"unread_notifications":1,"all_unread_notifications_count":1}}
+                  ]
+                }
+            """.trimIndent()
+            client.pollOnceInternal()
+            assertEquals(106L, pollCursors.last()["/notification/42"])
+            assertEquals(107L, client.cursorFor("/notification/42"))
+            assertEquals(1, notifEvents.size)
+            assertEquals(107L, notifEvents.single().first)
+        } finally {
+            unsubNotif()
+            unsubTopic()
+            client.stop()
+        }
+    }
+
+    @Test
     fun p1_13_messageBusTopicRefreshPreservesLoadedFloorsBeyondPage1() {
         val current = TopicDetailModel(
             id = 900,

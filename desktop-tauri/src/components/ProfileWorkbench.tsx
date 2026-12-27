@@ -12,6 +12,7 @@ import {
   markCloudDraftDiscarded,
 } from "../lib/drafts/api";
 import { fetchPendingPosts, fetchReadHistoryTopics, fetchUserActions, fetchUserBookmarksPage } from "../lib/topics/api";
+import { markManualRetryIntent } from "../lib/session/desktopSessionContext";
 import { searchCommunity } from "../lib/search/api";
 import { ingestBookmarkNamesIntoHistory, parseBookmarkName } from "../lib/bookmarkTags";
 import {
@@ -387,6 +388,7 @@ export const ProfileWorkbenchPane: React.FC<{
   const [loadingMoreMyTopics, setLoadingMoreMyTopics] = useState(false);
   const [myTopicsError, setMyTopicsError] = useState<SubLoadErrorState | null>(null);
   const [myTopicsRetryNonce, setMyTopicsRetryNonce] = useState(0);
+  const lastHandledMyTopicsRetryRef = useRef(0);
 
   // 1. Bookmarks state (preserved across item clicks & tab switches!)
   const [bookmarks, setBookmarks] = useState<any[]>([]);
@@ -399,6 +401,7 @@ export const ProfileWorkbenchPane: React.FC<{
   const [bookmarkTagFilter, setBookmarkTagFilter] = useState<string | null>(null);
   const [editingBookmarkRow, setEditingBookmarkRow] = useState<any | null>(null);
   const [bookmarksRetryNonce, setBookmarksRetryNonce] = useState(0);
+  const lastHandledBookmarksRetryRef = useRef(0);
 
   // 2. History state (preserved across item clicks & tab switches!)
   const [localHistory, setLocalHistory] = useState<LocalHistoryItem[]>(() =>
@@ -412,6 +415,7 @@ export const ProfileWorkbenchPane: React.FC<{
   const [loadingMoreHistory, setLoadingMoreHistory] = useState(false);
   const [historyError, setHistoryError] = useState<SubLoadErrorState | null>(null);
   const [historyRetryNonce, setHistoryRetryNonce] = useState(0);
+  const lastHandledHistoryRetryRef = useRef(0);
   const historySearchInput = useImeSearchInput("");
   const historySearchQuery = historySearchInput.committedValue;
   const deferredHistorySearchQuery = useDeferredValue(historySearchQuery);
@@ -427,6 +431,7 @@ export const ProfileWorkbenchPane: React.FC<{
   const [draftsLoading, setDraftsLoading] = useState(false);
   const [draftsError, setDraftsError] = useState<SubLoadErrorState | null>(null);
   const [draftsRetryNonce, setDraftsRetryNonce] = useState(0);
+  const lastHandledDraftsRetryRef = useRef(0);
   const [showClearAllDraftsConfirm, setShowClearAllDraftsConfirm] = useState(false);
 
   useEffect(() => {
@@ -455,6 +460,7 @@ export const ProfileWorkbenchPane: React.FC<{
   const [loadingMoreActivity, setLoadingMoreActivity] = useState(false);
   const [activityError, setActivityError] = useState<SubLoadErrorState | null>(null);
   const [activityRetryNonce, setActivityRetryNonce] = useState(0);
+  const lastHandledActivityRetryRef = useRef(0);
 
   const ownerKey = isAuthorized && currentUser?.username ? currentUser.username : "__guest__";
 
@@ -485,12 +491,14 @@ export const ProfileWorkbenchPane: React.FC<{
     }
   }, [section, selectedTopicId]);
 
-  // Load My Topics once per session (or on explicit retry)
+  // Load My Topics once per session (or on explicit refresh / retry)
   useEffect(() => {
     if (section !== "topics" || !isAuthorized || !currentUser?.username) return;
-    if (myTopicsLoadedOwner === ownerKey && myTopicsRetryNonce === 0) return;
+    const forceReload = myTopicsRetryNonce !== lastHandledMyTopicsRetryRef.current;
+    if (!forceReload && myTopicsLoadedOwner === ownerKey) return;
+    lastHandledMyTopicsRetryRef.current = myTopicsRetryNonce;
     let cancelled = false;
-    setMyTopicsLoading(myTopics.length === 0);
+    setMyTopicsLoading(forceReload || myTopics.length === 0);
     setMyTopicsError(null);
     fetchUserActions(currentUser.username, "4", 0)
       .then((list) => {
@@ -512,12 +520,14 @@ export const ProfileWorkbenchPane: React.FC<{
     };
   }, [section, isAuthorized, currentUser?.username, ownerKey, myTopicsRetryNonce]);
 
-  // Load Bookmarks once per session (or on explicit retry)
+  // Load Bookmarks once per session (or on explicit refresh / retry)
   useEffect(() => {
     if (section !== "bookmarks" || !isAuthorized || !currentUser?.username) return;
-    if (bookmarksLoadedOwner === ownerKey && bookmarksRetryNonce === 0) return;
+    const forceReload = bookmarksRetryNonce !== lastHandledBookmarksRetryRef.current;
+    if (!forceReload && bookmarksLoadedOwner === ownerKey) return;
+    lastHandledBookmarksRetryRef.current = bookmarksRetryNonce;
     let cancelled = false;
-    setBookmarksLoading(bookmarks.length === 0);
+    setBookmarksLoading(forceReload || bookmarks.length === 0);
     setBookmarksError(null);
     setBookmarksPage(0);
     fetchUserBookmarksPage(currentUser.username, 0)
@@ -543,7 +553,7 @@ export const ProfileWorkbenchPane: React.FC<{
     };
   }, [section, isAuthorized, currentUser?.username, ownerKey, bookmarksRetryNonce]);
 
-  // Load Cloud History once per session (or on explicit retry)
+  // Load Cloud History once per session (or on explicit refresh / retry)
   useEffect(() => {
     if (section !== "history") return;
     const localSnap = getLocalTopicHistory();
@@ -554,9 +564,11 @@ export const ProfileWorkbenchPane: React.FC<{
       setHistoryLoading(false);
       return;
     }
-    if (historyLoadedOwner === ownerKey && historyRetryNonce === 0) return;
+    const forceReload = historyRetryNonce !== lastHandledHistoryRetryRef.current;
+    if (!forceReload && historyLoadedOwner === ownerKey) return;
+    lastHandledHistoryRetryRef.current = historyRetryNonce;
     let cancelled = false;
-    setHistoryLoading(localSnap.length === 0 && historyTopics.length === 0);
+    setHistoryLoading(forceReload || (localSnap.length === 0 && historyTopics.length === 0));
     setHistoryError(null);
     setHistoryPage(0);
     fetchReadHistoryTopics(0)
@@ -644,12 +656,14 @@ export const ProfileWorkbenchPane: React.FC<{
     };
   }, [section, isAuthorized, historySearchQuery]);
 
-  // Load Cloud Drafts once per session (or on explicit retry)
+  // Load Cloud Drafts once per session (or on explicit refresh / retry)
   useEffect(() => {
     if (section !== "drafts" || !isAuthorized) return;
-    if (draftsLoadedOwner === ownerKey && draftsRetryNonce === 0) return;
+    const forceReload = draftsRetryNonce !== lastHandledDraftsRetryRef.current;
+    if (!forceReload && draftsLoadedOwner === ownerKey) return;
+    lastHandledDraftsRetryRef.current = draftsRetryNonce;
     let cancelled = false;
-    setDraftsLoading(cloudDrafts.length === 0 && Object.keys(drafts).length === 0);
+    setDraftsLoading(forceReload || (cloudDrafts.length === 0 && Object.keys(drafts).length === 0));
     setDraftsError(null);
     fetchCloudDrafts()
       .then((list) => {
@@ -677,10 +691,12 @@ export const ProfileWorkbenchPane: React.FC<{
     const alreadyLoaded = isPending
       ? pendingLoaded
       : Array.isArray(activitiesByFilter[activityFilter]);
-    if (alreadyLoaded && activityRetryNonce === 0) return;
+    const forceReload = activityRetryNonce !== lastHandledActivityRetryRef.current;
+    if (!forceReload && alreadyLoaded) return;
+    lastHandledActivityRetryRef.current = activityRetryNonce;
 
     let cancelled = false;
-    setActivityLoading(!alreadyLoaded);
+    setActivityLoading(forceReload || !alreadyLoaded);
     setActivityError(null);
     if (isPending) {
       fetchPendingPosts(currentUser.username)
@@ -795,6 +811,90 @@ export const ProfileWorkbenchPane: React.FC<{
   const currentActivities = activitiesByFilter[activityFilter] ?? [];
   const currentActivityHasMore = Boolean(activityHasMoreByFilter[activityFilter]);
 
+  const activeSectionLoading =
+    section === "topics"
+      ? myTopicsLoading
+      : section === "bookmarks"
+        ? bookmarksLoading
+        : section === "history"
+          ? historyLoading
+          : section === "drafts"
+            ? draftsLoading
+            : activityLoading;
+
+  const activeSectionError =
+    section === "topics"
+      ? myTopicsError
+      : section === "bookmarks"
+        ? bookmarksError
+        : section === "history"
+          ? historyError
+          : section === "drafts"
+            ? draftsError
+            : activityError;
+
+  const triggerActiveSectionRefresh = () => {
+    if (!isAuthorized || activeSectionLoading) return;
+    markManualRetryIntent();
+    if (section === "topics") setMyTopicsRetryNonce((n) => n + 1);
+    else if (section === "bookmarks") setBookmarksRetryNonce((n) => n + 1);
+    else if (section === "history") setHistoryRetryNonce((n) => n + 1);
+    else if (section === "drafts") setDraftsRetryNonce((n) => n + 1);
+    else if (section === "activity") setActivityRetryNonce((n) => n + 1);
+  };
+
+  const renderWorkbenchErrorRecovery = (
+    errorState: SubLoadErrorState,
+    onRetry: () => void
+  ) => {
+    const verifyLabel = resolveVerifyRecoveryLabel(errorState);
+    const showVerifyBtn = Boolean(verifyLabel && onTriggerVerify);
+    return (
+      <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
+        <p className="text-[13px]" style={{ color: "var(--ink-secondary)" }}>
+          {errorState.message}
+        </p>
+        <div className="mt-3 flex items-center gap-2">
+          {showVerifyBtn && (
+            <button
+              type="button"
+              onClick={onTriggerVerify}
+              className="rounded-full px-4 py-1 text-[12px] font-semibold cursor-pointer"
+              style={{
+                backgroundColor: "var(--publish-btn-bg)",
+                color: "var(--publish-btn-fg)",
+              }}
+            >
+              {verifyLabel}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              markManualRetryIntent();
+              onRetry();
+            }}
+            className="rounded-full px-4 py-1 text-[12px] font-semibold cursor-pointer"
+            style={
+              showVerifyBtn
+                ? {
+                    backgroundColor: "var(--subtle-surface)",
+                    color: "var(--ink-primary)",
+                    border: "0.5px solid var(--hairline)",
+                  }
+                : {
+                    backgroundColor: "var(--publish-btn-bg)",
+                    color: "var(--publish-btn-fg)",
+                  }
+            }
+          >
+            重试
+          </button>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <section
       data-testid="profile-workbench-pane"
@@ -853,6 +953,24 @@ export const ProfileWorkbenchPane: React.FC<{
                   style={{ color: "var(--ink-secondary)" }}
                 >
                   清空本地记录
+                </button>
+              )}
+              {isAuthorized && (
+                <button
+                  type="button"
+                  data-testid="profile-workbench-refresh-btn"
+                  disabled={activeSectionLoading}
+                  onClick={triggerActiveSectionRefresh}
+                  title="刷新"
+                  aria-label="刷新"
+                  className="lindo-interactive flex h-7 w-7 items-center justify-center rounded-full cursor-pointer disabled:opacity-60"
+                  style={{ color: "var(--ink-secondary)" }}
+                >
+                  <SmoothRefreshIcon
+                    spinning={activeSectionLoading}
+                    failed={Boolean(activeSectionError)}
+                    size={15.5}
+                  />
                 </button>
               )}
               {onToggleReaderCollapse && (
@@ -1064,55 +1182,27 @@ export const ProfileWorkbenchPane: React.FC<{
           {/* ==================== 0. 我的帖子 ==================== */}
           {section === "topics" &&
             (myTopicsLoading ? (
-              <div>
+              <div className="divide-y">
                 {Array.from({ length: 6 }).map((_, i) => (
                   <div key={i} className="flex items-center gap-3 px-4 py-3.5">
                     <div className="min-w-0 flex-1 space-y-2">
-                      <div className="lindo-shimmer h-4 w-4/5 rounded" />
+                      <div className="lindo-shimmer h-4 w-3/4 rounded" />
                       <div className="lindo-shimmer h-3 w-2/5 rounded" />
                     </div>
                   </div>
                 ))}
               </div>
             ) : myTopicsError && myTopics.length === 0 ? (
-              <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
-                <p className="text-[13px]" style={{ color: "var(--ink-secondary)" }}>
-                  {myTopicsError.message}
-                </p>
-                <div className="mt-3 flex items-center gap-2">
-                  {resolveVerifyRecoveryLabel(myTopicsError) && onTriggerVerify && (
-                    <button
-                      type="button"
-                      onClick={onTriggerVerify}
-                      className="rounded-lg px-3.5 py-1 text-[12px] font-semibold cursor-pointer"
-                      style={{
-                        backgroundColor: "var(--publish-btn-bg)",
-                        color: "var(--publish-btn-fg)",
-                      }}
-                    >
-                      {resolveVerifyRecoveryLabel(myTopicsError)}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setMyTopicsRetryNonce((n) => n + 1)}
-                    className="rounded-lg px-3.5 py-1 text-[12px] font-semibold cursor-pointer"
-                    style={{
-                      backgroundColor: "var(--subtle-surface)",
-                      color: "var(--ink-primary)",
-                      border: "0.5px solid var(--hairline)",
-                    }}
-                  >
-                    重试
-                  </button>
-                </div>
-              </div>
+              renderWorkbenchErrorRecovery(myTopicsError, () =>
+                setMyTopicsRetryNonce((n) => n + 1)
+              )
             ) : myTopics.length === 0 ? (
               <div
-                className="p-12 text-center text-[13px]"
+                className="flex flex-col items-center justify-center gap-2 p-12 text-center text-[13px]"
                 style={{ color: "var(--ink-tertiary)" }}
               >
-                暂未发布过话题
+                <MascotIllustration pose="rest" sizePx={28} className="opacity-80" />
+                <span>暂未发布过话题</span>
               </div>
             ) : (
               <>
@@ -1217,7 +1307,7 @@ export const ProfileWorkbenchPane: React.FC<{
           {/* ==================== 1. 收藏 ==================== */}
           {section === "bookmarks" &&
             (bookmarksLoading ? (
-              <div>
+              <div className="divide-y">
                 {Array.from({ length: 6 }).map((_, i) => (
                   <div key={i} className="flex items-center gap-3 px-4 py-3.5">
                     <div className="min-w-0 flex-1 space-y-2">
@@ -1228,46 +1318,20 @@ export const ProfileWorkbenchPane: React.FC<{
                 ))}
               </div>
             ) : bookmarksError && bookmarks.length === 0 ? (
-              <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
-                <p className="text-[13px]" style={{ color: "var(--ink-secondary)" }}>
-                  {bookmarksError.message}
-                </p>
-                <div className="mt-3 flex items-center gap-2">
-                  {resolveVerifyRecoveryLabel(bookmarksError) && onTriggerVerify && (
-                    <button
-                      type="button"
-                      onClick={onTriggerVerify}
-                      className="rounded-full px-4 py-1 text-[12px] font-semibold cursor-pointer"
-                      style={{
-                        backgroundColor: "var(--publish-btn-bg)",
-                        color: "var(--publish-btn-fg)",
-                      }}
-                    >
-                      {resolveVerifyRecoveryLabel(bookmarksError)}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setBookmarksRetryNonce((n) => n + 1)}
-                    className="rounded-full px-4 py-1 text-[12px] font-semibold cursor-pointer"
-                    style={{
-                      backgroundColor: "var(--subtle-surface)",
-                      color: "var(--ink-primary)",
-                      border: "0.5px solid var(--hairline)",
-                    }}
-                  >
-                    重试
-                  </button>
-                </div>
-              </div>
+              renderWorkbenchErrorRecovery(bookmarksError, () =>
+                setBookmarksRetryNonce((n) => n + 1)
+              )
             ) : filteredBookmarks.length === 0 ? (
               <div
-                className="p-12 text-center text-[13px]"
+                className="flex flex-col items-center justify-center gap-2 p-12 text-center text-[13px]"
                 style={{ color: "var(--ink-tertiary)" }}
               >
-                {bookmarkTagFilter
-                  ? `暂无带 #${bookmarkTagFilter} 标签的书签`
-                  : "暂无收藏的书签"}
+                <MascotIllustration pose="rest" sizePx={28} className="opacity-80" />
+                <span>
+                  {bookmarkTagFilter
+                    ? `暂无带 #${bookmarkTagFilter} 标签的书签`
+                    : "暂无收藏的书签"}
+                </span>
               </div>
             ) : (
               <>
@@ -1476,7 +1540,7 @@ export const ProfileWorkbenchPane: React.FC<{
             (() => {
               if (historyLoading) {
                 return (
-                  <div>
+                  <div className="divide-y">
                     {Array.from({ length: 6 }).map((_, i) => (
                       <div key={i} className="flex items-center gap-3 px-4 py-3.5">
                         <div className="lindo-shimmer h-9 w-9 shrink-0 rounded-full" />
@@ -1556,23 +1620,8 @@ export const ProfileWorkbenchPane: React.FC<{
 
               if (displayHistory.length === 0) {
                 if (historyError && !hasSearchQuery) {
-                  return (
-                    <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
-                      <p className="text-[13px]" style={{ color: "var(--ink-secondary)" }}>
-                        {historyError.message}
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => setHistoryRetryNonce((n) => n + 1)}
-                        className="mt-3 rounded-full px-4 py-1 text-[12px] font-semibold cursor-pointer"
-                        style={{
-                          backgroundColor: "var(--publish-btn-bg)",
-                          color: "var(--publish-btn-fg)",
-                        }}
-                      >
-                        重试
-                      </button>
-                    </div>
+                  return renderWorkbenchErrorRecovery(historyError, () =>
+                    setHistoryRetryNonce((n) => n + 1)
                   );
                 }
                 return (
@@ -1723,11 +1772,13 @@ export const ProfileWorkbenchPane: React.FC<{
             (() => {
               if (draftsLoading) {
                 return (
-                  <div>
-                    {Array.from({ length: 4 }).map((_, i) => (
-                      <div key={i} className="space-y-2 px-4 py-3.5">
-                        <div className="lindo-shimmer h-4 w-2/3 rounded" />
-                        <div className="lindo-shimmer h-3 w-1/2 rounded" />
+                  <div className="divide-y">
+                    {Array.from({ length: 6 }).map((_, i) => (
+                      <div key={i} className="flex items-center gap-3 px-4 py-3.5">
+                        <div className="min-w-0 flex-1 space-y-2">
+                          <div className="lindo-shimmer h-4 w-3/4 rounded" />
+                          <div className="lindo-shimmer h-3 w-2/5 rounded" />
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -1766,31 +1817,17 @@ export const ProfileWorkbenchPane: React.FC<{
 
               if (mergedRows.length === 0) {
                 if (draftsError) {
-                  return (
-                    <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
-                      <p className="text-[13px]" style={{ color: "var(--ink-secondary)" }}>
-                        {draftsError.message}
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => setDraftsRetryNonce((n) => n + 1)}
-                        className="mt-3 rounded-full px-4 py-1 text-[12px] font-semibold cursor-pointer"
-                        style={{
-                          backgroundColor: "var(--publish-btn-bg)",
-                          color: "var(--publish-btn-fg)",
-                        }}
-                      >
-                        重试
-                      </button>
-                    </div>
+                  return renderWorkbenchErrorRecovery(draftsError, () =>
+                    setDraftsRetryNonce((n) => n + 1)
                   );
                 }
                 return (
                   <div
-                    className="p-12 text-center text-[13px]"
+                    className="flex flex-col items-center justify-center gap-2 p-12 text-center text-[13px]"
                     style={{ color: "var(--ink-tertiary)" }}
                   >
-                    暂无草稿记录
+                    <MascotIllustration pose="rest" sizePx={28} className="opacity-80" />
+                    <span>暂无草稿记录</span>
                   </div>
                 );
               }
@@ -1987,37 +2024,28 @@ export const ProfileWorkbenchPane: React.FC<{
           {/* ==================== 4. 活动 ==================== */}
           {section === "activity" &&
             (activityLoading ? (
-              <div>
+              <div className="divide-y">
                 {Array.from({ length: 6 }).map((_, i) => (
-                  <div key={i} className="space-y-2 px-4 py-3.5">
-                    <div className="lindo-shimmer h-4 w-3/4 rounded" />
-                    <div className="lindo-shimmer h-3 w-2/5 rounded" />
+                  <div key={i} className="flex items-center gap-3 px-4 py-3.5">
+                    <div className="min-w-0 flex-1 space-y-2">
+                      <div className="lindo-shimmer h-4 w-3/4 rounded" />
+                      <div className="lindo-shimmer h-3 w-2/5 rounded" />
+                    </div>
                   </div>
                 ))}
               </div>
             ) : activityFilter === "pending" ? (
               activityError && pendingPosts.length === 0 ? (
-                <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
-                  <p className="text-[13px]" style={{ color: "var(--ink-secondary)" }}>
-                    {activityError.message}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setActivityRetryNonce((n) => n + 1)}
-                    className="mt-3 rounded-full px-4 py-1 text-[12px] font-semibold cursor-pointer"
-                    style={{
-                      backgroundColor: "var(--publish-btn-bg)",
-                      color: "var(--publish-btn-fg)",
-                    }}
-                  >
-                    重试
-                  </button>
-                </div>
+                renderWorkbenchErrorRecovery(activityError, () =>
+                  setActivityRetryNonce((n) => n + 1)
+                )
               ) : pendingPosts.length === 0 ? (
-                <div className="p-12 text-center">
-                  <p className="text-[13px]" style={{ color: "var(--ink-secondary)" }}>
-                    暂无待审核内容
-                  </p>
+                <div
+                  className="flex flex-col items-center justify-center gap-2 p-12 text-center text-[13px]"
+                  style={{ color: "var(--ink-tertiary)" }}
+                >
+                  <MascotIllustration pose="rest" sizePx={28} className="opacity-80" />
+                  <span>暂无待审核内容</span>
                 </div>
               ) : (
                 <>
@@ -2137,28 +2165,16 @@ export const ProfileWorkbenchPane: React.FC<{
                 </>
               )
             ) : activityError && currentActivities.length === 0 ? (
-              <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
-                <p className="text-[13px]" style={{ color: "var(--ink-secondary)" }}>
-                  {activityError.message}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setActivityRetryNonce((n) => n + 1)}
-                  className="mt-3 rounded-full px-4 py-1 text-[12px] font-semibold cursor-pointer"
-                  style={{
-                    backgroundColor: "var(--publish-btn-bg)",
-                    color: "var(--publish-btn-fg)",
-                  }}
-                >
-                  重试
-                </button>
-              </div>
+              renderWorkbenchErrorRecovery(activityError, () =>
+                setActivityRetryNonce((n) => n + 1)
+              )
             ) : currentActivities.length === 0 ? (
               <div
-                className="p-12 text-center text-[13px]"
+                className="flex flex-col items-center justify-center gap-2 p-12 text-center text-[13px]"
                 style={{ color: "var(--ink-tertiary)" }}
               >
-                暂无相关社区动态
+                <MascotIllustration pose="rest" sizePx={28} className="opacity-80" />
+                <span>暂无相关社区动态</span>
               </div>
             ) : (
               <>

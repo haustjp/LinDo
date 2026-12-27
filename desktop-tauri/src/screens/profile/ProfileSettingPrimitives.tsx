@@ -164,7 +164,7 @@ export const ExpandableSetting: React.FC<{
                 e.stopPropagation();
                 onToggle();
               }}
-              className="flex min-w-0 items-center gap-3.5 text-left text-[14.5px] font-medium cursor-pointer"
+              className="flex min-w-0 items-center gap-3.5 text-left text-[14.5px] font-normal cursor-pointer"
               style={{ color: "var(--ink-primary)" }}
             >
               <span className="inline-flex shrink-0" style={{ color: "var(--ink-secondary)" }}>
@@ -201,7 +201,7 @@ export const ExpandableSetting: React.FC<{
           className="lindo-interactive flex min-h-[48px] w-full items-center justify-between gap-2 px-5 py-3 text-left cursor-pointer"
         >
           <span
-            className="flex min-w-0 items-center gap-3.5 text-[14.5px] font-medium"
+            className="flex min-w-0 items-center gap-3.5 text-[14.5px] font-normal"
             style={{ color: "var(--ink-primary)" }}
           >
             <span className="inline-flex shrink-0" style={{ color: "var(--ink-secondary)" }}>

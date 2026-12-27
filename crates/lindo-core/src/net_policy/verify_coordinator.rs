@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::net::verify_coordinator::{VerifyCoordinatorState, VerifyJoinDecision};
+use std::sync::atomic::AtomicBool;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VerifyOutcome {
@@ -34,6 +35,7 @@ pub struct VerifyHealthSnapshot {
 pub(super) struct ActiveVerifyFlight {
     pub(super) round: u64,
     pub(super) presentation: Arc<AtomicU8>,
+    pub(super) escalate_to_challenge: Arc<AtomicBool>,
     pub(super) escalate_notify: Arc<Notify>,
     pub(super) tx: watch::Sender<Option<VerifyOutcome>>,
 }
@@ -62,6 +64,7 @@ pub enum VerifyJoin {
         reconnect: Option<PendingForumConnection>,
         round: u64,
         presentation: Arc<AtomicU8>,
+        escalate_to_challenge: Arc<AtomicBool>,
         escalate_notify: Arc<Notify>,
     },
     Follower {
@@ -85,6 +88,7 @@ pub struct VerifyCoordinator {
     core: Arc<StdMutex<VerifyCoordinatorState>>,
     pub(super) pending_connection: Option<PendingForumConnection>,
     pub(super) active: Option<ActiveVerifyFlight>,
+    pub(super) closing: Option<ActiveVerifyFlight>,
 }
 
 impl Default for VerifyCoordinator {
@@ -94,6 +98,7 @@ impl Default for VerifyCoordinator {
             core: Arc::new(StdMutex::new(VerifyCoordinatorState::default())),
             pending_connection: None,
             active: None,
+            closing: None,
         }
     }
 }
@@ -105,11 +110,72 @@ impl VerifyCoordinator {
             core,
             pending_connection: None,
             active: None,
+            closing: None,
         }
     }
 
     pub fn is_active(&self) -> bool {
         self.active.is_some()
+    }
+
+    pub fn has_unresolved_ineffective_clearance(&self) -> bool {
+        let now_ms = self.clock.to_ms(Instant::now());
+        self.core
+            .lock()
+            .unwrap()
+            .has_unresolved_ineffective_clearance(now_ms)
+    }
+
+    /// Escalates an active verification flight (e.g. hidden `HeadlessPopOnDemand` or `SilentOnly`)
+    /// to `requested` (e.g. `VerifyPresentation::Manual`) and wakes the verify loop immediately.
+    pub fn escalate_active_presentation(&mut self, requested: VerifyPresentation) -> bool {
+        let Some(ref flight) = self.active else {
+            return false;
+        };
+        let mut core = self.core.lock().unwrap();
+        if requested == VerifyPresentation::Manual {
+            core.clear_user_dismiss();
+        }
+        let _ = core.upgrade_active(Some(requested as i32));
+        let prev = flight
+            .presentation
+            .fetch_max(requested as u8, Ordering::SeqCst);
+        if (requested as u8) > prev {
+            flight.escalate_notify.notify_waiters();
+        }
+        true
+    }
+
+    /// Flags an active flight so `run_verify_loop_with_mode` immediately upgrades a `/` or `/t/...`
+    /// verification load to `https://linux.do/challenge` when a manual `force_refresh = true` click joins.
+    pub fn request_active_escalate_to_challenge(&mut self) -> bool {
+        let Some(ref flight) = self.active else {
+            return false;
+        };
+        if !flight.escalate_to_challenge.swap(true, Ordering::SeqCst) {
+            flight.escalate_notify.notify_waiters();
+        }
+        true
+    }
+
+    /// Seals the joinable active flight as soon as `run_verify_loop_with_mode` finishes (BEFORE
+    /// `/about` cleanup runs) so manual `"去验证"` clicks during cleanup NEVER join an already-aborted
+    /// `SilentOnly` flight and get swallowed, while existing subscribers still receive final completion.
+    pub fn seal_active_flight(&mut self, round: Option<u64>) -> bool {
+        let matches_active = match (&self.active, round) {
+            (Some(f), Some(r)) => f.round == r,
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        if !matches_active {
+            return false;
+        }
+        if let Some(flight) = self.active.take() {
+            self.core.lock().unwrap().seal_active_round(flight.round as i64);
+            self.closing = Some(flight);
+            return true;
+        }
+        false
     }
 
     pub fn pending_connection(&self) -> Option<VerificationTimeline> {
@@ -289,12 +355,14 @@ impl VerifyCoordinator {
             VerifyJoinDecision::Leader { round, .. } => {
                 let round_u64 = round.max(0) as u64;
                 let presentation = Arc::new(AtomicU8::new(requested as u8));
+                let escalate_to_challenge = Arc::new(AtomicBool::new(false));
                 let escalate_notify = Arc::new(Notify::new());
                 let (tx, _rx) = watch::channel(None);
 
                 self.active = Some(ActiveVerifyFlight {
                     round: round_u64,
                     presentation: Arc::clone(&presentation),
+                    escalate_to_challenge: Arc::clone(&escalate_to_challenge),
                     escalate_notify: Arc::clone(&escalate_notify),
                     tx,
                 });
@@ -303,6 +371,7 @@ impl VerifyCoordinator {
                     reconnect: self.pending_connection.clone(),
                     round: round_u64,
                     presentation,
+                    escalate_to_challenge,
                     escalate_notify,
                 }
             }
@@ -317,16 +386,19 @@ impl VerifyCoordinator {
         final_presentation: VerifyPresentation,
         now: Instant,
     ) -> VerifyOutcome {
-        let flight = match self.active.as_ref() {
-            Some(f) if f.round == round => self.active.take(),
-            _ => {
-                return VerifyOutcome {
-                    passed: false,
-                    round,
-                    ineffective_blocked: false,
-                    cooldown_remain_ms: 0,
+        let (flight, was_presealed) = match self.active.as_ref() {
+            Some(f) if f.round == round => (self.active.take(), false),
+            _ => match self.closing.as_ref() {
+                Some(f) if f.round == round => (self.closing.take(), true),
+                _ => {
+                    return VerifyOutcome {
+                        passed: false,
+                        round,
+                        ineffective_blocked: false,
+                        cooldown_remain_ms: 0,
+                    }
                 }
-            }
+            },
         };
 
         if passed {
@@ -337,12 +409,13 @@ impl VerifyCoordinator {
             final_presentation,
             VerifyPresentation::Silent | VerifyPresentation::Proactive
         );
-        let dec = self.core.lock().unwrap().finish_flight_profile(
+        let dec = self.core.lock().unwrap().finish_flight_profile_with_sealed(
             round as i64,
             passed,
             is_silent_tier,
             now_ms,
             abandoned,
+            was_presealed,
         );
 
         let outcome = VerifyOutcome {

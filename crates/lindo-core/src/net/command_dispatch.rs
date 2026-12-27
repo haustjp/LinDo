@@ -40,6 +40,51 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             )
             .as_str()
         ),
+        "ug_evaluate_active_ech_direct_keepalive" => {
+            let mode = arg_str(args, "mode")
+                .or_else(|| arg_str(args, "echMode"))
+                .unwrap_or("ech_force_direct");
+            let vpn_now = arg_bool(args, "vpnNow", arg_bool(args, "tunActive", false));
+            let has_ipv4_route = arg_bool(args, "hasIpv4Route", true);
+            let ech_direct_already_active = arg_bool(
+                args,
+                "echDirectAlreadyActive",
+                arg_bool(args, "echDirectActive", false),
+            );
+            let phys_handle = args
+                .get("physHandle")
+                .or_else(|| args.get("physNetId"))
+                .or_else(|| args.get("physIfIndex"))
+                .and_then(|v| {
+                    v.as_u64().or_else(|| {
+                        v.as_i64().map(|n| {
+                            if n == 0 || n == -1 {
+                                0u64
+                            } else {
+                                n as u64
+                            }
+                        })
+                    })
+                })
+                .unwrap_or(0);
+            let can_bind_phys = arg_bool(args, "canBindPhys", false);
+            let bind_errno = arg_i32(args, "bindErrno", arg_i32(args, "errno", 0));
+            let scope = reg.scope(args);
+            let decision = scope.ech_keepalive.lock().unwrap().evaluate(
+                mode,
+                vpn_now,
+                has_ipv4_route,
+                ech_direct_already_active,
+                phys_handle,
+                can_bind_phys,
+                bind_errno,
+            );
+            decision.to_json()
+        }
+        "ug_reset_active_ech_direct_keepalive" => {
+            reg.scope(args).ech_keepalive.lock().unwrap().reset();
+            json!(true)
+        }
         "ug_decide_rescue_banner" => {
             let reason = if arg_str(args, "reason") == Some("challenge_loop") {
                 crate::domains::verify_routing::RescueReason::ChallengeLoop
@@ -77,18 +122,29 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             }
         }
         "ug_decide_in_place_network_switch" => {
-            let decision = crate::domains::verify_routing::decide_in_place_network_switch(
-                arg_bool(args, "isBackground", false),
-                arg_bool(args, "isOffline", false),
-                arg_i32(args, "httpStatus", 0),
-                arg_i64(args, "retryAfterSecs", 0),
-                arg_bool(args, "isCfChallenge", false),
-                arg_str(args, "errorText").unwrap_or(""),
-                arg_bool(args, "echSupported", true),
-                arg_str(args, "echMode").unwrap_or("ech_force_direct"),
-                arg_bool(args, "proxyOrVpnActive", false),
-                arg_bool(args, "vpnYielded", false),
-            );
+            let now_ms = now_arg(args);
+            let scope = reg.scope(args);
+            let loop_or_ineffective = arg_bool(args, "hasIneffectiveClearanceOrLoop", false)
+                || scope
+                    .verify_coord
+                    .lock()
+                    .unwrap()
+                    .has_unresolved_ineffective_clearance(now_ms)
+                || scope.loop_detector.lock().unwrap().is_loop_detected(now_ms);
+            let decision =
+                crate::domains::verify_routing::decide_in_place_network_switch_with_loop_state(
+                    arg_bool(args, "isBackground", false),
+                    arg_bool(args, "isOffline", false),
+                    arg_i32(args, "httpStatus", 0),
+                    arg_i64(args, "retryAfterSecs", 0),
+                    arg_bool(args, "isCfChallenge", false),
+                    arg_str(args, "errorText").unwrap_or(""),
+                    arg_bool(args, "echSupported", true),
+                    arg_str(args, "echMode").unwrap_or("ech_force_direct"),
+                    arg_bool(args, "proxyOrVpnActive", false),
+                    arg_bool(args, "vpnYielded", false),
+                    loop_or_ineffective,
+                );
             serde_json::to_value(decision).unwrap_or(Value::Null)
         }
         "ug_classify_session_expiry_attribution" => {
@@ -1452,6 +1508,24 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             };
             json!(detected)
         }
+        "ug_loop_note_hard_challenge" => {
+            let now = now_arg(args);
+            let bg = arg_bool(args, "background", false);
+            let detected = if let Some(h) = arg_handle(args) {
+                reg.loop_detectors
+                    .lock()
+                    .unwrap()
+                    .get_mut(&h)
+                    .is_some_and(|d| d.note_hard_challenge(now, bg))
+            } else {
+                reg.scope(args)
+                    .loop_detector
+                    .lock()
+                    .unwrap()
+                    .note_hard_challenge(now, bg)
+            };
+            json!(detected)
+        }
         "ug_loop_is_detected" => {
             let now = now_arg(args);
             let detected = if let Some(h) = arg_handle(args) {
@@ -2019,12 +2093,17 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 arg_bool(args, "needed", false);
             json!(true)
         }
-        "ug_net_set_fg_write_challenge" => {
-            reg.scope(args)
+        "ug_net_set_fg_write_challenge" | "ug_net_note_fg_write_challenge" => {
+            let pending = arg_bool(args, "pending", true);
+            let scope = reg.scope(args);
+            scope
                 .net
                 .lock()
                 .unwrap()
-                .foreground_write_challenge_pending = arg_bool(args, "pending", true);
+                .foreground_write_challenge_pending = pending;
+            if pending {
+                scope.verify_coord.lock().unwrap().note_write_challenge();
+            }
             json!(true)
         }
         "ug_net_set_pending_interactive_bg" => {
@@ -2404,6 +2483,7 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 scope.cf_auth.lock().unwrap().reset();
             }
             scope.forum_unread.lock().unwrap().reset();
+            scope.ech_keepalive.lock().unwrap().reset();
             let mut net = scope.net.lock().unwrap();
             let screentrack = std::sync::Arc::clone(&net.screentrack);
             {

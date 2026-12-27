@@ -6,7 +6,7 @@
 // Targeted test:  node scripts/test-harmony-regressions.cjs
 
 import { HarmonyRustSync } from './LindoCoreSyncDispatcher';
-import { asArray, readBool, readStr } from '../model/LinuxDoModels';
+import { asArray, readBool, readNum, readStr } from '../model/LinuxDoModels';
 
 export class BridgeHttpResponse {
   status: number;
@@ -219,11 +219,17 @@ export function decideInPlaceNetworkSwitch(
   echSupported: boolean,
   echMode: string,
   proxyOrVpnActive: boolean,
-  vpnYielded: boolean
+  vpnYielded: boolean,
+  hasIneffectiveClearanceOrLoop: boolean = false
 ): InPlaceNetworkSwitchDecision {
   const out: InPlaceNetworkSwitchDecision = new InPlaceNetworkSwitchDecision();
+  const loopDetected: boolean = hasIneffectiveClearanceOrLoop || HarmonyRustSync.callBool(
+    'ug_loop_is_detected',
+    HarmonyRustSync.scopedPrefix() + ',"nowMs":' + HarmonyRustSync.encodeInt(Date.now()) + '}'
+  );
   const args: string =
-    '{"isBackground":' + (isBackground ? 'true' : 'false') +
+    HarmonyRustSync.scopedPrefix() +
+    ',"isBackground":' + (isBackground ? 'true' : 'false') +
     ',"isOffline":' + (isOffline ? 'true' : 'false') +
     ',"httpStatus":' + HarmonyRustSync.encodeInt(httpStatus) +
     ',"retryAfterSecs":' + HarmonyRustSync.encodeInt(retryAfterSecs) +
@@ -232,7 +238,8 @@ export function decideInPlaceNetworkSwitch(
     ',"echSupported":' + (echSupported ? 'true' : 'false') +
     ',"echMode":' + HarmonyRustSync.encodeStr(echMode) +
     ',"proxyOrVpnActive":' + (proxyOrVpnActive ? 'true' : 'false') +
-    ',"vpnYielded":' + (vpnYielded ? 'true' : 'false') + '}';
+    ',"vpnYielded":' + (vpnYielded ? 'true' : 'false') +
+    ',"hasIneffectiveClearanceOrLoop":' + (loopDetected ? 'true' : 'false') + '}';
   const res: Record<string, Object> | null = HarmonyRustSync.callObj('ug_decide_in_place_network_switch', args);
   if (res === null) {
     return out;
@@ -332,6 +339,74 @@ export function evaluateSessionExpiryWithCore(
     return confirmedGuestPayload && httpStatus === 200 && !isCfChallenge && hasCurrentUser && !accountChangePending;
   }
   return readBool(res, 'confirmExpired', false);
+}
+
+export class ActiveEchDirectKeepaliveDecision {
+  readonly decision: string;
+  readonly keepActive: boolean;
+  readonly shouldYield: boolean;
+  readonly retryAfterMs: number;
+  readonly consecutiveTransientHits: number;
+  readonly reason: string;
+
+  constructor(
+    decision: string = 'NotApplicable',
+    keepActive: boolean = false,
+    shouldYield: boolean = false,
+    retryAfterMs: number = 0,
+    consecutiveTransientHits: number = 0,
+    reason: string = ''
+  ) {
+    this.decision = decision;
+    this.keepActive = keepActive;
+    this.shouldYield = shouldYield;
+    this.retryAfterMs = retryAfterMs;
+    this.consecutiveTransientHits = consecutiveTransientHits;
+    this.reason = reason;
+  }
+}
+
+export function evaluateActiveEchDirectKeepalive(
+  mode: string,
+  vpnNow: boolean,
+  hasIpv4Route: boolean,
+  echDirectAlreadyActive: boolean,
+  physNetId: number,
+  canBindPhys: boolean,
+  bindErrno: number = 0,
+  scope: string = 'harmony'
+): ActiveEchDirectKeepaliveDecision {
+  const args: string =
+    '{"scope":' + HarmonyRustSync.encodeStr(scope) +
+    ',"mode":' + HarmonyRustSync.encodeStr(mode) +
+    ',"vpnNow":' + (vpnNow ? 'true' : 'false') +
+    ',"hasIpv4Route":' + (hasIpv4Route ? 'true' : 'false') +
+    ',"echDirectAlreadyActive":' + (echDirectAlreadyActive ? 'true' : 'false') +
+    ',"physNetId":' + HarmonyRustSync.encodeInt(physNetId) +
+    ',"canBindPhys":' + (canBindPhys ? 'true' : 'false') +
+    ',"bindErrno":' + HarmonyRustSync.encodeInt(bindErrno) + '}';
+  const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+    'ug_evaluate_active_ech_direct_keepalive',
+    args
+  );
+  if (res === null) {
+    return new ActiveEchDirectKeepaliveDecision();
+  }
+  return new ActiveEchDirectKeepaliveDecision(
+    readStr(res, 'decision', 'NotApplicable'),
+    readBool(res, 'keepActive', false),
+    readBool(res, 'shouldYield', false),
+    Math.max(0, Math.floor(readNum(res, 'retryAfterMs', 0))),
+    Math.max(0, Math.floor(readNum(res, 'consecutiveTransientHits', 0))),
+    readStr(res, 'reason', '')
+  );
+}
+
+export function resetActiveEchDirectKeepalive(scope: string = 'harmony'): void {
+  HarmonyRustSync.callBool(
+    'ug_reset_active_ech_direct_keepalive',
+    '{"scope":' + HarmonyRustSync.encodeStr(scope) + '}'
+  );
 }
 
 export class WebBridgeContract {

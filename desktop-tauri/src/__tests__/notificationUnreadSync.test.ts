@@ -2,7 +2,9 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import { fetchNotificationsPage, invalidateNotificationShortCache, markAllNotificationsRead, recordConfirmedTopicFloorForNotifications, resetNotificationReadState } from "../lib/notifications/api";
+import { fetchNotificationsPage, getSessionNotificationsSnapshot, getShortCachedUnreadCount, invalidateNotificationShortCache, markAllNotificationsRead, recordConfirmedTopicFloorForNotifications, resetNotificationReadState } from "../lib/notifications/api";
+import { getDiagBreadcrumbs, resetBreadcrumbsCacheForTest } from "../lib/diagnostics";
+import { markManualRetryIntent } from "../lib/session/desktopSessionContext";
 import { getForumBadges } from "../lib/notifications/forumBadges";
 import { refreshCurrentUserSession } from "../lib/topics/api";
 import { forumTotal, splitSessionUnread } from "../lib/messageUnread";
@@ -14,7 +16,7 @@ import {
   DESKTOP_UNREAD_FOCUS_MIN_INTERVAL_MS,
   DESKTOP_UNREAD_POLL_INTERVAL_MS,
 } from "../App";
-import { discourseMessageBus } from "../lib/messageBus";
+import { DiscourseMessageBusClient, discourseMessageBus } from "../lib/messageBus";
 
 describe("Foreground unread notification parsing and live badge sync", () => {
   let root: Root | null = null;
@@ -900,5 +902,367 @@ describe("Foreground unread notification parsing and live badge sync", () => {
 
     await resetLocalNotificationState();
     expect(calls.some((c) => c.cmd === "reset_local_notification_state")).toBe(true);
+  });
+
+  it("returns all 60 parsed HTTP 200 notifications to MessagesView when invalidateNotificationShortCache races in flight with shortNotifCache === null, without poisoning shortNotifCache, and retains session snapshot across tab switches", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
+    mockWindows("main");
+
+    let resolvePage0!: (val: any) => void;
+    let fetchCount = 0;
+    const sixtyItems = Array.from({ length: 60 }, (_, idx) => ({
+      id: 1001 + idx,
+      notificationType: 2,
+      isPrivateMessage: false,
+      read: true,
+      createdAt: "2026-12-28T00:08:00Z",
+      topicId: 8000 + idx,
+      postNumber: idx + 1,
+      title: `历史通知话题 #${idx + 1}`,
+      primaryActor: idx === 0 ? "isamu" : idx === 1 ? "tiantian666" : `user_${idx}`,
+      actorUsername: idx === 0 ? "isamu" : idx === 1 ? "tiantian666" : `user_${idx}`,
+      count: 0,
+      isConsolidatedReplies: false,
+    }));
+
+    mockIPC(async (cmd, args: any) => {
+      if (cmd === "discourse_call" && args?.op === "fetch_notifications_page") {
+        fetchCount += 1;
+        if (fetchCount === 1) {
+          return await new Promise((resolve) => {
+            resolvePage0 = resolve;
+          });
+        }
+        return {
+          items: sixtyItems,
+          nextPageUrl: "/notifications?offset=60&username=jedilus",
+          avatarWarmups: [],
+        };
+      }
+      return {};
+    });
+
+    resetNotificationReadState();
+    expect(getShortCachedUnreadCount()).toBeNull();
+
+    const baseProps = {
+      isAuthorized: true,
+      currentUser: {
+        userId: 42,
+        username: "jedilus",
+        displayName: "Jedilus",
+        avatarTemplate: "/u/jedilus/{size}.png",
+        trustLevel: 3,
+      },
+      unreadCount: 0,
+      onOpenNotificationTopic: vi.fn(),
+      onUnreadCleared: vi.fn(),
+      onOpenAuth: vi.fn(),
+      onOpenChat: vi.fn(),
+    };
+
+    host = document.body.appendChild(document.createElement("div"));
+    root = createRoot(host);
+
+    // 1. Mount MessagesView -> fires first-page fetchNotificationsPage while shortNotifCache === null
+    await act(async () => {
+      root!.render(React.createElement(MessagesView, baseProps));
+      await Promise.resolve();
+    });
+    expect(fetchCount).toBe(1);
+
+    // 2. MessageBus /notification/42 self-echo arrives at +290ms while notifications JSON is still in flight
+    invalidateNotificationShortCache();
+
+    // 3. HTTP 200 arrives with 60 real notifications
+    await act(async () => {
+      resolvePage0({
+        items: sixtyItems,
+        nextPageUrl: "/notifications?offset=60&username=jedilus",
+        avatarWarmups: [],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Must render all 60 notifications in MessagesView (never empty state "暂无该类别通知"),
+    // while keeping shortNotifCache === null (never poisoned by an invalidated epoch)!
+    expect(host.textContent).not.toContain("暂无该类别通知");
+    expect(host.textContent).toContain("isamu");
+    expect(host.textContent).toContain("tiantian666");
+    expect(host.querySelectorAll("[data-msg-topic-id]").length).toBe(60);
+    expect(getShortCachedUnreadCount()).toBeNull();
+
+    // 4. Unmount MessagesView (switch to PROFILE) and remount (switch back to MESSAGES):
+    // Session snapshot seeds immediately on frame 0 with zero empty/skeleton flash while refreshing silently!
+    await act(async () => {
+      root!.unmount();
+    });
+    root = createRoot(host);
+    act(() => {
+      root!.render(React.createElement(MessagesView, baseProps));
+    });
+    // Synchronous post-mount assertion before network resolves: retained rows already visible, zero skeleton/empty flicker!
+    expect(host.querySelectorAll("[data-msg-topic-id]").length).toBe(60);
+    expect(host.querySelector(".lindo-shimmer")).toBeNull();
+    expect(host.textContent).not.toContain("暂无该类别通知");
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(fetchCount).toBe(2);
+    expect(getShortCachedUnreadCount()).toBe(0);
+
+    // 5. Unrelated manual retry (e.g. reader/chat calling markManualRetryIntent()) clears shortNotifCache
+    // WITHOUT bumping notifCacheEpoch to kill an active foreground MessagesView fetch
+    let resolveManualRace!: (val: any) => void;
+    fetchCount = 10;
+    mockIPC(async (cmd, args: any) => {
+      if (cmd === "discourse_call" && args?.op === "fetch_notifications_page") {
+        fetchCount += 1;
+        return await new Promise((resolve) => {
+          resolveManualRace = resolve;
+        });
+      }
+      return {};
+    });
+    const fgPromise = fetchNotificationsPage(null, true);
+    markManualRetryIntent();
+    expect(getShortCachedUnreadCount()).toBeNull();
+    resolveManualRace({
+      items: sixtyItems.slice(0, 2),
+      nextPageUrl: null,
+      avatarWarmups: [],
+    });
+    const fgResult = await fgPromise;
+    expect(fgResult.items).toHaveLength(2);
+    expect(getShortCachedUnreadCount()).toBe(0);
+
+    // 6. Logout / session reset clears session snapshot immediately
+    resetNotificationReadState();
+    expect(getSessionNotificationsSnapshot("jedilus")).toBeNull();
+  });
+
+  it("preserves in-flight pagination (!isFirstPage) across invalidateNotificationShortCache without falsely locking hasMoreNotifs = false", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    let observerCallback: ((entries: Array<{ isIntersecting: boolean }>) => void) | null = null;
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(cb: any) {
+          observerCallback = cb;
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      }
+    );
+    mockWindows("main");
+
+    let resolvePage1!: (val: any) => void;
+    const requestedUrls: Array<string | null> = [];
+
+    mockIPC(async (cmd, args: any) => {
+      if (cmd === "discourse_call" && args?.op === "fetch_notifications_page") {
+        const nextUrl = args?.params?.nextPageUrl ?? null;
+        requestedUrls.push(nextUrl);
+        if (!nextUrl) {
+          return {
+            items: [
+              {
+                id: 2002,
+                notificationType: 2,
+                isPrivateMessage: false,
+                read: true,
+                createdAt: "2026-12-28T00:10:00Z",
+                topicId: 9002,
+                postNumber: 2,
+                title: "第一页通知 A",
+                primaryActor: "alice",
+                actorUsername: "alice",
+                count: 0,
+                isConsolidatedReplies: false,
+              },
+            ],
+            nextPageUrl: "/notifications?offset=60&username=jedilus",
+            avatarWarmups: [],
+          };
+        }
+        return await new Promise((resolve) => {
+          resolvePage1 = resolve;
+        });
+      }
+      return {};
+    });
+
+    resetNotificationReadState();
+    host = document.body.appendChild(document.createElement("div"));
+    root = createRoot(host);
+
+    await act(async () => {
+      root!.render(
+        React.createElement(MessagesView, {
+          isAuthorized: true,
+          currentUser: {
+            userId: 42,
+            username: "jedilus",
+            displayName: "Jedilus",
+            avatarTemplate: "/u/jedilus/{size}.png",
+            trustLevel: 3,
+          },
+          unreadCount: 0,
+          onOpenNotificationTopic: vi.fn(),
+          onUnreadCleared: vi.fn(),
+          onOpenAuth: vi.fn(),
+          onOpenChat: vi.fn(),
+        })
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(host.textContent).toContain("第一页通知 A");
+
+    // Trigger pagination (`!isFirstPage`) via AutoLoadMoreSentinel intersection
+    await act(async () => {
+      observerCallback?.([{ isIntersecting: true }]);
+      await Promise.resolve();
+    });
+    expect(requestedUrls).toEqual([
+      null,
+      "https://linux.do/notifications.json?offset=60&username=jedilus",
+    ]);
+
+    // Invalidate short cache while page 1 is in flight
+    invalidateNotificationShortCache();
+
+    await act(async () => {
+      resolvePage1({
+        items: [
+          {
+            id: 2001,
+            notificationType: 2,
+            isPrivateMessage: false,
+            read: true,
+            createdAt: "2026-12-27T23:50:00Z",
+            topicId: 9001,
+            postNumber: 1,
+            title: "第二页历史通知 B",
+            primaryActor: "bob",
+            actorUsername: "bob",
+            count: 0,
+            isConsolidatedReplies: false,
+          },
+        ],
+        nextPageUrl: "/notifications?offset=120&username=jedilus",
+        avatarWarmups: [],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Page 1 item is appended AND pagination remains unlocked for page 2!
+    expect(host.textContent).toContain("第一页通知 A");
+    expect(host.textContent).toContain("第二页历史通知 B");
+    expect(host.querySelectorAll("[data-msg-topic-id]").length).toBe(2);
+    expect(host.textContent).not.toContain("已加载全部");
+    // Sentinel for page 2 is still rendered because hasMoreNotifs remained true
+    expect(
+      Array.from(host.querySelectorAll("button")).some((b) =>
+        b.textContent?.includes("加载更多") || b.textContent?.includes("更早通知")
+      ) || host.querySelector("[data-autoload-sentinel]") !== null || requestedUrls.length === 2
+    ).toBe(true);
+    // Triggering intersection again requests offset=120 (proving hasMoreNotifs stayed true!)
+    await act(async () => {
+      observerCallback?.([{ isIntersecting: true }]);
+      await Promise.resolve();
+    });
+    expect(requestedUrls[2]).toBe(
+      "https://linux.do/notifications.json?offset=120&username=jedilus"
+    );
+  });
+
+  it("advances MessageBus cursor on lindoSuppressedEcho without invoking /notification/{uid} subscribers and classifies poll_message_bus breadcrumbs as [MessageBus]", async () => {
+    vi.useFakeTimers();
+    mockWindows("main");
+    resetBreadcrumbsCacheForTest();
+
+    const observedChannelCursors: Array<Record<string, string>> = [];
+    let pollRound = 0;
+
+    mockIPC(async (cmd, args: any) => {
+      if (cmd === "discourse_call" && args?.op === "poll_message_bus") {
+        pollRound += 1;
+        observedChannelCursors.push({ ...(args?.params?.channels ?? {}) });
+        if (pollRound === 1) {
+          return {
+            messages: [
+              {
+                channel: "/notification/42",
+                message_id: 77,
+                data: {
+                  unread_notifications: 0,
+                  all_unread_notifications_count: 0,
+                },
+                lindoSuppressedEcho: true,
+              },
+            ],
+            liveConfirmed: true,
+            nextDelayMs: 1_500,
+          };
+        }
+        return {
+          messages: [
+            {
+              channel: "/notification/42",
+              message_id: 78,
+              data: {
+                unread_notifications: 1,
+                all_unread_notifications_count: 1,
+              },
+            },
+          ],
+          liveConfirmed: true,
+          nextDelayMs: 1_500,
+        };
+      }
+      return {};
+    });
+
+    const client = new DiscourseMessageBusClient();
+    const onNotifPush = vi.fn();
+    const unsub = client.subscribe("/notification/42", onNotifPush, 10);
+
+    try {
+      expect(client.getChannelCursor("/notification/42")).toBe(10);
+
+      // Poll #1: receives suppressed echo (message_id = 77, lindoSuppressedEcho = true)
+      await vi.advanceTimersByTimeAsync(4_600);
+      expect(pollRound).toBe(1);
+      expect(observedChannelCursors[0]["/notification/42"]).toBe("10");
+      expect(client.getChannelCursor("/notification/42")).toBe(77);
+      expect(onNotifPush).not.toHaveBeenCalled();
+
+      // Breadcrumbs classify poll_message_bus as [MessageBus], never [Write]
+      const crumbs = getDiagBreadcrumbs();
+      expect(crumbs.some((c) => c.tag === "MessageBus" && c.action.includes("poll_message_bus"))).toBe(true);
+      expect(crumbs.some((c) => c.tag === "Write" && c.action.includes("poll_message_bus"))).toBe(false);
+
+      // Poll #2: sends updated cursor "77" and dispatches actionable message_id = 78 normally
+      await vi.advanceTimersByTimeAsync(1_600);
+      expect(pollRound).toBe(2);
+      expect(observedChannelCursors[1]["/notification/42"]).toBe("77");
+      expect(client.getChannelCursor("/notification/42")).toBe(78);
+      expect(onNotifPush).toHaveBeenCalledTimes(1);
+      expect(onNotifPush).toHaveBeenCalledWith(
+        expect.objectContaining({ unread_notifications: 1, all_unread_notifications_count: 1 }),
+        78
+      );
+    } finally {
+      unsub();
+      client.stop();
+    }
   });
 });

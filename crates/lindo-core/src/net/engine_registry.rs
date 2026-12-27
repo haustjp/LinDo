@@ -277,13 +277,13 @@ pub(crate) struct ScopeEngines {
     pub(super) media_bucket: Mutex<AdaptiveTokenBucketState>,
     pub(crate) forum_unread: Mutex<ForumUnreadState>,
     pub(crate) local_notify: Mutex<LocalNotificationPolicyState>,
+    pub(crate) ech_keepalive: Mutex<crate::net::ech_routing::ActiveEchDirectKeepaliveState>,
     pub(super) session_auth: Mutex<crate::domains::session_auth::SessionAuthStateMachine>,
     pub(super) net: Mutex<UnifiedNetEngineState>,
 }
 
 impl ScopeEngines {
     fn new(scope: &str) -> Self {
-        let is_harmony = scope == "harmony";
         let canonical = is_canonical_app_scope(scope);
         let now_ms = crate::bridge::now_epoch_ms() as i64;
         Self {
@@ -312,12 +312,8 @@ impl ScopeEngines {
                     24 * 3_600_000,
                 )))
             },
-            bg_tracker: if canonical && !is_harmony {
+            bg_tracker: if canonical {
                 canonical_bg_challenge_tracker()
-            } else if is_harmony {
-                Arc::new(Mutex::new(BackgroundChallengeTrackerState::new(
-                    180_000, 25_000, false,
-                )))
             } else {
                 Arc::new(Mutex::new(BackgroundChallengeTrackerState::new(
                     30 * 60_000,
@@ -333,6 +329,9 @@ impl ScopeEngines {
             media_bucket: Mutex::new(AdaptiveTokenBucketState::new(2.0, 0.8, 2.5, 3.0, now_ms)),
             forum_unread: Mutex::new(ForumUnreadState::default()),
             local_notify: Mutex::new(LocalNotificationPolicyState::default()),
+            ech_keepalive: Mutex::new(
+                crate::net::ech_routing::ActiveEchDirectKeepaliveState::default(),
+            ),
             session_auth: Mutex::new(crate::domains::session_auth::SessionAuthStateMachine::default()),
             net: Mutex::new(if canonical {
                 UnifiedNetEngineState::with_screentrack(canonical_screentrack())
@@ -513,7 +512,7 @@ impl Registry {
         self.next_id.fetch_add(1, Ordering::Relaxed)
     }
 
-    pub(super) fn scope(&self, args: &Value) -> Arc<ScopeEngines> {
+    pub(crate) fn scope(&self, args: &Value) -> Arc<ScopeEngines> {
         const MAX_SCOPES: usize = 32;
         let name = args
             .get("scope")
@@ -548,6 +547,40 @@ pub(crate) fn is_canonical_app_scope(name: &str) -> bool {
     matches!(name, "default" | "desktop" | "android" | "harmony" | "ios")
 }
 
+/// Resets active-`EchDirect` transient keepalive state whenever a synced host ECH snapshot
+/// confirms `mode != ech_force_direct`, `!active`, or `!tun_active`.
+pub(crate) fn reset_host_ech_keepalive_if_inactive(
+    args: &Value,
+    snap: &crate::ech_desktop::EchDesktopSnapshot,
+) {
+    let resolved_mode = crate::net::ech_routing::parse_ech_routing_mode(&snap.mode);
+    if resolved_mode == "ech_force_direct" && snap.active && snap.tun_active {
+        return;
+    }
+    let reg = registry();
+    if let Some(explicit) = args
+        .get("scope")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Some(sc) = reg.scopes.lock().unwrap().get(explicit).cloned() {
+            sc.ech_keepalive.lock().unwrap().reset();
+        }
+    } else {
+        let targets: Vec<Arc<ScopeEngines>> = {
+            let map = reg.scopes.lock().unwrap();
+            ["default", "android", "harmony", "ios"]
+                .iter()
+                .filter_map(|name| map.get(*name).cloned())
+                .collect()
+        };
+        for sc in targets {
+            sc.ech_keepalive.lock().unwrap().reset();
+        }
+    }
+}
+
 /// Drains `force_refresh_clearance_on_next_manual_verify` from the single canonical
 /// `ScreenTrackStateMachine` shared across app scopes and `BridgeEngine`.
 pub fn consume_reading_sync_force_verify_canonical_scopes() -> bool {
@@ -578,21 +611,27 @@ pub fn reset_reading_sync_for_session_change(scope_hint: Option<&str>, clear_dis
     st.timing_backoff.reset();
 }
 
-/// Clears reading-sync challenge state and `timing_backoff` across canonical and registered
+/// Resets `timing_backoff` and pending silent-refresh flags across canonical and registered
 /// host scopes (Android / HarmonyOS / Desktop) after a silent `/challenge` renewal succeeds,
-/// while preserving per-route cooldown stamps so an immediate edge rejection cannot loop.
+/// leaving `consecutive_timings_hard_challenges` to be cleared by the real `POST /topics/timings` 2xx.
 pub fn reset_all_reading_sync_on_silent_recovery() {
     {
         let st_arc = canonical_screentrack();
         let mut st = st_arc.lock().unwrap();
-        st.note_timings_healthy();
+        st.pending_silent_refresh = false;
+        st.silent_refresh_preempt_count = 0;
+        st.silent_refresh_retry_not_before_ms = 0;
+        st.reading_sync_verify_needed = false;
         st.timing_backoff.reset();
     }
     let scopes: Vec<Arc<ScopeEngines>> = registry().scopes.lock().unwrap().values().cloned().collect();
     for scope in scopes {
         let st_arc = Arc::clone(&scope.net.lock().unwrap().screentrack);
         let mut st = st_arc.lock().unwrap();
-        st.note_timings_healthy();
+        st.pending_silent_refresh = false;
+        st.silent_refresh_preempt_count = 0;
+        st.silent_refresh_retry_not_before_ms = 0;
+        st.reading_sync_verify_needed = false;
         st.timing_backoff.reset();
     }
 }

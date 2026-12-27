@@ -49,6 +49,7 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import do_.linux.lindo.core.copy.ReaderFontScalePreset
@@ -138,27 +139,30 @@ internal fun SettingsGroupEntryRow(
     }
 }
 
-/** Inline choices start collapsed; optional description is disclosed via an (i) info icon beside the title. */
+/** Inline choices start collapsed; optional description is disclosed via an (i) info icon on the right. */
 @Composable
 internal fun ExpandableSetting(
     icon: ImageVector,
     title: String,
     value: String,
+    expandedValue: String? = null,
+    valueMaxWidth: Dp = 124.dp,
     valueVisual: (@Composable () -> Unit)? = null,
     info: String? = null,
     fullWidth: Boolean = false,
     initialExpanded: Boolean = false,
     showDivider: Boolean = true,
     share: NativeFeature? = null,
+    rowModifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val palette = LocalPalette.current
-    val animations = LocalLinDoAnimations.current
+    val animations = !palette.isLightweight && LocalLinDoAnimations.current
     var expanded by remember { mutableStateOf(initialExpanded) }
     var infoOpen by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth()) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = LinDoTokens.SettingRowHeight)
+            rowModifier.fillMaxWidth().heightIn(min = LinDoTokens.SettingRowHeight)
                 .semantics { stateDescription = if (expanded) "已展开" else "已收起" }
                 .pointerHoverIcon(PointerIcon.Hand)
                 .rowClickable(role = Role.Button, onClickLabel = if (expanded) "收起" else "展开") { expanded = !expanded }
@@ -171,19 +175,26 @@ internal fun ExpandableSetting(
                 text = title,
                 modifier = Modifier.weight(1f),
                 fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.Normal,
                 color = palette.inkPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            if (!expanded) {
+            val displayedValue = if (expanded) expandedValue else value
+            if (!displayedValue.isNullOrBlank()) {
                 Spacer(Modifier.width(8.dp))
-                if (valueVisual != null) {
+                if (!expanded && valueVisual != null) {
                     valueVisual()
                     Spacer(Modifier.width(6.dp))
                 }
-                Text(value, modifier = Modifier.widthIn(max = 124.dp), fontSize = 13.sp,
-                    color = palette.inkTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    displayedValue,
+                    modifier = if (valueMaxWidth != Dp.Unspecified) Modifier.widthIn(max = valueMaxWidth) else Modifier,
+                    fontSize = 13.sp,
+                    color = palette.inkTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
             if (!info.isNullOrBlank()) {
                 Spacer(Modifier.width(6.dp))
@@ -256,6 +267,7 @@ internal fun <T> SettingsChoices(
     selected: T,
     label: (T) -> String,
     optionVisual: (@Composable (T, Color) -> Unit)? = null,
+    optionTestTag: ((T) -> String)? = null,
     fillRow: Boolean = false,
     onSelect: (T) -> Unit
 ) {
@@ -269,9 +281,11 @@ internal fun <T> SettingsChoices(
                 Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
                     row.forEach { option ->
                         val active = option == selected
+                        val tag = optionTestTag?.invoke(option)
                         // Keep a 48 dp hit target while the visible segment stays compact.
                         val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
                         Box(Modifier.weight(1f).fillMaxHeight().heightIn(min = 48.dp)
+                            .then(if (!tag.isNullOrBlank()) Modifier.testTag(tag) else Modifier)
                             .selectable(selected = active, interactionSource = interaction, indication = null,
                                 role = Role.RadioButton, onClick = { onSelect(option) })
                             .padding(horizontal = 2.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
@@ -373,7 +387,7 @@ internal fun SettingsToggleRow(
     onChange: (Boolean) -> Unit
 ) {
     val palette = LocalPalette.current
-    val animations = LocalLinDoAnimations.current
+    val animations = !palette.isLightweight && LocalLinDoAnimations.current
     var infoOpen by remember { mutableStateOf(false) }
     val baseExplanation = info ?: hint
     val explanation = when {
@@ -405,6 +419,7 @@ internal fun SettingsToggleRow(
             Text(
                 text = title,
                 fontSize = 15.sp,
+                fontWeight = FontWeight.Normal,
                 color = if (enabled) palette.inkPrimary else palette.inkSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

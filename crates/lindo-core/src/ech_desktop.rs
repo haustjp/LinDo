@@ -455,6 +455,7 @@ extern "C" {
 }
 
 static STOP_SEQ: AtomicU64 = AtomicU64::new(0);
+static DESKTOP_KEEPALIVE_RETRY_GEN: AtomicU64 = AtomicU64::new(0);
 static DESIRED_ECH: AtomicBool = AtomicBool::new(false);
 static PROXY_TUNNEL_UNREACHABLE: AtomicBool = AtomicBool::new(false);
 static LAST_ENV_SIGNATURE: OnceLock<Mutex<String>> = OnceLock::new();
@@ -1148,6 +1149,88 @@ pub fn decide_should_use_ech_with_fallback(
     decide_desktop_ech_route(mode, env, can_bind_phys)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DesktopEchRouteOutcome {
+    pub should_use_ech: bool,
+    pub vpn_yielded: bool,
+    pub keep_existing_direct: bool,
+    pub retry_after_ms: u64,
+}
+
+/// Evaluates Desktop ECH routing with the single-track Core `ActiveEchDirectKeepaliveState` grace
+/// rule so wake-from-sleep / Wi-Fi roam transient `phys_if_index == 0` (or transient bind failure)
+/// under `ForceDirect + tun_active` keeps an already-live `EchDirect` gateway intact across up to
+/// 2 probes (+700ms each) instead of tearing down proxy override and leaking requests into TUN.
+pub fn decide_desktop_ech_route_with_keepalive(
+    mode: EchRoutingMode,
+    env: &NetEnv,
+    can_bind_phys: bool,
+    bind_errno: i32,
+    ech_direct_already_active: bool,
+    keepalive: &mut crate::net::ech_routing::ActiveEchDirectKeepaliveState,
+) -> DesktopEchRouteOutcome {
+    let effective_can_bind = env.phys_if_index > 0 && can_bind_phys;
+    let grace = keepalive.evaluate(
+        mode.as_str(),
+        env.tun_active,
+        !env.ipv4_unavailable,
+        ech_direct_already_active,
+        env.phys_if_index as u64,
+        effective_can_bind,
+        bind_errno,
+    );
+    if grace.keep_active {
+        return DesktopEchRouteOutcome {
+            should_use_ech: true,
+            vpn_yielded: false,
+            keep_existing_direct: true,
+            retry_after_ms: grace.retry_after_ms.max(0) as u64,
+        };
+    }
+    let (should_use_ech, vpn_yielded) = decide_desktop_ech_route(mode, env, effective_can_bind);
+    DesktopEchRouteOutcome {
+        should_use_ech,
+        vpn_yielded,
+        keep_existing_direct: false,
+        retry_after_ms: 0,
+    }
+}
+
+fn schedule_desktop_keepalive_retry(delay_ms: u64) {
+    let retry_gen = DESKTOP_KEEPALIVE_RETRY_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+    let wait = Duration::from_millis(delay_ms.max(100));
+    let should_fire = move || -> bool {
+        DESKTOP_KEEPALIVE_RETRY_GEN.load(Ordering::Acquire) == retry_gen
+            && !HOST_MANAGED_ECH.load(Ordering::Acquire)
+            && last_snapshot_lock().lock().unwrap().mode == EchRoutingMode::ForceDirect.as_str()
+    };
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(async move {
+            tokio::time::sleep(wait).await;
+            if should_fire() {
+                let _ = tokio::task::spawn_blocking(move || {
+                    if DESKTOP_KEEPALIVE_RETRY_GEN.load(Ordering::Acquire) == retry_gen
+                        && last_snapshot_lock().lock().unwrap().mode
+                            == EchRoutingMode::ForceDirect.as_str()
+                    {
+                        let _ = reconcile_with_mode(EchRoutingMode::ForceDirect);
+                    }
+                })
+                .await;
+            }
+        });
+    } else {
+        let _ = std::thread::Builder::new()
+            .name("lindo-ech-keepalive".into())
+            .spawn(move || {
+                std::thread::sleep(wait);
+                if should_fire() {
+                    let _ = reconcile_with_mode(EchRoutingMode::ForceDirect);
+                }
+            });
+    }
+}
+
 /// Binary routing policy never overrides an active system proxy/VPN into direct ECH.
 pub fn note_proxy_tunnel_unreachable() -> bool {
     false
@@ -1339,16 +1422,61 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
         }
         changed
     };
-    let (mut should_ech, vpn_yielded) = if supported {
-        decide_should_use_ech_with_fallback(
+    let prev_bind = (
+        lindo_ech::net_bind::physical_handle(),
+        lindo_ech::net_bind::bypass_vpn(),
+    );
+    let ech_direct_already_active =
+        supported && had_running_gateway && prev_gw_route == Some(GatewayRouteMode::EchDirect);
+    let desktop_scope = crate::net::engine_registry::registry()
+        .scope(&serde_json::json!({ "scope": "desktop" }));
+    let route_outcome = if supported {
+        let (can_bind_phys, bind_errno) = if mode == EchRoutingMode::ForceDirect
+            && env.tun_active
+            && !env.ipv4_unavailable
+            && env.phys_if_index > 0
+        {
+            let ok = lindo_ech::net_bind::can_bind_network(env.phys_if_index as u64);
+            let err = if ok {
+                0
+            } else {
+                lindo_ech::net_bind::last_bind_errno()
+            };
+            (ok, err)
+        } else {
+            (false, 0)
+        };
+        let mut keepalive = desktop_scope.ech_keepalive.lock().unwrap();
+        decide_desktop_ech_route_with_keepalive(
             mode,
             &env,
-            PROXY_TUNNEL_UNREACHABLE.load(Ordering::Acquire),
+            can_bind_phys,
+            bind_errno,
+            ech_direct_already_active,
+            &mut keepalive,
         )
     } else {
-        (false, false)
+        desktop_scope.ech_keepalive.lock().unwrap().reset();
+        DesktopEchRouteOutcome {
+            should_use_ech: false,
+            vpn_yielded: false,
+            keep_existing_direct: false,
+            retry_after_ms: 0,
+        }
     };
-    let (target_handle, target_bypass) = if should_ech
+    if route_outcome.keep_existing_direct {
+        schedule_desktop_keepalive_retry(route_outcome.retry_after_ms);
+    } else {
+        // Cancel any pending transient keepalive retry whenever mode switches, bind recovers, or budget yields.
+        DESKTOP_KEEPALIVE_RETRY_GEN.fetch_add(1, Ordering::AcqRel);
+    }
+    let (mut should_ech, vpn_yielded) =
+        (route_outcome.should_use_ech, route_outcome.vpn_yielded);
+    let (target_handle, target_bypass) = if route_outcome.keep_existing_direct {
+        // Preserve existing physical bind / bypass flag untouched during the transient wake gap
+        // so sockets never unbind into TUN before the +700ms re-probe resolves.
+        prev_bind
+    } else if should_ech
         && mode == EchRoutingMode::ForceDirect
         && env.tun_active
         && env.phys_if_index > 0
@@ -1357,10 +1485,6 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
     } else {
         (0u64, false)
     };
-    let prev_bind = (
-        lindo_ech::net_bind::physical_handle(),
-        lindo_ech::net_bind::bypass_vpn(),
-    );
     let bind_changed = prev_bind != (target_handle, target_bypass);
 
     DESIRED_ECH.store(should_ech, Ordering::SeqCst);

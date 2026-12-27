@@ -880,7 +880,9 @@ object ScreenTrackEngine {
                 }
                 TimingBatchOutcome.RETRYABLE_FAILURE -> {
                     val isTransportOffline = statusCode == null || statusCode == 0
-                    if (!UserPresenceService.isForeground || isTransportOffline) {
+                    // Never drop queued Connect reading batches on recoverable HTTP 403 / 429 (e.g. CSRF or WAF gate).
+                    val isRecoverableForbiddenOrRateLimit = statusCode == 403 || statusCode == 429
+                    if (!UserPresenceService.isForeground || isTransportOffline || isRecoverableForbiddenOrRateLimit) {
                         val delayMs = if (!UserPresenceService.isForeground) {
                             15_000L
                         } else {

@@ -29,6 +29,7 @@ pub(super) async fn dispatch_ffi_command_json(
             let snap = crate::ech_desktop::parse_host_managed_ech_snapshot(&args)
                 .map_err(|e| format!("invalid sync_host_ech_snapshot args: {e}"))?;
             let synced = crate::ech_desktop::sync_host_managed_ech_snapshot(snap);
+            crate::net::engine_registry::reset_host_ech_keepalive_if_inactive(&args, &synced);
             if !synced.mode.trim().is_empty() {
                 let mut st = engine.state.lock().unwrap();
                 st.preferences.ech_routing_mode = synced.mode.clone();
@@ -914,6 +915,7 @@ pub fn call_sync_str(cmd: &str, args_json: &str) -> String {
             match crate::ech_desktop::parse_host_managed_ech_snapshot(&args) {
                 Ok(snap) => {
                     let synced = crate::ech_desktop::sync_host_managed_ech_snapshot(snap);
+                    crate::net::engine_registry::reset_host_ech_keepalive_if_inactive(&args, &synced);
                     if !synced.mode.trim().is_empty() {
                         if let Some(host) = NATIVE_FFI_HOST.get() {
                             let mut st = host.engine.state.lock().unwrap();

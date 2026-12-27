@@ -339,7 +339,7 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
             });
             false
         })
-        .on_page_load(move |_wv, payload| {
+        .on_page_load(move |wv, payload| {
             if window_label != BRIDGE_WINDOW_LABEL {
                 return;
             }
@@ -358,6 +358,9 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
                     // Native completion owns the loading flag when an ID is available.
                     if NAVIGATION_ID.load(Ordering::Acquire) == 0 {
                         BRIDGE_RUNTIME_STATE.bridge_loading.store(false, Ordering::Release);
+                    }
+                    if let Some(spec) = crate::platform_bridge_state::RESCUE_BAR_TRACKER.active() {
+                        let _ = wv.eval(crate::platform_bridge_state::build_rescue_bar_sync_js(Some(&spec)));
                     }
                     if let Some(engine) =
                         load_host.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>()
@@ -641,6 +644,22 @@ async fn ensure_bridge_window(app: &AppHandle) -> Result<WebviewWindow, String> 
         BRIDGE_WINDOW_LABEL,
     )
         .on_document_title_changed(move |window, title| {
+            if let Some(target_mode) =
+                crate::platform_bridge_state::RESCUE_BAR_TRACKER.consume_title_command(&title)
+            {
+                let app_for_switch = app_for_title.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Some(engine) =
+                        app_for_switch.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>()
+                    {
+                        let host = crate::tauri_host(&app_for_switch);
+                        let _ = engine
+                            .switch_site_window_network_mode(&host, &target_mode)
+                            .await;
+                    }
+                });
+                return;
+            }
             if crate::platform_bridge::is_cloudflare_challenge_title(&title)
                 && window.url().is_ok_and(|url| crate::platform_bridge::is_verification_origin(&url)) {
                 BRIDGE_RUNTIME_STATE.challenge.observe();
@@ -671,6 +690,7 @@ async fn ensure_bridge_window(app: &AppHandle) -> Result<WebviewWindow, String> 
         move |event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
+                crate::platform_bridge_state::RESCUE_BAR_TRACKER.clear();
                 BRIDGE_RUNTIME_STATE.verify_cancelled.store(true, Ordering::SeqCst);
                 let _ = wv_clone.hide();
                 set_window_memory_low(&wv_clone, true);
@@ -1044,29 +1064,6 @@ where
         .map_err(|_| "WebView2 Cookie 回调通道已关闭".to_string())?
 }
 
-unsafe fn add_forum_clearance_cookie_win32(
-    cm: &ICoreWebView2CookieManager,
-    value: &str,
-    host_only: bool,
-) -> Result<(), String> {
-    let domain = if host_only { "linux.do" } else { ".linux.do" };
-    let ck = cm
-        .CreateCookie(
-            &HSTRING::from("cf_clearance"),
-            &HSTRING::from(value),
-            &HSTRING::from(domain),
-            &HSTRING::from("/"),
-        )
-        .map_err(|e| format!("创建 WebView2 cf_clearance 失败: {e}"))?;
-    let _ = ck.SetIsHttpOnly(true);
-    let _ = ck.SetIsSecure(true);
-    let _ = ck.SetSameSite(COREWEBVIEW2_COOKIE_SAME_SITE_KIND_NONE);
-    let expires = (chrono::Utc::now().timestamp() + 39_600) as f64;
-    let _ = ck.SetExpires(expires);
-    cm.AddOrUpdateCookie(&ck)
-        .map_err(|e| format!("写入 WebView2 cf_clearance 失败: {e}"))
-}
-
 unsafe fn add_host_only_forum_cookie_win32(
     cm: &ICoreWebView2CookieManager,
     name: &str,
@@ -1196,9 +1193,11 @@ pub async fn native_call(
             Ok(json!({}))
         }
         "hide" => {
+            crate::platform_bridge_state::RESCUE_BAR_TRACKER.clear();
             BRIDGE_RUNTIME_STATE.challenge.begin_round();
             BRIDGE_RUNTIME_STATE.post_challenge_navs.store(0, Ordering::Relaxed);
             if let Some(wv) = app.get_webview_window(BRIDGE_WINDOW_LABEL) {
+                let _ = wv.eval(crate::platform_bridge_state::build_rescue_bar_sync_js(None));
                 wv.hide().map_err(|err| err.to_string())?;
                 set_window_memory_low(&wv, true);
                 if BRIDGE_BROWSER_PROCESS_EXITED.load(Ordering::Acquire) {
@@ -1207,7 +1206,17 @@ pub async fn native_call(
             }
             Ok(json!({}))
         }
+        "parkHiddenFrame" => {
+            crate::platform_bridge_state::RESCUE_BAR_TRACKER.clear();
+            if let Some(wv) = app.get_webview_window(BRIDGE_WINDOW_LABEL) {
+                if !wv.is_visible().unwrap_or(false) {
+                    set_window_memory_low(&wv, true);
+                }
+            }
+            Ok(json!({}))
+        }
         "parkIdle" => {
+            crate::platform_bridge_state::RESCUE_BAR_TRACKER.clear();
             if let Some(wv) = app.get_webview_window(BRIDGE_WINDOW_LABEL) {
                 if !wv.is_visible().unwrap_or(false) {
                     HIDDEN_BOOTSTRAP_ONLY.store(true, Ordering::Release);
@@ -1336,6 +1345,17 @@ pub async fn native_call(
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false)
                 && !wv.is_visible().unwrap_or(false);
+            let is_challenge_nav = parsed.path().contains("/challenge")
+                || parsed.path().contains("/__lindo_silent_challenge__");
+            if is_challenge_nav {
+                // Temporarily lift WebView2 to NORMAL memory usage so Chromium never throttles
+                // Cloudflare's background JS challenge timers while solving in a hidden window.
+                set_window_memory_low(&wv, false);
+            } else if (parsed.as_str() == "about:blank" || bg_bootstrap)
+                && !wv.is_visible().unwrap_or(false)
+            {
+                set_window_memory_low(&wv, true);
+            }
             HIDDEN_BOOTSTRAP_ONLY.store(bg_bootstrap, Ordering::Release);
             BRIDGE_PARKED_BLANK.store(parsed.as_str() == "about:blank", Ordering::Release);
             wv.navigate(parsed)
@@ -1413,28 +1433,28 @@ pub async fn native_call(
                 .cloned()
                 .unwrap_or_default();
 
-            let target_entries: Vec<(String, String, bool)> = incoming
+            let target_entries: Vec<(String, String)> = incoming
                 .iter()
                 .filter_map(|i| {
                     let name = i.get("name")?.as_str()?;
                     let val = i.get("value")?.as_str()?;
-                    let host_only = i.get("hostOnly").and_then(|v| v.as_bool()).unwrap_or(false);
-                    if val.is_empty() || !matches!(name, "_t" | "_forum_session" | "cf_clearance") {
+                    if val.is_empty() || !matches!(name, "_t" | "_forum_session") {
                         None
                     } else {
-                        Some((name.to_string(), val.to_string(), host_only))
+                        Some((name.to_string(), val.to_string()))
                     }
                 })
                 .collect();
 
             let target_names: std::collections::HashSet<String> =
-                target_entries.iter().map(|(n, _, _)| n.clone()).collect();
+                target_entries.iter().map(|(n, _)| n.clone()).collect();
             if target_names.is_empty() {
                 return Ok(json!({}));
             }
 
             // Enumerate all profile cookies (`None`) so both host-only `linux.do` and dot-prefixed
             // `.linux.do` variants across any path are cleanly deleted before writing fresh cookies.
+            // Never write `cf_clearance` via `CreateCookie` (which would synthesize unpartitioned shadow cookies).
             with_cookie_manager_cookies(&wv, None, move |cm, items| {
                 for (meta, raw) in items {
                     if meta.clean_domain().eq_ignore_ascii_case("linux.do")
@@ -1445,14 +1465,10 @@ pub async fn native_call(
                         }
                     }
                 }
-                for (name, val, host_only) in target_entries {
+                for (name, val) in target_entries {
                     unsafe {
-                        let res = if name == "cf_clearance" {
-                            add_forum_clearance_cookie_win32(cm, &val, host_only)
-                        } else {
-                            let persistent = name == "_t";
-                            add_host_only_forum_cookie_win32(cm, &name, &val, persistent)
-                        };
+                        let persistent = name == "_t";
+                        let res = add_host_only_forum_cookie_win32(cm, &name, &val, persistent);
                         if let Err(err) = res {
                             log::warn!("[win_webview_bridge] setCookies failed for {name}: {err}");
                             return Err(err);
@@ -1646,19 +1662,18 @@ pub async fn native_call(
         "setRescueButton" => {
             let visible = params.get("visible").and_then(|v| v.as_bool()).unwrap_or(false);
             let login = params.get("login").and_then(|v| v.as_bool()).unwrap_or(false);
+            let target_mode = params.get("targetMode").and_then(|v| v.as_str());
+            let label = params.get("label").and_then(|v| v.as_str());
+            let reason = params.get("reason").and_then(|v| v.as_str());
+            let spec = crate::platform_bridge_state::RESCUE_BAR_TRACKER
+                .set_rescue_bar(visible, target_mode, label, reason);
             if let Some(wv) = app.get_webview_window(BRIDGE_WINDOW_LABEL) {
-                let title = if visible {
-                    if login {
-                        "登录 LINUX DO · 验证码加载受阻"
-                    } else {
-                        "安全确认 · 验证码加载受阻"
-                    }
-                } else if login {
-                    "登录 LINUX DO"
-                } else {
-                    "安全确认"
-                };
-                let _ = wv.set_title(title);
+                let _ = wv.set_title(crate::platform_bridge_state::format_rescue_window_title(
+                    visible, login,
+                ));
+                let _ = wv.eval(crate::platform_bridge_state::build_rescue_bar_sync_js(
+                    spec.as_ref(),
+                ));
             }
             Ok(json!({}))
         }

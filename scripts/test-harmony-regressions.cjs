@@ -2432,15 +2432,16 @@ async function verifySessionStabilityAndCoreGovernance() {
       const t1Res = await t1Promise
       assert.equal(t1Res.challengeRequired, true)
       assert.equal(bridge.isClearanceChallenged('cf_keep_alive'), false)
-      assert.equal(bridge.isBackgroundChallengeCooldownActive(), false)
+      assert.equal(bridge.isBackgroundChallengeCooldownActive(), false, 'timings 403 must never set backgroundChallengeUntilMs')
+      assert.equal(bridge.canResumePostImage(), true, 'timings 403 must never freeze EchImage post images & avatars')
       assert.equal(N.getCfBlockUntilMs(), 0)
-      assert.ok(N.getReadingTimingBackoffRemainingMs(bridge.getSessionGen()) >= 100000)
+      assert.equal(N.getReadingTimingBackoffRemainingMs(bridge.getSessionGen()), 0, 'non-429 timings challenge must not call deferReadingTimings in ArkWebApiBridge')
       assert.equal(N.isReadingSyncVerifyNeeded(), false)
       N.noteTimingsHardChallenge('cf_keep_alive')
       N.noteTimingsHardChallenge('cf_keep_alive')
       assert.equal(N.isReadingSyncVerifyNeeded(), false)
       N.noteTimingsHardChallenge('cf_keep_alive')
-      assert.equal(N.isReadingSyncVerifyNeeded(), true)
+      assert.equal(N.isReadingSyncVerifyNeeded(), false, 'retired user-facing readingSyncVerifyNeeded must stay false')
       N.resetReadingSyncChallengeState()
       assert.equal(N.isReadingSyncVerifyNeeded(), false)
 
@@ -2454,6 +2455,7 @@ async function verifySessionStabilityAndCoreGovernance() {
       const t2Res = await t2Promise
       assert.equal(t2Res.rateLimited, true)
       assert.equal(N.getServerRateLimitRemainingMs(), 0)
+      assert.ok(N.getReadingTimingBackoffRemainingMs(bridge.getSessionGen()) >= 100000, 'timings 429 must defer reading timings backoff')
 
       // 6. LD-154 continuous cross-paragraph text selection & plain-text extraction
       const RP = load('core/render/DiscourseRichParser')
@@ -2666,14 +2668,16 @@ async function verifySessionStabilityAndCoreGovernance() {
     assert.equal(N.getReadingTimingBackoffRemainingMs(8, 35_000), 0)
     assert.equal(N.noteTimingsHardChallenge('cf_a', 40_000, 'wifi_home'), false)
     assert.equal(N.noteTimingsHardChallenge('cf_a', 40_000, 'wifi_home'), false)
-    assert.equal(N.noteTimingsHardChallenge('cf_a', 40_000, 'wifi_home'), true)
+    assert.equal(N.noteTimingsHardChallenge('cf_a', 40_000, 'wifi_home'), false)
+    assert.equal(N.getReadingSyncStatus().streak, 3)
     N.dismissReadingSyncVerifyNotice('cf_a', 41_000, 'wifi_home')
     assert.equal(N.isReadingSyncVerifyNeeded(), false)
     assert.equal(N.noteTimingsHardChallenge('cf_a', 42_000, 'wifi_home'), false)
     assert.equal(N.noteTimingsHardChallenge('cf_b', 43_000, 'wifi_home'), false)
     assert.equal(N.noteTimingsHardChallenge('cf_b', 43_000, 'wifi_home'), false)
-    assert.equal(N.noteTimingsHardChallenge('cf_b', 43_000, 'wifi_home'), true)
+    assert.equal(N.noteTimingsHardChallenge('cf_b', 43_000, 'wifi_home'), false)
     N.noteTimingsHealthy()
+    assert.equal(N.getReadingSyncStatus().streak, 0)
     assert.equal(N.isReadingSyncVerifyNeeded(), false)
     N.resetReadingSyncChallengeState()
 
@@ -2832,8 +2836,9 @@ async function verifySessionStabilityAndCoreGovernance() {
       TopicTimingsQueue.clearPendingTimings()
       assert.equal(TopicTimingsQueue.noteHardChallenge('cf_t1', 50_000, 'wifi_1'), false)
       assert.equal(TopicTimingsQueue.noteHardChallenge('cf_t1', 50_000, 'wifi_1'), false)
-      assert.equal(TopicTimingsQueue.noteHardChallenge('cf_t1', 50_000, 'wifi_1'), true)
-      assert.equal(TopicTimingsQueue.isReadingSyncVerifyNeeded(), true)
+      assert.equal(TopicTimingsQueue.noteHardChallenge('cf_t1', 50_000, 'wifi_1'), false)
+      assert.equal(TopicTimingsQueue.getReadingSyncStatus().streak, 3)
+      assert.equal(TopicTimingsQueue.isReadingSyncVerifyNeeded(), false)
       TopicTimingsQueue.armReadingSyncForceVerify()
       assert.equal(TopicTimingsQueue.isReadingSyncVerifyNeeded(), false)
       assert.equal(TopicTimingsQueue.consumeReadingSyncForceVerify(), true)
@@ -3518,7 +3523,14 @@ async function verifySessionStabilityAndCoreGovernance() {
             configCookieSync: (origin, spec) => {
               cookieWrites.push({ origin, spec })
               if (spec.startsWith('cf_clearance=;') && spec.includes('Expires=Thu, 01 Jan 1970')) {
-                cookieJar = '_t=keep_harmony_t'
+                if (spec.includes('Domain=.linux.do') || spec.includes('Domain=linux.do')) {
+                  cookieJar = '_t=keep_harmony_t'
+                }
+              } else if (spec.startsWith('cf_clearance=')) {
+                const val = spec.slice('cf_clearance='.length).split(';')[0]
+                if (val) {
+                  cookieJar = '_t=keep_harmony_t; cf_clearance=' + val
+                }
               }
             },
             fetchCookieSync: () => cookieJar,
@@ -3592,16 +3604,29 @@ async function verifySessionStabilityAndCoreGovernance() {
         assert.ok(cookieJar.includes('_t=keep_harmony_t'))
         assert.equal(cookieJar.includes('cf_clearance='), false)
 
-        // setCookies supports cf_clearance (ReadingSync Stage-2 non-destructive rollback) & clearForumClearance(keepValue)
+        // setCookies MUST ignore cf_clearance completely (never write synthetic unpartitioned cf_clearance), while writing _t / _forum_session
+        cookieWrites.length = 0
         await h.dispatchCommandAsync(
           104,
           'setCookies',
-          JSON.stringify({ cookies: [{ name: 'cf_clearance', value: 'cf_win_domain', hostOnly: false }] }),
+          JSON.stringify({
+            cookies: [
+              { name: 'cf_clearance', value: 'cf_should_be_ignored', hostOnly: false },
+              { name: '_forum_session', value: 'fs_keep_1', hostOnly: true },
+            ],
+          }),
           5000,
           h.lifecycleEpoch
         )
-        assert.ok(cookieJar.includes('cf_clearance=cf_win_domain'))
-        assert.ok(cookieJar.includes('_t=keep_harmony_t'))
+        assert.equal(cookieWrites.some((w) => w.spec.startsWith('cf_clearance=')), false, 'setCookies must never write cf_clearance')
+        assert.equal(cookieJar.includes('cf_clearance=cf_should_be_ignored'), false)
+        assert.ok(cookieWrites.some((w) => w.spec.startsWith('_forum_session=fs_keep_1;')))
+
+        // clearForumClearance(keepValue) flushes across multiple rounds with Partitioned expiry & re-seeds Domain=.linux.do + Partitioned
+        cookieJar = '_t=keep_harmony_t; cf_clearance=stale_dup_1; cf_clearance=cf_win_domain'
+        cookieWrites.length = 0
+        let saveFlushes = 0
+        mockWebview.WebCookieManager.saveCookieAsync = async () => { saveFlushes += 1 }
         await h.dispatchCommandAsync(
           105,
           'clearForumClearance',
@@ -3609,8 +3634,24 @@ async function verifySessionStabilityAndCoreGovernance() {
           5000,
           h.lifecycleEpoch
         )
+        assert.ok(saveFlushes >= 2, 'clearForumClearance(keepValue) must await saveCookieAsync before/after reseed')
+        assert.ok(
+          cookieWrites.some((w) =>
+            w.spec.startsWith('cf_clearance=cf_win_domain;') &&
+            w.spec.includes('Domain=.linux.do') &&
+            w.spec.includes('SameSite=None') &&
+            w.spec.includes('Partitioned')
+          ),
+          'clearForumClearance(keepValue) reseed must include Domain=.linux.do + SameSite=None + Partitioned'
+        )
         assert.ok(cookieJar.includes('cf_clearance=cf_win_domain'))
         assert.ok(cookieJar.includes('_t=keep_harmony_t'))
+
+        // isChallengeOrAuthPathUrl matches /__lindo_silent_challenge__ & /challenge
+        assert.equal(H.isChallengeOrAuthPathUrl('https://linux.do/__lindo_silent_challenge__'), true)
+        assert.equal(H.isChallengeOrAuthPathUrl('https://linux.do/__lindo_silent_challenge__?x=1'), true)
+        assert.equal(H.isChallengeOrAuthPathUrl('https://linux.do/challenge'), true)
+        assert.equal(H.isLiveReloadableLinuxDoUrl('https://linux.do/__lindo_silent_challenge__'), false)
 
         // noteOriginProbeClean unlocks HTTP 200 forum reload after Turnstile while preserving `/challenge` 404
         h.notePageBegin('https://linux.do/t/3438630')
@@ -3623,11 +3664,226 @@ async function verifySessionStabilityAndCoreGovernance() {
         assert.equal(h.isInteractiveRequired(), false)
         assert.equal(h.mainFrameStatus, 200)
 
+        // 0-RTT `/challenge` 404 (and `/__lindo_silent_challenge__` 404) settle -> hide + parkHiddenFrame restores ArkWebApiBridge.originReady!
+        const committedUrls = []
+        let exclusiveActive = true
+        h.bindExclusiveStateListener((act) => { exclusiveActive = act })
+        h.bindBridgeIntegrationHooks((u) => { committedUrls.push(u) }, () => false)
+        await h.dispatchCommandAsync(106, 'navigate', JSON.stringify({ url: 'https://linux.do/challenge' }), 5000, h.lifecycleEpoch)
+        assert.equal(h.originCommitted, false)
+        // If preempted BEFORE origin commits (in-flight / challenge), parkHiddenFrame must NOT report originReady!
+        await h.dispatchCommandAsync(107, 'parkHiddenFrame', '{}', 2000, h.lifecycleEpoch)
+        assert.equal(committedUrls.length, 0, 'preempted uncommitted load must not restore originReady')
+
+        // Now `/challenge` settles with HTTP 404 (non-challenge Discourse 404 on https://linux.do):
+        await h.dispatchCommandAsync(108, 'navigate', JSON.stringify({ url: 'https://linux.do/challenge' }), 5000, h.lifecycleEpoch)
         h.notePageBegin('https://linux.do/challenge')
         h.noteMainFrameNavigation('https://linux.do/challenge', 404, false)
+        h.notePageEnd('https://linux.do/challenge', true)
         h.noteOriginProbeClean('https://linux.do/challenge')
         assert.equal(h.mainFrameStatus, 404)
         assert.equal(h.origin404, true)
+        assert.equal(h.originCommitted, true, '/challenge 404 non-challenge origin must mark originCommitted=true')
+        assert.equal(committedUrls.length, 0, 'must not expose /challenge URL before parkHiddenFrame')
+
+        await h.dispatchCommandAsync(109, 'hide', '{}', 2000, h.lifecycleEpoch)
+        await h.dispatchCommandAsync(110, 'parkHiddenFrame', '{}', 2000, h.lifecycleEpoch)
+        assert.equal(h.currentUrl, 'https://linux.do/__lindo_bridge__')
+        assert.equal(h.origin404, false)
+        assert.equal(h.isMainFrameChallenged(), false)
+        assert.equal(h.isInteractiveRequired(), false)
+        assert.equal(exclusiveActive, false)
+        assert.deepEqual(committedUrls, ['https://linux.do/__lindo_bridge__'], 'parkHiddenFrame must restore originReady via originCommittedListener')
+
+        // syncHostSessionAuth hydrates cfClearanceUpdatedAtMs whenever rawCookies has cf_clearance
+        const syncPayloads = []
+        const hostWithSync = loadArkTsModule({
+          rootDir: root,
+          relPath: 'core/network/HarmonyLindoWebViewHost',
+          lib: {
+            ...lib,
+            webview: mockWebview,
+            LindoCoreSyncDispatcher: { hasInvoker: () => true },
+            LindoCoreBridge: {
+              callSync: (cmd, payloadStr) => {
+                if (cmd === 'ug_sync_host_session_auth') {
+                  syncPayloads.push(JSON.parse(payloadStr))
+                }
+                return '{"ok":true}'
+              },
+              completeCoreWebViewCommand: () => {},
+            },
+          },
+          appStorage: { get: () => undefined, setOrCreate: noop, set: noop },
+        })
+        const syncHost = new hostWithSync.HarmonyLindoWebViewHost()
+        syncHost.coreStarted = true
+        syncHost.syncHostSessionAuth(true, 'jedilus', 42, 3, '_t=tok_1; cf_clearance=cf_hydrated_1')
+        assert.equal(syncPayloads.length, 1)
+        assert.ok(
+          typeof syncPayloads[0].cfClearanceUpdatedAtMs === 'number' && syncPayloads[0].cfClearanceUpdatedAtMs > 0,
+          'syncHostSessionAuth must pass cfClearanceUpdatedAtMs > 0 when cf_clearance is present'
+        )
+      }
+
+      // v1.2.0 Connect TopicTimingsQueue 403 requeue, no double noteVerifyPassed, silent vs autoReplaying lindo://verified, & Composer forceRefresh=true
+      {
+        const { TopicTimingsQueue } = load('pages/topic/TopicTimingsQueue')
+        const { bridge: br } = makeBrowser()
+        const activeDiscourseClient = lib.DiscourseClient
+        const origSend = activeDiscourseClient.sendTopicTimingsWithResult
+        const origNow = Date.now
+        let t = 1_500_000
+        try {
+          Date.now = () => t
+          N.resetForTest()
+          br.setCsrfOwner('alice')
+          TopicTimingsQueue.clearPendingTimings()
+          TopicTimingsQueue.syncOwner(true, 'alice')
+          TopicTimingsQueue.consolidateBatch(777, 8000, new Map([[1, 4000], [2, 4000]]), 5, 0)
+          // Even at attempts=5 (>= MAX_RETRIES), recoverable non-challenge HTTP 403 (e.g. BAD CSRF) MUST requeue instead of dropping!
+          activeDiscourseClient.sendTopicTimingsWithResult = async () => ({
+            ok: false,
+            rateLimited: false,
+            challengeRequired: false,
+            retryAfterMs: 0,
+            transientError: false,
+            status: 403,
+            unauthenticated: false,
+          })
+          await TopicTimingsQueue.drain()
+          assert.equal(TopicTimingsQueue.hasPending(), true, 'HTTP 403 (BAD CSRF) must requeue timing batch instead of dropping')
+
+          // Permanent drop statuses (400 / 401 / 404 / 410 or unauthenticated) DO drop cleanly
+          t += 60_000
+          activeDiscourseClient.sendTopicTimingsWithResult = async () => ({
+            ok: false,
+            rateLimited: false,
+            challengeRequired: false,
+            retryAfterMs: 0,
+            transientError: false,
+            status: 404,
+            unauthenticated: false,
+          })
+          await TopicTimingsQueue.drain()
+          assert.equal(TopicTimingsQueue.hasPending(), false, 'HTTP 404 must drop deleted topic timing batch')
+        } finally {
+          Date.now = origNow
+          activeDiscourseClient.sendTopicTimingsWithResult = origSend
+          TopicTimingsQueue.clearPendingTimings()
+        }
+
+        // ArkWebApiBridge.noteVerifyPassed must NOT double-call challengeLoopDetector.noteVerifyPassed or reset cf_authority when Core host is registered
+        const activeN = lib.NetworkPolicyEngine
+        const host = lib.HarmonyLindoWebViewHost.shared()
+        const prevRegistered = host.registered
+        const origLoopNote = activeN.challengeLoopDetector.noteVerifyPassed
+        let loopNoteCalls = 0
+        activeN.challengeLoopDetector.noteVerifyPassed = (nowMs) => {
+          loopNoteCalls += 1
+          return origLoopNote.call(activeN.challengeLoopDetector, nowMs)
+        }
+        try {
+          activeN.resetForTest()
+          activeN.cfClearanceAuthority.noteVerifyRotated('cf_fresh_core_1', Date.now())
+          host.registered = true
+          await br.noteVerifyPassed(true)
+          assert.equal(loopNoteCalls, 0, 'registered HarmonyLindoWebViewHost must not double-record noteVerifyPassed')
+          host.registered = false
+          await br.noteVerifyPassed(true)
+          assert.equal(loopNoteCalls, 1, 'unregistered fallback still records noteVerifyPassed once')
+        } finally {
+          host.registered = prevRegistered
+          activeN.challengeLoopDetector.noteVerifyPassed = origLoopNote
+        }
+
+        // Index silent vs autoReplaying lindo://verified + reading-sync-recovered media epoch + Composer forceRefresh + login cfClearanceAuthority hydration
+        const { Index: VerifyIndex } = load('pages/Index')
+        const toasts = []
+        let loadFeedCalls = 0
+        const verifyInvocations = []
+        const origInvoke = lib.LindoDiscourseClient.invokeCoreAsync
+        const origCfRotate = activeN.cfClearanceAuthority.noteVerifyRotated
+        const rotatedCfs = []
+        activeN.cfClearanceAuthority.noteVerifyRotated = (val) => {
+          rotatedCfs.push(val)
+          return true
+        }
+        try {
+          lib.LindoDiscourseClient.invokeCoreAsync = async (cmd, args) => {
+            if (cmd === 'site_verify') {
+              verifyInvocations.push({ cmd, args })
+              return { ok: true, data: false }
+            }
+            return { ok: true, data: {} }
+          }
+          const idx = Object.assign(new VerifyIndex(), {
+            showWelcome: false,
+            activeTab: 'home',
+            topics: [],
+            feedError: '',
+            feedChallenge: false,
+            feedLoading: false,
+            feedRefreshing: false,
+            mediaRecoveryEpochCounter: 0,
+            lastCoreVerifyHandledAtMs: 0,
+            resetAccountScopedState: noop,
+            showToast: (m) => toasts.push(m),
+            loadFeed: async () => { loadFeedCalls += 1 },
+            refreshSessionAndInitialData: async () => {},
+          })
+          // 1) Silent verify pass: NO toast, NO foreground reload, DOES bump mediaRecoveryEpoch, 800ms auxiliary drain delay
+          const origSetTimeout = global.setTimeout
+          const auxDelays = []
+          try {
+            global.setTimeout = (fn, ms) => {
+              if (ms === 800) {
+                auxDelays.push(ms)
+                return 9001
+              }
+              return origSetTimeout(fn, ms)
+            }
+            idx.handleCoreSiteVerifyPassed({ refreshBlocked: false, silent: true, autoReplaying: false })
+            assert.equal(toasts.length, 0, 'silent verify pass must not show toast')
+            assert.equal(loadFeedCalls, 0, 'silent verify pass must not force foreground reload')
+            assert.equal(idx.mediaRecoveryEpochCounter, 1)
+
+            // 2) Auto-replaying verify pass on non-error surface (topics=[] while initial fetch auto-replays): NO duplicate loadFeed!
+            idx.handleCoreSiteVerifyPassed({ refreshBlocked: true, silent: false, autoReplaying: true })
+            assert.deepEqual(toasts, ['安全确认已通过'])
+            assert.equal(loadFeedCalls, 0, 'autoReplaying=true must not double-reload non-error surface')
+            assert.equal(idx.mediaRecoveryEpochCounter, 2)
+            assert.deepEqual(auxDelays, [800, 800], 'post-verify auxiliary drains must delay by 800ms')
+          } finally {
+            global.setTimeout = origSetTimeout
+            if (idx.postVerifyAuxWakeTimerId >= 0) {
+              clearTimeout(idx.postVerifyAuxWakeTimerId)
+              idx.postVerifyAuxWakeTimerId = -1
+            }
+          }
+
+          // 3) Composer verify button (`https://linux.do/challenge`, forceRefresh=true) forwards forceRefresh=true to site_verify
+          idx.openWebModal('verify', '站点安全验证', 'https://linux.do/challenge', false, true)
+          await tick()
+          await tick()
+          assert.equal(verifyInvocations.length, 1)
+          assert.equal(verifyInvocations[0].args.forceRefresh, true)
+          assert.equal(verifyInvocations[0].args.url, 'https://linux.do/challenge')
+
+          // 4) finishWebModalLoginSucceeded extracts cf_clearance and hydrates CfClearanceAuthority before syncHostSessionAuth
+          const origClearBackup = lib.SessionStore.clearPendingAddAccountBackupCookies
+          lib.SessionStore.clearPendingAddAccountBackupCookies = async () => {}
+          try {
+            br.readCookies = () => '_t=login_tok_1; cf_clearance=cf_from_web_login'
+            await idx.finishWebModalLoginSucceeded()
+            assert.deepEqual(rotatedCfs, ['cf_from_web_login'])
+          } finally {
+            lib.SessionStore.clearPendingAddAccountBackupCookies = origClearBackup
+          }
+        } finally {
+          lib.LindoDiscourseClient.invokeCoreAsync = origInvoke
+          activeN.cfClearanceAuthority.noteVerifyRotated = origCfRotate
+        }
       }
 
       // Brand v4 one-time PreferencesStore app icon migration (3 paths: legacy default, post-migration revert, custom icon)
@@ -4256,6 +4512,819 @@ async function verifySessionStabilityAndCoreGovernance() {
           HarmonyLocalNotificationBridge.reset('harmony')
           ChatRuntimeStore.ensureOwner(prevChatOwner)
           ChatRuntimeStore.lastSnapshotAtMs = prevChatSnapAt
+        }
+      }
+
+      // 10. MessageBus /notification/{uid} lindoSuppressedEcho cursor progression + suppressed callback & Index 8,000ms refreshUnreadNotificationsQuietly throttle
+      {
+        const { HarmonyMessageBusClient } = load('core/network/HarmonyMessageBusClient')
+        const mb = new HarmonyMessageBusClient()
+        let notifEvents = 0
+        let chatEvents = 0
+        const pollPayloads = []
+        const dispatchedChannels = []
+        const prevInvoke = lib.LindoDiscourseClient.invokeCoreAsync
+        const origSetTimeout = global.setTimeout
+        const origClearTimeout = global.clearTimeout
+        const scheduledTimers = []
+        try {
+          global.setTimeout = (fn, ms) => {
+            const entry = { id: scheduledTimers.length + 7000, fn, ms, cleared: false }
+            scheduledTimers.push(entry)
+            return entry.id
+          }
+          global.clearTimeout = (id) => {
+            const hit = scheduledTimers.find((t) => t.id === id)
+            if (hit) hit.cleared = true
+          }
+          lib.LindoDiscourseClient.invokeCoreAsync = async (cmd, args) => {
+            assert.equal(cmd, 'discourse_call')
+            assert.equal(args.op, 'poll_message_bus')
+            dispatchedChannels.push({ ...args.params.channels })
+            const next = pollPayloads.shift() || { ok: true, data: { liveConfirmed: true, messages: [], nextDelayMs: 3000 } }
+            return next
+          }
+
+          mb.bindCallbacks({
+            onNotificationEvent: () => { notifEvents += 1 },
+            onChatEvent: () => { chatEvents += 1 },
+            canPollNow: () => true,
+          })
+          mb.syncAccount(42, true)
+          assert.equal(mb.getCursorForChannel('/notification/42'), -1)
+
+          const runNextScheduledPoll = async () => {
+            const timer = scheduledTimers.find((t) => !t.cleared && !t.ran)
+            assert.ok(timer, 'expected scheduled MessageBus poll timer')
+            timer.ran = true
+            timer.fn()
+            await tick()
+            await tick()
+          }
+
+          // Poll 1: self-echo /notification/42 tagged lindoSuppressedEcho=true -> cursor advances to 105, callback NOT fired
+          pollPayloads.push({
+            ok: true,
+            data: {
+              liveConfirmed: true,
+              nextDelayMs: 1500,
+              messages: [
+                { channel: '/notification/42', message_id: 105, lindoSuppressedEcho: true, data: { unread_notifications: 0 } },
+              ],
+            },
+          })
+          await runNextScheduledPoll()
+          assert.equal(mb.getCursorForChannel('/notification/42'), 105, 'cursor MUST advance even when lindoSuppressedEcho=true')
+          assert.equal(notifEvents, 0, 'lindoSuppressedEcho=true MUST suppress onNotificationEvent callback')
+
+          // Poll 2: outgoing request carries advanced cursor 105; actionable /notification/42 (lindoSuppressedEcho omitted/false) fires callback
+          pollPayloads.push({
+            ok: true,
+            data: {
+              liveConfirmed: true,
+              nextDelayMs: 1500,
+              messages: [
+                { channel: '/notification/42', message_id: 106, lindoSuppressedEcho: false, data: { unread_notifications: 1 } },
+              ],
+            },
+          })
+          await runNextScheduledPoll()
+          assert.equal(dispatchedChannels[1]['/notification/42'], 105, 'next poll must send advanced cursor 105')
+          assert.equal(mb.getCursorForChannel('/notification/42'), 106)
+          assert.equal(notifEvents, 1, 'actionable /notification/42 push must invoke onNotificationEvent')
+
+          // Poll 3: mixed batch with suppressed notification echo + chat event -> both cursors advance, only chat callback fires
+          pollPayloads.push({
+            ok: true,
+            data: {
+              liveConfirmed: true,
+              nextDelayMs: 1500,
+              messages: [
+                { channel: '/notification/42', message_id: 107, lindoSuppressedEcho: true },
+                { channel: '/chat/user-tracking-state/42', message_id: 88 },
+              ],
+            },
+          })
+          await runNextScheduledPoll()
+          assert.equal(mb.getCursorForChannel('/notification/42'), 107)
+          assert.equal(mb.getCursorForChannel('/chat/user-tracking-state/42'), 88)
+          assert.equal(notifEvents, 1, 'suppressed notification echo in mixed batch must not fire onNotificationEvent')
+          assert.equal(chatEvents, 1, 'chat event in mixed batch must still fire onChatEvent')
+          mb.resetForSession()
+          assert.equal(mb.getCursorForChannel('/notification/42'), -1)
+        } finally {
+          global.setTimeout = origSetTimeout
+          global.clearTimeout = origClearTimeout
+          lib.LindoDiscourseClient.invokeCoreAsync = prevInvoke
+        }
+
+        // Index.refreshUnreadNotificationsQuietly 8,000ms minimum interval guard + session reset
+        const activeDC = lib.DiscourseClient
+        const { Index: ThrottleIndex } = load('pages/Index')
+        const origDateNow = Date.now
+        const origFetchNotifs = activeDC.fetchNotificationsPage
+        const origDeferred = activeDC.isDirectChatSnapshotLocallyDeferred
+        let fakeNow = 100_000
+        let quietNotifFetchCalls = 0
+        try {
+          Date.now = () => fakeNow
+          activeDC.isDirectChatSnapshotLocallyDeferred = () => false
+          activeDC.fetchNotificationsPage = async (_url, quiet) => {
+            assert.equal(quiet, true)
+            quietNotifFetchCalls += 1
+            return { ok: true, data: { items: [], nextPageUrl: '' }, errorMessage: '', challengeRequired: false }
+          }
+          const idx = Object.assign(new ThrottleIndex(), {
+            currentUser: { id: 42, username: 'jedilus' },
+            accountSessionSeq: 1,
+            notifRequestSeq: 0,
+            notifPollInFlight: false,
+            notificationsLoading: false,
+            notificationsLoadingMore: false,
+            notifPollNextAllowedMs: 0,
+            lastNotifPollMs: 0,
+            localReadFloors: new Map(),
+            mergeQuietNotificationsPageZero: noop,
+            reconcileUnreadFromNotifications: noop,
+          })
+          // 1st call from cold state (lastNotifPollMs=0) proceeds immediately
+          idx.refreshUnreadNotificationsQuietly()
+          await tick()
+          await tick()
+          assert.equal(quietNotifFetchCalls, 1)
+          assert.equal(idx.lastNotifPollMs, 100_000)
+
+          // Rapid ping-pong calls at +1.5s, +3s, and +7,999ms are strictly throttled
+          for (const delta of [1500, 3000, 7999]) {
+            fakeNow = 100_000 + delta
+            idx.refreshUnreadNotificationsQuietly()
+            await tick()
+            assert.equal(quietNotifFetchCalls, 1, `poll at +${delta}ms must be blocked by 8,000ms guard`)
+            assert.equal(idx.lastNotifPollMs, 100_000)
+          }
+
+          // At +8,000ms guard opens and updates lastNotifPollMs
+          fakeNow = 108_000
+          idx.refreshUnreadNotificationsQuietly()
+          await tick()
+          await tick()
+          assert.equal(quietNotifFetchCalls, 2)
+          assert.equal(idx.lastNotifPollMs, 108_000)
+
+          // Session change resets lastNotifPollMs=0 so new account's initial poll is not throttled by prior session
+          idx.resetAccountScopedState(false)
+          assert.equal(idx.lastNotifPollMs, 0)
+          idx.currentUser = { id: 99, username: 'bob' }
+          fakeNow = 109_000
+          idx.refreshUnreadNotificationsQuietly()
+          await tick()
+          await tick()
+          assert.equal(quietNotifFetchCalls, 3)
+          assert.equal(idx.lastNotifPollMs, 109_000)
+        } finally {
+          Date.now = origDateNow
+          activeDC.fetchNotificationsPage = origFetchNotifs
+          activeDC.isDirectChatSnapshotLocallyDeferred = origDeferred
+        }
+      }
+
+      // 11. Two-Tier Motion Contract (LinDoLoadingIndicator / LinDoMascot / LinDoWaveDots / LinearPulseLoadingFooter) & ProfileTabView 我的帖子 parity
+      {
+        const { buildLinDoPalette } = load('core/theme/LinDoPalette')
+        const {
+          LinDoMascot,
+          LinDoWaveDots,
+          LinDoLoadingIndicator,
+          LinearPulseLoadingFooter,
+        } = load('ui/LinDoMascot')
+        const standardPalette = buildLinDoPalette(false, 'WARM_ORANGE', false, 'lindo_default')
+        const lightweightPalette = buildLinDoPalette(false, 'WARM_ORANGE', true, 'lindo_default')
+        assert.equal(standardPalette.isLightweight, false)
+        assert.equal(lightweightPalette.isLightweight, true)
+
+        // Default user heavy-effects switch is OFF (enableAnimations === false):
+        // functional loading indicators MUST still animate whenever !palette.isLightweight!
+        const indicatorDefault = Object.assign(new LinDoLoadingIndicator(), {
+          palette: standardPalette,
+          enableAnimations: false,
+        })
+        assert.equal(indicatorDefault.shouldAnimateLoading(), true, 'LinDoLoadingIndicator must animate even when enableAnimations=false')
+        const indicatorLite = Object.assign(new LinDoLoadingIndicator(), {
+          palette: lightweightPalette,
+          enableAnimations: true,
+        })
+        assert.equal(indicatorLite.shouldAnimateLoading(), false, 'LinDoLoadingIndicator must stay static in lightweight theme')
+
+        const origSetTimeout = global.setTimeout
+        const origClearTimeout = global.clearTimeout
+        const pendingMotionTimers = []
+        try {
+          global.setTimeout = (fn, ms) => {
+            const t = { id: pendingMotionTimers.length + 8100, fn, ms, cleared: false }
+            pendingMotionTimers.push(t)
+            return t.id
+          }
+          global.clearTimeout = (id) => {
+            const hit = pendingMotionTimers.find((t) => t.id === id)
+            if (hit) hit.cleared = true
+          }
+
+          let mascotAnimCalls = 0
+          const mascotLoading = Object.assign(new LinDoMascot(), {
+            lightweight: false,
+            isLightweight: false,
+            state: 'loading',
+            animate: true,
+            enableAnimations: false,
+            isMounted: true,
+            getUIContext: () => ({ animateTo: (_p, fn) => { mascotAnimCalls += 1; fn() } }),
+          })
+          assert.equal(mascotLoading.shouldAnimate(), true, 'active loading LinDoMascot must animate when enableAnimations=false')
+          mascotLoading.scheduleMotionStart()
+          pendingMotionTimers.filter((t) => !t.cleared && !t.ran).forEach((t) => { t.ran = true; t.fn() })
+          assert.equal(mascotLoading.orbitAngle, 360)
+          assert.equal(mascotLoading.pulseHigh, false)
+          assert.ok(mascotAnimCalls >= 2)
+
+          // Resting empty mascot never animates
+          const mascotEmpty = Object.assign(new LinDoMascot(), {
+            lightweight: false,
+            isLightweight: false,
+            state: 'empty',
+            animate: true,
+            enableAnimations: true,
+          })
+          assert.equal(mascotEmpty.shouldAnimate(), false)
+
+          // Lightweight mascot never animates
+          const mascotLite = Object.assign(new LinDoMascot(), {
+            lightweight: false,
+            isLightweight: true,
+            state: 'loading',
+            animate: true,
+            enableAnimations: true,
+          })
+          assert.equal(mascotLite.shouldAnimate(), false)
+
+          // LinDoWaveDots animates with enableAnimations=false under standard palette, freezes under lightweight
+          let waveAnimCalls = 0
+          const waveStandard = Object.assign(new LinDoWaveDots(), {
+            lightweight: false,
+            isLightweight: false,
+            enableAnimations: false,
+            isMounted: true,
+            getUIContext: () => ({ animateTo: (_p, fn) => { waveAnimCalls += 1; fn() } }),
+          })
+          assert.equal(waveStandard.shouldAnimate(), true, 'LinDoWaveDots must animate when enableAnimations=false')
+          waveStandard.applyInitialPhase()
+          assert.deepEqual([waveStandard.phase0, waveStandard.phase1, waveStandard.phase2], [0, 0, 0])
+          waveStandard.scheduleMotionStart()
+          pendingMotionTimers.filter((t) => !t.cleared && !t.ran).forEach((t) => { t.ran = true; t.fn() })
+          assert.deepEqual([waveStandard.phase0, waveStandard.phase1, waveStandard.phase2], [1, 1, 1])
+          assert.equal(waveAnimCalls, 3)
+
+          const waveLite = Object.assign(new LinDoWaveDots(), {
+            lightweight: false,
+            isLightweight: true,
+            enableAnimations: true,
+          })
+          assert.equal(waveLite.shouldAnimate(), false)
+          waveLite.applyInitialPhase()
+          assert.deepEqual([waveLite.phase0, waveLite.phase1, waveLite.phase2], [0.5, 0.5, 0.5])
+
+          // LinearPulseLoadingFooter tail refresh spin animates when enableAnimations=false & !isLightweight
+          const footer = Object.assign(new LinearPulseLoadingFooter(), {
+            palette: standardPalette,
+            enableAnimations: false,
+            isRefreshingAtEnd: true,
+            isSpinMounted: true,
+            getUIContext: () => ({ animateTo: (_p, fn) => fn() }),
+          })
+          footer.scheduleTailSpin()
+          pendingMotionTimers.filter((t) => !t.cleared && !t.ran).forEach((t) => { t.ran = true; t.fn() })
+          assert.equal(footer.tailSpinAngle, 360)
+        } finally {
+          global.setTimeout = origSetTimeout
+          global.clearTimeout = origClearTimeout
+        }
+
+        // ProfileTabView 我的帖子 vs 我的动态 / 我的收藏 parity: switching into 我的帖子 immediately clears stale 我的动态 rows & sets activityLoading=true
+        const activeProfileDC = lib.DiscourseClient
+        const { ProfileTabView } = load('pages/ProfileTabView')
+        const origFetchActions = activeProfileDC.fetchUserActions
+        let resolveActions = null
+        try {
+          activeProfileDC.fetchUserActions = async (_owner, filter, offset) => {
+            return await new Promise((resolve) => {
+              resolveActions = (rows) => resolve({ ok: true, data: rows, errorMessage: '', challengeRequired: false, filter, offset })
+            })
+          }
+          const pv = Object.assign(new ProfileTabView(), {
+            disposed: false,
+            currentUser: { id: 7, username: 'jedilus' },
+            myTopicsOnly: false,
+            activityFilter: '1,4,5',
+            activityRows: [{ topicId: 900, postNumber: 3, title: '旧动态回帖', excerpt: 'stale', createdAtIso: '' }],
+            activityLoading: false,
+            activityError: 'old_err',
+          })
+          pv.openMyTopicsSheet()
+          assert.equal(pv.activeSheet, 'activity')
+          assert.equal(pv.myTopicsOnly, true)
+          assert.equal(pv.activityFilter, '4')
+          assert.equal(pv.activityRows.length, 0, 'switching from 我的动态 to 我的帖子 must immediately clear stale activity rows')
+          assert.equal(pv.activityLoading, true, 'openMyTopicsSheet must immediately enter loading state on frame 0')
+          assert.equal(pv.activityError, '')
+          assert.ok(typeof resolveActions === 'function')
+          resolveActions([{ topicId: 901, postNumber: 1, title: '我的主题', excerpt: 'body', createdAtIso: '' }])
+          await tick()
+          await tick()
+          assert.equal(pv.activityLoading, false)
+          assert.equal(pv.activityRows.length, 1)
+          assert.equal(pv.activityRows[0].topicId, 901)
+
+          // Manual Refresh in 我的帖子 immediately sets activityLoading=true again
+          pv.loadActivity(true)
+          assert.equal(pv.activityLoading, true, 'manual Refresh in 我的帖子 must set activityLoading=true immediately')
+          resolveActions([])
+          await tick()
+          await tick()
+          assert.equal(pv.activityLoading, false)
+          assert.equal(pv.activityRows.length, 0)
+        } finally {
+          activeProfileDC.fetchUserActions = origFetchActions
+        }
+      }
+
+      // 12. CommunityCustomization orderOnly ExpandableSettingRow 50.vp horizontal title alignment & reorder state machine
+      {
+        const {
+          CustomizationSetting,
+          DEFAULT_NAV_ORDER,
+          DEFAULT_DISCOVER_SECTION_ORDER,
+        } = load('ui/CommunityCustomization')
+
+        // Behavioral check on live CustomizationSetting reorder & summary methods
+        const updatedNav = []
+        const updatedDiscover = []
+        const cs = Object.assign(new CustomizationSetting(), {
+          orderOnly: true,
+          navOrder: DEFAULT_NAV_ORDER.slice(),
+          discoverSectionOrder: DEFAULT_DISCOVER_SECTION_ORDER.slice(),
+          onUpdateNavOrder: (next) => updatedNav.push(next),
+          onUpdateDiscoverSectionOrder: (next) => updatedDiscover.push(next),
+        })
+        assert.equal(cs.isNavOrderDefault(), true)
+        assert.equal(cs.isDiscoverOrderDefault(), true)
+        assert.ok(cs.navOrderSummary().length > 0)
+        assert.ok(cs.discoverOrderSummary().length > 0)
+        cs.draggingKey = 'HOME'
+        cs.dragStartIndex = 0
+        cs.dragOffsetY = 96 // move down 2 slots
+        cs.commitDragReorder()
+        if (cs.navDropAnimTimerId >= 0) {
+          clearTimeout(cs.navDropAnimTimerId)
+          cs.navDropAnimTimerId = -1
+        }
+        assert.equal(updatedNav.length, 1)
+        assert.deepEqual(updatedNav[0], ['DISCOVER', 'PUBLISH', 'HOME', 'MESSAGES', 'PROFILE'])
+
+        // AST layout-geometry analyzer across SettingsControls.ets & CommunityCustomization.ets:
+        // verifies all rows in Navigation & Interaction page align their titles at exact 50.vp (no 16.vp icon-less rows and no 66.vp double-padding).
+        const scanTokens = (srcText) => {
+          const sc = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, srcText)
+          const out = []
+          let k = sc.scan()
+          while (k !== ts.SyntaxKind.EndOfFileToken) {
+            out.push({ kind: k, text: sc.getTokenText(), start: sc.getTokenPos(), end: sc.getTextPos() })
+            k = sc.scan()
+          }
+          return out
+        }
+        const findClose = (toks, idx, openK, closeK) => {
+          let d = 0
+          for (let i = idx; i < toks.length; i += 1) {
+            if (toks[i].kind === openK) d += 1
+            else if (toks[i].kind === closeK) {
+              d -= 1
+              if (d === 0) return i
+            }
+          }
+          return -1
+        }
+        const extractBlockSlice = (srcText, structName, methodName) => {
+          const toks = scanTokens(srcText)
+          for (let i = 0; i < toks.length - 2; i += 1) {
+            if (toks[i].text === 'struct' && toks[i + 1].text === structName) {
+              const sOpen = toks.findIndex((t, idx) => idx > i + 1 && t.kind === ts.SyntaxKind.OpenBraceToken)
+              const sClose = findClose(toks, sOpen, ts.SyntaxKind.OpenBraceToken, ts.SyntaxKind.CloseBraceToken)
+              let depth = 1
+              for (let j = sOpen + 1; j < sClose; j += 1) {
+                if (toks[j].kind === ts.SyntaxKind.OpenBraceToken) depth += 1
+                else if (toks[j].kind === ts.SyntaxKind.CloseBraceToken) depth -= 1
+                else if (depth === 1 && toks[j].text === methodName && toks[j + 1]?.kind === ts.SyntaxKind.OpenParenToken) {
+                  const pClose = findClose(toks, j + 1, ts.SyntaxKind.OpenParenToken, ts.SyntaxKind.CloseParenToken)
+                  const bOpen = toks.findIndex((t, idx) => idx > pClose && t.kind === ts.SyntaxKind.OpenBraceToken)
+                  const bClose = findClose(toks, bOpen, ts.SyntaxKind.OpenBraceToken, ts.SyntaxKind.CloseBraceToken)
+                  return srcText.slice(toks[bOpen].start + 1, toks[bClose].end - 1)
+                }
+              }
+            }
+          }
+          throw new Error(`Missing ${structName}.${methodName}`)
+        }
+        const parseSimplePropsObj = (argText) => {
+          const sf = ts.createSourceFile('props.ts', `(${argText})`, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+          const stmt = sf.statements[0]
+          const expr = stmt && ts.isExpressionStatement(stmt) && ts.isParenthesizedExpression(stmt.expression)
+            ? stmt.expression.expression
+            : null
+          const out = {}
+          if (expr && ts.isObjectLiteralExpression(expr)) {
+            for (const prop of expr.properties) {
+              if (ts.isPropertyAssignment(prop)) {
+                const key = prop.name.getText(sf)
+                const init = prop.initializer
+                if (ts.isNumericLiteral(init)) out[key] = Number(init.text)
+                else if (ts.isStringLiteral(init)) out[key] = init.text
+                else if (init.kind === ts.SyntaxKind.TrueKeyword) out[key] = true
+                else if (init.kind === ts.SyntaxKind.FalseKeyword) out[key] = false
+                else if (ts.isConditionalExpression(init) && ts.isNumericLiteral(init.whenFalse)) {
+                  // When iconName is non-empty, `this.iconName.length === 0 ... ? 0 : 16` evaluates to whenFalse (16)
+                  out[key] = Number(init.whenFalse.text)
+                } else {
+                  out[key] = init.getText(sf)
+                }
+              }
+            }
+          }
+          return out
+        }
+        // Parse top-level ArkUI widget nodes `{ tag, callArg, bodyText, modifiers }` inside a block body
+        const parseArkUiNodes = (bodySrc) => {
+          const toks = scanTokens(bodySrc)
+          const nodes = []
+          let i = 0
+          while (i < toks.length) {
+            if (toks[i].kind === ts.SyntaxKind.Identifier && toks[i + 1]?.kind === ts.SyntaxKind.OpenParenToken) {
+              const tag = toks[i].text
+              const pClose = findClose(toks, i + 1, ts.SyntaxKind.OpenParenToken, ts.SyntaxKind.CloseParenToken)
+              const callArg = bodySrc.slice(toks[i + 1].start + 1, toks[pClose].end - 1).trim()
+              let cursor = pClose + 1
+              let bodyText = ''
+              if (toks[cursor]?.kind === ts.SyntaxKind.OpenBraceToken) {
+                const bClose = findClose(toks, cursor, ts.SyntaxKind.OpenBraceToken, ts.SyntaxKind.CloseBraceToken)
+                bodyText = bodySrc.slice(toks[cursor].start + 1, toks[bClose].end - 1)
+                cursor = bClose + 1
+              }
+              const modifiers = {}
+              while (
+                toks[cursor]?.kind === ts.SyntaxKind.DotToken &&
+                toks[cursor + 1]?.kind === ts.SyntaxKind.Identifier &&
+                toks[cursor + 2]?.kind === ts.SyntaxKind.OpenParenToken
+              ) {
+                const modName = toks[cursor + 1].text
+                const mClose = findClose(toks, cursor + 2, ts.SyntaxKind.OpenParenToken, ts.SyntaxKind.CloseParenToken)
+                const modArg = bodySrc.slice(toks[cursor + 2].start + 1, toks[mClose].end - 1).trim()
+                modifiers[modName] = modArg.startsWith('{') ? parseSimplePropsObj(modArg) : Number(modArg)
+                cursor = mClose + 1
+              }
+              nodes.push({
+                tag,
+                props: callArg.startsWith('{') ? parseSimplePropsObj(callArg) : callArg,
+                bodyText,
+                modifiers,
+              })
+              i = cursor
+              continue
+            }
+            i += 1
+          }
+          return nodes
+        }
+
+        const settingsControlsSrc = read('ui/SettingsControls')
+        const communityCustomSrc = read('ui/CommunityCustomization')
+
+        // 1) Measure SettingsToggleRow title X start (with leading icon)
+        const toggleBuildNodes = parseArkUiNodes(extractBlockSlice(settingsControlsSrc, 'SettingsToggleRow', 'build'))
+        const toggleHeaderRow = parseArkUiNodes(toggleBuildNodes[0].bodyText).find((n) => n.tag === 'Row')
+        const toggleRowSpace = Number(toggleHeaderRow.props.space || 0)
+        const togglePadLeft = Number(toggleHeaderRow.modifiers.padding?.left || 0)
+        const toggleIconNode = parseArkUiNodes(toggleHeaderRow.bodyText).find((n) => n.tag === 'LinDoIcon')
+        const toggleTitleLeftVp =
+          togglePadLeft +
+          Number(toggleIconNode.props.sizeVp) +
+          Number(toggleIconNode.modifiers.margin?.right || 0) +
+          toggleRowSpace
+        assert.equal(toggleTitleLeftVp, 50, 'SettingsToggleRow leading-icon title must start at 50.vp')
+
+        // 2) Measure ExpandableSettingRow title X start, expanded card padding, and divider inset
+        const expBuildNodes = parseArkUiNodes(extractBlockSlice(settingsControlsSrc, 'ExpandableSettingRow', 'build'))
+        const expInnerNodes = parseArkUiNodes(expBuildNodes[0].bodyText)
+        const expHeaderRow = expInnerNodes.find((n) => n.tag === 'Row')
+        const expHeaderChildren = parseArkUiNodes(expHeaderRow.bodyText)
+        const expRowSpace = Number(expHeaderRow.props.space || 0)
+        const expPadLeft = Number(expHeaderRow.modifiers.padding?.left || 0)
+        const expIconSize = Number(expHeaderChildren.find((n) => n.tag === 'LinDoIcon').props.sizeVp)
+        const expGapWidth = Number(expHeaderChildren.find((n) => n.tag === 'Column').modifiers.width)
+        const expandableTitleLeftVp = expPadLeft + expIconSize + expGapWidth + expRowSpace * 2
+        assert.equal(expandableTitleLeftVp, 50, 'ExpandableSettingRow title must start at 50.vp')
+
+        // 3) Measure CustomizationSetting in orderOnly mode (`我的 -> 导航与交互`)
+        const orderOnlyRootNodes = parseArkUiNodes(extractBlockSlice(communityCustomSrc, 'CustomizationSetting', 'orderOnlyRows'))
+        assert.equal(orderOnlyRootNodes.length, 1)
+        const orderOnlyColumn = orderOnlyRootNodes[0]
+        assert.equal(orderOnlyColumn.tag, 'Column')
+        const outerPadLeftVp = Number(orderOnlyColumn.modifiers.padding?.left || 0)
+        assert.equal(outerPadLeftVp, 0, 'orderOnly outer Column must NOT apply double 16.vp horizontal padding')
+        const orderOnlyChildren = parseArkUiNodes(orderOnlyColumn.bodyText)
+        assert.equal(orderOnlyChildren.length, 2, 'orderOnly must render exactly 2 ExpandableSettingRow entries')
+        assert.equal(orderOnlyChildren[0].tag, 'ExpandableSettingRow')
+        assert.equal(orderOnlyChildren[0].props.iconName, 'Layers')
+        assert.equal(orderOnlyChildren[0].props.title, '主导航栏排序')
+        assert.equal(orderOnlyChildren[0].props.showDivider, true)
+        assert.equal(outerPadLeftVp + expandableTitleLeftVp, toggleTitleLeftVp, '主导航栏排序 title must align at 50.vp')
+
+        assert.equal(orderOnlyChildren[1].tag, 'ExpandableSettingRow')
+        assert.equal(orderOnlyChildren[1].props.iconName, 'Compass')
+        assert.equal(orderOnlyChildren[1].props.title, '发现页板块排序')
+        assert.equal(orderOnlyChildren[1].props.showDivider, 'this.showDivider')
+        assert.equal(outerPadLeftVp + expandableTitleLeftVp, toggleTitleLeftVp, '发现页板块排序 title must align at 50.vp')
+
+        // 4) Non-orderOnly customizationBody keeps its 34.vp nested indent intact
+        const fullBodyNodes = parseArkUiNodes(extractBlockSlice(communityCustomSrc, 'CustomizationSetting', 'customizationBody'))
+        assert.equal(Number(fullBodyNodes[0].modifiers.padding?.left), 34)
+      }
+
+      // 13. Active EchDirect VPN transient physical-net gap (physNetId=0 & transient errno) single-track Core keepalive in EchGatewayBridge
+      {
+        const {
+          evaluateActiveEchDirectKeepalive,
+          resetActiveEchDirectKeepalive,
+        } = load('core/network/WebBridgeContract')
+        resetActiveEchDirectKeepalive('harmony_unit')
+
+        // Direct WebBridgeContract wrapper parity with Rust Core ug_evaluate_active_ech_direct_keepalive
+        const hit1 = evaluateActiveEchDirectKeepalive('ech_force_direct', true, true, true, 0, false, 0, 'harmony_unit')
+        assert.equal(hit1.decision, 'KeepActiveAndRetry')
+        assert.equal(hit1.keepActive, true)
+        assert.equal(hit1.retryAfterMs, 700)
+        assert.equal(hit1.consecutiveTransientHits, 1)
+        const hit2 = evaluateActiveEchDirectKeepalive('ech_force_direct', true, true, true, 0, false, 0, 'harmony_unit')
+        assert.equal(hit2.keepActive, true)
+        assert.equal(hit2.consecutiveTransientHits, 2)
+        const ready = evaluateActiveEchDirectKeepalive('ech_force_direct', true, true, true, 202, true, 0, 'harmony_unit')
+        assert.equal(ready.decision, 'BindReady')
+        assert.equal(ready.keepActive, false)
+        assert.equal(ready.consecutiveTransientHits, 0)
+        // Permanent lockdown errno EPERM(1) yields immediately without grace retries
+        const eperm = evaluateActiveEchDirectKeepalive('ech_force_direct', true, true, true, 202, false, 1, 'harmony_unit')
+        assert.equal(eperm.decision, 'YieldToSystem')
+        assert.equal(eperm.keepActive, false)
+        assert.equal(eperm.shouldYield, true)
+        resetActiveEchDirectKeepalive('harmony_unit')
+
+        // Full end-to-end EchGatewayBridge reconcileRoute harness:
+        // verifies ProxyController & local BoringSSL gateway stay intact across physNetId=0 / transient ENETUNREACH(101),
+        // hot-swap updateNetwork(newPhysId, true) on recovery, and yield cleanly on manual mode switch / EPERM(1) / >2 retries.
+        const prevConnection = lib.connection
+        const prevFileIo = lib.fileIo
+        const prevWebview = lib.webview
+        const prevDeviceInfo = lib.deviceInfo
+        const prevDefault = lib.default
+        const prevSessionSaveMode = lib.SessionStore.saveEchRoutingMode
+        const prevEchBridge = lib.EchGatewayBridge
+        const origSetTimeout = global.setTimeout
+        const origClearTimeout = global.clearTimeout
+
+        const fakeCaPem = '-----BEGIN CERTIFICATE-----\n' + 'M'.repeat(280) + '\n-----END CERTIFICATE-----'
+        const fakeKeyPem = '-----BEGIN PRIVATE KEY-----\n' + 'K'.repeat(200) + '\n-----END PRIVATE KEY-----'
+        let vpnActiveNow = true
+        let activePhysNets = [{ netId: 101, bearer: 1 }] // 1 = WIFI, 4 = VPN
+        let canBindMap = new Map([[101, { ok: true, errno: 0 }]])
+        let lastErrno = 0
+        let nativeRunning = false
+        let nativePort = 39893
+        let nativeRoute = 'stopped'
+        let nativeBoundNet = 0
+        let nativeBypass = false
+        let startCalls = 0
+        let stopCalls = 0
+        let applyProxyCalls = 0
+        let removeProxyCalls = 0
+        const updateNetworkCalls = []
+        const keepaliveTimers = []
+
+        try {
+          lib.SessionStore.saveEchRoutingMode = noop
+          lib.deviceInfo = { sdkApiVersion: 20, apiAvailable: () => true }
+          lib.fileIo = {
+            OpenMode: { CREATE: 1, WRITE_ONLY: 2, TRUNC: 4 },
+            accessSync: (p) => String(p).endsWith('ca_cert.pem') || String(p).endsWith('ca_key.pem'),
+            readTextSync: (p) => (String(p).endsWith('ca_cert.pem') ? fakeCaPem : fakeKeyPem),
+            mkdirSync: noop,
+            openSync: () => ({ fd: 1 }),
+            writeSync: noop,
+            closeSync: noop,
+            renameSync: noop,
+            unlinkSync: noop,
+          }
+          lib.connection = {
+            NetBearType: { BEARER_CELLULAR: 0, BEARER_WIFI: 1, BEARER_ETHERNET: 3, BEARER_VPN: 4 },
+            NetCap: { NET_CAPABILITY_INTERNET: 12 },
+            hasDefaultNetSync: () => true,
+            getDefaultNet: async () => ({ netId: vpnActiveNow ? 900 : 101 }),
+            getNetCapabilities: async (h) => {
+              if (h.netId === 900 && vpnActiveNow) {
+                return { bearerTypes: [4], networkCap: [12] }
+              }
+              const hit = activePhysNets.find((n) => n.netId === h.netId)
+              return { bearerTypes: hit ? [hit.bearer] : [1], networkCap: [12] }
+            },
+            getConnectionProperties: async (h) => ({
+              interfaceName: h.netId === 900 ? 'tun0' : ('wlan' + String(h.netId)),
+              domains: '',
+              dnses: [{ address: '223.5.5.5' }],
+              routes: [{ isDefaultRoute: true, destination: { address: { address: '0.0.0.0', family: 1 } }, gateway: { address: '192.168.1.1' } }],
+            }),
+            getAllNets: async () => {
+              const out = activePhysNets.map((n) => ({ netId: n.netId }))
+              if (vpnActiveNow) out.unshift({ netId: 900 })
+              return out
+            },
+            getDefaultHttpProxy: async () => ({ host: '', port: 0, exclusionList: [] }),
+            createNetConnection: () => ({ on: noop, register: noop, unregister: noop }),
+          }
+          class MockProxyConfig {
+            constructor() { this.rules = [] }
+            insertProxyRule(r) { this.rules.push(r) }
+            insertDirectRule() { this.rules.push('direct') }
+          }
+          lib.webview = {
+            ...(prevWebview || {}),
+            ProxyConfig: MockProxyConfig,
+            ProxyController: {
+              applyProxyOverride: (_cfg, cb) => {
+                applyProxyCalls += 1
+                cb()
+              },
+              removeProxyOverride: (cb) => {
+                removeProxyCalls += 1
+                cb()
+              },
+            },
+          }
+          lib.default = {
+            ...hostLindoCoreAddon,
+            generateCaJson: () => JSON.stringify({ certPem: fakeCaPem, keyPem: fakeKeyPem }),
+            startGatewayWithMode: (_c, _k, routeMode, _ph, _pp, netHandle = 0, bypassVpn = false) => {
+              startCalls += 1
+              nativeRunning = true
+              nativeRoute = routeMode === 0 ? 'ech_direct' : 'system_tls_bridge'
+              nativeBoundNet = netHandle
+              nativeBypass = Boolean(bypassVpn)
+              return nativePort
+            },
+            setRouteMode: (routeMode) => {
+              nativeRoute = routeMode === 0 ? 'ech_direct' : 'system_tls_bridge'
+              return true
+            },
+            updateNetwork: (netHandle, bypassVpn) => {
+              nativeBoundNet = netHandle
+              nativeBypass = Boolean(bypassVpn)
+              updateNetworkCalls.push({ netHandle, bypassVpn: Boolean(bypassVpn) })
+            },
+            canBindNetwork: (netHandle) => {
+              const entry = canBindMap.get(netHandle) || { ok: false, errno: 64 }
+              lastErrno = entry.ok ? 0 : entry.errno
+              return entry.ok
+            },
+            notifyNetworkChanged: noop,
+            stopGateway: () => {
+              stopCalls += 1
+              nativeRunning = false
+              nativeRoute = 'stopped'
+            },
+            getStatusJson: () => JSON.stringify({
+              active: nativeRunning,
+              listenPort: nativeRunning ? nativePort : 0,
+              routeMode: nativeRoute,
+              stickyIp: '104.26.10.233',
+              bypassVpnRequested: nativeBypass,
+              bypassVpnBound: nativeBypass && nativeBoundNet > 0,
+              lastBindErrno: lastErrno,
+              echHandshakeCount: 3,
+              lastEchAccepted: true,
+              lastError: '',
+            }),
+          }
+          global.setTimeout = (fn, ms) => {
+            if (ms === 700) {
+              const t = { id: keepaliveTimers.length + 9500, fn, ms, cleared: false }
+              keepaliveTimers.push(t)
+              return t.id
+            }
+            return origSetTimeout(fn, ms)
+          }
+          global.clearTimeout = (id) => {
+            const hit = keepaliveTimers.find((t) => t.id === id)
+            if (hit) {
+              hit.cleared = true
+              return
+            }
+            origClearTimeout(id)
+          }
+
+          const { EchGatewayBridge: LiveBridge } = load('core/network/EchGatewayBridge')
+          resetActiveEchDirectKeepalive('harmony')
+          LiveBridge.appContext = { filesDir: '/tmp/lindo_harmony_ech_test' }
+          LiveBridge.snapshot.supported = true
+          LiveBridge.snapshot.apiLevel = 20
+          LiveBridge.snapshot.mode = 'ech_force_direct'
+
+          // Step 1: Initial reconcile on Wi-Fi 101 under VPN -> starts EchDirect & applies ProxyController once
+          await LiveBridge.enqueueReconcile('cold_start', false)
+          assert.equal(LiveBridge.isEchDirectActive(), true)
+          assert.equal(startCalls, 1)
+          assert.equal(applyProxyCalls, 1)
+          assert.equal(removeProxyCalls, 0)
+          assert.equal(stopCalls, 0)
+          assert.equal(nativeBoundNet, 101)
+
+          // Step 2: Doze wake cell->wifi gap: physical NIC list transiently empty (physNetId === 0) on probes 1 & 2
+          activePhysNets = []
+          await LiveBridge.enqueueReconcile('net_lost', true)
+          assert.equal(LiveBridge.isEchDirectActive(), true, 'Probe 1 (physNetId=0) must keep EchDirect active')
+          assert.equal(LiveBridge.getSnapshot().vpnLockdownYielded, false)
+          assert.equal(stopCalls, 0, 'Probe 1 must NOT stop BoringSSL gateway')
+          assert.equal(removeProxyCalls, 0, 'Probe 1 must NOT clear ArkWeb ProxyController')
+          assert.equal(keepaliveTimers.filter((t) => !t.cleared).length, 1, 'Probe 1 must schedule +700ms retry')
+
+          await LiveBridge.enqueueReconcile('transient_phys_keepalive_retry', true)
+          assert.equal(LiveBridge.isEchDirectActive(), true, 'Probe 2 (physNetId=0) must keep EchDirect active')
+          assert.equal(stopCalls, 0)
+          assert.equal(removeProxyCalls, 0)
+
+          // Step 3: Physical Wi-Fi 202 comes online before probe 3 -> hot-updates network binding without stopping gateway or ProxyController!
+          activePhysNets = [{ netId: 202, bearer: 1 }]
+          canBindMap.set(202, { ok: true, errno: 0 })
+          await LiveBridge.enqueueReconcile('transient_phys_keepalive_retry', true)
+          assert.equal(LiveBridge.isEchDirectActive(), true)
+          assert.equal(LiveBridge.getSnapshot().vpnLockdownYielded, false)
+          assert.equal(stopCalls, 0, 'recovery must hot-swap NIC without stopping gateway')
+          assert.equal(removeProxyCalls, 0, 'recovery must never clear ProxyController')
+          assert.deepEqual(updateNetworkCalls[updateNetworkCalls.length - 1], { netHandle: 202, bypassVpn: true })
+          assert.equal(keepaliveTimers.filter((t) => !t.cleared).length, 0, 'recovery must clear pending keepalive retry timer')
+
+          // Step 4: Transient bind errno ENETUNREACH(101) keeps active on hit 1, then manual switch to smart_auto yields immediately (never stuck!)
+          canBindMap.set(202, { ok: false, errno: 101 })
+          await LiveBridge.enqueueReconcile('net_caps_changed', true)
+          assert.equal(LiveBridge.isEchDirectActive(), true, 'transient ENETUNREACH(101) hit 1 must keep active')
+          assert.equal(removeProxyCalls, 0)
+          await LiveBridge.setRoutingMode('smart_auto')
+          assert.equal(LiveBridge.isEchDirectActive(), false, 'manual mode switch to smart_auto under VPN must never stay stuck in KeepActiveAndRetry')
+          assert.equal(removeProxyCalls, 1, 'smart_auto under VPN must clear ArkWeb ProxyOverride')
+
+          // Step 5: Re-establish EchDirect on force_direct, then verify >2 exhausted physNetId=0 probes AND permanent EPERM(1) both yield cleanly
+          canBindMap.set(202, { ok: true, errno: 0 })
+          await LiveBridge.setRoutingMode('ech_force_direct')
+          assert.equal(LiveBridge.isEchDirectActive(), true)
+          const removesBeforeExhaust = removeProxyCalls
+          activePhysNets = []
+          await LiveBridge.enqueueReconcile('net_lost', true) // hit 1 -> keep
+          await LiveBridge.enqueueReconcile('transient_phys_keepalive_retry', true) // hit 2 -> keep
+          assert.equal(LiveBridge.isEchDirectActive(), true)
+          assert.equal(removeProxyCalls, removesBeforeExhaust)
+          await LiveBridge.enqueueReconcile('transient_phys_keepalive_retry', true) // hit 3 -> budget exhausted -> YieldToSystem!
+          assert.equal(LiveBridge.isEchDirectActive(), false, '3rd consecutive physNetId=0 probe must yield to system')
+          assert.equal(LiveBridge.getSnapshot().vpnLockdownYielded, true)
+          assert.equal(removeProxyCalls, removesBeforeExhaust + 1)
+
+          // Re-establish and test permanent EPERM(1) immediate yield on 1st hit
+          activePhysNets = [{ netId: 303, bearer: 1 }]
+          canBindMap.set(303, { ok: true, errno: 0 })
+          await LiveBridge.enqueueReconcile('net_available', true)
+          assert.equal(LiveBridge.isEchDirectActive(), true)
+          const removesBeforeEperm = removeProxyCalls
+          canBindMap.set(303, { ok: false, errno: 1 }) // EPERM(1) VPN lockdown
+          await LiveBridge.enqueueReconcile('net_caps_changed', true)
+          assert.equal(LiveBridge.isEchDirectActive(), false, 'permanent EPERM(1) must yield immediately on 1st probe')
+          assert.equal(LiveBridge.getSnapshot().vpnLockdownYielded, true)
+          assert.equal(removeProxyCalls, removesBeforeEperm + 1)
+
+          LiveBridge.destroy()
+        } finally {
+          global.setTimeout = origSetTimeout
+          global.clearTimeout = origClearTimeout
+          lib.connection = prevConnection
+          lib.fileIo = prevFileIo
+          lib.webview = prevWebview
+          lib.deviceInfo = prevDeviceInfo
+          lib.default = prevDefault
+          lib.SessionStore.saveEchRoutingMode = prevSessionSaveMode
+          lib.EchGatewayBridge = prevEchBridge
+          resetActiveEchDirectKeepalive('harmony')
         }
       }
     }

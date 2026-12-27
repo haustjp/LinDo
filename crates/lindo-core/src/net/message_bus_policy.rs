@@ -16,6 +16,186 @@ pub const MESSAGE_BUS_CHALLENGE_SUSPEND_THRESHOLD: u32 = 3;
 pub const MESSAGE_BUS_TRANSPORT_SUSPEND_THRESHOLD: u32 = 3;
 pub const MESSAGE_BUS_DISCOVERY_COOLDOWN_MS: i64 = 30 * 60 * 1_000;
 pub const MESSAGE_BUS_AUTH_REFRESH_COOLDOWN_MS: i64 = 30 * 60 * 1_000;
+pub const MESSAGE_BUS_NOTIFICATION_ECHO_WINDOW_MS: i64 = 6_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotificationPushAction {
+    Actionable,
+    SuppressSelfEcho,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotificationPushSummary {
+    pub unread_notifications: u64,
+    pub unread_high_priority_notifications: u64,
+    pub all_unread_notifications_count: u64,
+    pub unread_private_messages: u64,
+    pub new_personal_messages_notifications_count: u64,
+    pub grouped_unread_total: u64,
+    pub grouped_unread_entries: Vec<(String, u64)>,
+    pub last_notification_id: Option<i64>,
+    pub last_notification_unread: bool,
+    pub recent: Vec<(i64, bool)>,
+}
+
+impl NotificationPushSummary {
+    pub fn is_all_zero_unread(&self) -> bool {
+        self.unread_notifications == 0
+            && self.unread_high_priority_notifications == 0
+            && self.all_unread_notifications_count == 0
+            && self.unread_private_messages == 0
+            && self.new_personal_messages_notifications_count == 0
+            && self.grouped_unread_total == 0
+            && !self.last_notification_unread
+            && self.recent.iter().all(|&(_, is_read)| is_read)
+    }
+
+    pub fn head_notification_id(&self) -> Option<i64> {
+        self.last_notification_id
+            .or_else(|| self.recent.first().map(|&(id, _)| id))
+    }
+
+    pub fn has_new_id_or_recent_since(&self, prev: &Self) -> bool {
+        match (prev.head_notification_id(), self.head_notification_id()) {
+            (Some(old_id), Some(new_id)) if new_id != old_id => return true,
+            (None, Some(_)) => return true,
+            _ => {}
+        }
+        if !self.recent.is_empty() {
+            if prev.recent.is_empty() {
+                return true;
+            }
+            if self.recent.first().map(|&(id, _)| id) != prev.recent.first().map(|&(id, _)| id) {
+                return true;
+            }
+            for &(id, _) in &self.recent {
+                if !prev.recent.iter().any(|&(old_id, _)| old_id == id) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+fn read_optional_non_negative_count(
+    obj: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Option<u64>, ()> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            if let Some(u) = v.as_u64() {
+                Ok(Some(u))
+            } else if let Some(i) = v.as_i64() {
+                if i >= 0 {
+                    Ok(Some(i as u64))
+                } else {
+                    Err(())
+                }
+            } else {
+                Err(())
+            }
+        }
+    }
+}
+
+/// Parses Discourse `/notification/{uid}` MessageBus payloads into a normalized semantic summary.
+/// Returns `None` for non-object or unknown/malformed payloads lacking all standard unread counters
+/// so the caller can Fail-Open (with bounded 6s duplicate debounce).
+pub fn parse_notification_push_summary(data: &Value) -> Option<NotificationPushSummary> {
+    let obj = data.as_object()?;
+    let c_unread = read_optional_non_negative_count(obj, "unread_notifications").ok()?;
+    let c_hp =
+        read_optional_non_negative_count(obj, "unread_high_priority_notifications").ok()?;
+    let c_all = read_optional_non_negative_count(obj, "all_unread_notifications_count").ok()?;
+    let c_pm = read_optional_non_negative_count(obj, "unread_private_messages").ok()?;
+    let c_new_pm =
+        read_optional_non_negative_count(obj, "new_personal_messages_notifications_count").ok()?;
+
+    if c_unread.is_none()
+        && c_hp.is_none()
+        && c_all.is_none()
+        && c_pm.is_none()
+        && c_new_pm.is_none()
+    {
+        return None;
+    }
+
+    let mut grouped_unread_total = 0u64;
+    let mut grouped_unread_entries = Vec::new();
+    if let Some(Value::Object(gmap)) = obj.get("grouped_unread_notifications") {
+        for (k, v) in gmap {
+            let cnt = v
+                .as_u64()
+                .or_else(|| v.as_i64().filter(|&n| n >= 0).map(|n| n as u64))?;
+            if cnt > 0 {
+                grouped_unread_total = grouped_unread_total.saturating_add(cnt);
+                grouped_unread_entries.push((k.clone(), cnt));
+            }
+        }
+        grouped_unread_entries.sort_by(|a, b| a.0.cmp(&b.0));
+    }
+
+    let (last_notification_id, last_notification_unread) = match obj.get("last_notification") {
+        Some(Value::Object(ln)) => {
+            let inner = ln
+                .get("notification")
+                .and_then(Value::as_object)
+                .unwrap_or(ln);
+            let id = inner.get("id").and_then(Value::as_i64).filter(|&v| v > 0);
+            let unread = inner.get("read").and_then(Value::as_bool) == Some(false);
+            (id, unread)
+        }
+        _ => (None, false),
+    };
+
+    let mut recent = Vec::new();
+    if let Some(Value::Array(arr)) = obj.get("recent") {
+        for entry in arr.iter().take(20) {
+            if let Some(pair) = entry.as_array() {
+                if let Some(id) = pair.first().and_then(Value::as_i64).filter(|&v| v > 0) {
+                    let is_read = pair.get(1).and_then(Value::as_bool).unwrap_or(true);
+                    recent.push((id, is_read));
+                }
+            } else if let Some(eobj) = entry.as_object() {
+                if let Some(id) = eobj.get("id").and_then(Value::as_i64).filter(|&v| v > 0) {
+                    let is_read = eobj.get("read").and_then(Value::as_bool).unwrap_or(true);
+                    recent.push((id, is_read));
+                }
+            } else if let Some(id) = entry.as_i64().filter(|&v| v > 0) {
+                recent.push((id, true));
+            }
+        }
+    }
+
+    Some(NotificationPushSummary {
+        unread_notifications: c_unread.unwrap_or(0),
+        unread_high_priority_notifications: c_hp.unwrap_or(0),
+        all_unread_notifications_count: c_all.unwrap_or(0),
+        unread_private_messages: c_pm.unwrap_or(0),
+        new_personal_messages_notifications_count: c_new_pm.unwrap_or(0),
+        grouped_unread_total,
+        grouped_unread_entries,
+        last_notification_id,
+        last_notification_unread,
+        recent,
+    })
+}
+
+#[derive(Debug, Clone)]
+struct ObservedNotificationFrame {
+    channel: String,
+    summary: NotificationPushSummary,
+    handled_at_ms: i64,
+}
+
+#[derive(Debug, Clone)]
+struct ObservedUnknownNotificationFrame {
+    channel: String,
+    payload: Value,
+    handled_at_ms: i64,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -197,6 +377,12 @@ pub struct MessageBusPolicyState {
     pub backoff_until_ms: i64,
     pub last_discovery_attempt_ms: i64,
     pub last_auth_refresh_ms: i64,
+    last_local_notifications_activity_ms: i64,
+    local_notifications_in_flight: u32,
+    last_local_mark_read_ms: i64,
+    local_mark_read_in_flight: u32,
+    last_notification_frame: Option<ObservedNotificationFrame>,
+    last_unknown_notification_frame: Option<ObservedUnknownNotificationFrame>,
 }
 
 impl MessageBusPolicyState {
@@ -492,6 +678,203 @@ impl MessageBusPolicyState {
         self.backoff_until_ms = 0;
         self.last_discovery_attempt_ms = 0;
         self.last_auth_refresh_ms = 0;
+        self.last_local_notifications_activity_ms = 0;
+        self.local_notifications_in_flight = 0;
+        self.last_local_mark_read_ms = 0;
+        self.local_mark_read_in_flight = 0;
+        self.last_notification_frame = None;
+        self.last_unknown_notification_frame = None;
+    }
+
+    /// Records local notification activity (`fetch_notifications_page` first page or
+    /// `mark_notifications_read`) so self-echo `/notification/{uid}` frames pushed by Discourse
+    /// within `MESSAGE_BUS_NOTIFICATION_ECHO_WINDOW_MS` (6,000ms) are suppressed cleanly.
+    pub fn note_local_notifications_activity(&mut self, now_ms: i64, in_flight: bool) {
+        self.note_local_notifications_op(now_ms, in_flight, true);
+    }
+
+    pub(crate) fn note_local_notifications_op(
+        &mut self,
+        now_ms: i64,
+        in_flight: bool,
+        can_clear_unread: bool,
+    ) {
+        if in_flight {
+            self.last_local_notifications_activity_ms = now_ms;
+            self.local_notifications_in_flight =
+                self.local_notifications_in_flight.saturating_add(1);
+            if can_clear_unread {
+                self.last_local_mark_read_ms = now_ms;
+                self.local_mark_read_in_flight =
+                    self.local_mark_read_in_flight.saturating_add(1);
+            }
+        } else {
+            self.local_notifications_in_flight =
+                self.local_notifications_in_flight.saturating_sub(1);
+            if can_clear_unread {
+                self.local_mark_read_in_flight =
+                    self.local_mark_read_in_flight.saturating_sub(1);
+                self.last_local_mark_read_ms = now_ms;
+                self.last_local_notifications_activity_ms = now_ms;
+            } else {
+                let unread_arrived_since_dispatch =
+                    self.last_notification_frame.as_ref().is_some_and(|f| {
+                        !f.summary.is_all_zero_unread()
+                            && f.handled_at_ms >= self.last_local_notifications_activity_ms
+                    });
+                if !unread_arrived_since_dispatch {
+                    self.last_local_notifications_activity_ms = now_ms;
+                }
+            }
+        }
+    }
+
+    pub fn classify_notification_push(
+        &mut self,
+        data: &Value,
+        now_ms: i64,
+    ) -> NotificationPushAction {
+        self.classify_notification_push_for_channel("/notification/_", data, now_ms)
+    }
+
+    pub fn classify_notification_push_for_channel(
+        &mut self,
+        channel: &str,
+        data: &Value,
+        now_ms: i64,
+    ) -> NotificationPushAction {
+        let norm_channel = channel.trim();
+        let Some(summary) = parse_notification_push_summary(data) else {
+            // Unknown or malformed payload: Fail-Open outside the 6,000ms duplicate debounce window;
+            // suppress consecutive identical unknown frames within 6,000ms to prevent ping-pong loops.
+            if let Some(prev_unk) = self.last_unknown_notification_frame.as_ref() {
+                if prev_unk.channel == norm_channel
+                    && prev_unk.payload == *data
+                    && now_ms >= prev_unk.handled_at_ms
+                    && now_ms.saturating_sub(prev_unk.handled_at_ms)
+                        < MESSAGE_BUS_NOTIFICATION_ECHO_WINDOW_MS
+                {
+                    return NotificationPushAction::SuppressSelfEcho;
+                }
+            }
+            self.last_notification_frame = None;
+            self.last_unknown_notification_frame = Some(ObservedUnknownNotificationFrame {
+                channel: norm_channel.to_string(),
+                payload: data.clone(),
+                handled_at_ms: now_ms,
+            });
+            return NotificationPushAction::Actionable;
+        };
+
+        self.last_unknown_notification_frame = None;
+
+        let within_local_fetch_or_mark = self.local_notifications_in_flight > 0
+            || (self.last_local_notifications_activity_ms > 0
+                && now_ms >= self.last_local_notifications_activity_ms
+                && now_ms.saturating_sub(self.last_local_notifications_activity_ms)
+                    <= MESSAGE_BUS_NOTIFICATION_ECHO_WINDOW_MS);
+
+        let within_local_mark_read = self.local_mark_read_in_flight > 0
+            || (self.last_local_mark_read_ms > 0
+                && now_ms >= self.last_local_mark_read_ms
+                && now_ms.saturating_sub(self.last_local_mark_read_ms)
+                    <= MESSAGE_BUS_NOTIFICATION_ECHO_WINDOW_MS);
+
+        let prev_same_channel = self
+            .last_notification_frame
+            .as_ref()
+            .filter(|f| f.channel == norm_channel);
+
+        // Rule B (pure duplicate frame): full semantic fingerprint (all unread counts +
+        // `last_notification_id` + `recent` summary) is identical to the previous handled
+        // `/notification/{uid}` frame within 6,000ms (or within 6,000ms of local notification fetch).
+        if let Some(prev) = prev_same_channel {
+            let within_prev_frame_6s = now_ms >= prev.handled_at_ms
+                && now_ms.saturating_sub(prev.handled_at_ms)
+                    <= MESSAGE_BUS_NOTIFICATION_ECHO_WINDOW_MS;
+            if prev.summary == summary && (within_prev_frame_6s || within_local_fetch_or_mark) {
+                return NotificationPushAction::SuppressSelfEcho;
+            }
+        }
+
+        // Rule A (zero-unread self-echo): all unread counts == 0, no new unseen
+        // `last_notification_id` or unread `recent` item, AND (within 6,000ms of local
+        // `fetch_notifications_page` / `mark_notifications_read` OR matching previously observed
+        // zero-unread fingerprint).
+        if summary.is_all_zero_unread() {
+            let has_new_unseen_id_or_recent = match prev_same_channel {
+                Some(prev) => summary.has_new_id_or_recent_since(&prev.summary),
+                None => false,
+            };
+            let prev_was_nonzero_unread =
+                prev_same_channel.is_some_and(|prev| !prev.summary.is_all_zero_unread());
+            let matches_prev_zero_fingerprint = prev_same_channel
+                .is_some_and(|prev| prev.summary.is_all_zero_unread() && prev.summary == summary);
+            let eligible_local_echo = if prev_was_nonzero_unread {
+                within_local_mark_read
+            } else {
+                within_local_fetch_or_mark
+            };
+            if !has_new_unseen_id_or_recent
+                && (eligible_local_echo || matches_prev_zero_fingerprint)
+            {
+                if prev_same_channel.map(|p| &p.summary) != Some(&summary) {
+                    self.last_notification_frame = Some(ObservedNotificationFrame {
+                        channel: norm_channel.to_string(),
+                        summary,
+                        handled_at_ms: now_ms,
+                    });
+                }
+                return NotificationPushAction::SuppressSelfEcho;
+            }
+        }
+
+        // Otherwise `Actionable` (any unread count delta including `1 -> 0` read-elsewhere,
+        // new `last_notification_id` / `recent` head change, or first unseen state).
+        if !summary.is_all_zero_unread() {
+            if self.local_notifications_in_flight == 0 {
+                self.last_local_notifications_activity_ms = 0;
+            }
+            if self.local_mark_read_in_flight == 0 {
+                self.last_local_mark_read_ms = 0;
+            }
+        }
+        self.last_notification_frame = Some(ObservedNotificationFrame {
+            channel: norm_channel.to_string(),
+            summary,
+            handled_at_ms: now_ms,
+        });
+        NotificationPushAction::Actionable
+    }
+
+    /// Annotates a MessageBus batch in-place: attaches `"lindoSuppressedEcho": true` on any
+    /// `/notification/{uid}` message classified as `SuppressSelfEcho` while preserving the full
+    /// message object & `message_id` so client cursors always advance without stalling.
+    pub fn annotate_poll_messages(&mut self, messages: &mut [Value], now_ms: i64) {
+        for msg in messages.iter_mut() {
+            let Some(obj) = msg.as_object_mut() else {
+                continue;
+            };
+            let Some(channel) = obj
+                .get("channel")
+                .and_then(Value::as_str)
+                .filter(|ch| {
+                    ch.starts_with("/notification/") && ch.len() > "/notification/".len()
+                })
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            let data = obj.get("data").cloned().unwrap_or(Value::Null);
+            match self.classify_notification_push_for_channel(&channel, &data, now_ms) {
+                NotificationPushAction::SuppressSelfEcho => {
+                    obj.insert("lindoSuppressedEcho".to_string(), Value::Bool(true));
+                }
+                NotificationPushAction::Actionable => {
+                    obj.remove("lindoSuppressedEcho");
+                }
+            }
+        }
     }
 
     pub fn fallback_polling_needed(&self) -> bool {

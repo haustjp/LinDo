@@ -394,33 +394,27 @@ mod tests {
         let mut net = UnifiedNetEngineState::default();
         assert!(!net.note_timings_hard_challenge(Some("cf_a"), "wifi_a", 1_000));
         assert!(!net.note_timings_hard_challenge(Some("cf_a"), "wifi_a", 1_000));
-        assert!(net.note_timings_hard_challenge(Some("cf_a"), "wifi_a", 1_000));
-        assert_eq!(net.reading_sync_status()["readingSyncVerifyNeeded"], true);
+        assert!(!net.note_timings_hard_challenge(Some("cf_a"), "wifi_a", 1_000));
+        assert_eq!(net.reading_sync_status()["readingSyncVerifyNeeded"], false);
         assert_eq!(net.reading_sync_status()["hasUnresolved"], true);
 
         net.dismiss_reading_sync_verify_hint(Some("cf_a"), "wifi_a", 1_000);
         assert_eq!(net.reading_sync_status()["readingSyncVerifyNeeded"], false);
-        // Same cf_clearance or cleared null ticket remains suppressed on same network within 30m snooze
+        assert!(net.reading_sync_status()["snoozedUntilMs"].as_i64().unwrap_or(0) > 1_000);
         assert!(!net.note_timings_hard_challenge(Some("cf_a"), "wifi_a", 2_000));
         assert!(!net.note_timings_hard_challenge(None, "wifi_a", 2_000));
-        assert!(!net.note_timings_hard_challenge(None, "wifi_a", 2_000));
-        assert!(!net.note_timings_hard_challenge(None, "wifi_a", 2_000));
-        // Brand-new non-empty ticket resets streak and re-alerts on its 3rd hard challenge
         assert!(!net.note_timings_hard_challenge(Some("cf_b"), "wifi_a", 3_000));
         assert!(!net.note_timings_hard_challenge(Some("cf_b"), "wifi_a", 3_000));
-        assert!(net.note_timings_hard_challenge(Some("cf_b"), "wifi_a", 3_000));
+        assert!(!net.note_timings_hard_challenge(Some("cf_b"), "wifi_a", 3_000));
 
         net.arm_reading_sync_force_verify();
         assert!(net.consume_force_refresh_clearance_on_next_manual_verify());
         assert!(!net.consume_force_refresh_clearance_on_next_manual_verify());
         net.on_verification_finished_without_pass("wifi_a", 10_000);
         assert!(!net.note_timings_hard_challenge(None, "wifi_a", 20_000));
-        assert!(!net.note_timings_hard_challenge(None, "wifi_a", 20_000));
-        assert!(!net.note_timings_hard_challenge(None, "wifi_a", 20_000));
         let after_16m = 10_000 + 16 * 60_000;
         assert!(!net.note_timings_hard_challenge(None, "wifi_a", after_16m));
-        assert!(!net.note_timings_hard_challenge(None, "wifi_a", after_16m));
-        assert!(net.note_timings_hard_challenge(None, "wifi_a", after_16m));
+        assert_eq!(net.reading_sync_status()["readingSyncVerifyNeeded"], false);
 
         // ReadingTimingBackoff 120s -> 240s -> 300s + <4s dedupe + idle reset
         assert_eq!(net.screentrack.lock().unwrap().timing_backoff.record(1, 10_000), 120_000);

@@ -25,6 +25,8 @@ export interface TimingsSendResult {
   challengeRequired: boolean;
   retryAfterMs: number;
   transientError: boolean;
+  status?: number;
+  unauthenticated?: boolean;
 }
 
 export class RawPostEditSnapshot {

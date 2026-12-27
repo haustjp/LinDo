@@ -291,10 +291,10 @@ class ForumChallengeIsolationTest {
     @Test fun backgroundHitCannotExtendAnOldForegroundHint() {
         val detector = ChallengeLoopDetector()
         detector.noteVerifyPassed(1000)
-        detector.noteVerifyPassed(2000)
-        assertTrue(detector.noteChallenge429(3000))
-        assertFalse(detector.noteChallenge429(604_000, background = true))
-        assertEquals(1, detector.recentChallenge429Count(604_000))
+        detector.noteVerifyPassed(4000)
+        assertTrue(detector.noteChallenge429(5000))
+        assertFalse(detector.noteChallenge429(606_000, background = true))
+        assertEquals(1, detector.recentChallenge429Count(606_000))
     }
 
     @Test fun automaticParentPreviewsBackOffWithoutConsumingForegroundRecovery() = runBlocking {
@@ -426,10 +426,13 @@ class ForumChallengeIsolationTest {
         assertEquals(77, drained.topicId)
         assertEquals(1_500, drained.timingsMs[1])
 
-        // 3. ECH sticky IP rotation triggers once per 60s when challenge-429 repeats < 90s after verify pass
+        // 3. ECH sticky IP rotation requires >= 2 post-pass challenge hits (preserving verified edge on a single 429)
+        //    and debounces once per 60s
         val det = ChallengeLoopDetector()
         val t0 = 500_000L
         det.noteVerifyPassed(t0)
+        det.noteChallenge429(t0 + 11_000L)
+        assertFalse(det.shouldRotateEchStickyIpOnChallenge429(echActive = true, verifying = false, nowMs = t0 + 11_000L))
         det.noteChallenge429(t0 + 13_000L)
         assertFalse(det.shouldRotateEchStickyIpOnChallenge429(echActive = false, verifying = false, nowMs = t0 + 13_000L))
         assertFalse(det.shouldRotateEchStickyIpOnChallenge429(echActive = true, verifying = true, nowMs = t0 + 13_000L))

@@ -1,10 +1,20 @@
 package do_.linux.lindo
 
+import do_.linux.lindo.core.connect.ScreenTrackEngine
+import do_.linux.lindo.core.network.LinuxDoRepository
+import do_.linux.lindo.core.network.NetworkPolicyEngine
 import do_.linux.lindo.ech.EchGatewayManager
 import do_.linux.lindo.ech.EchGatewayManager.RuntimeBindErrnoDisposition
+import do_.linux.lindo.ui.PlatformSessionRecovery
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -114,5 +124,316 @@ class AndroidVerifyHostAndBindRecoveryTest {
             RuntimeBindErrnoDisposition.IGNORE,
             EchGatewayManager.classifyRuntimeBindErrno(errno = 0, consecutiveTransientHits = 0)
         )
+    }
+
+    @Test
+    fun systemHttpProxyEndpointAcceptsLanExclusionsAndPlatformProxyFallbackWhileRejectingForumExclusions() {
+        // 1. Clash / FlClash / Sing-box / v2rayNG LAN exclusion lists MUST NOT reject SystemTlsBridge!
+        assertEquals(
+            "127.0.0.1" to 7890,
+            EchGatewayManager.resolveSystemHttpProxyEndpointFromConfig(
+                httpsProxyHost = "127.0.0.1",
+                httpsProxyPort = "7890",
+                exclusionList = listOf("localhost", "127.*", "10.*", "192.168.*")
+            )
+        )
+        assertEquals(
+            "127.0.0.1" to 7890,
+            EchGatewayManager.resolveSystemHttpProxyEndpointFromConfig(
+                httpsProxyHost = "",
+                httpsProxyPort = "",
+                platformProxyHost = "127.0.0.1",
+                platformProxyPort = 7890,
+                exclusionList = listOf("localhost,127.0.0.1,192.168.0.0/16")
+            ),
+            "Must fall back to ConnectivityManager.defaultProxy host:port when https.proxyHost is blank"
+        )
+        assertEquals(
+            "::1" to 10809,
+            EchGatewayManager.resolveSystemHttpProxyEndpointFromConfig(
+                platformProxyHost = "[::1]",
+                platformProxyPort = 10809,
+                exclusionList = listOf("localhost", "127.*")
+            )
+        )
+
+        // 2. Exclusions that genuinely bypass linux.do or ldstatic.com MUST still return null.
+        assertEquals(
+            null,
+            EchGatewayManager.resolveSystemHttpProxyEndpointFromConfig(
+                httpsProxyHost = "127.0.0.1",
+                httpsProxyPort = "7890",
+                exclusionList = listOf("localhost", "linux.do")
+            )
+        )
+        assertEquals(
+            null,
+            EchGatewayManager.resolveSystemHttpProxyEndpointFromConfig(
+                httpsProxyHost = "127.0.0.1",
+                httpsProxyPort = "7890",
+                exclusionList = listOf("*.ldstatic.com")
+            )
+        )
+        assertEquals(
+            null,
+            EchGatewayManager.resolveSystemHttpProxyEndpointFromConfig(
+                platformProxyHost = "127.0.0.1",
+                platformProxyPort = 7890,
+                httpNonProxyHosts = "localhost|*.linux.do"
+            )
+        )
+
+        // 3. Self-port loopback, PAC, SOCKS, credentials, and non-numeric hostnames are rejected.
+        assertEquals(
+            null,
+            EchGatewayManager.resolveSystemHttpProxyEndpointFromConfig(
+                platformProxyHost = "127.0.0.1",
+                platformProxyPort = 38297,
+                selfPorts = setOf(38297)
+            )
+        )
+        assertEquals(
+            null,
+            EchGatewayManager.resolveSystemHttpProxyEndpointFromConfig(
+                platformProxyHost = "proxy.corp.example",
+                platformProxyPort = 8080
+            )
+        )
+        assertEquals(
+            null,
+            EchGatewayManager.resolveSystemHttpProxyEndpointFromConfig(
+                platformProxyHost = "127.0.0.1",
+                platformProxyPort = 7890,
+                pacFileUrl = "http://127.0.0.1:7890/ proxy.pac"
+            )
+        )
+    }
+
+    @Test
+    fun activeEchDirectDozeWakePhysHandleZeroKeepsGatewayAliveAndResetsOnRecoveryOrModeSwitch() {
+        do_.linux.lindo.core.network.resetActiveEchDirectKeepaliveInCore("android_test")
+        try {
+            // 1. Given FORCE_DIRECT + VPN + EchDirect already active, when Doze wake cell -> wifi drops
+            //    physHandle to 0L for 1..2 probes, Core returns KeepActiveAndRetry (+700ms).
+            val hit1 = do_.linux.lindo.core.network.evaluateActiveEchDirectKeepaliveFromCore(
+                mode = do_.linux.lindo.core.network.EchRoutingMode.FORCE_DIRECT,
+                vpnNow = true,
+                echDirectAlreadyActive = true,
+                physHandle = 0L,
+                canBindPhys = false,
+                bindErrno = 0,
+                scope = "android_test"
+            )
+            assertTrue(hit1.keepActive)
+            assertEquals(do_.linux.lindo.core.network.ActiveEchDirectKeepaliveAction.KEEP_ACTIVE_AND_RETRY, hit1.action)
+            assertEquals(700L, hit1.retryAfterMs)
+            assertEquals(1, hit1.consecutiveTransientHits)
+
+            val hit2 = do_.linux.lindo.core.network.evaluateActiveEchDirectKeepaliveFromCore(
+                mode = do_.linux.lindo.core.network.EchRoutingMode.FORCE_DIRECT,
+                vpnNow = true,
+                echDirectAlreadyActive = true,
+                physHandle = 0L,
+                canBindPhys = false,
+                bindErrno = 0,
+                scope = "android_test"
+            )
+            assertTrue(hit2.keepActive)
+            assertEquals(2, hit2.consecutiveTransientHits)
+
+            // 2. When wlan0 comes online within the grace window, Core returns BindReady and resets counter.
+            val recovered = do_.linux.lindo.core.network.evaluateActiveEchDirectKeepaliveFromCore(
+                mode = do_.linux.lindo.core.network.EchRoutingMode.FORCE_DIRECT,
+                vpnNow = true,
+                echDirectAlreadyActive = true,
+                physHandle = 4329024L,
+                canBindPhys = true,
+                bindErrno = 0,
+                scope = "android_test"
+            )
+            assertFalse(recovered.keepActive)
+            assertFalse(recovered.shouldYield)
+            assertEquals(do_.linux.lindo.core.network.ActiveEchDirectKeepaliveAction.BIND_READY, recovered.action)
+            assertEquals(0, recovered.consecutiveTransientHits)
+
+            // 3. Manual / rescue-bar switch away from FORCE_DIRECT resets keepalive immediately and never blocks.
+            val hitBeforeSwitch = do_.linux.lindo.core.network.evaluateActiveEchDirectKeepaliveFromCore(
+                mode = do_.linux.lindo.core.network.EchRoutingMode.FORCE_DIRECT,
+                vpnNow = true,
+                echDirectAlreadyActive = true,
+                physHandle = 0L,
+                canBindPhys = false,
+                scope = "android_test"
+            )
+            assertTrue(hitBeforeSwitch.keepActive)
+
+            val switchedMode = do_.linux.lindo.core.network.evaluateActiveEchDirectKeepaliveFromCore(
+                mode = do_.linux.lindo.core.network.EchRoutingMode.SMART_AUTO,
+                vpnNow = true,
+                echDirectAlreadyActive = true,
+                physHandle = 0L,
+                canBindPhys = false,
+                scope = "android_test"
+            )
+            assertFalse(switchedMode.keepActive)
+            assertEquals(do_.linux.lindo.core.network.ActiveEchDirectKeepaliveAction.NOT_APPLICABLE, switchedMode.action)
+
+            // 4. Permanent lockdown EPERM(1) or >2 exhausted transient probes yield cleanly.
+            val lockdown = do_.linux.lindo.core.network.evaluateActiveEchDirectKeepaliveFromCore(
+                mode = do_.linux.lindo.core.network.EchRoutingMode.FORCE_DIRECT,
+                vpnNow = true,
+                echDirectAlreadyActive = true,
+                physHandle = 4329024L,
+                canBindPhys = false,
+                bindErrno = 1,
+                scope = "android_test"
+            )
+            assertFalse(lockdown.keepActive)
+            assertTrue(lockdown.shouldYield)
+            assertEquals(do_.linux.lindo.core.network.ActiveEchDirectKeepaliveAction.YIELD_TO_SYSTEM, lockdown.action)
+        } finally {
+            do_.linux.lindo.core.network.resetActiveEchDirectKeepaliveInCore("android_test")
+        }
+    }
+
+    @Test
+    fun setCookiesNeverWritesCfClearanceAndClearForumClearancePreservesChipsPartitioned() = runTest {
+        val writtenSpecs = mutableListOf<Pair<String, String>>()
+        var flushCalls = 0
+        val fakeStore = object : AndroidLindoWebViewHost.BridgeCookieStoreOps {
+            // Simulate duplicate host-only + CHIPS Partitioned + domain cf_clearance entries
+            // requiring multi-round setCookie + flush convergence.
+            private val clearanceEntries = mutableListOf(
+                "stale_host_unpartitioned",
+                "stale_host_partitioned",
+                "stale_domain_old",
+                "fresh_chips_winner"
+            )
+
+            override suspend fun setCookiesBatch(entries: List<Pair<String, String>>): Boolean {
+                writtenSpecs += entries
+                val hasMaxAgeZero = entries.any { it.second.contains("Max-Age=0") }
+                val hasDomainPurge = entries.any { it.second.contains("Domain=.linux.do") && it.second.contains("Max-Age=0") }
+                val hasPartitionedPurge = entries.any { it.second.contains("; SameSite=None; Partitioned") && it.second.contains("Max-Age=0") }
+                if (hasMaxAgeZero && hasPartitionedPurge) {
+                    // Simulate Chromium CookieManager expiring at most 1 matching variant per round.
+                    if (hasDomainPurge) {
+                        if (clearanceEntries.isNotEmpty()) clearanceEntries.removeAt(0)
+                    } else {
+                        val hostIdx = clearanceEntries.indexOfFirst { it.startsWith("stale_host_") }
+                        if (hostIdx >= 0) clearanceEntries.removeAt(hostIdx)
+                    }
+                }
+                for ((_, spec) in entries) {
+                    if (spec.startsWith("cf_clearance=") && !spec.contains("Max-Age=0")) {
+                        val v = spec.substringAfter("cf_clearance=").substringBefore(';')
+                        clearanceEntries.add(v)
+                    }
+                }
+                return true
+            }
+
+            override fun getCookieHeader(origin: String): String =
+                (listOf("_t=live_session_t") + clearanceEntries.map { "cf_clearance=$it" }).joinToString("; ")
+
+            override fun flush() {
+                flushCalls++
+            }
+        }
+
+        // 1. "setCookies" MUST write _t and _forum_session ONLY — never synthetic cf_clearance!
+        val incoming = buildJsonArray {
+            add(buildJsonObject { put("name", "_t"); put("value", "tok_123") })
+            add(buildJsonObject { put("name", "_forum_session"); put("value", "sess_456") })
+            add(buildJsonObject { put("name", "cf_clearance"); put("value", "FORBIDDEN_UNPARTITIONED_CF"); put("domain", ".linux.do") })
+        }
+        AndroidLindoWebViewHost.applyBridgeSetCookies(incoming, fakeStore)
+        assertEquals(2, writtenSpecs.size)
+        assertTrue(writtenSpecs.any { it.second.startsWith("_t=tok_123;") })
+        assertTrue(writtenSpecs.any { it.second.startsWith("_forum_session=sess_456;") })
+        assertFalse(writtenSpecs.any { it.second.startsWith("cf_clearance=") }, "setCookies must NEVER write cf_clearance")
+
+        // 2. "clearForumClearance" with non-empty keepValue purges across multiple flushed rounds
+        //    with `; SameSite=None; Partitioned` specs and re-seeds keepValue WITH `; Partitioned`!
+        writtenSpecs.clear()
+        flushCalls = 0
+        AndroidLindoWebViewHost.clearForumClearanceCookies(keepValue = "fresh_chips_winner", store = fakeStore)
+        assertTrue(flushCalls >= 3, "Multi-round CHIPS purge + reseed must flush across rounds (actual=$flushCalls)")
+        assertTrue(
+            writtenSpecs.any { it.second.contains("Max-Age=0") && it.second.contains("; SameSite=None; Partitioned") },
+            "Expiry specs must include `; SameSite=None; Partitioned`"
+        )
+        val reseedSpec = writtenSpecs.last().second
+        assertEquals(
+            "cf_clearance=fresh_chips_winner; Domain=.linux.do; Path=/; Max-Age=39600; Secure; HttpOnly; SameSite=None; Partitioned",
+            reseedSpec
+        )
+        assertEquals("_t=live_session_t; cf_clearance=fresh_chips_winner", fakeStore.getCookieHeader("https://linux.do"))
+    }
+
+    @Test
+    fun challengeAndAuthUrlsAreExcludedFromOriginHealthyAndBinaryHelperInjection() {
+        assertTrue(MainActivity.isChallengeOrAuthDocumentUrl("https://linux.do/challenge"))
+        assertTrue(MainActivity.isChallengeOrAuthDocumentUrl("https://linux.do/challenge?force=1#lindo-verify"))
+        assertTrue(MainActivity.isChallengeOrAuthDocumentUrl("https://linux.do/__lindo_silent_challenge__"))
+        assertTrue(MainActivity.isChallengeOrAuthDocumentUrl("https://linux.do/__lindo_silent_challenge__?ts=1"))
+        assertTrue(MainActivity.isChallengeOrAuthDocumentUrl("https://linux.do/login"))
+        assertTrue(MainActivity.isChallengeOrAuthDocumentUrl("https://linux.do/session/otp/token123"))
+
+        assertFalse(MainActivity.isChallengeOrAuthDocumentUrl("https://linux.do/"))
+        assertFalse(MainActivity.isChallengeOrAuthDocumentUrl("https://linux.do/about"))
+        assertFalse(MainActivity.isChallengeOrAuthDocumentUrl("https://linux.do/__lindo_bridge__"))
+        assertFalse(MainActivity.isChallengeOrAuthDocumentUrl("https://linux.do/t/topic/3438630"))
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun verifiedEventSkipsSilentUiReloadAndDelaysAuxiliaryWakeupsDuringAutoReplay() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val host = AndroidLindoWebViewHost(
+            scope = CoroutineScope(SupervisorJob() + testDispatcher),
+            getApiWebView = { null },
+            ensureApiWebView = { null },
+            getCookieManager = { error("unused") },
+            runOnCookieIo = { block -> block() },
+            runWithNavLock = { block -> block() },
+            openExternalBrowser = {},
+            onParkWebViewInTinyHost = {},
+            onPersistEncryptedSession = {}
+        )
+
+        val bridgeCalls = mutableListOf<Pair<Boolean, Boolean>>()
+        var legacySilentCalls = 0
+        PlatformSessionRecovery.onBridgeVerified = { autoReplaying, refreshBlocked ->
+            bridgeCalls += autoReplaying to refreshBlocked
+        }
+        PlatformSessionRecovery.onSilentVerifyPassed = { legacySilentCalls++ }
+        try {
+            // 1. silent = true -> zero foreground UI reload callbacks!
+            host.handleCorePushEvent("lindo://verified", """{"silent":true,"autoReplaying":false,"refreshBlocked":false}""")
+            assertTrue(bridgeCalls.isEmpty(), "Silent background refresh must not trigger foreground UI reloads")
+            assertEquals(0, legacySilentCalls)
+
+            // 2. autoReplaying = true -> notifies onBridgeVerified(true, false) immediately, while delaying
+            //    ScreenTrackEngine.clearSendBlock() auxiliary wakeup by 800ms so Rust 1x replay runs solo!
+            ScreenTrackEngine.resetForTest()
+            ScreenTrackEngine.pauseAndDropForSiteVerification(nowMs = 10_000L)
+            ScreenTrackEngine.consolidateBatch(777, 1500, mapOf(1 to 1500))
+            assertEquals(null, ScreenTrackEngine.popNextSendableBatch(nowMs = 11_000L))
+
+            host.handleCorePushEvent("lindo://verified", """{"silent":false,"autoReplaying":true,"refreshBlocked":false}""")
+            assertEquals(listOf(true to false), bridgeCalls)
+            advanceTimeBy(700L)
+            assertEquals(null, ScreenTrackEngine.popNextSendableBatch(nowMs = 11_000L), "Auxiliary timings wakeup must wait 800ms while autoReplaying=true")
+            advanceTimeBy(150L)
+            assertTrue(ScreenTrackEngine.popNextSendableBatch(nowMs = 11_000L) != null, "Auxiliary timings wakeup fires after 800ms")
+        } finally {
+            host.unregister()
+            do_.linux.lindo.core.network.discourseMessageBus.stop()
+            LinuxDoRepository.clearTransientRateLimit()
+            PlatformSessionRecovery.onBridgeVerified = null
+            PlatformSessionRecovery.onSilentVerifyPassed = null
+            ScreenTrackEngine.resetForTest()
+        }
     }
 }

@@ -221,7 +221,20 @@ impl ChallengeLoopHintPayload {
 }
 
 
-pub(super) const SILENT_READING_SYNC_QUIET_DWELL_MS: u64 = 2_800;
+pub(super) const SILENT_READING_SYNC_QUIET_DWELL_MS: u64 = 5_000;
+
+pub(crate) fn is_ech_direct_gateway_active() -> bool {
+    let snap = crate::ech_desktop::current_snapshot();
+    if crate::ech_desktop::is_host_managed() {
+        return snap.active;
+    }
+    snap.active
+        || (lindo_ech::current_gateway_port() > 0
+            && matches!(
+                lindo_ech::current_gateway_route_mode(),
+                Some(lindo_ech::proxy::GatewayRouteMode::EchDirect)
+            ))
+}
 
 pub(super) struct FgRequestGuard<'a>(&'a AtomicUsize, &'a AtomicU64, &'a AtomicBool);
 impl<'a> FgRequestGuard<'a> {
@@ -301,6 +314,7 @@ impl Drop for VerifyingFlagGuard<'_> {
     fn drop(&mut self) {
         let mut rt = self.0.lock().unwrap();
         rt.verifying = false;
+        rt.verify_loop_active = false;
         rt.login_window_open = false;
     }
 }
@@ -1155,7 +1169,7 @@ impl BridgeEngine {
                 let same_session =
                     self.engine.session_generation.load(Ordering::Acquire) == self.start_session_gen;
                 let now_ms = now_epoch_ms() as i64;
-                let (should_emit_pill, pending_after, retry_wait_ms) = {
+                let (pending_after, retry_wait_ms) = {
                     let mut rt = self.engine.inner.lock().unwrap();
                     rt.silent_reading_sync_active = false;
                     let net_sig = rt.last_built_route_signature.clone();
@@ -1163,20 +1177,17 @@ impl BridgeEngine {
                     if !same_session {
                         st.silent_refresh_in_flight = false;
                         st.pending_silent_refresh = false;
-                        (false, false, 0)
+                        (false, 0)
                     } else {
-                        let emit_pill =
+                        let _ =
                             st.finish_silent_refresh_with_outcome(self.outcome, &net_sig, now_ms);
                         let wait_ms = st.remaining_silent_preempt_backoff_ms(&net_sig, now_ms);
-                        (emit_pill, st.pending_silent_refresh, wait_ms)
+                        (st.pending_silent_refresh, wait_ms)
                     }
                 };
                 self.engine
                     .pending_silent_reading_sync
                     .store(pending_after, Ordering::Release);
-                if should_emit_pill {
-                    let _ = self.app.emit("lindo://reading-sync-verify-needed", true);
-                }
                 if pending_after {
                     let delay = retry_wait_ms.max(SILENT_READING_SYNC_QUIET_DWELL_MS) + 120;
                     self.engine
@@ -1232,7 +1243,6 @@ impl BridgeEngine {
                 pre_jar_cfs.insert(trimmed.to_string());
             }
         }
-        let mut saved_forum_cf_cookies: Vec<Value> = Vec::new();
         if let Ok(initial_cookies) =
             native_call("cookies", json!({ "checkClearance": true }), 4).await
         {
@@ -1244,7 +1254,6 @@ impl BridgeEngine {
                         if let Some(v) = item.get("value").and_then(Value::as_str).map(str::trim) {
                             if !v.is_empty() {
                                 pre_jar_cfs.insert(v.to_string());
-                                saved_forum_cf_cookies.push(item.clone());
                             }
                         }
                     }
@@ -1252,14 +1261,43 @@ impl BridgeEngine {
             }
         }
         let had_prev_cf = !pre_jar_cfs.is_empty();
+        let ech_direct_active = is_ech_direct_gateway_active();
+
+        // Non-destructive invariant: NEVER delete or write `cf_clearance` in CookieStore during
+        // silent background reading-sync refresh!
+        // - When `EchDirect` gateway is active, navigate to `/__lindo_silent_challenge__` (`native-ech`
+        //   rewrites to `/challenge` and strips `cf_clearance` on that single wire request without
+        //   touching CookieStore).
+        // - When `EchDirect` is NOT active and `had_prev_cf` is true, bail out immediately as a
+        //   100% non-destructive no-op (timings remain queued until the next natural verify).
+        // - When `EchDirect` is NOT active and `!had_prev_cf` (`cfCount == 0`), navigate `/challenge` (Stage-1 only).
+        if !ech_direct_active && had_prev_cf {
+            guard.outcome = SilentRefreshOutcome::Exhausted;
+            emit_diag(
+                app,
+                "INFO",
+                "NETWORK",
+                "ReadingSync",
+                "当前非直连通道且浏览器已有 cf_clearance，跳过后台静默刷新以保护现有票据",
+                Some("echDirect=false hadCf=true"),
+            );
+            return;
+        }
+        let silent_challenge_url = if ech_direct_active {
+            "https://linux.do/__lindo_silent_challenge__"
+        } else {
+            "https://linux.do/challenge"
+        };
 
         emit_diag(
             app,
             "INFO",
             "NETWORK",
             "ReadingSync",
-            "阅读计数遇到站点质询，尝试后台静默访问 /challenge 续期 cf_clearance",
-            Some(&format!("hadCf={had_prev_cf}")),
+            "阅读计数遇到站点质询，尝试后台无损静默续期 cf_clearance",
+            Some(&format!(
+                "hadCf={had_prev_cf} echDirect={ech_direct_active}"
+            )),
         );
 
         let build_probe_script = |nonce: &str| -> String {
@@ -1272,7 +1310,7 @@ impl BridgeEngine {
                     if (probe.challenge) {{
                         return {{ state: 'challenge', widget: probe.reason === 'widget' }};
                     }}
-                    if (probe.origin404 || (location.pathname === '/challenge' && document.readyState !== 'loading' &&
+                    if (probe.origin404 || ((location.pathname === '/challenge' || location.pathname === '/__lindo_silent_challenge__') && document.readyState !== 'loading' &&
                         Boolean(document.querySelector('.page-not-found, .page-not-found-topics')))) {{
                         return {{ state: 'origin404' }};
                     }}
@@ -1293,12 +1331,26 @@ impl BridgeEngine {
             )
         };
 
-        let mut nav_nonce = self.next_nav_nonce();
+        let is_preempted_now = || -> bool {
+            let rt = self.inner.lock().unwrap();
+            rt.verifying
+                || rt.login_window_open
+                || self.active_fg_requests.load(Ordering::Acquire) > 0
+                || self.bootstrap_route_generation.load(Ordering::Acquire) != start_route_gen
+                || self.session_generation.load(Ordering::Acquire) != start_session_gen
+        };
+        if is_preempted_now() {
+            guard.outcome = SilentRefreshOutcome::Preempted;
+            return;
+        }
+
+        let nav_nonce = self.next_nav_nonce();
         self.stamp_leaving_nonce(&nav_nonce).await;
+        self.inner.lock().unwrap().origin_ready = false;
         if native_call(
             "navigate",
             json!({
-                "url": "https://linux.do/challenge",
+                "url": silent_challenge_url,
                 "backgroundBootstrap": true,
                 "allowSyntheticBootstrap": false
             }),
@@ -1307,32 +1359,28 @@ impl BridgeEngine {
         .await
         .is_err()
         {
-            guard.outcome = SilentRefreshOutcome::Exhausted;
-            self.restore_quiet_bridge_after_silent_reading_sync().await;
+            guard.outcome = if is_preempted_now() {
+                SilentRefreshOutcome::Preempted
+            } else {
+                SilentRefreshOutcome::Exhausted
+            };
+            self.inner.lock().unwrap().origin_ready = false;
+            Self::park_hidden_bridge_frame().await;
             return;
         }
 
         tokio::time::sleep(Duration::from_millis(120)).await;
-        let mut probe_script = build_probe_script(&nav_nonce);
+        let probe_script = build_probe_script(&nav_nonce);
 
-        let mut deadline = Instant::now() + Duration::from_millis(22_000);
+        let deadline = Instant::now() + Duration::from_millis(12_000);
         let mut widget_seen_since: Option<Instant> = None;
         let mut origin_reached_since: Option<Instant> = None;
-        let mut purged_stale_cf_for_retry = false;
         let mut abort_reason = "timeout";
         let mut verified_fresh_cf: Option<String> = None;
         guard.outcome = SilentRefreshOutcome::Exhausted;
 
         while Instant::now() < deadline {
-            let aborted = {
-                let rt = self.inner.lock().unwrap();
-                rt.verifying
-                    || rt.login_window_open
-                    || self.active_fg_requests.load(Ordering::Acquire) > 0
-                    || self.bootstrap_route_generation.load(Ordering::Acquire) != start_route_gen
-                    || self.session_generation.load(Ordering::Acquire) != start_session_gen
-            };
-            if aborted {
+            if is_preempted_now() {
                 guard.outcome = SilentRefreshOutcome::Preempted;
                 abort_reason = "preempted";
                 break;
@@ -1454,54 +1502,6 @@ impl BridgeEngine {
                     break;
                 }
                 if first_origin.elapsed() >= Duration::from_millis(1_500) {
-                    // Stage-2 fallback: if an older `cf_clearance` was still accepted by `GET /challenge`
-                    // (reaching `origin404` without minting a fresh POST-capable ticket) while the user
-                    // remains idle, clear the stale forum clearance once and reload `/challenge` in-place.
-                    if had_prev_cf && !purged_stale_cf_for_retry {
-                        let still_quiet = {
-                            let rt = self.inner.lock().unwrap();
-                            !rt.verifying
-                                && !rt.login_window_open
-                                && self.active_fg_requests.load(Ordering::Acquire) == 0
-                                && self.bootstrap_route_generation.load(Ordering::Acquire)
-                                    == start_route_gen
-                                && self.session_generation.load(Ordering::Acquire)
-                                    == start_session_gen
-                        };
-                        if !still_quiet {
-                            guard.outcome = SilentRefreshOutcome::Preempted;
-                            abort_reason = "preempted";
-                            break;
-                        }
-                        purged_stale_cf_for_retry = true;
-                        let _ = native_call(
-                            "clearForumClearance",
-                            json!({}),
-                            crate::platform_bridge::COOKIE_OPERATION_SECS,
-                        )
-                        .await;
-                        origin_reached_since = None;
-                        widget_seen_since = None;
-                        nav_nonce = self.next_nav_nonce();
-                        self.stamp_leaving_nonce(&nav_nonce).await;
-                        probe_script = build_probe_script(&nav_nonce);
-                        if native_call(
-                            "navigate",
-                            json!({
-                                "url": "https://linux.do/challenge",
-                                "backgroundBootstrap": true,
-                                "allowSyntheticBootstrap": false
-                            }),
-                            8,
-                        )
-                        .await
-                        .is_ok()
-                        {
-                            deadline = Instant::now() + Duration::from_millis(22_000);
-                            tokio::time::sleep(Duration::from_millis(120)).await;
-                            continue;
-                        }
-                    }
                     guard.outcome = SilentRefreshOutcome::Exhausted;
                     abort_reason = "no_new_cf_clearance";
                     break;
@@ -1510,58 +1510,31 @@ impl BridgeEngine {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
 
-        // Non-destructive Stage-2 rollback: if Stage-2 purged the GET-valid incumbent `cf_clearance`
-        // to request a fresh POST-capable ticket and was then preempted or required interactive
-        // Turnstile (`verified_fresh_cf.is_none()`), restore `saved_forum_cf_cookies` whenever the
-        // native CookieStore has no forum `cf_clearance` and the account session has not changed!
-        if purged_stale_cf_for_retry
-            && verified_fresh_cf.is_none()
-            && !saved_forum_cf_cookies.is_empty()
-            && self.session_generation.load(Ordering::Acquire) == start_session_gen
+        // Fast-preemption invariant: if preempted by foreground traffic, verify/login modal, or
+        // route/session switch, immediately mark `rt.origin_ready = false` (honest state!), park
+        // the hidden bridge frame, and drop `_nav_guard` immediately (0ms yield, zero `/about` reload!).
+        if guard.outcome == SilentRefreshOutcome::Preempted
+            || (verified_fresh_cf.is_none() && is_preempted_now())
         {
-            let jar_still_has_forum_cf =
-                native_call("cookies", json!({ "checkClearance": true }), 3)
-                    .await
-                    .ok()
-                    .and_then(|val| {
-                        val.get("cookies")?.as_array().map(|arr| {
-                            arr.iter().any(|item| {
-                                item.get("name").and_then(Value::as_str) == Some("cf_clearance")
-                                    && Self::is_forum_clearance(item)
-                                    && item
-                                        .get("value")
-                                        .and_then(Value::as_str)
-                                        .is_some_and(|s| !s.trim().is_empty())
-                            })
-                        })
-                    })
-                    .unwrap_or(false);
-            if !jar_still_has_forum_cf {
-                let _ = native_call(
-                    "setCookies",
-                    json!({ "cookies": saved_forum_cf_cookies }),
-                    crate::platform_bridge::COOKIE_OPERATION_SECS,
-                )
-                .await;
-            }
-        }
-
-        let preempted_by_modal_or_change = {
-            let rt = self.inner.lock().unwrap();
-            rt.verifying
-                || rt.login_window_open
-                || self.bootstrap_route_generation.load(Ordering::Acquire) != start_route_gen
-                || self.session_generation.load(Ordering::Acquire) != start_session_gen
-        };
-        if preempted_by_modal_or_change {
             guard.outcome = SilentRefreshOutcome::Preempted;
+            self.inner.lock().unwrap().origin_ready = false;
+            Self::park_hidden_bridge_frame().await;
+            drop(_nav_guard);
+            emit_diag(
+                app,
+                "INFO",
+                "NETWORK",
+                "ReadingSync",
+                "后台静默续期已极速礼让前台请求，将在安静阅读窗口自动重试",
+                Some(&format!(
+                    "reason={abort_reason} hadPrevCf={had_prev_cf} echDirect={ech_direct_active}"
+                )),
+            );
             return;
         }
 
-        // Always restore the quiet `/__lindo_bridge__` frame (especially after `/challenge` 404).
-        self.restore_quiet_bridge_after_silent_reading_sync().await;
-
         if let Some(ref fresh_cf) = verified_fresh_cf {
+            self.restore_quiet_bridge_after_silent_reading_sync().await;
             let _ = self
                 .sync_cookies_from_webkit_verified_with_preferred(false, true, Some(fresh_cf))
                 .await;
@@ -1570,8 +1543,8 @@ impl BridgeEngine {
                 .unwrap()
                 .commit_verified_clearance(fresh_cf, now_epoch_ms());
             guard.outcome = SilentRefreshOutcome::Succeeded;
-            self.clear_reading_sync_challenge_state(Some(app));
             self.reset_reading_timings_backoff();
+            self.pending_silent_reading_sync.store(false, Ordering::Release);
             {
                 let mut rt = self.inner.lock().unwrap();
                 if !self.bg_challenge_tracker.lock().unwrap().has_unresolved_write_challenges()
@@ -1581,36 +1554,26 @@ impl BridgeEngine {
                 }
             }
             crate::net::engine_registry::reset_all_reading_sync_on_silent_recovery();
+            drop(_nav_guard);
             let _ = app.emit("lindo://reading-sync-recovered", true);
             emit_diag(
                 app,
                 "INFO",
                 "NETWORK",
                 "ReadingSync",
-                "后台静默过盾成功，已获取新 cf_clearance 并无感恢复阅读计数同步",
+                "后台静默过盾成功，已获取新 cf_clearance 并无感触发阅读计数补发",
                 Some(&format!(
-                    "hadPrevCf={had_prev_cf} stage2Purged={purged_stale_cf_for_retry}"
+                    "hadPrevCf={had_prev_cf} echDirect={ech_direct_active}"
                 )),
             );
             return;
         }
 
-        if guard.outcome == SilentRefreshOutcome::Preempted {
-            emit_diag(
-                app,
-                "INFO",
-                "NETWORK",
-                "ReadingSync",
-                "后台静默续期已主动礼让前台请求，将在安静阅读窗口自动重试",
-                Some(&format!(
-                    "reason={abort_reason} hadPrevCf={had_prev_cf} stage2Purged={purged_stale_cf_for_retry}"
-                )),
-            );
-            return;
-        }
-
-        // Interactive Turnstile required, no new cf_clearance, or timed out: stay strictly non-destructive
-        // WITHOUT touching `bootstrap_challenged`, `cf_authority`, or `stickyIp`.
+        // Interactive Turnstile required, no new cf_clearance, or timed out: restore quiet bridge
+        // in-place (or leave `origin_ready = false` honestly if not on forum origin) without
+        // touching `bootstrap_challenged`, `cf_authority`, or `stickyIp`.
+        self.restore_quiet_bridge_after_silent_reading_sync().await;
+        drop(_nav_guard);
         emit_diag(
             app,
             "INFO",
@@ -1618,7 +1581,7 @@ impl BridgeEngine {
             "ReadingSync",
             "后台静默续期未拿到新票据（需人工交互或超时），保持当前浏览并冷却 15 分钟",
             Some(&format!(
-                "reason={abort_reason} hadPrevCf={had_prev_cf} stage2Purged={purged_stale_cf_for_retry}"
+                "reason={abort_reason} hadPrevCf={had_prev_cf} echDirect={ech_direct_active}"
             )),
         );
     }
@@ -1626,9 +1589,13 @@ impl BridgeEngine {
     async fn restore_quiet_bridge_after_silent_reading_sync(&self) {
         let preempted = {
             let rt = self.inner.lock().unwrap();
-            rt.verifying || rt.login_window_open
+            rt.verifying
+                || rt.login_window_open
+                || self.active_fg_requests.load(Ordering::Acquire) > 0
         };
         if preempted {
+            self.inner.lock().unwrap().origin_ready = false;
+            Self::park_hidden_bridge_frame().await;
             return;
         }
         let owner_json = json!(self.current_csrf_owner());
@@ -1644,24 +1611,17 @@ impl BridgeEngine {
             .ok()
             .and_then(|v| v.as_str().map(|s| s == "ok"))
             .unwrap_or(false);
-        if !restored_in_place {
-            let _ = native_call(
-                "navigate",
-                json!({
-                    "url": "https://linux.do/about",
-                    "backgroundBootstrap": true,
-                    "allowSyntheticBootstrap": true
-                }),
-                6,
-            )
-            .await;
-            tokio::time::sleep(Duration::from_millis(80)).await;
-        }
         Self::park_hidden_bridge_frame().await;
         let mut rt = self.inner.lock().unwrap();
-        if !rt.verifying && !rt.login_window_open {
+        if !rt.verifying
+            && !rt.login_window_open
+            && self.active_fg_requests.load(Ordering::Acquire) == 0
+            && restored_in_place
+        {
             rt.origin_ready = true;
             rt.bootstrap_challenged = false;
+        } else {
+            rt.origin_ready = false;
         }
     }
 
@@ -2369,7 +2329,14 @@ impl BridgeEngine {
                     // real foreground challenge / write still keeps the banner up (then it stays owned
                     // by that flow and must not be reported as verified).
                     if !engine.inner.lock().unwrap().cf_attention_notified {
-                        let _ = app.emit("lindo://verified", json!({ "refreshBlocked": true }));
+                        let _ = app.emit(
+                            "lindo://verified",
+                            json!({
+                                "refreshBlocked": true,
+                                "silent": false,
+                                "autoReplaying": false
+                            }),
+                        );
                     }
                     return;
                 }

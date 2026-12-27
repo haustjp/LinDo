@@ -62,6 +62,7 @@ import do_.linux.lindo.core.site.LinuxDoSiteRules
 import do_.linux.lindo.ui.components.LinDoIcons
 import do_.linux.lindo.ui.components.LocalLinDoNetworkRestoreVersion
 import do_.linux.lindo.ui.components.LocalOpenInAppWebUrl
+import do_.linux.lindo.ui.components.PlatformWebLoginHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -142,7 +143,10 @@ internal fun LinDoConfirmDialog(
                             if (needsVerify) {
                                 TextButton(
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                    onClick = { openWebUrl?.invoke("https://linux.do/challenge#lindo-verify") }
+                                    onClick = {
+                                        PlatformWebLoginHost.armOneShotForceRefresh(true)
+                                        openWebUrl?.invoke("https://linux.do/challenge#lindo-verify-force")
+                                    }
                                 ) {
                                     Text(LinDoCommonCopy.GO_VERIFY.text, color = palette.activeChipText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                 }
@@ -904,7 +908,8 @@ private fun ComposerSheetImpl(
                             focusManager.clearFocus(force = true)
                             keyboard?.hide()
                             if (!NetworkRecoveryPolicy.enabled && openWebUrl != null && !PlatformSessionRecovery.verifying) {
-                                openWebUrl.invoke("https://linux.do/challenge#lindo-verify")
+                                PlatformWebLoginHost.armOneShotForceRefresh(true)
+                                openWebUrl.invoke("https://linux.do/challenge#lindo-verify-force")
                             }
                         }
                     } finally {
@@ -970,7 +975,8 @@ private fun ComposerSheetImpl(
                             message = state.prepareError!!,
                             onRetry = {
                                 if (prepNeedsVerify) {
-                                    openWebUrl?.invoke("https://linux.do/")
+                                    PlatformWebLoginHost.armOneShotForceRefresh(true)
+                                    openWebUrl?.invoke("https://linux.do/challenge#lindo-verify-force")
                                 } else {
                                     state.prepareRetry++
                                 }
@@ -1002,14 +1008,26 @@ private fun ComposerSheetImpl(
                     }
                     if (needsVerification && openWebUrl != null) {
                         VerificationInlineStatus(
-                            onVerify = { openWebUrl.invoke("https://linux.do/") },
+                            onVerify = {
+                                PlatformWebLoginHost.armOneShotForceRefresh(true)
+                                openWebUrl.invoke("https://linux.do/challenge#lindo-verify-force")
+                            },
                             modifier = Modifier.padding(horizontal = 14.dp)
                         )
                     }
                     val currentSubmitError = state.submitError
                     if (currentSubmitError != null && !currentSubmitError.isSiteVerificationError()) {
                         Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
-                            LinDoFeedbackRow(currentSubmitError, LinDoMascotState.NetworkError)
+                            LinDoFeedbackRow(
+                                message = currentSubmitError,
+                                state = LinDoMascotState.NetworkError,
+                                onVerifyClick = openWebUrl?.let { openUrl ->
+                                    {
+                                        PlatformWebLoginHost.armOneShotForceRefresh(true)
+                                        openUrl("https://linux.do/challenge#lindo-verify-force")
+                                    }
+                                }
+                            )
                         }
                     }
                     if (config.action == ComposerAction.EDIT) {

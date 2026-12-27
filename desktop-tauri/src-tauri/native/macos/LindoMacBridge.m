@@ -657,31 +657,6 @@ static void purgeSharedStorageAuthCookies(BOOL includePendingOAuth) {
 
 
 
-static NSHTTPCookie *makeForumClearanceCookie(NSString *value, BOOL hostOnly) {
-    if (!value.length) return nil;
-    NSURL *originUrl = [NSURL URLWithString:@"https://linux.do/"];
-    NSString *domPart = hostOnly ? @"" : @"; Domain=.linux.do";
-    NSString *header = [NSString stringWithFormat:@"cf_clearance=%@; Path=/%@; Max-Age=39600; Secure; HttpOnly; SameSite=None", value, domPart];
-    NSArray<NSHTTPCookie *> *parsed = [NSHTTPCookie cookiesWithResponseHeaderFields:@{@"Set-Cookie": header} forURL:originUrl];
-    if (parsed.count > 0) {
-        return parsed.firstObject;
-    }
-    NSMutableDictionary *props = [NSMutableDictionary dictionaryWithDictionary:@{
-        NSHTTPCookieName: @"cf_clearance",
-        NSHTTPCookieValue: value,
-        NSHTTPCookiePath: @"/",
-        NSHTTPCookieSecure: @"TRUE",
-        @"HttpOnly": @"TRUE",
-        NSHTTPCookieExpires: [NSDate dateWithTimeIntervalSinceNow:39600]
-    }];
-    if (hostOnly) {
-        props[NSHTTPCookieOriginURL] = originUrl;
-    } else {
-        props[NSHTTPCookieDomain] = @".linux.do";
-    }
-    return [NSHTTPCookie cookieWithProperties:props];
-}
-
 static NSHTTPCookie *makeHostOnlyForumCookie(NSString *name, NSString *value, BOOL persistent) {
     if (!name.length || !value.length) return nil;
     NSURL *originUrl = [NSURL URLWithString:@"https://linux.do/"];
@@ -1002,22 +977,11 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
             NSArray<NSDictionary *> *incoming = [p[@"cookies"] isKindOfClass:NSArray.class] ? p[@"cookies"] : @[];
             NSMutableSet<NSString *> *targetAuthNames = [NSMutableSet new];
             NSMutableArray<NSHTTPCookie *> *canonicalCookies = [NSMutableArray new];
-            NSString *restoredCfValue = nil;
-            BOOL restoredCfHostOnly = NO;
             for (NSDictionary *item in incoming) {
                 NSString *name = item[@"name"];
                 NSString *val = item[@"value"];
                 if (![val isKindOfClass:NSString.class] || !val.length) continue;
-                if ([name isEqual:@"cf_clearance"]) {
-                    BOOL hostOnly = [item[@"hostOnly"] isKindOfClass:NSNumber.class] ? [item[@"hostOnly"] boolValue] : NO;
-                    NSHTTPCookie *cfCookie = makeForumClearanceCookie(val, hostOnly);
-                    if (cfCookie) {
-                        restoredCfValue = val;
-                        restoredCfHostOnly = hostOnly;
-                        [canonicalCookies addObject:cfCookie];
-                    }
-                    continue;
-                }
+                // Never synthesize or overwrite `cf_clearance` via `setCookies`: only Discourse `_t` and `_forum_session` are allowed.
                 if (![name isEqual:@"_t"] && ![name isEqual:@"_forum_session"]) continue;
                 BOOL persistent = [name isEqualToString:@"_t"];
                 NSHTTPCookie *cookie = makeHostOnlyForumCookie(name, val, persistent);
@@ -1037,7 +1001,7 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
                 [store setCookie:cookie completionHandler:^{ dispatch_group_leave(setGroup); }];
             }
             dispatch_group_notify(setGroup, dispatch_get_main_queue(), ^{
-                // 2. Prune ONLY non-canonical variants while keeping canonical entries (and `.linux.do` cf_clearance rollback) intact.
+                // 2. Prune ONLY non-canonical auth variants while leaving `cf_clearance` 100% untouched.
                 readBridgeCookies(dataStore, ^(NSArray<NSHTTPCookie *> *existing) {
                     dispatch_group_t delGroup = dispatch_group_create();
                     BOOL deletedAny = NO;
@@ -1045,9 +1009,7 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
                         NSString *dom = [c.domain hasPrefix:@"."] ? [c.domain substringFromIndex:1] : c.domain;
                         if (![dom.lowercaseString isEqualToString:@"linux.do"]) continue;
                         BOOL isNonCanonicalAuth = [targetAuthNames containsObject:c.name] && ([c.domain hasPrefix:@"."] || ![c.path isEqualToString:@"/"]);
-                        BOOL isStaleCf = restoredCfValue.length > 0 && [c.name isEqualToString:@"cf_clearance"] &&
-                            (![c.value isEqualToString:restoredCfValue] || ![c.path isEqualToString:@"/"] || ([c.domain hasPrefix:@"."] == restoredCfHostOnly));
-                        if (isNonCanonicalAuth || isStaleCf) {
+                        if (isNonCanonicalAuth) {
                             deletedAny = YES;
                             dispatch_group_enter(delGroup);
                             [store deleteCookie:c completionHandler:^{ dispatch_group_leave(delGroup); }];

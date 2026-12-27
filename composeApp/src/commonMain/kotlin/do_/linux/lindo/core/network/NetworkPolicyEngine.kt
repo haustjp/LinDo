@@ -124,7 +124,7 @@ object NetworkPolicyEngine {
     const val READING_SYNC_DISMISS_SNOOZE_MS = 30L * 60L * 1000L
     const val READING_SYNC_UNRESOLVED_VERIFY_SNOOZE_MS = 15L * 60L * 1000L
 
-    /** 仅当 `POST /topics/timings` 连续遭遇硬挑战时点亮的非打断提示：绝不设置 `verifyAttentionNeeded`，不暂停后台读或聊天 */
+    /** User-facing "阅读计数受阻" nagging state is permanently retired (always `false`). */
     var readingSyncVerifyNeeded by mutableStateOf(false)
         private set
 
@@ -132,8 +132,8 @@ object NetworkPolicyEngine {
         runUiSafeStateWrite { verifyAttentionNeeded = needed }
     }
 
-    internal fun syncReadingSyncVerifyFromCore(needed: Boolean) {
-        runUiSafeStateWrite { readingSyncVerifyNeeded = needed }
+    internal fun syncReadingSyncVerifyFromCore(@Suppress("UNUSED_PARAMETER") needed: Boolean) {
+        runUiSafeStateWrite { readingSyncVerifyNeeded = false }
     }
 
     fun hasUnresolvedTimingsChallenge(): Boolean {
@@ -148,7 +148,7 @@ object NetworkPolicyEngine {
         carriedCf: String? = null,
         nowMs: Long = System.currentTimeMillis()
     ): Boolean {
-        val res = safeJniObject(
+        safeJniObject(
             "ug_net_note_reading_sync_challenge",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -157,25 +157,23 @@ object NetworkPolicyEngine {
                 put("nowMs", nowMs)
             }
         )
-        val needed = res["readingSyncVerifyNeeded"]?.jsonPrimitive?.booleanOrNull ?: false
-        runUiSafeStateWrite { readingSyncVerifyNeeded = needed }
-        return res["triggered"]?.jsonPrimitive?.booleanOrNull ?: false
+        runUiSafeStateWrite { readingSyncVerifyNeeded = false }
+        return false
     }
 
     fun noteTimingsHealthy() {
-        val res = safeJniObject(
+        safeJniObject(
             "ug_net_note_reading_sync_healthy",
             buildJsonObject { put("scope", ANDROID_SCOPE) }
         )
-        val needed = res["readingSyncVerifyNeeded"]?.jsonPrimitive?.booleanOrNull ?: false
-        runUiSafeStateWrite { readingSyncVerifyNeeded = needed }
+        runUiSafeStateWrite { readingSyncVerifyNeeded = false }
     }
 
     fun dismissReadingSyncVerifyHint(
         carriedCf: String? = null,
         nowMs: Long = System.currentTimeMillis()
     ) {
-        val res = safeJniObject(
+        safeJniObject(
             "ug_net_dismiss_reading_sync_hint",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -184,21 +182,19 @@ object NetworkPolicyEngine {
                 put("nowMs", nowMs)
             }
         )
-        val needed = res["readingSyncVerifyNeeded"]?.jsonPrimitive?.booleanOrNull ?: false
-        runUiSafeStateWrite { readingSyncVerifyNeeded = needed }
+        runUiSafeStateWrite { readingSyncVerifyNeeded = false }
     }
 
     fun armReadingSyncForceVerify() {
-        val res = safeJniObject(
+        safeJniObject(
             "ug_net_arm_reading_sync_force_verify",
             buildJsonObject { put("scope", ANDROID_SCOPE) }
         )
-        val needed = res["readingSyncVerifyNeeded"]?.jsonPrimitive?.booleanOrNull ?: false
-        runUiSafeStateWrite { readingSyncVerifyNeeded = needed }
+        runUiSafeStateWrite { readingSyncVerifyNeeded = false }
     }
 
     fun onVerificationFinishedWithoutPass(nowMs: Long = System.currentTimeMillis()) {
-        val res = safeJniObject(
+        safeJniObject(
             "ug_net_on_verify_finished_without_pass",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -206,8 +202,7 @@ object NetworkPolicyEngine {
                 put("nowMs", nowMs)
             }
         )
-        val needed = res["readingSyncVerifyNeeded"]?.jsonPrimitive?.booleanOrNull ?: false
-        runUiSafeStateWrite { readingSyncVerifyNeeded = needed }
+        runUiSafeStateWrite { readingSyncVerifyNeeded = false }
     }
 
     fun consumeForceRefreshClearanceOnNextManualVerify(): Boolean =
@@ -217,15 +212,14 @@ object NetworkPolicyEngine {
         )
 
     fun resetReadingSyncChallengeState(clearDismiss: Boolean = true) {
-        val res = safeJniObject(
+        safeJniObject(
             "ug_net_reset_reading_sync_challenge",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
                 put("clearDismiss", clearDismiss)
             }
         )
-        val needed = res["readingSyncVerifyNeeded"]?.jsonPrimitive?.booleanOrNull ?: false
-        runUiSafeStateWrite { readingSyncVerifyNeeded = needed }
+        runUiSafeStateWrite { readingSyncVerifyNeeded = false }
     }
 
     var pendingInteractiveVerifyFromBackground: Boolean

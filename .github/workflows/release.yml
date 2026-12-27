@@ -566,9 +566,9 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android
+          targets: aarch64-linux-android,x86_64-linux-android
 
-      - name: Compute exact content fingerprint for Android liblindo_ech.so (arm64-v8a)
+      - name: Compute exact content fingerprint for Android liblindo_ech.so (arm64-v8a + x86_64)
         id: ech_fp
         run: |
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
@@ -580,16 +580,18 @@ jobs:
           RUSTC_VER="$(rustc -V)"
           echo "Fingerprint inputs: rustc=$RUSTC_VER ndk=$NDK_VER"
           python3 scripts/ci_rust_native_fingerprint.py \
-            --abi arm64-v8a \
+            --abi arm64-v8a,x86_64 \
             --rustc-version "$RUSTC_VER" \
             --ndk-version "$NDK_VER"
 
-      - name: Restore exact-match cached Android liblindo_ech.so (arm64-v8a)
+      - name: Restore exact-match cached Android liblindo_ech.so (arm64-v8a + x86_64)
         id: ech_so_cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: composeApp/src/androidMain/jniLibs/arm64-v8a
-          key: android-ech-so-arm64-v1-${{ steps.ech_fp.outputs.hash }}
+          path: |
+            composeApp/src/androidMain/jniLibs/arm64-v8a
+            composeApp/src/androidMain/jniLibs/x86_64
+          key: android-ech-so-dual-v1-${{ steps.ech_fp.outputs.hash }}
 
       - name: Ensure Ninja & CMake for BoringSSL Android NDK build (cache miss)
         if: steps.ech_so_cache.outputs.cache-hit != 'true'
@@ -604,15 +606,15 @@ jobs:
           workspaces: |
             crates/lindo-core -> target
             native-ech -> target
-          key: android-ech-arm64
+          key: android-ech-dual
 
-      - name: Build Android ECH native library (arm64-v8a) from Rust source (cache miss)
+      - name: Build Android ECH native library (arm64-v8a + x86_64) from Rust source (cache miss)
         if: steps.ech_so_cache.outputs.cache-hit != 'true'
-        run: ./scripts/build_android_ech.sh --arm64-only
+        run: ./scripts/build_android_ech.sh
 
       - name: Verify cached Android ECH native library ELF & exported symbols (cache hit)
         if: steps.ech_so_cache.outputs.cache-hit == 'true'
-        run: ./scripts/build_android_ech.sh --arm64-only --verify-only
+        run: ./scripts/build_android_ech.sh --verify-only
 
       - name: Restore consistent debug/release keystore
         env:

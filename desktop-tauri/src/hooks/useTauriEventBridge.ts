@@ -40,6 +40,7 @@ export interface UseTauriEventBridgeDeps {
   deferredGuest: MutableRefObject<boolean>;
   previousAuth: MutableRefObject<boolean | null | undefined>;
   manualVerifyInFlight: MutableRefObject<boolean>;
+  deferTimingsResume?: MutableRefObject<boolean>;
   recoveryStarted: MutableRefObject<number>;
   recoveryRead: MutableRefObject<Promise<void>>;
   recoverVerifiedView: MutableRefObject<() => Promise<void>>;
@@ -88,6 +89,7 @@ export function useTauriEventBridge(deps: UseTauriEventBridgeDeps, composerReq: 
     const stopObservingPerf = observeRuntimePerf();
 
     let cancelled = false;
+    let postVerifyAuxTimer: ReturnType<typeof setTimeout> | null = null;
     const unsubs: Array<() => void> = [];
 
     (async () => {
@@ -153,31 +155,62 @@ export function useTauriEventBridge(deps: UseTauriEventBridgeDeps, composerReq: 
                 );
               });
           }),
-          listen<{ refreshBlocked?: boolean } | null>("lindo://verified", ({ payload }) => {
-            const d = depsRef.current;
-            d.dispatchVerification({ type: "verified" });
-            d.setCfAttentionDismissed(false);
-            d.setReadingSyncVerifyNeeded(false);
-            d.setReadingSyncDismissed(false);
-            if (d.manualVerifyInFlight.current) {
-              resumeTimingsAfterVerify();
-              discourseMessageBus.onVerifiedOrRecovered();
-              return;
+          listen<{ refreshBlocked?: boolean; autoReplaying?: boolean; silent?: boolean } | null>(
+            "lindo://verified",
+            ({ payload }) => {
+              const d = depsRef.current;
+              const deferAuxWakeup =
+                Boolean(payload?.autoReplaying) || payload?.refreshBlocked === false;
+              if (postVerifyAuxTimer) {
+                clearTimeout(postVerifyAuxTimer);
+                postVerifyAuxTimer = null;
+              }
+              if (d.deferTimingsResume) {
+                d.deferTimingsResume.current = deferAuxWakeup && !d.manualVerifyInFlight.current;
+              }
+              d.dispatchVerification({ type: "verified" });
+              d.setCfAttentionDismissed(false);
+              d.setReadingSyncVerifyNeeded(false);
+              d.setReadingSyncDismissed(false);
+              if (d.manualVerifyInFlight.current) {
+                if (d.deferTimingsResume) d.deferTimingsResume.current = false;
+                resumeTimingsAfterVerify();
+                discourseMessageBus.onVerifiedOrRecovered();
+                return;
+              }
+              d.recoveryStarted.current = currentRecoveryEpoch();
+              // Always recover any *other* visible surface currently stuck in `verificationBlocked`
+              // (surfaces currently in-flight for Rust's 1x auto-replay have `loading === true` and
+              // `verificationBlocked === "idle"/false`, so they are never double-fetched).
+              const recoveryPromise = Promise.resolve(d.recoverVerifiedView.current()).catch(
+                () => {}
+              );
+              d.recoveryRead.current = recoveryPromise;
+              const runAuxWakeup = () => {
+                if (cancelled) return;
+                const cur = depsRef.current;
+                if (cur.deferTimingsResume) cur.deferTimingsResume.current = false;
+                resumeTimingsAfterVerify();
+                discourseMessageBus.onVerifiedOrRecovered();
+                cur.setLastVerifiedAtMs((prev) => Math.max(Date.now(), (prev ?? 0) + 1));
+              };
+              // Serialize background wakeups strictly behind the user's primary visible page recovery
+              // (and delay by 800ms when Rust is auto-replaying an in-flight call) so `MessageBus`,
+              // timings, and auxiliary refreshes never collide with post-verify page load.
+              void recoveryPromise.finally(() => {
+                if (cancelled) return;
+                if (deferAuxWakeup) {
+                  if (postVerifyAuxTimer) clearTimeout(postVerifyAuxTimer);
+                  postVerifyAuxTimer = setTimeout(() => {
+                    postVerifyAuxTimer = null;
+                    runAuxWakeup();
+                  }, 800);
+                } else {
+                  runAuxWakeup();
+                }
+              });
             }
-            d.recoveryStarted.current = currentRecoveryEpoch();
-            const recoveryPromise =
-              payload?.refreshBlocked === false
-                ? Promise.resolve()
-                : Promise.resolve(d.recoverVerifiedView.current()).catch(() => {});
-            d.recoveryRead.current = recoveryPromise;
-            // Serialize background wakeups strictly behind the user's primary visible page recovery
-            // so `MessageBus`, timings, and background refreshes never collide with post-verify page load.
-            void recoveryPromise.finally(() => {
-              resumeTimingsAfterVerify();
-              discourseMessageBus.onVerifiedOrRecovered();
-              d.setLastVerifiedAtMs((prev) => Math.max(Date.now(), (prev ?? 0) + 1));
-            });
-          }),
+          ),
           listen<{ level?: string; category?: string; tag?: string; summary?: string; detail?: string }>(
             "lindo://diag-event",
             (ev) => {
@@ -368,6 +401,13 @@ export function useTauriEventBridge(deps: UseTauriEventBridgeDeps, composerReq: 
 
     return () => {
       cancelled = true;
+      if (postVerifyAuxTimer) {
+        clearTimeout(postVerifyAuxTimer);
+        postVerifyAuxTimer = null;
+      }
+      if (depsRef.current.deferTimingsResume) {
+        depsRef.current.deferTimingsResume.current = false;
+      }
       stopObservingScroll();
       stopMeasuringRefresh();
       stopObservingPerf();

@@ -637,12 +637,15 @@ export class ArkWebApiBridge {
   async noteVerifyPassed(challengeObserved: boolean): Promise<void> {
     this.verifyPassedSeq += 1;
     this.clearBackgroundChallengeCooldown(true);
-    this.clearChallengedClearances();
+    const coreHostRegistered: boolean = HarmonyLindoWebViewHost.shared().isRegistered();
+    if (!coreHostRegistered) {
+      this.clearChallengedClearances();
+    }
     this.bgChallengeTracker.reset();
     NetworkPolicyEngine.clearChallenge429BackoffOnVerifyPass();
     const now: number = Date.now();
     this.armPostVerifyBackgroundQuietWindow(now);
-    if (challengeObserved) {
+    if (challengeObserved && !coreHostRegistered) {
       NetworkPolicyEngine.challengeLoopDetector.noteVerifyPassed(now);
     }
     await this.refreshLoopHintVisibility();
@@ -2211,10 +2214,15 @@ export class ArkWebApiBridge {
               NetworkPolicyEngine.setVerifyAttentionNeeded(true);
             }
           }
-        } else if (isEffectiveBg) {
-          if (isSilentTiming) {
+        } else if (isSilentTiming) {
+          // Isolate `POST /topics/timings` completely from `backgroundChallengeUntilMs` / `noteBackgroundChallenge`
+          // so a timings 403 challenge NEVER freezes `EchImage` post images & avatars for 30s,
+          // and only defer global reading timings backoff on HTTP 429 (`TopicTimingsQueue` manages 403 streak backoff).
+          if (status === 429) {
             NetworkPolicyEngine.deferReadingTimings(this.sessionGen, nowChlMs);
+            this.refreshLoopHintVisibility().catch(() => {});
           }
+        } else if (isEffectiveBg) {
           this.noteBackgroundChallenge(!isRead, isTelemetryPoll, url);
           if (status === 429) {
             this.refreshLoopHintVisibility().catch(() => {});
@@ -2222,8 +2230,6 @@ export class ArkWebApiBridge {
         } else {
           if (!isTelemetryPoll) {
             NetworkPolicyEngine.noteCfChallenge(nowChlMs);
-          } else if (isSilentTiming) {
-            NetworkPolicyEngine.deferReadingTimings(this.sessionGen, nowChlMs);
           }
           this.noteBackgroundChallenge(!isRead, isTelemetryPoll, url);
         }
@@ -2370,7 +2376,7 @@ export class ArkWebApiBridge {
       // C2 & M7: Only record global rate limit on reads or non-JSON gateway/CF 429s; action-level write JSON 429s
       // MUST NOT freeze global forum reads, and CSRF-preflight 429 slows token bucket without global read freeze.
       const isActionWriteJson429: boolean =
-        !isRead && !isChallenge && body.trim().startsWith('{') && responseSource === 'target';
+        !isRead && !isSilentTiming && !isChallenge && body.trim().startsWith('{') && responseSource === 'target';
       const isWriteCsrf429: boolean = !isRead && !isChallenge && responseSource === 'csrf';
       const effectiveRateLimitedMs: number = rateLimitedMs > 0
         ? rateLimitedMs

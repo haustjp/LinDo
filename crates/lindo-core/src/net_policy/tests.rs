@@ -1258,14 +1258,14 @@
     fn challenge_loop_background_hits_are_counted_without_starting_or_extending_guidance() {
         let mut det = ChallengeLoopDetector::default();
         det.note_verify_passed(1_000);
-        det.note_verify_passed(2_000);
-        det.note_background_challenge_429(3_000);
-        assert_eq!(det.recent_challenge_429_count(3_000), 1);
-        assert!(!det.should_show_hint("wifi", 3_000));
-        assert!(det.note_challenge_429(4_000));
-        det.note_background_challenge_429(600_000);
-        assert!(!det.should_show_hint("wifi", 605_000));
-        assert_eq!(det.recent_challenge_429_count(605_000), 1);
+        det.note_verify_passed(4_000);
+        det.note_background_challenge_429(5_000);
+        assert_eq!(det.recent_challenge_429_count(5_000), 1);
+        assert!(!det.should_show_hint("wifi", 5_000));
+        assert!(det.note_challenge_429(6_000));
+        det.note_background_challenge_429(602_000);
+        assert!(!det.should_show_hint("wifi", 607_000));
+        assert_eq!(det.recent_challenge_429_count(607_000), 1);
     }
 
     #[test]
@@ -1304,16 +1304,36 @@
         det.note_challenge_429(t0);
         assert!(!det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0));
 
-        // Pass verify, then hit challenge-429 13s later -> rotate once!
+        // Pass verify (with host+core double-report within < 2_000ms deduplicated to 1 pass!),
+        // then hit a SINGLE challenge-429 13s or 44s later -> MUST NOT rotate sticky_ip!
         det.note_verify_passed(t0 + 10_000);
+        det.note_verify_passed(t0 + 10_450);
         det.note_challenge_429(t0 + 23_000);
-        assert!(!det.should_rotate_ech_sticky_ip_on_challenge_429(false, false, t0 + 23_000));
-        assert!(!det.should_rotate_ech_sticky_ip_on_challenge_429(true, true, t0 + 23_000));
-        assert!(det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0 + 23_000));
+        assert!(
+            !det.is_loop_detected(t0 + 23_000),
+            "<2s double-report on pass #1 must be deduplicated and never fake a loop"
+        );
+        assert!(!det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0 + 23_000));
+        assert!(!det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0 + 54_000));
+
+        // 2nd post-pass challenge-429 hit within short_post_pass (10s..=300s) -> rotates once!
+        det.note_challenge_429(t0 + 55_000);
+        assert!(!det.should_rotate_ech_sticky_ip_on_challenge_429(false, false, t0 + 55_000));
+        assert!(!det.should_rotate_ech_sticky_ip_on_challenge_429(true, true, t0 + 55_000));
+        assert!(det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0 + 55_000));
         // Debounced within 60s
-        assert!(!det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0 + 25_000));
-        // After 60s cooldown, still within 5-minute post-pass window (e.g. 173s later) -> rotates!
+        assert!(!det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0 + 80_000));
+        // After 60s cooldown, still within 5-minute post-pass window -> rotates!
         assert!(det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0 + 183_000));
+
+        // >= 2 post-pass foreground/write hard 403/503 challenges ALSO rotate poisoned sticky_ip!
+        det.reset_all();
+        det.note_verify_passed(t0 + 10_000);
+        det.note_foreground_hard_challenge(t0 + 20_000);
+        assert!(!det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0 + 20_000));
+        det.note_foreground_hard_challenge(t0 + 35_000);
+        assert_eq!(det.post_pass_challenge_hit_count(t0 + 35_000), 2);
+        assert!(det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0 + 35_000));
 
         // Two cold challenge-429 hits within 10 minutes also rotate sticky IP once
         det.reset_all();
@@ -1321,6 +1341,70 @@
         assert!(!det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0));
         det.note_challenge_429(t0 + 65_000);
         assert!(det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0 + 65_000));
+    }
+
+    #[test]
+    fn verify_coordinator_seals_flight_before_cleanup_and_supports_challenge_escalation() {
+        let mut coord = VerifyCoordinator::default();
+        let t0 = Instant::now();
+
+        let VerifyJoin::Leader {
+            round: r1,
+            presentation,
+            escalate_to_challenge,
+            ..
+        } = coord.join_or_start_with_context(
+            VerifyPresentation::Silent,
+            t0,
+            false,
+            false,
+            "wifi_a",
+        )
+        else {
+            panic!("expected round 1 leader");
+        };
+        assert_eq!(r1, 1);
+        assert_eq!(presentation.load(Ordering::Acquire), VerifyPresentation::Silent as u8);
+        assert!(!escalate_to_challenge.load(Ordering::Acquire));
+
+        // Foreground write hitting hidden flight escalates presentation to Manual in 0ms
+        assert!(coord.escalate_active_presentation(VerifyPresentation::Manual));
+        assert_eq!(presentation.load(Ordering::Acquire), VerifyPresentation::Manual as u8);
+
+        // Manual force_refresh joining active flight sets escalate_to_challenge flag
+        assert!(coord.request_active_escalate_to_challenge());
+        assert!(escalate_to_challenge.load(Ordering::Acquire));
+
+        // Sealing flight BEFORE `/about` cleanup prevents manual "去验证" clicks from joining an ending round
+        assert!(coord.seal_active_flight(Some(r1)));
+        let VerifyJoin::Leader { round: r2, .. } = coord.join_or_start_with_context(
+            VerifyPresentation::Manual,
+            t0 + Duration::from_millis(50),
+            false,
+            false,
+            "wifi_a",
+        ) else {
+            panic!("manual verify during /about cleanup MUST start fresh leader round 2 instead of joining sealed round 1");
+        };
+        assert_eq!(r2, 2);
+
+        // Completing sealed round 1 must not clobber active round 2
+        let out1 = coord.finish_flight(
+            r1,
+            false,
+            false,
+            VerifyPresentation::Manual,
+            t0 + Duration::from_millis(100),
+        );
+        assert!(!out1.passed);
+        let out2 = coord.finish_flight(
+            r2,
+            true,
+            false,
+            VerifyPresentation::Manual,
+            t0 + Duration::from_millis(200),
+        );
+        assert!(out2.passed);
     }
 
     #[test]

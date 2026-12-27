@@ -1,13 +1,12 @@
 // @contract
 // Owned state:    none (presentational floating verification pills, rescue portal, and toast)
-// Inputs/Events:  verification pill state, reading-sync challenge hint, site-window rescue event
+// Inputs/Events:  verification pill state, site-window rescue event, global toast
 // Forbidden:      wrapping fixed overlays inside transformed/contained split panes (portal rescue to document.body)
 // Log tag:        [desktop.verify_pill]
-// Targeted test:  cd desktop-tauri && npx vitest run src/__tests__/composerMessagesAndScreenTrack.test.ts
+// Targeted test:  cd desktop-tauri && npx vitest run src/__tests__/verificationRecovery.test.ts
 
 import React, { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
-import { invoke } from "@tauri-apps/api/core";
 import { LinDoIcons } from "../LinDoIcons";
 import { extractTauriErrorMessage, markManualRetryIntent } from "../../lib/session/desktopSessionContext";
 import { switchNetworkModeAndRetrySiteWindow, switchToForceDirectAndRetrySiteWindow } from "../../lib/bootstrap";
@@ -17,12 +16,9 @@ export interface ReadingSyncVerifyPillProps {
   inMainApp: boolean;
   isWideLayout: boolean;
   isMacos?: boolean;
-  isAuthorized: boolean;
   pillVisible: boolean;
   cfAttentionNeeded: boolean;
   cfAttentionDismissed: boolean;
-  readingSyncVerifyNeeded: boolean;
-  readingSyncDismissed: boolean;
   composerOpen: boolean;
   narrowShowingReader: boolean;
   hasActiveSummary: boolean;
@@ -35,8 +31,6 @@ export interface ReadingSyncVerifyPillProps {
   onTriggerVerify: (opts: { source: "pill"; forceRefresh?: boolean }) => void;
   onClearAttention: () => void;
   onDirectRetry: () => void;
-  onSetReadingSyncVerifyNeeded: (needed: boolean) => void;
-  onSetReadingSyncDismissed: (dismissed: boolean) => void;
   onSetRescueSwitching: (switching: boolean) => void;
   onSetSiteWindowRescue: React.Dispatch<React.SetStateAction<SiteWindowRescueEvent | null>>;
   onSetPreferences: React.Dispatch<React.SetStateAction<UserPreferences>>;
@@ -47,12 +41,9 @@ export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = React
   inMainApp,
   isWideLayout,
   isMacos = false,
-  isAuthorized,
   pillVisible,
   cfAttentionNeeded,
   cfAttentionDismissed,
-  readingSyncVerifyNeeded,
-  readingSyncDismissed,
   composerOpen,
   narrowShowingReader,
   hasActiveSummary,
@@ -65,8 +56,6 @@ export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = React
   onTriggerVerify,
   onClearAttention,
   onDirectRetry,
-  onSetReadingSyncVerifyNeeded,
-  onSetReadingSyncDismissed,
   onSetRescueSwitching,
   onSetSiteWindowRescue,
   onSetPreferences,
@@ -154,71 +143,6 @@ export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = React
                 <LinDoIcons.Refresh size={13.5} />
               </button>
             )}
-          </div>
-        )}
-
-      {/* 仅阅读计数连续硬挑战时的非打断轻胶囊（不触发全局后台暂停） */}
-      {inMainApp &&
-        !isWideLayout &&
-        isAuthorized &&
-        readingSyncVerifyNeeded &&
-        !readingSyncDismissed &&
-        !cfAttentionNeeded &&
-        !pillVisible &&
-        !authCompleting &&
-        !switchingBusy && (
-          <div className="fixed bottom-5 right-5 z-[45] flex items-center gap-1.5">
-            <button
-              type="button"
-              data-testid="reading-sync-verify-pill"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
-                onSetReadingSyncVerifyNeeded(false);
-                onTriggerVerify({ source: "pill", forceRefresh: true });
-              }}
-              title="阅读计数同步受阻，点击刷新安全确认"
-              className="lindo-interactive group flex w-max whitespace-nowrap items-center gap-2 rounded-full px-3.5 py-1.5 shadow-lg transition-[background-color,color,border-color,opacity] duration-150 cursor-pointer"
-              style={{
-                backgroundColor: "color-mix(in srgb, var(--card-surface) 92%, transparent)",
-                backdropFilter: "blur(12px)",
-                WebkitBackdropFilter: "blur(12px)",
-                border: "0.5px solid var(--hairline)",
-                color: "var(--ink-primary)",
-              }}
-            >
-              <span
-                className="h-2 w-2 rounded-full shrink-0"
-                style={{ backgroundColor: "var(--brand-gold)" }}
-              />
-              <span className="text-[12px] font-medium" style={{ color: "var(--ink-primary)" }}>
-                阅读计数受阻 · 去验证
-              </span>
-              <LinDoIcons.ChevronRight
-                size={12.5}
-                className="opacity-65 group-hover:opacity-100 transition-opacity"
-                style={{ color: "var(--ink-tertiary)" }}
-              />
-            </button>
-            <button
-              type="button"
-              data-testid="reading-sync-verify-dismiss"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
-                onSetReadingSyncDismissed(true);
-                void invoke("dismiss_reading_sync_verify_hint").catch(() => {});
-              }}
-              aria-label="忽略阅读计数提示"
-              className="lindo-interactive flex h-[31px] w-[31px] items-center justify-center rounded-full shadow-lg transition-[background-color,color,border-color,opacity] duration-150 cursor-pointer hover:opacity-90"
-              style={{
-                backgroundColor: "color-mix(in srgb, var(--card-surface) 92%, transparent)",
-                backdropFilter: "blur(12px)",
-                WebkitBackdropFilter: "blur(12px)",
-                border: "0.5px solid var(--hairline)",
-                color: "var(--ink-secondary)",
-              }}
-            >
-              <LinDoIcons.Close size={13.5} />
-            </button>
           </div>
         )}
 

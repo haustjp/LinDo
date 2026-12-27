@@ -312,6 +312,27 @@ class MainActivity : ComponentActivity() {
                 AndroidVerificationEnginePolicy.clearanceValues(rawHeader, rawInfos).toList()
             }
 
+        /**
+         * Returns `true` when [rawUrl] targets a Cloudflare challenge or login/OTP document
+         * (`/challenge`, `/__lindo_silent_challenge__`, `/login`, `/session/otp`).
+         * Uses pure string parsing so JVM unit tests run without mocking `android.net.Uri`.
+         */
+        internal fun isChallengeOrAuthDocumentUrl(rawUrl: String?): Boolean {
+            val trimmed = rawUrl?.trim().orEmpty()
+            if (trimmed.isEmpty()) return false
+            val withoutQuery = trimmed.substringBefore('?').substringBefore('#')
+            val path = if (withoutQuery.contains("://")) {
+                val afterScheme = withoutQuery.substringAfter("://")
+                if (afterScheme.contains('/')) "/" + afterScheme.substringAfter('/') else "/"
+            } else {
+                withoutQuery
+            }.lowercase()
+            return path.startsWith("/challenge") ||
+                path.startsWith("/__lindo_silent_challenge__") ||
+                path.startsWith("/login") ||
+                path.startsWith("/session/otp")
+        }
+
         @Volatile
         internal var activeWebViewProfileName: String = androidx.webkit.Profile.DEFAULT_PROFILE_NAME
 
@@ -522,6 +543,24 @@ class MainActivity : ComponentActivity() {
                     purgeIfOnlyChallenged = true,
                     forcePurgeAll = true
                 )
+            },
+            onHiddenBridgeParkedCleanOrigin = {
+                val live = apiWebView
+                if (live != null && !isFinishing && !isDestroyed) {
+                    val becameCommitted = !apiMainDocumentCommitted || !apiWebViewOriginHealthy
+                    apiMainDocumentCommitted = true
+                    apiWebViewOriginHealthy = true
+                    apiWebViewBootstrapChallenged = false
+                    apiMainDocumentFailed = false
+                    if (becameCommitted) {
+                        apiWebViewDocEpoch.incrementAndGet()
+                    }
+                    live.evaluateJavascript(installBinaryBridgeHelperJs, null)
+                    if (restoreNavigationStarted) apiWebViewCommitSignal?.complete(true)
+                    if (!apiWebViewReady.isCompleted) {
+                        apiWebViewReady.complete(true)
+                    }
+                }
             }
         )
     }
@@ -2095,11 +2134,28 @@ class MainActivity : ComponentActivity() {
                     do_.linux.lindo.ech.EchGatewayManager.recordSessionEvidence()
                     val cookies = cm.getCookie("https://linux.do/").orEmpty()
                     if (cookies.isNotEmpty() && verifySessionGen == UserApiKeyAuthManager.sessionGeneration && !SavedAccounts.busy) {
+                        val nowMs = System.currentTimeMillis()
+                        val freshCf = getAllCookieValues(cookies, "cf_clearance")
+                            .lastOrNull()
+                            ?.takeIf { it.isNotBlank() }
+                        if (freshCf != null) {
+                            CfClearanceAuthority.noteVerifyRotated(
+                                value = freshCf,
+                                nowMs = nowMs,
+                                issueUpdatedAtMs = nowMs
+                            )
+                        }
                         CookieSentinel.syncFromAuthoritativeBrowserCookieString(
                             cookies,
                             verified = true,
-                            allowAuthCookies = true
+                            allowAuthCookies = true,
+                            verifiedIssueAtMs = if (freshCf != null) nowMs else 0L
                         )
+                        withContext(Dispatchers.Main.immediate) {
+                            if (verifySessionGen == UserApiKeyAuthManager.sessionGeneration && !SavedAccounts.busy) {
+                                androidLindoWebViewHost.syncHostSessionAuth()
+                            }
+                        }
                     }
                     if (verifySessionGen == UserApiKeyAuthManager.sessionGeneration && !SavedAccounts.busy) {
                         persistSessionToDisk()
@@ -2897,14 +2953,26 @@ class MainActivity : ComponentActivity() {
             ) {
                 val live = target ?: return
                 if (live !== apiWebView) return
+                // Never evaluate into `pageWorld`, inject `window.__lindoFetchBinary`, or mark
+                // `apiWebViewOriginHealthy = true` while `apiWebView` is on a Cloudflare Turnstile
+                // challenge or login/OTP document (`/challenge`, `/__lindo_silent_challenge__`, `/login`, `/session/otp`).
+                if (MainActivity.isChallengeOrAuthDocumentUrl(live.url)) {
+                    apiWebViewOriginHealthy = false
+                    return
+                }
                 val capturedNavEpoch = androidLindoWebViewHost.currentNavEpoch()
                 live.evaluateJavascript(
-                    "(function(){return (window.location && window.location.origin === 'https://linux.do' && window.location.protocol === 'https:') ? 'ok' : 'bad';})();"
+                    """(function(){if(!window.location||window.location.origin!=='https://linux.do'||window.location.protocol!=='https:')return 'bad';var p=(window.location.pathname||'').toLowerCase();if(p.indexOf('/challenge')===0||p.indexOf('/__lindo_silent_challenge__')===0||p.indexOf('/login')===0||p.indexOf('/session/otp')===0)return 'skip';return 'ok';})();"""
                 ) { raw ->
                     if (live !== apiWebView || androidLindoWebViewHost.currentNavEpoch() != capturedNavEpoch) {
                         return@evaluateJavascript
                     }
-                    if (decodeJsStringResult(raw) != "ok") return@evaluateJavascript
+                    val verdict = decodeJsStringResult(raw)
+                    if (verdict == "skip" || MainActivity.isChallengeOrAuthDocumentUrl(live.url)) {
+                        apiWebViewOriginHealthy = false
+                        return@evaluateJavascript
+                    }
+                    if (verdict != "ok") return@evaluateJavascript
                     val becameCommitted = !apiMainDocumentCommitted || !apiWebViewOriginHealthy
                     apiMainDocumentCommitted = true
                     apiWebViewOriginHealthy = true
@@ -3454,7 +3522,8 @@ class MainActivity : ComponentActivity() {
             } ?: return@withLock false
             val isParkedIdleUrl = liveUrl.isEmpty() ||
                 liveUrl.equals("about:blank", ignoreCase = true) ||
-                liveUrl.startsWith("chrome-error://", ignoreCase = true)
+                liveUrl.startsWith("chrome-error://", ignoreCase = true) ||
+                MainActivity.isChallengeOrAuthDocumentUrl(liveUrl)
             if (!isParkedIdleUrl) {
                 return@withLock apiWebViewOriginHealthy
             }
@@ -4430,9 +4499,9 @@ class MainActivity : ComponentActivity() {
         pauseWebViewJob = null
         val pausedAt = lastPausedAtEpochMs
         lastPausedAtEpochMs = 0L
+        do_.linux.lindo.ech.EchGatewayManager.refreshStatusAsync()
         UserPresenceService.setAppForeground(true)
         do_.linux.lindo.core.NativeLindoCoreBridge.setForeground(true)
-        do_.linux.lindo.ech.EchGatewayManager.refreshStatusAsync()
         requestHighRefreshRateDisplay()
         runCatching {
             apiWebView?.onResume()

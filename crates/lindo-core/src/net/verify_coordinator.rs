@@ -18,6 +18,7 @@ pub struct ChallengeLoopDetectorState {
     pub(super) dismiss_ttl_ms: i64,
     pub(super) pass_times_ms: VecDeque<i64>,
     pub(super) challenge_429_times_ms: VecDeque<i64>,
+    pub(super) post_pass_hard_challenge_times_ms: VecDeque<i64>,
     pub(super) last_pass_at_ms: i64,
     pub(super) last_loop_hit_ms: Option<i64>,
     pub(super) last_sticky_rotate_at_ms: i64,
@@ -25,6 +26,7 @@ pub struct ChallengeLoopDetectorState {
 }
 
 impl ChallengeLoopDetectorState {
+    const PASS_DEDUPE_WINDOW_MS: i64 = 2_000;
     /// Grace window right after verification passes during which a single `chl429 == 1` burst
     /// MUST NOT rotate `stickyIp` (preserving freshly-verified same-edge / same-PoP affinity).
     const POST_PASS_STICKY_SETTLE_GRACE_MS: i64 = 10_000;
@@ -44,6 +46,7 @@ impl ChallengeLoopDetectorState {
             dismiss_ttl_ms,
             pass_times_ms: VecDeque::new(),
             challenge_429_times_ms: VecDeque::new(),
+            post_pass_hard_challenge_times_ms: VecDeque::new(),
             last_pass_at_ms: 0,
             last_loop_hit_ms: None,
             last_sticky_rotate_at_ms: 0,
@@ -68,11 +71,27 @@ impl ChallengeLoopDetectorState {
                 break;
             }
         }
+        while let Some(&front) = self.post_pass_hard_challenge_times_ms.front() {
+            if front < hit_cutoff {
+                self.post_pass_hard_challenge_times_ms.pop_front();
+            } else {
+                break;
+            }
+        }
         self.dismissed_until_by_net.retain(|_, &mut until| until > now_ms);
     }
 
     pub fn note_verify_passed(&mut self, now_ms: i64) {
         self.prune(now_ms);
+        if let Some(&back) = self.pass_times_ms.back() {
+            if now_ms >= back && (now_ms - back) < Self::PASS_DEDUPE_WINDOW_MS {
+                self.last_pass_at_ms = now_ms;
+                return;
+            }
+            if now_ms < back && (back - now_ms) < Self::PASS_DEDUPE_WINDOW_MS {
+                return;
+            }
+        }
         self.pass_times_ms.push_back(now_ms);
         self.last_pass_at_ms = now_ms;
     }
@@ -89,6 +108,43 @@ impl ChallengeLoopDetectorState {
             self.last_loop_hit_ms = Some(now_ms);
         }
         self.is_loop_detected(now_ms)
+    }
+
+    /// Records a post-pass foreground or write hard `403`/`503` Cloudflare challenge so `>= 2`
+    /// post-pass hard challenges on a poisoned ECH `sticky_ip` trigger `sticky_ip` rotation.
+    pub fn note_hard_challenge(&mut self, now_ms: i64, background: bool) -> bool {
+        self.prune(now_ms);
+        if !background && self.last_pass_at_ms > 0 && now_ms >= self.last_pass_at_ms {
+            self.post_pass_hard_challenge_times_ms.push_back(now_ms);
+            if self.pass_times_ms.len() >= 2
+                && (now_ms - self.last_pass_at_ms) <= self.post_pass_429_window_ms
+            {
+                self.last_loop_hit_ms = Some(now_ms);
+            }
+        }
+        self.is_loop_detected(now_ms)
+    }
+
+    pub fn post_pass_challenge_hit_count(&mut self, now_ms: i64) -> usize {
+        self.prune(now_ms);
+        self.post_pass_challenge_hit_count_unpruned()
+    }
+
+    fn post_pass_challenge_hit_count_unpruned(&self) -> usize {
+        if self.last_pass_at_ms <= 0 {
+            return 0;
+        }
+        let c429 = self
+            .challenge_429_times_ms
+            .iter()
+            .filter(|&&t| t >= self.last_pass_at_ms)
+            .count();
+        let chard = self
+            .post_pass_hard_challenge_times_ms
+            .iter()
+            .filter(|&&t| t >= self.last_pass_at_ms)
+            .count();
+        c429 + chard
     }
 
     pub fn is_loop_detected(&mut self, now_ms: i64) -> bool {
@@ -161,18 +217,22 @@ impl ChallengeLoopDetectorState {
             age >= Self::POST_PASS_STICKY_SETTLE_GRACE_MS
                 && age <= Self::SHORT_POST_PASS_ROTATE_WINDOW_MS
         });
-        // Inside the 10s post-verify settle grace window, only count hits strictly AFTER
-        // `last_pass_at_ms` so the pre-verify 429 that triggered verification never pierces grace.
-        let repeated = if in_post_pass_grace {
-            self.challenge_429_times_ms
-                .iter()
-                .filter(|&&t| t >= self.last_pass_at_ms)
-                .count()
-                >= 2
+        let post_pass_hits = self.post_pass_challenge_hit_count_unpruned();
+        // Inside BOTH the 10s post-verify settle grace window AND `short_post_pass` (10s..=300s),
+        // strictly require >= 2 post-pass challenge hits (`t >= last_pass_at_ms`, counting both
+        // challenge-429s and post-pass foreground/write hard 403/503 challenges) so a single 429
+        // hit (e.g. 44s after verify pass) NEVER self-destructively rotates a verified `stickyIp`.
+        let repeated = if post_pass_age_ms.is_some() {
+            post_pass_hits >= 2
         } else {
             self.challenge_429_times_ms.len() >= 2
         };
-        if !short_post_pass && !repeated && !self.is_loop_detected(now_ms) {
+        let should_rotate = if in_post_pass_grace || short_post_pass {
+            post_pass_hits >= 2
+        } else {
+            repeated || self.is_loop_detected(now_ms)
+        };
+        if !should_rotate {
             return false;
         }
         self.last_sticky_rotate_at_ms = now_ms;
@@ -201,6 +261,7 @@ impl ChallengeLoopDetectorState {
     pub fn reset(&mut self, clear_dismiss: bool) {
         self.pass_times_ms.clear();
         self.challenge_429_times_ms.clear();
+        self.post_pass_hard_challenge_times_ms.clear();
         self.last_pass_at_ms = 0;
         self.last_loop_hit_ms = None;
         self.last_sticky_rotate_at_ms = 0;
@@ -973,6 +1034,13 @@ impl VerifyCoordinatorState {
         }
     }
 
+    pub fn seal_active_round(&mut self, round: i64) {
+        if self.active_round == Some(round) {
+            self.active_round = None;
+            self.active_presentation = 0;
+        }
+    }
+
     pub fn finish_flight_profile(
         &mut self,
         round: i64,
@@ -981,7 +1049,27 @@ impl VerifyCoordinatorState {
         now_ms: i64,
         abandoned: bool,
     ) -> VerifyFinishDecision {
-        if self.active_round != Some(round) {
+        self.finish_flight_profile_with_sealed(
+            round,
+            passed,
+            is_silent_tier,
+            now_ms,
+            abandoned,
+            false,
+        )
+    }
+
+    pub fn finish_flight_profile_with_sealed(
+        &mut self,
+        round: i64,
+        passed: bool,
+        is_silent_tier: bool,
+        now_ms: i64,
+        abandoned: bool,
+        allow_presealed: bool,
+    ) -> VerifyFinishDecision {
+        let matched_active = self.active_round == Some(round);
+        if !matched_active && !(allow_presealed && round > 0) {
             return VerifyFinishDecision {
                 matched: false,
                 passed: false,
@@ -990,8 +1078,24 @@ impl VerifyCoordinatorState {
                 cooldown_remain_ms: 0,
             };
         }
-        self.active_round = None;
-        self.active_presentation = 0;
+        if matched_active {
+            self.active_round = None;
+            self.active_presentation = 0;
+        } else if self.round > round {
+            // A newer manual/auto round already started while this pre-sealed flight was cleaning up `/about`;
+            // do not clobber the newer round's state unless `passed == true` with `round >= last_passed_round`.
+            if passed && round > self.last_passed_round {
+                self.record_pass_round(round, now_ms);
+            }
+            let remain = (self.cooldown_until_ms - now_ms).max(0);
+            return VerifyFinishDecision {
+                matched: true,
+                passed,
+                round,
+                ineffective_blocked: self.cooldown_is_ineffective && remain > 0,
+                cooldown_remain_ms: remain,
+            };
+        }
 
         if !passed && abandoned {
             // Passive abort never counts as a failure or backoff.

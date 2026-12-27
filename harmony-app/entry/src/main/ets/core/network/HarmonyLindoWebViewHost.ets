@@ -36,12 +36,18 @@ interface CookieEntryPayload {
   hostOnly: boolean;
 }
 
+export interface CoreVerifiedEventMeta {
+  refreshBlocked: boolean;
+  silent: boolean;
+  autoReplaying: boolean;
+}
+
 export interface HarmonyCorePushHandlers {
   onCfAttentionChanged?: (needed: boolean) => void;
   onReadingSyncVerifyChanged?: (needed: boolean) => void;
   onReadingSyncRecovered?: () => void;
   onMessageBusRecovered?: () => void;
-  onCoreVerified?: () => void;
+  onCoreVerified?: (meta: CoreVerifiedEventMeta) => void;
   onOriginWithoutChallenge?: () => void;
   onAuthNotice?: (message: string) => void;
   onSessionExpired?: (expiredUsername: string, eventSessionGen: number) => void;
@@ -100,6 +106,8 @@ export class HarmonyLindoWebViewHost {
   private modalUrl: string = '';
   private lastError: string = '';
   private bridgeUa: string = '';
+  private lastKnownCfValue: string = '';
+  private lastKnownCfUpdatedAtMs: number = 0;
   private pendingEvalTimers: Map<number, number> = new Map();
   private lifecycleEpoch: number = 0;
   private lifecycleChain: Promise<void> = Promise.resolve();
@@ -294,7 +302,9 @@ export class HarmonyLindoWebViewHost {
       return false;
     }
     const cleanBase: string = trimmed.split('#')[0].split('?')[0].replace(/\/+$/, '').toLowerCase();
-    return !cleanBase.endsWith('/__lindo_bridge__') && !cleanBase.includes('/session/otp/');
+    return !cleanBase.endsWith('/__lindo_bridge__') &&
+      !cleanBase.endsWith('/__lindo_silent_challenge__') &&
+      !cleanBase.includes('/session/otp/');
   }
 
   getReloadTargetUrl(loginFallback: boolean = this.modalLoginMode): string {
@@ -438,7 +448,7 @@ export class HarmonyLindoWebViewHost {
 
   static isChallengeOrAuthPathUrl(rawUrl: string): boolean {
     const trimmed: string = rawUrl.trim();
-    return /^https:\/\/(?:www\.)?linux\.do\/(?:challenge|login|session\/otp)(?:\/|\?|#|$)/i.test(trimmed);
+    return /^https:\/\/(?:www\.)?linux\.do\/(?:challenge|__lindo_silent_challenge__|login|session\/otp)(?:\/|\?|#|$)/i.test(trimmed);
   }
 
   private updateAsyncCoreReady(): void {
@@ -565,6 +575,14 @@ export class HarmonyLindoWebViewHost {
     if (isLoggedIn || rawCookies.trim().length > 0) {
       payload['rawCookies'] = rawCookies;
     }
+    const cfVal: string = HarmonyLindoWebViewHost.extractCookieValue(rawCookies, 'cf_clearance');
+    if (cfVal.length > 0) {
+      if (cfVal !== this.lastKnownCfValue || this.lastKnownCfUpdatedAtMs <= 0) {
+        this.lastKnownCfValue = cfVal;
+        this.lastKnownCfUpdatedAtMs = Date.now();
+      }
+      payload['cfClearanceUpdatedAtMs'] = this.lastKnownCfUpdatedAtMs;
+    }
     const cleanUser: string = username.trim();
     if (isLoggedIn && cleanUser.length > 0 && cleanUser !== 'linuxdo_user') {
       payload['username'] = cleanUser;
@@ -580,13 +598,14 @@ export class HarmonyLindoWebViewHost {
     try {
       const rawCookies: string = webview.WebCookieManager.fetchCookieSync('https://linux.do') ?? '';
       const hasAuthCookie: boolean = /(?:^|;\s*)_t=[^;\s]+/.test(rawCookies);
+      const hasCfCookie: boolean = HarmonyLindoWebViewHost.extractCookieValue(rawCookies, 'cf_clearance').length > 0;
       const lastUser: string = SessionStore.loadLastUsername().trim();
       // D1: Preserve the host's current monotonic sessionGeneration instead of resetting to 0 on re-register.
       const initGen: number = this.getSessionGenCheck !== null ? Math.max(0, this.getSessionGenCheck()) : 0;
       if (hasAuthCookie) {
         this.syncHostSessionAuth(true, lastUser, 0, initGen, rawCookies);
       } else {
-        this.syncHostSessionAuth(false, '', 0, initGen, '');
+        this.syncHostSessionAuth(false, '', 0, initGen, hasCfCookie ? rawCookies : '');
       }
     } catch (_err) {
       // ignore if WebCookieManager not yet initialized
@@ -626,7 +645,7 @@ export class HarmonyLindoWebViewHost {
     this.loading = false;
     this.processTerminated = false;
     this.setStorageBool(APP_STORAGE_BRIDGE_MODAL_LOADING, false);
-    if (isValidOrigin && !this.mainFrameChallenge && !this.origin404 && this.mainFrameStatus < 400) {
+    if (isValidOrigin && !this.mainFrameChallenge && (this.origin404 || this.mainFrameStatus < 400)) {
       this.originCommitted = true;
     }
     if (clean === WebBridgeContract.BRIDGE_BOOTSTRAP_URL || clean === 'about:blank') {
@@ -824,10 +843,12 @@ export class HarmonyLindoWebViewHost {
     } else {
       const cleanBase: string = this.currentUrl.toLowerCase().split('#')[0].split('?')[0];
       const isChallengeRoute: boolean =
-        cleanBase === 'https://linux.do/challenge' || cleanBase === 'https://linux.do/challenge/';
+        cleanBase === 'https://linux.do/challenge' || cleanBase === 'https://linux.do/challenge/' ||
+        cleanBase === 'https://linux.do/__lindo_silent_challenge__' || cleanBase === 'https://linux.do/__lindo_silent_challenge__/';
       this.origin404 = httpStatus === 404 && isChallengeRoute;
       if (this.origin404) {
         this.interactiveRequired = false;
+        this.originCommitted = true;
       }
       if (httpStatus >= 200 && httpStatus < 400) {
         this.originCommitted = true;
@@ -868,11 +889,15 @@ export class HarmonyLindoWebViewHost {
       // and have a live `onVerifiedClearancePersisted` handler bound.
       if (verifiedClearance && (hasCfClearance || verifiedWithoutRotation) && genMatches) {
         const cfVal: string = HarmonyLindoWebViewHost.extractCookieValue(rawCookies, 'cf_clearance');
-        if (cfVal.length > 0 && this.onVerifiedClearancePersisted !== null) {
-          this.onVerifiedClearancePersisted(cfVal, cfUpdatedAtMs);
-          this.saveCookieAsyncBounded().catch(() => {
-            // ignore transient SQLite cookie flush error
-          });
+        if (cfVal.length > 0) {
+          this.lastKnownCfValue = cfVal;
+          this.lastKnownCfUpdatedAtMs = cfUpdatedAtMs > 0 ? cfUpdatedAtMs : Date.now();
+          if (this.onVerifiedClearancePersisted !== null) {
+            this.onVerifiedClearancePersisted(cfVal, cfUpdatedAtMs);
+            this.saveCookieAsyncBounded().catch(() => {
+              // ignore transient SQLite cookie flush error
+            });
+          }
         }
       }
 
@@ -955,6 +980,12 @@ export class HarmonyLindoWebViewHost {
     if (eventName === 'lindo://verified') {
       // Major 1: Release exclusive/challenge state BEFORE firing `onCoreVerified()` so
       // `ArkWebApiBridge.canResumePostImage()` is already true when image recovery runs.
+      const rec: Record<string, Object> | null = HarmonyLindoWebViewHost.parseJsonRecord(payloadJson);
+      const meta: CoreVerifiedEventMeta = {
+        refreshBlocked: readBool(rec, 'refreshBlocked', true),
+        silent: readBool(rec, 'silent', false),
+        autoReplaying: readBool(rec, 'autoReplaying', false),
+      };
       this.mainFrameChallenge = false;
       this.mainFrameChallengeSinceMs = 0;
       this.coreExclusiveNavActive = false;
@@ -962,7 +993,7 @@ export class HarmonyLindoWebViewHost {
       this.notifyExclusiveStateChanged();
       this.setStorageBool(APP_STORAGE_BRIDGE_VERIFY_PILL, false);
       if (this.pushHandlers !== null && this.pushHandlers.onCoreVerified !== undefined) {
-        this.pushHandlers.onCoreVerified();
+        this.pushHandlers.onCoreVerified(meta);
       }
       return;
     }
@@ -1464,8 +1495,30 @@ export class HarmonyLindoWebViewHost {
       return;
     }
 
-    if (method === 'parkHiddenFrame' || method === 'parkIdle' || method === 'setDockBadge') {
-      if ((method === 'parkHiddenFrame' || method === 'parkIdle') && !this.modalVisible && this.coreExclusiveNavActive) {
+    if (method === 'parkHiddenFrame') {
+      if (!this.modalVisible) {
+        this.coreExclusiveNavActive = false;
+        this.mainFrameChallenge = false;
+        this.mainFrameChallengeSinceMs = 0;
+        this.origin404 = false;
+        this.interactiveRequired = false;
+        if (this.originCommitted && this.mainFrameStatus === 404) {
+          this.mainFrameStatus = 200;
+        }
+        this.notifyExclusiveStateChanged();
+        if (this.originCommitted) {
+          this.currentUrl = WebBridgeContract.BRIDGE_BOOTSTRAP_URL;
+          if (this.originCommittedListener !== null) {
+            this.originCommittedListener(this.currentUrl);
+          }
+        }
+      }
+      LindoCoreBridge.completeCoreWebViewCommand(reqId, true, '{}');
+      return;
+    }
+
+    if (method === 'parkIdle' || method === 'setDockBadge') {
+      if (method === 'parkIdle' && !this.modalVisible && this.coreExclusiveNavActive) {
         this.coreExclusiveNavActive = false;
         this.notifyExclusiveStateChanged();
       }
@@ -1542,13 +1595,6 @@ export class HarmonyLindoWebViewHost {
           const maxAge: string = name === '_t' ? '; Max-Age=5184000' : '';
           const spec: string = name + '=' + value + '; Path=/' + maxAge + '; Secure; HttpOnly; SameSite=Lax';
           HarmonyLindoWebViewHost.safeConfigCookieSync('https://linux.do', spec, false, true);
-        } else if (name === 'cf_clearance') {
-          const domain: string = readStr(rec, 'domain', '').trim();
-          const hostOnlyRaw: Object | undefined = rec !== null ? rec['hostOnly'] : undefined;
-          const hostOnly: boolean = typeof hostOnlyRaw === 'boolean' ? (hostOnlyRaw as boolean) : !domain.startsWith('.');
-          const domainAttr: string = hostOnly ? '' : '; Domain=.linux.do';
-          const spec: string = 'cf_clearance=' + value + domainAttr + '; Path=/; Max-Age=39600; Secure; HttpOnly; SameSite=None';
-          HarmonyLindoWebViewHost.safeConfigCookieSync('https://linux.do', spec, false, true);
         }
       }
       await this.saveCookieAsyncBounded();
@@ -1565,8 +1611,11 @@ export class HarmonyLindoWebViewHost {
       const origins: string[] = ['https://linux.do', 'https://www.linux.do'];
       const expirySuffix: string = '; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT';
       const hostOnlySpecs: string[] = [
+        'cf_clearance=; Path=/' + expirySuffix,
         'cf_clearance=; Path=/; Secure; HttpOnly' + expirySuffix,
         'cf_clearance=; Path=/; Secure' + expirySuffix,
+        'cf_clearance=; Path=/; Secure; HttpOnly; SameSite=None' + expirySuffix,
+        'cf_clearance=; Path=/; Secure; SameSite=None' + expirySuffix,
         'cf_clearance=; Path=/; Secure; HttpOnly; SameSite=None; Partitioned' + expirySuffix,
         'cf_clearance=; Path=/; Secure; SameSite=None; Partitioned' + expirySuffix,
       ];
@@ -1575,48 +1624,69 @@ export class HarmonyLindoWebViewHost {
         'cf_clearance=; Domain=.linux.do; Path=/; Secure; HttpOnly' + expirySuffix,
         'cf_clearance=; Domain=.linux.do; Path=/; Secure' + expirySuffix,
         'cf_clearance=; Domain=.linux.do; Path=/; Secure; HttpOnly; SameSite=None' + expirySuffix,
+        'cf_clearance=; Domain=.linux.do; Path=/; Secure; SameSite=None' + expirySuffix,
         'cf_clearance=; Domain=.linux.do; Path=/; Secure; HttpOnly; SameSite=None; Partitioned' + expirySuffix,
         'cf_clearance=; Domain=.linux.do; Path=/; Secure; SameSite=None; Partitioned' + expirySuffix,
         'cf_clearance=; Domain=linux.do; Path=/; Secure; HttpOnly' + expirySuffix,
+        'cf_clearance=; Domain=linux.do; Path=/; Secure; HttpOnly; SameSite=None' + expirySuffix,
+        'cf_clearance=; Domain=linux.do; Path=/; Secure; HttpOnly; SameSite=None; Partitioned' + expirySuffix,
       ];
       if (keepValue.length > 0) {
-        for (let oi = 0; oi < origins.length; oi++) {
-          for (let si = 0; si < hostOnlySpecs.length; si++) {
-            HarmonyLindoWebViewHost.safeConfigCookieSync(origins[oi], hostOnlySpecs[si], false, true);
-          }
-        }
         let needFullReseed: boolean = false;
-        try {
-          const hdr: string = webview.WebCookieManager.fetchCookieSync('https://linux.do') ?? '';
-          const parts: string[] = hdr.split(';');
-          const cfs: string[] = [];
-          for (let pi = 0; pi < parts.length; pi++) {
-            const seg: string = parts[pi].trim();
-            if (seg.startsWith('cf_clearance=')) {
-              const v: string = seg.substring('cf_clearance='.length).trim();
-              if (v.length > 0) {
-                cfs.push(v);
-              }
+        let prevCount: number = 999;
+        for (let round = 0; round < 3; round++) {
+          for (let oi = 0; oi < origins.length; oi++) {
+            for (let si = 0; si < hostOnlySpecs.length; si++) {
+              HarmonyLindoWebViewHost.safeConfigCookieSync(origins[oi], hostOnlySpecs[si], false, true);
             }
           }
-          needFullReseed = cfs.length !== 1 || cfs[0] !== keepValue;
-        } catch (_err) {
-          needFullReseed = false;
+          await this.saveCookieAsyncBounded();
+          let cfs: string[] = [];
+          try {
+            const hdr: string = webview.WebCookieManager.fetchCookieSync('https://linux.do') ?? '';
+            cfs = HarmonyLindoWebViewHost.extractAllCookieValues(hdr, 'cf_clearance');
+          } catch (_err) {
+            cfs = [];
+          }
+          if (cfs.length === 1 && cfs[0] === keepValue) {
+            needFullReseed = false;
+            break;
+          }
+          needFullReseed = true;
+          if (cfs.length === 0 || (round > 0 && cfs.length >= prevCount)) {
+            break;
+          }
+          prevCount = cfs.length;
         }
         if (needFullReseed) {
-          for (let oi = 0; oi < origins.length; oi++) {
-            for (let si = 0; si < specs.length; si++) {
-              HarmonyLindoWebViewHost.safeConfigCookieSync(origins[oi], specs[si], false, true);
+          let prevRem: number = 999;
+          for (let round = 0; round < 3; round++) {
+            for (let oi = 0; oi < origins.length; oi++) {
+              for (let si = 0; si < specs.length; si++) {
+                HarmonyLindoWebViewHost.safeConfigCookieSync(origins[oi], specs[si], false, true);
+              }
             }
+            await this.saveCookieAsyncBounded();
+            let remCfs: string[] = [];
+            try {
+              const afterHdr: string = webview.WebCookieManager.fetchCookieSync('https://linux.do') ?? '';
+              remCfs = HarmonyLindoWebViewHost.extractAllCookieValues(afterHdr, 'cf_clearance');
+            } catch (_err) {
+              remCfs = [];
+            }
+            if (remCfs.length === 0 || (round > 0 && remCfs.length >= prevRem)) {
+              break;
+            }
+            prevRem = remCfs.length;
           }
           HarmonyLindoWebViewHost.safeConfigCookieSync(
             'https://linux.do',
-            'cf_clearance=' + keepValue + '; Domain=.linux.do; Path=/; Max-Age=39600; Secure; HttpOnly; SameSite=None',
+            'cf_clearance=' + keepValue + '; Domain=.linux.do; Path=/; Max-Age=39600; Secure; HttpOnly; SameSite=None; Partitioned',
             false,
             true
           );
+          await this.saveCookieAsyncBounded();
         }
-        await this.saveCookieAsyncBounded();
         LindoCoreBridge.completeCoreWebViewCommand(reqId, true, '{}');
         return;
       }
@@ -1731,6 +1801,28 @@ export class HarmonyLindoWebViewHost {
     return trimmed.startsWith('https://linux.do/') ||
       trimmed === 'https://linux.do' ||
       /^https:\/\/[a-z0-9-]+\.linux\.do(?:\/|$)/i.test(trimmed);
+  }
+
+  static extractAllCookieValues(header: string, cookieName: string): string[] {
+    const out: string[] = [];
+    if (!header || header.trim().length === 0) {
+      return out;
+    }
+    const parts: string[] = header.split(';');
+    for (let i = 0; i < parts.length; i++) {
+      const seg: string = parts[i];
+      const eqIdx: number = seg.indexOf('=');
+      if (eqIdx <= 0) {
+        continue;
+      }
+      if (seg.slice(0, eqIdx).trim() === cookieName) {
+        const val: string = seg.slice(eqIdx + 1).trim();
+        if (val.length > 0) {
+          out.push(val);
+        }
+      }
+    }
+    return out;
   }
 
   static extractCookieValue(header: string, cookieName: string): string {

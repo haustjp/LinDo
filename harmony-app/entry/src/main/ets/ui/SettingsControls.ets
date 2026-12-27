@@ -243,6 +243,7 @@ export struct ExpandableSettingRow {
   @Prop iconName: string = 'Settings';
   @Prop title: string = '';
   @Prop valueText: string = '';
+  @Prop expandedValueText: string = '';
   @Prop info: string = '';
   @Prop swatchHex: string = '';
   @Prop appearanceModeValue: string = '';
@@ -330,6 +331,13 @@ export struct ExpandableSettingRow {
           }
           .margin({ left: 8 })
           .alignItems(VerticalAlign.Center)
+        } else if (this.expandedValueText.length > 0) {
+          Text(this.expandedValueText)
+            .fontSize(13)
+            .fontColor(this.palette.inkTertiary)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .margin({ left: 8 })
         }
 
         if (this.info.trim().length > 0) {

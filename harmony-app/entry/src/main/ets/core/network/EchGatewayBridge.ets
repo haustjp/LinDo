@@ -11,6 +11,11 @@ import { NetworkPolicyEngine } from './NetworkPolicyEngine';
 import { HarmonyRustSync } from './LindoCoreSyncDispatcher';
 import { LindoCoreBridge } from './LindoCoreBridge';
 import {
+  ActiveEchDirectKeepaliveDecision,
+  evaluateActiveEchDirectKeepalive,
+  resetActiveEchDirectKeepalive,
+} from './WebBridgeContract';
+import {
   FakeIpProbeHistory,
   ForumProxyMatcher,
   NetworkHistory,
@@ -189,6 +194,7 @@ export class EchGatewayBridge {
   private static readonly NETWORK_DNS_WAIT_MS: number = 250;
   private static readonly NETWORK_DNS_TTL_MS: number = 15_000;
   private static readonly PENDING_ROUTE_DEFER_MS: number = 250;
+  private static readonly TRANSIENT_KEEPALIVE_RETRY_MS: number = 700;
   private static readonly ROUTING_HISTORY_FILE: string = 'routing-history-v1.json';
 
   private static snapshot: EchStatusSnapshot = new EchStatusSnapshot();
@@ -210,6 +216,7 @@ export class EchGatewayBridge {
   private static reconcileDebounceTimerId: number = -1;
   private static dnsFollowUpTimerId: number = -1;
   private static pendingRouteDeferTimerId: number = -1;
+  private static transientKeepaliveTimerId: number = -1;
   private static netCon: connection.NetConnection | null = null;
   private static caCertPath: string = '';
   private static lastStickyRotateAtMs: number = 0;
@@ -486,8 +493,10 @@ export class EchGatewayBridge {
     EchGatewayBridge.snapshot.mode = normalized;
     SessionStore.saveEchRoutingMode(normalized);
     EchGatewayBridge.resetDnsProbeState();
+    EchGatewayBridge.clearTransientKeepaliveTimer();
     DiagnosticLogger.info('NETWORK', 'EchBridge', 'User selected routing mode=' + normalized);
     if (!EchGatewayBridge.snapshot.supported) {
+      resetActiveEchDirectKeepalive('harmony');
       return;
     }
     await EchGatewayBridge.enqueueReconcile(changed ? 'user_mode_change' : 'user_mode_refresh', true);
@@ -592,6 +601,38 @@ export class EchGatewayBridge {
       // keep reconcile queue alive
     });
     return next;
+  }
+
+  private static clearTransientKeepaliveTimer(): void {
+    if (EchGatewayBridge.transientKeepaliveTimerId >= 0) {
+      clearTimeout(EchGatewayBridge.transientKeepaliveTimerId);
+      EchGatewayBridge.transientKeepaliveTimerId = -1;
+    }
+  }
+
+  private static scheduleTransientKeepaliveRetry(delayMs: number): void {
+    EchGatewayBridge.clearTransientKeepaliveTimer();
+    const clampedMs: number = Math.max(100, Math.floor(delayMs));
+    EchGatewayBridge.transientKeepaliveTimerId = setTimeout(() => {
+      EchGatewayBridge.transientKeepaliveTimerId = -1;
+      EchGatewayBridge.enqueueReconcile('transient_phys_keepalive_retry', true);
+    }, clampedMs);
+  }
+
+  private static readNativeLastBindErrno(): number {
+    try {
+      const raw: string = typeof echNative.getStatusJson === 'function' ? echNative.getStatusJson() : '';
+      if (raw.trim().length === 0) {
+        return 0;
+      }
+      const rec: Record<string, Object> | null = asRecord(JSON.parse(raw) as Object);
+      if (rec === null) {
+        return 0;
+      }
+      return Math.floor(readNum(rec, 'lastBindErrno', 0));
+    } catch (_err) {
+      return 0;
+    }
   }
 
   private static scheduleReconcile(reason: string, delayMs: number = EchGatewayBridge.RECONCILE_DEBOUNCE_MS): void {
@@ -757,6 +798,7 @@ export class EchGatewayBridge {
 
     let physNetId: number = 0;
     let canBindPhys: boolean = false;
+    let bindErrno: number = 0;
     if (mode === 'ech_force_direct' && vpnNow && hasIpv4Route) {
       physNetId = await EchGatewayBridge.findBestPhysicalNonVpnNetId();
       if (physNetId > 0) {
@@ -765,10 +807,54 @@ export class EchGatewayBridge {
         } catch (_bindErr) {
           canBindPhys = false;
         }
+        if (!canBindPhys) {
+          bindErrno = EchGatewayBridge.readNativeLastBindErrno();
+        }
       }
     }
 
     const prevRouteMode: string = EchGatewayBridge.getActiveRouteMode();
+    const echDirectAlreadyActive: boolean =
+      prevRouteMode === 'ech_direct' &&
+      EchGatewayBridge.started &&
+      EchGatewayBridge.nativeRouteMode === 'ech_direct' &&
+      EchGatewayBridge.nativeListenPort > 0;
+    const keepalive: ActiveEchDirectKeepaliveDecision = evaluateActiveEchDirectKeepalive(
+      mode,
+      vpnNow,
+      hasIpv4Route,
+      echDirectAlreadyActive,
+      physNetId,
+      canBindPhys,
+      bindErrno,
+      'harmony'
+    );
+    if (keepalive.keepActive) {
+      EchGatewayBridge.vpnDetected = vpnNow;
+      EchGatewayBridge.systemProxyDetected = sysProxy.present;
+      EchGatewayBridge.snapshot.vpnActive = vpnNow || sysProxy.present || fakeIpNow;
+      EchGatewayBridge.snapshot.vpnLockdownYielded = false;
+      EchGatewayBridge.snapshot.hasIpv4Route = hasIpv4Route;
+      const retryMs: number = keepalive.retryAfterMs > 0
+        ? keepalive.retryAfterMs
+        : EchGatewayBridge.TRANSIENT_KEEPALIVE_RETRY_MS;
+      EchGatewayBridge.scheduleTransientKeepaliveRetry(retryMs);
+      DiagnosticLogger.info(
+        'NETWORK',
+        'EchBridge',
+        'Keeping active EchDirect gateway on 127.0.0.1:' +
+          EchGatewayBridge.nativeListenPort.toString() +
+          ' across transient VPN physical-net gap (hit=' +
+          keepalive.consecutiveTransientHits.toString() +
+          ', physNetId=' + physNetId.toString() +
+          ', errno=' + bindErrno.toString() +
+          ', reason=' + keepalive.reason +
+          ', retryMs=' + retryMs.toString() + ')'
+      );
+      return;
+    }
+    EchGatewayBridge.clearTransientKeepaliveTimer();
+
     const decision: RouteDecision = EchGatewayBridge.decideRoute(mode, vpnNow, sysProxy, fakeIpNow, hasIpv4Route, canBindPhys);
     EchGatewayBridge.snapshot.vpnLockdownYielded = decision.yielded;
     const targetPhysHandle: number = decision.bypassVpn ? physNetId : 0;
@@ -1669,6 +1755,8 @@ export class EchGatewayBridge {
   }
 
   static destroy(): void {
+    EchGatewayBridge.clearTransientKeepaliveTimer();
+    resetActiveEchDirectKeepalive('harmony');
     if (EchGatewayBridge.reconcileDebounceTimerId >= 0) {
       clearTimeout(EchGatewayBridge.reconcileDebounceTimerId);
       EchGatewayBridge.reconcileDebounceTimerId = -1;

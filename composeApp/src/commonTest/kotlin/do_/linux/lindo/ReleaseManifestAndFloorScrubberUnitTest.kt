@@ -149,43 +149,27 @@ class ReleaseManifestAndFloorScrubberUnitTest {
 
     @Test
     fun timingsVerifyStability_snoozeAndBackoff() {
-        // NetworkPolicyEngine snooze & unresolved-verify suppression
+        // User-facing "阅读计数受阻" (`readingSyncVerifyNeeded`) nagging state is permanently retired:
+        // repeated timings hard challenges record isolated unresolved state without ever lighting up UI pills.
         NetworkPolicyEngine.resetReadingSyncChallengeState()
         assertFalse(NetworkPolicyEngine.hasUnresolvedTimingsChallenge())
-        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge("cf_old", nowMs = 1_000L))
-        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge("cf_old", nowMs = 1_000L))
-        assertTrue(NetworkPolicyEngine.noteTimingsHardChallenge("cf_old", nowMs = 1_000L))
-        assertTrue(NetworkPolicyEngine.readingSyncVerifyNeeded)
+        repeat(3) {
+            assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge("cf_old", nowMs = 1_000L))
+        }
+        assertFalse(NetworkPolicyEngine.readingSyncVerifyNeeded)
+        assertFalse(NetworkPolicyEngine.verifyAttentionNeeded)
         assertTrue(NetworkPolicyEngine.hasUnresolvedTimingsChallenge())
 
-        // Dismiss on cf_old -> purging cf_clearance to null keeps it snoozed on same network within 30m
         NetworkPolicyEngine.dismissReadingSyncVerifyHint("cf_old", nowMs = 1_000L)
         assertFalse(NetworkPolicyEngine.readingSyncVerifyNeeded)
-        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge(null, nowMs = 2_000L))
-        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge(null, nowMs = 2_000L))
-        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge(null, nowMs = 2_000L))
+        repeat(3) {
+            assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge("cf_brand_new", nowMs = 3_000L))
+        }
         assertFalse(NetworkPolicyEngine.readingSyncVerifyNeeded)
 
-        // A brand new non-empty ticket still notifies
-        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge("cf_brand_new", nowMs = 3_000L))
-        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge("cf_brand_new", nowMs = 3_000L))
-        assertTrue(NetworkPolicyEngine.noteTimingsHardChallenge("cf_brand_new", nowMs = 3_000L))
-        assertTrue(NetworkPolicyEngine.readingSyncVerifyNeeded)
-
-        // Armed manual verify finishing without pass snoozes for 15m
-        NetworkPolicyEngine.armReadingSyncForceVerify()
-        NetworkPolicyEngine.onVerificationFinishedWithoutPass(nowMs = 10_000L)
-        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge(null, nowMs = 20_000L))
-        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge(null, nowMs = 20_000L))
-        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge(null, nowMs = 20_000L))
+        NetworkPolicyEngine.noteTimingsHealthy()
+        assertFalse(NetworkPolicyEngine.hasUnresolvedTimingsChallenge())
         assertFalse(NetworkPolicyEngine.readingSyncVerifyNeeded)
-
-        // After 16m, it may notify again
-        val after16m = 10_000L + 16L * 60_000L
-        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge(null, nowMs = after16m))
-        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge(null, nowMs = after16m))
-        assertTrue(NetworkPolicyEngine.noteTimingsHardChallenge(null, nowMs = after16m))
-        assertTrue(NetworkPolicyEngine.readingSyncVerifyNeeded)
         NetworkPolicyEngine.resetReadingSyncChallengeState()
 
         // 4. ScreenTrackEngine exponential backoff for consecutive verification blocks

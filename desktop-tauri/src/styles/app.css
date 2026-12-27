@@ -2692,7 +2692,8 @@ html.lindo-theme-lightweight:not(.lindo-page-hidden) .lindo-std-spinner {
   animation: lindo-std-spin 0.9s linear infinite !important;
 }
 @media (prefers-reduced-motion: reduce) {
-  html.lindo-theme-lightweight .lindo-std-spinner,
+  .lindo-std-spinner,
+  .lindo-spin-concentric,
   .lindo-logo-loader-orbit,
   .lindo-logo-loader-arc,
   .lindo-logo-loader-core {

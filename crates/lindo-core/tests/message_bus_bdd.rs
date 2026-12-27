@@ -301,3 +301,230 @@ fn bdd_message_bus_cross_origin_auth_rejected_re_enables_discovery_and_network_r
         "Repeated on_network_changed() when not suspended must report false"
     );
 }
+
+#[test]
+fn bdd_notification_self_echo_suppressed_with_cursor_preserved_after_local_fetch_or_mark_read() {
+    use serde_json::json;
+
+    let mut policy = MessageBusPolicyState::default();
+    let t0: i64 = 1_770_200_000_000;
+
+    // Given: Logged-in user initiates `fetch_notifications_page` (first page, unread == 0)
+    policy.note_local_notifications_activity(t0, true);
+
+    // When: 290ms later (1 RTT, while `fetch_notifications_page` is still in flight),
+    //       MessageBus receives `/notification/42` zero-unread state echo
+    let mut batch = vec![
+        json!({
+            "channel": "/__status",
+            "message_id": -1,
+            "data": { "/notification/42": 105 }
+        }),
+        json!({
+            "channel": "/notification/42",
+            "message_id": 105,
+            "data": {
+                "unread_notifications": 0,
+                "unread_high_priority_notifications": 0,
+                "all_unread_notifications_count": 0,
+                "unread_private_messages": 0,
+                "new_personal_messages_notifications_count": 0,
+                "last_notification": {
+                    "notification": { "id": 8801, "read": true }
+                },
+                "recent": [[8801, true], [8800, true]]
+            }
+        }),
+    ];
+    policy.annotate_poll_messages(&mut batch, t0 + 290);
+    policy.note_local_notifications_activity(t0 + 310, false);
+
+    // Then: Core attaches `"lindoSuppressedEcho": true` on `/notification/42` AND preserves
+    //       both messages and `message_id: 105` so client cursors advance without stalling!
+    assert_eq!(batch.len(), 2);
+    assert!(batch[0].get("lindoSuppressedEcho").is_none());
+    assert_eq!(batch[1]["channel"], "/notification/42");
+    assert_eq!(batch[1]["message_id"], 105);
+    assert_eq!(batch[1]["lindoSuppressedEcho"], json!(true));
+
+    // And When: 15s later (outside the 6s activity window) an identical zero-unread fingerprint arrives
+    // Then: Rule A's observed zero-unread fingerprint match still suppresses redundant zero-unread echoes
+    let mut delayed_echo = vec![json!({
+        "channel": "/notification/42",
+        "message_id": 106,
+        "data": {
+            "unread_notifications": 0,
+            "unread_high_priority_notifications": 0,
+            "all_unread_notifications_count": 0,
+            "unread_private_messages": 0,
+            "new_personal_messages_notifications_count": 0,
+            "last_notification": {
+                "notification": { "id": 8801, "read": true }
+            },
+            "recent": [[8801, true], [8800, true]]
+        }
+    })];
+    policy.annotate_poll_messages(&mut delayed_echo, t0 + 15_000);
+    assert_eq!(delayed_echo[0]["message_id"], 106);
+    assert_eq!(delayed_echo[0]["lindoSuppressedEcho"], json!(true));
+}
+
+#[test]
+fn bdd_notification_push_stays_actionable_on_unread_delta_new_id_and_read_elsewhere_while_deduping_6s_frames() {
+    use lindo_core::net::message_bus_policy::NotificationPushAction;
+    use serde_json::json;
+
+    let mut policy = MessageBusPolicyState::default();
+    let t0: i64 = 1_770_300_000_000;
+
+    // Given: Initial zero-unread self-echo was suppressed after local fetch
+    policy.note_local_notifications_activity(t0, false);
+    assert_eq!(
+        policy.classify_notification_push_for_channel(
+            "/notification/42",
+            &json!({
+                "unread_notifications": 0,
+                "all_unread_notifications_count": 0,
+                "last_notification": { "notification": { "id": 9001, "read": true } },
+                "recent": [[9001, true]]
+            }),
+            t0 + 250,
+        ),
+        NotificationPushAction::SuppressSelfEcho
+    );
+
+    // 1. When: New unread notification arrives (`0 -> 1`, id 9002) even 500ms later
+    //    Then: Immediately `Actionable` (never suppressed!)
+    let unread_one = json!({
+        "unread_notifications": 1,
+        "all_unread_notifications_count": 1,
+        "last_notification": { "notification": { "id": 9002, "read": false } },
+        "recent": [[9002, false], [9001, true]]
+    });
+    let mut batch_new = vec![json!({
+        "channel": "/notification/42",
+        "message_id": 201,
+        "data": unread_one.clone(),
+        "lindoSuppressedEcho": true // Even a spoofed incoming flag is stripped when Actionable
+    })];
+    policy.annotate_poll_messages(&mut batch_new, t0 + 800);
+    assert_eq!(batch_new[0]["message_id"], 201);
+    assert!(batch_new[0].get("lindoSuppressedEcho").is_none());
+
+    // 2. When: Pure duplicate of that exact `unread=1, id=9002` frame arrives within 6,000ms (Rule B)
+    //    Then: Suppressed as duplicate frame
+    assert_eq!(
+        policy.classify_notification_push_for_channel("/notification/42", &unread_one, t0 + 2_000),
+        NotificationPushAction::SuppressSelfEcho
+    );
+
+    // 3. When: `1 -> 1` replacement arrives (still `unread=1`, but new `last_notification.id = 9003`!)
+    //    Then: Immediately `Actionable`!
+    assert_eq!(
+        policy.classify_notification_push_for_channel(
+            "/notification/42",
+            &json!({
+                "unread_notifications": 1,
+                "all_unread_notifications_count": 1,
+                "last_notification": { "notification": { "id": 9003, "read": false } },
+                "recent": [[9003, false], [9002, true]]
+            }),
+            t0 + 2_500,
+        ),
+        NotificationPushAction::Actionable
+    );
+
+    // 4. When: Notification is read on ANOTHER device (`1 -> 0` read-elsewhere, no local mark_read!)
+    //    Then: Immediately `Actionable` so Lindo clears its unread badge!
+    assert_eq!(
+        policy.classify_notification_push_for_channel(
+            "/notification/42",
+            &json!({
+                "unread_notifications": 0,
+                "all_unread_notifications_count": 0,
+                "last_notification": { "notification": { "id": 9003, "read": true } },
+                "recent": [[9003, true], [9002, true]]
+            }),
+            t0 + 3_200,
+        ),
+        NotificationPushAction::Actionable
+    );
+
+    // 5. When: Zero-unread push carries a brand-new `last_notification.id = 9004`
+    //    Then: Immediately `Actionable`!
+    assert_eq!(
+        policy.classify_notification_push_for_channel(
+            "/notification/42",
+            &json!({
+                "unread_notifications": 0,
+                "all_unread_notifications_count": 0,
+                "last_notification": { "notification": { "id": 9004, "read": true } },
+                "recent": [[9004, true], [9003, true]]
+            }),
+            t0 + 4_000,
+        ),
+        NotificationPushAction::Actionable
+    );
+}
+
+#[test]
+fn bdd_notification_unknown_payload_fails_open_outside_debounce_and_session_change_clears_echo_state() {
+    use lindo_core::net::message_bus_policy::{
+        MessageBusPolicyState, NotificationPushAction, MESSAGE_BUS_NOTIFICATION_ECHO_WINDOW_MS,
+    };
+    use serde_json::json;
+
+    let mut policy = MessageBusPolicyState::default();
+    let t0: i64 = 1_770_400_000_000;
+
+    // Contract 3 — Unknown / schema-changed / missing-fields payload:
+    // Even immediately after local notification activity, an unknown payload MUST Fail-Open first!
+    policy.note_local_notifications_activity(t0, false);
+    let unknown_empty = json!({});
+    assert_eq!(
+        policy.classify_notification_push_for_channel("/notification/42", &unknown_empty, t0 + 100),
+        NotificationPushAction::Actionable
+    );
+    // Repeated identical empty/unknown packet within 6,000ms debounce window is suppressed (no 1.5s loop)
+    assert_eq!(
+        policy.classify_notification_push_for_channel("/notification/42", &unknown_empty, t0 + 1_600),
+        NotificationPushAction::SuppressSelfEcho
+    );
+    assert_eq!(
+        policy.classify_notification_push_for_channel("/notification/42", &unknown_empty, t0 + 4_500),
+        NotificationPushAction::SuppressSelfEcho
+    );
+    // Once outside the 6,000ms debounce window, Fail-Open lets it through again!
+    assert_eq!(
+        policy.classify_notification_push_for_channel(
+            "/notification/42",
+            &unknown_empty,
+            t0 + 100 + MESSAGE_BUS_NOTIFICATION_ECHO_WINDOW_MS + 10,
+        ),
+        NotificationPushAction::Actionable
+    );
+
+    // Contract 4 — Account switch / logout (`on_session_changed()`):
+    // Given: Account A (`uid=42`) had recent local fetch activity & an observed zero-unread fingerprint
+    policy.note_local_notifications_activity(t0 + 20_000, false);
+    let zero_payload = json!({
+        "unread_notifications": 0,
+        "all_unread_notifications_count": 0,
+        "last_notification": { "notification": { "id": 7777, "read": true } },
+        "recent": [[7777, true]]
+    });
+    assert_eq!(
+        policy.classify_notification_push_for_channel("/notification/42", &zero_payload, t0 + 20_200),
+        NotificationPushAction::SuppressSelfEcho
+    );
+
+    // When: User logs out / switches to Account B (`on_session_changed()`)
+    policy.on_session_changed();
+
+    // Then: Old account fingerprints & local timestamps are completely wiped — Account B's first
+    //       `/notification/99` event (and even re-logging into `/notification/42`) is Actionable!
+    assert_eq!(
+        policy.classify_notification_push_for_channel("/notification/99", &zero_payload, t0 + 20_500),
+        NotificationPushAction::Actionable
+    );
+}

@@ -892,3 +892,277 @@ fn bdd_ld186_in_place_network_switch_excludes_background_daily_quota_and_auth_wh
     assert_eq!(offline["reason"], "offline");
     assert_eq!(offline["recommendedMode"], "system_default");
 }
+
+#[test]
+fn bdd_active_ech_direct_transient_keepalive_prevents_doze_wake_vpn_leak_and_respects_lockdown_and_mode_switches() {
+    use lindo_core::ech_desktop::{
+        decide_desktop_ech_route_with_keepalive, EchRoutingMode, NetEnv,
+    };
+    use lindo_core::net::ech_routing::ActiveEchDirectKeepaliveState;
+
+    let scope = "bdd_active_ech_direct_keepalive_scope";
+    dispatch_sync_command("ug_net_reset_for_testing", &json!({ "scope": scope, "nowMs": 1_000 }));
+
+    // 1. Given: `ech_force_direct` + `vpn=true` with `EchDirect` already active
+    //    When: Doze wake `cell -> wifi` transition hits 1st transient `phys_handle=0` and 2nd transient `errno=64` (ENONET)
+    //    Then: Both probes return `KeepActiveAndRetry` (`keepActive: true`, `retryAfterMs: 700`) — NEVER tearing down ProxyController!
+    let hit1 = dispatch_sync_command(
+        "ug_evaluate_active_ech_direct_keepalive",
+        &json!({
+            "scope": scope,
+            "mode": "ech_force_direct",
+            "vpnNow": true,
+            "hasIpv4Route": true,
+            "echDirectAlreadyActive": true,
+            "physHandle": 0,
+            "canBindPhys": false,
+            "bindErrno": 0
+        }),
+    )
+    .unwrap();
+    assert_eq!(hit1["decision"], "KeepActiveAndRetry");
+    assert_eq!(hit1["keepActive"], true);
+    assert_eq!(hit1["shouldYield"], false);
+    assert_eq!(hit1["retryAfterMs"], 700);
+    assert_eq!(hit1["consecutiveTransientHits"], 1);
+    assert_eq!(hit1["reason"], "phys_handle_missing");
+
+    let hit2 = dispatch_sync_command(
+        "ug_evaluate_active_ech_direct_keepalive",
+        &json!({
+            "scope": scope,
+            "mode": "ech_force_direct",
+            "vpnNow": true,
+            "hasIpv4Route": true,
+            "echDirectAlreadyActive": true,
+            "physHandle": 432902426637_i64,
+            "canBindPhys": false,
+            "bindErrno": 64
+        }),
+    )
+    .unwrap();
+    assert_eq!(hit2["decision"], "KeepActiveAndRetry");
+    assert_eq!(hit2["keepActive"], true);
+    assert_eq!(hit2["shouldYield"], false);
+    assert_eq!(hit2["retryAfterMs"], 700);
+    assert_eq!(hit2["consecutiveTransientHits"], 2);
+    assert_eq!(hit2["reason"], "transient_bind_failure");
+
+    // 2. Given: Inside the 1.4s grace window after 2 transient hits
+    //    When: `wlan0` recovers (`physHandle != 0` and `canBindPhys == true`)
+    //    Then: Counter resets to 0 (`BindReady`) and subsequent transient `errno=101` (ENETUNREACH) gets a fresh 2-retry budget!
+    let recovered = dispatch_sync_command(
+        "ug_evaluate_active_ech_direct_keepalive",
+        &json!({
+            "scope": scope,
+            "mode": "ech_force_direct",
+            "vpnNow": true,
+            "hasIpv4Route": true,
+            "echDirectAlreadyActive": true,
+            "physHandle": 432902426637_i64,
+            "canBindPhys": true,
+            "bindErrno": 0
+        }),
+    )
+    .unwrap();
+    assert_eq!(recovered["decision"], "BindReady");
+    assert_eq!(recovered["keepActive"], false);
+    assert_eq!(recovered["shouldYield"], false);
+    assert_eq!(recovered["consecutiveTransientHits"], 0);
+
+    // 3a. Given: Active `EchDirect` under VPN after recovery
+    //     When: 3 consecutive transient probes fail (`errno=101`, `phys_handle=0`, `phys_handle=0`)
+    //     Then: Probes 1 and 2 keep active, and probe 3 (>2 exhausted retries) cleanly returns `YieldToSystem` (`keepActive: false`).
+    for expected_hit in 1..=2 {
+        let p = dispatch_sync_command(
+            "ug_evaluate_active_ech_direct_keepalive",
+            &json!({
+                "scope": scope,
+                "mode": "ech_force_direct",
+                "vpnNow": true,
+                "echDirectAlreadyActive": true,
+                "physHandle": if expected_hit == 1 { 500 } else { 0 },
+                "canBindPhys": false,
+                "bindErrno": if expected_hit == 1 { 101 } else { 0 }
+            }),
+        )
+        .unwrap();
+        assert_eq!(p["decision"], "KeepActiveAndRetry");
+        assert_eq!(p["keepActive"], true);
+        assert_eq!(p["consecutiveTransientHits"], expected_hit);
+    }
+    let exhausted = dispatch_sync_command(
+        "ug_evaluate_active_ech_direct_keepalive",
+        &json!({
+            "scope": scope,
+            "mode": "ech_force_direct",
+            "vpnNow": true,
+            "echDirectAlreadyActive": true,
+            "physHandle": 0,
+            "canBindPhys": false,
+            "bindErrno": 0
+        }),
+    )
+    .unwrap();
+    assert_eq!(exhausted["decision"], "YieldToSystem");
+    assert_eq!(exhausted["keepActive"], false);
+    assert_eq!(exhausted["shouldYield"], true);
+    assert_eq!(exhausted["retryAfterMs"], 0);
+    assert_eq!(exhausted["reason"], "transient_budget_exhausted");
+
+    // 3b. Given: Active `EchDirect` hits permanent OS VPN Lockdown (`EPERM=1` or `EACCES=13`) on the very 1st probe
+    //     Then: Immediately returns `YieldToSystem` (`keepActive: false`) without wasting 700ms retries!
+    dispatch_sync_command("ug_reset_active_ech_direct_keepalive", &json!({ "scope": scope }));
+    for perm_errno in [1, 13] {
+        let lockdown = dispatch_sync_command(
+            "ug_evaluate_active_ech_direct_keepalive",
+            &json!({
+                "scope": scope,
+                "mode": "ech_force_direct",
+                "vpnNow": true,
+                "echDirectAlreadyActive": true,
+                "physHandle": 888,
+                "canBindPhys": false,
+                "bindErrno": perm_errno
+            }),
+        )
+        .unwrap();
+        assert_eq!(lockdown["decision"], "YieldToSystem", "errno={perm_errno}");
+        assert_eq!(lockdown["keepActive"], false, "errno={perm_errno}");
+        assert_eq!(lockdown["shouldYield"], true, "errno={perm_errno}");
+        assert_eq!(lockdown["reason"], "permanent_lockdown", "errno={perm_errno}");
+    }
+
+    // 4. Given: 1 transient hit has armed keepalive in `ech_force_direct`
+    //    When: User or rescue bar switches `mode` away from `ech_force_direct` (`smart_auto` / `system_default`), OR `vpnNow` becomes `false`
+    //    Then: Immediately returns `NotApplicable` (`keepActive: false`) and resets stale transient counter to 0!
+    let pre_switch = dispatch_sync_command(
+        "ug_evaluate_active_ech_direct_keepalive",
+        &json!({
+            "scope": scope,
+            "mode": "ech_force_direct",
+            "vpnNow": true,
+            "echDirectAlreadyActive": true,
+            "physHandle": 0,
+            "canBindPhys": false
+        }),
+    )
+    .unwrap();
+    assert_eq!(pre_switch["keepActive"], true);
+    assert_eq!(pre_switch["consecutiveTransientHits"], 1);
+
+    let switched_smart = dispatch_sync_command(
+        "ug_evaluate_active_ech_direct_keepalive",
+        &json!({
+            "scope": scope,
+            "mode": "smart_auto",
+            "vpnNow": true,
+            "echDirectAlreadyActive": true,
+            "physHandle": 0,
+            "canBindPhys": false
+        }),
+    )
+    .unwrap();
+    assert_eq!(switched_smart["decision"], "NotApplicable");
+    assert_eq!(switched_smart["keepActive"], false);
+    assert_eq!(switched_smart["consecutiveTransientHits"], 0);
+    assert_eq!(switched_smart["reason"], "mode_not_force_direct");
+
+    // Switching back to `ech_force_direct` starts cleanly at hit 1 (counter was reset, not stuck at 2)
+    let fresh_after_mode_switch = dispatch_sync_command(
+        "ug_evaluate_active_ech_direct_keepalive",
+        &json!({
+            "scope": scope,
+            "mode": "ech_force_direct",
+            "vpnNow": true,
+            "echDirectAlreadyActive": true,
+            "physHandle": 0,
+            "canBindPhys": false
+        }),
+    )
+    .unwrap();
+    assert_eq!(fresh_after_mode_switch["consecutiveTransientHits"], 1);
+
+    let vpn_off = dispatch_sync_command(
+        "ug_evaluate_active_ech_direct_keepalive",
+        &json!({
+            "scope": scope,
+            "mode": "ech_force_direct",
+            "vpnNow": false,
+            "echDirectAlreadyActive": true,
+            "physHandle": 0,
+            "canBindPhys": false
+        }),
+    )
+    .unwrap();
+    assert_eq!(vpn_off["decision"], "NotApplicable");
+    assert_eq!(vpn_off["keepActive"], false);
+    assert_eq!(vpn_off["consecutiveTransientHits"], 0);
+
+    // 5. Desktop (`ech_desktop.rs`) shares the exact same single-track Core grace rule on wake/Wi-Fi roam:
+    let mut desktop_keepalive = ActiveEchDirectKeepaliveState::default();
+    let mut roam_gap_env = NetEnv::default();
+    roam_gap_env.local_ip = "198.18.0.1".to_string();
+    roam_gap_env.tun_active = true;
+    roam_gap_env.route_iface = "utun4".to_string();
+    roam_gap_env.phys_if_index = 0;
+    let d1 = decide_desktop_ech_route_with_keepalive(
+        EchRoutingMode::ForceDirect,
+        &roam_gap_env,
+        false,
+        0,
+        true,
+        &mut desktop_keepalive,
+    );
+    assert!(d1.should_use_ech && d1.keep_existing_direct && !d1.vpn_yielded);
+    assert_eq!(d1.retry_after_ms, 700);
+
+    let d2 = decide_desktop_ech_route_with_keepalive(
+        EchRoutingMode::ForceDirect,
+        &roam_gap_env,
+        false,
+        0,
+        true,
+        &mut desktop_keepalive,
+    );
+    assert!(d2.should_use_ech && d2.keep_existing_direct && !d2.vpn_yielded);
+
+    // Mode switch to SmartAuto during roam gap immediately cancels keepalive without holding stale direct route
+    let d_switch = decide_desktop_ech_route_with_keepalive(
+        EchRoutingMode::SmartAuto,
+        &roam_gap_env,
+        false,
+        0,
+        true,
+        &mut desktop_keepalive,
+    );
+    assert!(!d_switch.should_use_ech && !d_switch.keep_existing_direct && !d_switch.vpn_yielded);
+    assert_eq!(desktop_keepalive.consecutive_transient_hits(), 0);
+
+    // Exhausting >2 retries cleanly yields Desktop ForceDirect to system TUN route
+    let _ = decide_desktop_ech_route_with_keepalive(
+        EchRoutingMode::ForceDirect,
+        &roam_gap_env,
+        false,
+        0,
+        true,
+        &mut desktop_keepalive,
+    );
+    let _ = decide_desktop_ech_route_with_keepalive(
+        EchRoutingMode::ForceDirect,
+        &roam_gap_env,
+        false,
+        0,
+        true,
+        &mut desktop_keepalive,
+    );
+    let d_exhausted = decide_desktop_ech_route_with_keepalive(
+        EchRoutingMode::ForceDirect,
+        &roam_gap_env,
+        false,
+        0,
+        true,
+        &mut desktop_keepalive,
+    );
+    assert!(!d_exhausted.should_use_ech && !d_exhausted.keep_existing_direct && d_exhausted.vpn_yielded);
+}

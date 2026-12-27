@@ -748,6 +748,8 @@ export struct ProfileTabView {
       this.onWebLogin();
       return;
     }
+    this.bookmarksLoading = true;
+    this.bookmarksError = '';
     this.activeSheet = 'bookmarks';
     this.loadBookmarks();
   }
@@ -1079,13 +1081,25 @@ export struct ProfileTabView {
     this.onDraftsOrHistoryChanged();
   }
 
+  private openMyTopicsSheet(): void {
+    this.openActivitySheet('4', true);
+  }
+
   private openActivitySheet(initialFilter: ActivityFilterTabKey = '1,4,5', topicsOnly: boolean = false): void {
     if (this.currentUser === null) {
       this.onWebLogin();
       return;
     }
+    if (this.myTopicsOnly !== topicsOnly || this.activityFilter !== initialFilter) {
+      this.activityRows = [];
+    }
     this.myTopicsOnly = topicsOnly;
     this.activityFilter = initialFilter;
+    this.activityLoading = true;
+    this.activityLoadingMore = false;
+    this.activityLoadMoreError = false;
+    this.activityError = '';
+    this.activityHasMore = false;
     this.activeSheet = 'activity';
     this.loadActivity(true);
   }
@@ -1666,7 +1680,7 @@ export struct ProfileTabView {
         stacked: !inline && this.windowWidthVp - 32 < 432 * this.fontScale,
         palette: this.palette,
         onClickTile: () => {
-          this.openActivitySheet('4', true);
+          this.openMyTopicsSheet();
         }
       })
       ProfileShortcutTile({
@@ -3045,12 +3059,22 @@ export struct ProfileTabView {
       .backgroundColor(this.palette.subtleSurface)
       .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
 
-      if (this.filteredHistory().length === 0 && this.historyCloudHits.length === 0 && !this.historyCloudSearching) {
+      if (this.readHistory.length === 0 && this.historyLoadingMore) {
+        Column() {
+          LinDoLoadingIndicator({
+            label: LinDoCopy.LOADING,
+            palette: this.palette,
+            enableAnimations: this.enableAnimations
+          })
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+      } else if (this.filteredHistory().length === 0 && this.historyCloudHits.length === 0 && !this.historyCloudSearching) {
         Column() {
           LinDoEmptyState({
-            message: this.historyLoadingMore ? '正在加载浏览历史…' :
-              (this.historyLoadError.length > 0 ? this.historyLoadError :
-                (this.readHistory.length === 0 ? '暂无浏览历史' : '没有匹配该关键词的历史记录')),
+            message: this.historyLoadError.length > 0 ? this.historyLoadError :
+              (this.readHistory.length === 0 ? '暂无浏览历史' : '没有匹配该关键词的历史记录'),
             actionLabel: this.historyNeedsVerification ? '去验证' : (this.historyLoadError.length > 0 ? '重试' : ''),
             palette: this.palette,
             enableAnimations: this.enableAnimations,
@@ -3270,6 +3294,7 @@ export struct ProfileTabView {
               .onClick(() => {
                 if (this.activityFilter !== tab.filter) {
                   this.activityFilter = tab.filter;
+                  this.activityRows = [];
                   this.loadActivity(true);
                 }
               })
@@ -3318,6 +3343,7 @@ export struct ProfileTabView {
           LinDoEmptyState({
             message: this.myTopicsOnly ? '暂未发布过话题' : (this.activityFilter === 'pending' ? '当前没有待审核发帖' : '近期暂无此类公开动态'),
             actionLabel: '',
+            showMascot: this.myTopicsOnly,
             palette: this.palette,
             enableAnimations: this.enableAnimations
           })

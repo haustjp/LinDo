@@ -3753,7 +3753,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
               {waitingVerify ? (
                 <button
                   type="button"
-                  onClick={onTriggerVerify}
+                  onClick={() => onTriggerVerify({ forceRefresh: true })}
                   className="lindo-interactive rounded-full px-3 py-1 font-semibold cursor-pointer"
                   style={{
                     backgroundColor: "var(--publish-btn-bg)",
@@ -3831,7 +3831,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
               {submitNeedsVerification && (
                 <button
                   type="button"
-                  onClick={onTriggerVerify}
+                  onClick={() => onTriggerVerify({ forceRefresh: true })}
                   className="lindo-interactive rounded-full px-3 py-1 font-semibold cursor-pointer"
                   style={{
                     backgroundColor: "var(--publish-btn-bg)",

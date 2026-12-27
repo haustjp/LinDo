@@ -614,7 +614,7 @@ internal fun CommunityProfileScreen(
                                 .ifEmpty { fullProfile?.badges.orEmpty() }
                         }
                         if ((isLoadingProfile || isLoadingBadges) && cachedBadges.isEmpty()) {
-                            ProfileBadgesTwoRowSkeleton(enableAnimations = enableAnimations)
+                            ProfileBadgesTwoRowSkeleton()
                         } else {
                             val totalBadges = (fullProfile?.badgeCount ?: 0)
                                 .coerceAtLeast(cachedBadges.distinctBy { it.id }.size)
@@ -965,14 +965,12 @@ private val PROFILE_BADGE_SKELETON_ROW0_DP = listOf(48, 42, 86, 54, 46)
 private val PROFILE_BADGE_SKELETON_ROW1_DP = listOf(42, 36, 56, 66, 48)
 
 @Composable
-internal fun ProfileBadgesTwoRowSkeleton(
-    @Suppress("UNUSED_PARAMETER") enableAnimations: Boolean = false
-) {
+internal fun ProfileBadgesTwoRowSkeleton() {
     val palette = LocalPalette.current
     val pillShape = if (palette.isLightweight) androidx.compose.ui.graphics.RectangleShape else RoundedCornerShape(6.dp)
-    // Two-Tier Motion: skeletons are functional loading animations and MUST animate by default
-    // whenever system motion is allowed and theme is not lightweight (independent of `enableAnimations`).
-    val animateShimmer = do_.linux.lindo.ui.LocalLinDoAnimations.current && !palette.isLightweight
+    // Two-Tier Motion (AGENTS.md §6): skeletons are functional loading animations and MUST animate by default
+    // whenever OS motion is allowed and theme is not lightweight (never gated on `enableAnimations`).
+    val animateShimmer = !palette.isLightweight && do_.linux.lindo.ui.LocalLinDoAnimations.current
     val transition = if (animateShimmer) rememberInfiniteTransition(label = "profileBadgeSkeleton") else null
     val shimmerAlpha = if (transition != null) {
         val alpha by transition.animateFloat(

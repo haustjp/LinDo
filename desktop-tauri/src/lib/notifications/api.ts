@@ -15,6 +15,12 @@ NotificationItem
 } from "../types";
 
 let shortNotifCache: (NotificationPageResult & { ts: number; headSize: number }) | null = null;
+let lastKnownNotifSnapshot: {
+  owner: typeof forum;
+  username: string;
+  items: NotificationItem[];
+  nextPageUrl: string | null;
+} | null = null;
 let notifCacheEpoch = 0;
 let markAllNotificationsVersion = 0;
 
@@ -57,9 +63,13 @@ export function ensureNotificationOwner(username?: string | null): void {
     locallyReadNotifIds.clear();
     pendingMarkReadNotifIds.clear();
     confirmedTopicReadFloors.clear();
+    lastKnownNotifSnapshot = null;
     invalidateNotificationShortCache();
   }
   notificationOwner = clean;
+  if (lastKnownNotifSnapshot && lastKnownNotifSnapshot.owner === forum && !lastKnownNotifSnapshot.username) {
+    lastKnownNotifSnapshot = { ...lastKnownNotifSnapshot, username: clean };
+  }
 }
 
 export function resetNotificationReadState(): void {
@@ -67,6 +77,7 @@ export function resetNotificationReadState(): void {
   inflightGetRequests.clear();
   LindoDiscourseClient.clearInflightReads();
   notificationOwner = "";
+  lastKnownNotifSnapshot = null;
   resetForumUnread();
   publishForumBadges("reset", false);
   locallyReadNotifIds.clear();
@@ -75,8 +86,7 @@ export function resetNotificationReadState(): void {
   invalidateNotificationShortCache();
 }
 
-export function invalidateNotificationShortCache(): void {
-  notifCacheEpoch += 1;
+function clearNotificationShortCacheWithoutEpochBump(): void {
   shortNotifCache = null;
   LindoDiscourseClient.clearInflightReadsForOp("fetch_notifications_page");
   for (const key of inflightGetRequests.keys()) {
@@ -86,9 +96,39 @@ export function invalidateNotificationShortCache(): void {
   }
 }
 
+export function invalidateNotificationShortCache(): void {
+  notifCacheEpoch += 1;
+  clearNotificationShortCacheWithoutEpochBump();
+}
+
+export function hasFreshNotificationShortCache(): boolean {
+  return Boolean(
+    shortNotifCache &&
+    Date.now() >= forceNextRetryUntilMs &&
+    Date.now() - shortNotifCache.ts <= SHORT_LIST_CACHE_TTL_MS
+  );
+}
+
+export function getSessionNotificationsSnapshot(username?: string | null): NotificationPageResult | null {
+  if (!lastKnownNotifSnapshot || lastKnownNotifSnapshot.owner !== forum) {
+    return null;
+  }
+  const clean = String(username || "").trim().toLowerCase();
+  if (clean && lastKnownNotifSnapshot.username && lastKnownNotifSnapshot.username !== clean) {
+    return null;
+  }
+  if (lastKnownNotifSnapshot.items.length === 0) {
+    return null;
+  }
+  return {
+    items: overlayNotificationsWithLocalState(lastKnownNotifSnapshot.items),
+    nextPageUrl: lastKnownNotifSnapshot.nextPageUrl,
+  };
+}
+
 setPendingMarkReadCountProvider(() => pendingMarkReadNotifIds.size);
 registerCacheInvalidator(invalidateNotificationShortCache);
-registerManualRetryListener(invalidateNotificationShortCache);
+registerManualRetryListener(clearNotificationShortCacheWithoutEpochBump);
 registerVerifySuccessListener(() => {
   invalidateNotificationShortCache();
 });
@@ -137,6 +177,14 @@ function applySingleNotifReadLocally(notificationId: number, clicked?: Notificat
       }),
     };
   }
+  if (lastKnownNotifSnapshot && lastKnownNotifSnapshot.owner === forum) {
+    lastKnownNotifSnapshot = {
+      ...lastKnownNotifSnapshot,
+      items: lastKnownNotifSnapshot.items.map((item) =>
+        item.id === notificationId && !item.read ? { ...item, read: true } : item
+      ),
+    };
+  }
   if (transitioned && shortNotifCache) {
     forum.list(shortNotifCache.items, forumTotal(forum.badges) - 1);
     publishForumBadges("read");
@@ -166,6 +214,19 @@ export function recordConfirmedTopicFloorForNotifications(topicId: number, floor
   }
   const before = forum.badges;
   forum.readThrough(topicId, updatedFloor);
+  if (lastKnownNotifSnapshot && lastKnownNotifSnapshot.owner === forum) {
+    lastKnownNotifSnapshot = {
+      ...lastKnownNotifSnapshot,
+      items: lastKnownNotifSnapshot.items.map((item) =>
+        !item.read &&
+        isNotifAutoReadableByTopicFloor(item) &&
+        item.topicId === topicId &&
+        updatedFloor >= (item.postNumber ?? 0)
+          ? { ...item, read: true }
+          : item
+      ),
+    };
+  }
   if (!shortNotifCache || shortNotifCache.items.length === 0) {
     if (before !== forum.badges) publishForumBadges("pm-read");
     return 0;
@@ -284,9 +345,18 @@ export async function fetchNotificationsPage(
     }
     rethrowDiscourseAsSiteError(err, "加载消息通知失败");
   }
-  if (requestOwner !== forum || requestEpoch !== notifCacheEpoch ||
-      (backgroundCheck && (!backgroundCheck() || version !== forum.pageVersion))) {
+  if (requestOwner !== forum) {
+    return { items: [], nextPageUrl: null };
+  }
+  if (backgroundCheck && (!backgroundCheck() || version !== forum.pageVersion)) {
     return { items: shortNotifCache?.items ?? [], nextPageUrl: shortNotifCache?.nextPageUrl ?? null };
+  }
+  const epochStale = requestEpoch !== notifCacheEpoch;
+  if (isFirstPage && epochStale && shortNotifCache) {
+    return { items: shortNotifCache.items, nextPageUrl: shortNotifCache.nextPageUrl };
+  }
+  if (backgroundCheck && epochStale) {
+    return { items: [], nextPageUrl: null };
   }
   const resolvedNextUrl = data?.nextPageUrl && data.nextPageUrl !== requestUrl ? data.nextPageUrl : null;
 
@@ -335,12 +405,24 @@ export async function fetchNotificationsPage(
     };
   });
 
-  // A historical page already in flight when mark-all succeeded is read too.
-  const overlayed = !isFirstPage && readAllAtDispatch !== markAllNotificationsVersion
-    ? parsed.map(item => ({ ...item, read: true }))
+  // Any page already in flight when mark-all succeeded is read too.
+  const overlayed = readAllAtDispatch !== markAllNotificationsVersion
+    ? parsed.map((item) => ({ ...item, read: true }))
     : overlayNotificationsWithLocalState(parsed);
 
-  const page = { items: overlayed, nextPageUrl: resolvedNextUrl };
+  const page: NotificationPageResult = { items: overlayed, nextPageUrl: resolvedNextUrl };
+  if (epochStale) {
+    if (isFirstPage && !backgroundCheck && overlayed.length > 0) {
+      lastKnownNotifSnapshot = {
+        owner: forum,
+        username: notificationOwner,
+        items: page.items,
+        nextPageUrl: page.nextPageUrl,
+      };
+    }
+    return page;
+  }
+
   const cached = shortNotifCache;
   if (isFirstPage) {
     const anchor = cached && resolvedNextUrl && overlayed.length && cached.items.length > cached.headSize
@@ -352,6 +434,16 @@ export async function fetchNotificationsPage(
       page.nextPageUrl = cached.nextPageUrl;
     }
     shortNotifCache = { ...page, ts: Date.now(), headSize: overlayed.length };
+    if (page.items.length > 0) {
+      lastKnownNotifSnapshot = {
+        owner: forum,
+        username: notificationOwner,
+        items: page.items,
+        nextPageUrl: page.nextPageUrl,
+      };
+    } else {
+      lastKnownNotifSnapshot = null;
+    }
   } else if (cached && cached.nextPageUrl === requestUrl) {
     const seen = new Set(cached.items.map(item => item.id));
     const items = cached.items.slice();
@@ -435,6 +527,15 @@ export async function markAllNotificationsRead(): Promise<void> {
       ...shortNotifCache,
       ts: Date.now(),
       items: shortNotifCache.items.map((x) => ({ ...x, read: true })),
+    };
+  }
+  if (lastKnownNotifSnapshot && lastKnownNotifSnapshot.owner === forum) {
+    for (const item of lastKnownNotifSnapshot.items) {
+      addBoundedSetId(locallyReadNotifIds, item.id, MAX_TRACKED_NOTIF_IDS);
+    }
+    lastKnownNotifSnapshot = {
+      ...lastKnownNotifSnapshot,
+      items: lastKnownNotifSnapshot.items.map((x) => ({ ...x, read: true })),
     };
   }
   pendingMarkReadNotifIds.clear();

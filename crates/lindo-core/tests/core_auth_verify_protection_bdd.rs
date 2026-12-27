@@ -2,7 +2,8 @@ use lindo_core::domains::session_auth::{
     ServerSessionExpiryDecision, SessionAuthStateMachine, SessionTokenSyncDecision,
 };
 use lindo_core::domains::verify_routing::{
-    decide_in_place_network_switch, BlockedPathReprobeDecision, VerifySessionStateMachine,
+    decide_in_place_network_switch, decide_in_place_network_switch_with_loop_state,
+    BlockedPathReprobeDecision, VerifySessionStateMachine,
 };
 use lindo_core::net_policy::ChallengeLoopDetector;
 
@@ -99,23 +100,27 @@ fn bdd_post_verify_immediate_single_429_preserves_sticky_ip_edge_affinity() {
     let t0 = 1_798_286_597_000u64;
 
     // Given: a pre-verify `challenge-429` triggered verification, then verification JUST passed at `t0`
+    // (including a `< 2_000ms` host+core double-report that MUST be deduplicated)
     det.note_challenge_429(t0 - 8_000);
     det.note_verify_passed(t0);
+    det.note_verify_passed(t0 + 600);
 
-    // When: a single transient post-verify `challenge-429` arrives only 2s later (`lastPassAge = 2s`)
+    // When: a SINGLE transient post-verify `challenge-429` arrives at 2s, 11s, OR 44s (`short_post_pass`)
     det.note_challenge_429(t0 + 2_000);
 
-    // Then: Core MUST NOT rotate `stickyIp` inside the 10s post-verify settle grace window
-    // — even though the 10-minute ring holds the pre-verify hit alongside the post-verify hit!
+    // Then: Core MUST NOT rotate `stickyIp` on a single post-pass 429 — neither inside `<10s` settle
+    // grace NOR at `11s` / `44s` (`10s..=300s`), even though the 10-minute ring holds the pre-verify hit!
+    assert!(!det.is_loop_detected(t0 + 2_000));
     assert!(!det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0 + 2_000));
-    assert!(!det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0 + 9_500));
+    assert!(!det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0 + 11_000));
+    assert!(!det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0 + 44_000));
 
-    // When: either challenge persists past the 10s grace window OR 2 distinct POST-PASS hits arrive
-    // Then: sticky IP rotation is allowed (with 60s debounce).
-    assert!(det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0 + 11_000));
-    assert!(!det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0 + 25_000));
+    // When: a 2nd distinct POST-PASS challenge-429 arrives at 46s -> rotates sticky IP once (with 60s debounce)
+    det.note_challenge_429(t0 + 46_000);
+    assert!(det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0 + 46_000));
+    assert!(!det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0 + 60_000));
 
-    // Inside the 10s window, 2 distinct POST-PASS challenge-429 hits may still escape a bad edge node
+    // Inside the 10s window, 2 distinct POST-PASS challenge-429 hits still escape a bad edge node
     det.reset_all();
     det.note_challenge_429(t0 - 8_000);
     det.note_verify_passed(t0);
@@ -123,6 +128,54 @@ fn bdd_post_verify_immediate_single_429_preserves_sticky_ip_edge_affinity() {
     assert!(!det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0 + 2_000));
     det.note_challenge_429(t0 + 4_000);
     assert!(det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0 + 4_000));
+
+    // And >= 2 distinct POST-PASS foreground/write hard 403/503 CF challenges ALSO rotate sticky IP
+    det.reset_all();
+    det.note_verify_passed(t0);
+    det.note_foreground_hard_challenge(t0 + 15_000);
+    assert!(!det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0 + 15_000));
+    det.note_foreground_hard_challenge(t0 + 30_000);
+    assert!(det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0 + 30_000));
+}
+
+#[test]
+fn bdd_in_place_network_switch_triggers_proxy_multi_exit_with_standard_challenge_copy_when_loop_active() {
+    // Given: production challenge error text is fixed `"需要完成站点验证"`, user is on system/proxy route
+    // (`ech_mode = "smart_auto"`), ECH is supported, and `has_ineffective_clearance_or_loop` is true
+    let without_loop = decide_in_place_network_switch_with_loop_state(
+        false,
+        false,
+        403,
+        0,
+        true, // is_cf_challenge
+        "需要完成站点验证",
+        true, // ech_supported
+        "smart_auto",
+        true, // proxy_or_vpn_active
+        false,
+        false,
+    );
+    assert!(
+        !without_loop.show,
+        "first-time ordinary CF challenge without ineffective clearance or loop must not nag to switch network"
+    );
+
+    let with_loop = decide_in_place_network_switch_with_loop_state(
+        false,
+        false,
+        403,
+        0,
+        true, // is_cf_challenge
+        "需要完成站点验证",
+        true, // ech_supported
+        "smart_auto",
+        true, // proxy_or_vpn_active
+        false,
+        true, // has_ineffective_clearance_or_loop
+    );
+    assert!(with_loop.show);
+    assert_eq!(with_loop.reason, "proxy_multi_exit");
+    assert_eq!(with_loop.recommended_mode, "ech_force_direct");
 }
 
 #[test]

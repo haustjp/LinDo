@@ -287,7 +287,7 @@ export const ComposerTagPickerPanel = React.memo<{
   onRemoveTag: (name: string) => void;
   onClearAllTags: () => void;
   onRetry: () => void;
-  onTriggerVerify: () => void;
+  onTriggerVerify: (opts?: { forceRefresh?: boolean }) => void;
   onDone: () => void;
 }>(function ComposerTagPickerPanel({
   tags,
@@ -503,7 +503,7 @@ export const ComposerTagPickerPanel = React.memo<{
             <button
               type="button"
               onClick={() => {
-                if (forumRecoveryAction(tagsError)) onTriggerVerify();
+                if (forumRecoveryAction(tagsError)) onTriggerVerify({ forceRefresh: true });
                 else onRetry();
               }}
               className="inline-flex items-center gap-1 rounded-full px-3.5 py-1 text-[12px] font-semibold cursor-pointer"

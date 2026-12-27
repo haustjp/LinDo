@@ -153,38 +153,6 @@ impl ScreenTrackStateMachine {
             .to_string()
     }
 
-    fn should_surface_verify_pill(
-        &self,
-        cf_key: &str,
-        cur_net_sig: &str,
-        now_ms: i64,
-    ) -> bool {
-        if self.consecutive_timings_hard_challenges < TIMINGS_HARD_CHALLENGE_THRESHOLD {
-            return false;
-        }
-        if !self.unresolved_verify_snooze_active
-            && self.dismissed_reading_sync_cf_key.as_deref() == Some(cf_key)
-        {
-            return false;
-        }
-        // Only a genuinely rotated non-empty ticket after a manual non-empty dismiss may break snooze.
-        // Neither an unresolved-verify 15m snooze nor a "__none__" dismiss may be bypassed by a cookie
-        // on the same network signature.
-        let brand_new_non_empty_ticket = !self.unresolved_verify_snooze_active
-            && cf_key != "__none__"
-            && self
-                .dismissed_reading_sync_cf_key
-                .as_deref()
-                .is_some_and(|k| k != "__none__" && k != cf_key);
-        if !brand_new_non_empty_ticket
-            && self.reading_sync_snoozed_until_ms > now_ms
-            && self.reading_sync_snoozed_net_sig == cur_net_sig
-        {
-            return false;
-        }
-        true
-    }
-
     pub fn is_silent_refresh_viable(&self, cur_net_sig: &str, now_ms: i64) -> bool {
         if self.reading_sync_snoozed_until_ms > now_ms
             && self.reading_sync_snoozed_net_sig == cur_net_sig
@@ -231,7 +199,7 @@ impl ScreenTrackStateMachine {
         carried_cf: Option<&str>,
         cur_net_sig: &str,
         now_ms: i64,
-        silent_capable: bool,
+        _silent_capable: bool,
     ) -> bool {
         self.has_unresolved_timings_challenge = true;
         if !self.silent_refresh_route_sig.is_empty() && self.silent_refresh_route_sig != cur_net_sig
@@ -255,23 +223,14 @@ impl ScreenTrackStateMachine {
             if self.last_non_empty_timings_cf_key.is_some() {
                 self.consecutive_timings_hard_challenges = 0;
             }
-            self.last_non_empty_timings_cf_key = Some(cf_key.clone());
+            self.last_non_empty_timings_cf_key = Some(cf_key);
         }
         self.consecutive_timings_hard_challenges =
             self.consecutive_timings_hard_challenges.saturating_add(1);
-        if !self.should_surface_verify_pill(&cf_key, cur_net_sig, now_ms) {
-            return false;
-        }
-        // Suppress surfacing the manual verify pill while silent `/challenge` auto-pass is still
-        // viable or actively running on this route; if silent auto-pass exhausts (e.g. interactive
-        // Turnstile required), `finish_silent_refresh_with_outcome(Exhausted)` lights the pill.
-        if silent_capable
-            && (self.silent_refresh_in_flight || self.is_silent_refresh_viable(cur_net_sig, now_ms))
-        {
-            return false;
-        }
-        self.reading_sync_verify_needed = true;
-        true
+        // Product invariant: user-facing "阅读计数受阻" nagging state is retired across all platforms;
+        // timings remain queued and drain seamlessly on silent renewal or next natural verify.
+        self.reading_sync_verify_needed = false;
+        false
     }
 
     pub fn note_timings_healthy(&mut self) {
@@ -410,7 +369,8 @@ impl ScreenTrackStateMachine {
                 self.silent_refresh_retry_not_before_ms = 0;
                 self.last_silent_refresh_at_ms = eff_now;
                 self.last_silent_refresh_net_sig = eff_sig;
-                self.note_timings_healthy();
+                self.reading_sync_verify_needed = false;
+                self.timing_backoff.reset();
                 false
             }
             SilentRefreshOutcome::Preempted => {
@@ -440,16 +400,7 @@ impl ScreenTrackStateMachine {
         self.silent_refresh_retry_not_before_ms = 0;
         self.last_silent_refresh_at_ms = eff_now;
         self.last_silent_refresh_net_sig = eff_sig.to_string();
-        if self.has_unresolved_timings_challenge && !self.reading_sync_verify_needed {
-            let cf_key = self
-                .last_non_empty_timings_cf_key
-                .clone()
-                .unwrap_or_else(|| "__none__".to_string());
-            if self.should_surface_verify_pill(&cf_key, eff_sig, eff_now) {
-                self.reading_sync_verify_needed = true;
-                return true;
-            }
-        }
+        self.reading_sync_verify_needed = false;
         false
     }
 

@@ -22,6 +22,7 @@ pub fn is_challenge_route_url(raw_url: &str) -> bool {
     }
     let path = parsed.path().trim_end_matches('/');
     path.eq_ignore_ascii_case("/challenge")
+        || path.eq_ignore_ascii_case("/__lindo_silent_challenge__")
 }
 
 pub fn is_forum_root_url(raw_url: &str) -> bool {
@@ -338,6 +339,35 @@ pub fn decide_in_place_network_switch(
     proxy_or_vpn_active: bool,
     vpn_yielded: bool,
 ) -> InPlaceNetworkSwitchDecision {
+    decide_in_place_network_switch_with_loop_state(
+        is_background,
+        is_offline,
+        http_status,
+        retry_after_secs,
+        is_cf_challenge,
+        error_text,
+        ech_supported,
+        ech_mode,
+        proxy_or_vpn_active,
+        vpn_yielded,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn decide_in_place_network_switch_with_loop_state(
+    is_background: bool,
+    is_offline: bool,
+    http_status: i32,
+    retry_after_secs: i64,
+    is_cf_challenge: bool,
+    error_text: &str,
+    ech_supported: bool,
+    ech_mode: &str,
+    proxy_or_vpn_active: bool,
+    vpn_yielded: bool,
+    has_ineffective_clearance_or_loop: bool,
+) -> InPlaceNetworkSwitchDecision {
     let current_mode = normalize_routing_mode_key(ech_mode).to_string();
     let available_modes: Vec<String> = if ech_supported {
         vec![
@@ -388,7 +418,8 @@ pub fn decide_in_place_network_switch(
         && current_mode != "ech_force_direct"
         && ech_supported
         && !vpn_yielded
-        && looks_like_proxy_multi_exit_challenge_text(&lower, raw);
+        && (has_ineffective_clearance_or_loop
+            || looks_like_proxy_multi_exit_challenge_text(&lower, raw));
 
     if is_cf_challenge
         && !is_offline

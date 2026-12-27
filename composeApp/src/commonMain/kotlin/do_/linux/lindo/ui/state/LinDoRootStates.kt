@@ -55,7 +55,6 @@ internal class LinDoOverlayState {
     var qrLoginDeepLinkToken by mutableStateOf<String?>(null)
     var authStatusHint by mutableStateOf<String?>(null)
     var showSiteVerifySheet by mutableStateOf(false)
-    var siteVerifyFromReadingSyncPill by mutableStateOf(false)
     var lastSiteVerifiedAtMs by mutableStateOf<Long?>(null)
     var verificationFeedbackNotice by mutableStateOf<String?>(null)
     var delayedVerifyPill by mutableStateOf(false)

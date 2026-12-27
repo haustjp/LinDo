@@ -104,7 +104,8 @@ fun LinDoMascot(
             when (state) {
                 LinDoMascotState.Loading, LinDoMascotState.Refreshing -> {
                     val stroke = if (indicatorSize <= 20.dp) 2.dp else 2.4.dp
-                    val spinSpinner = animate && (LocalLinDoAnimations.current || LocalLinDoAllowProgressSpin.current)
+                    val spinSpinner = animate && !palette.isLightweight &&
+                        (LocalLinDoAnimations.current || LocalLinDoAllowProgressSpin.current)
                     if (spinSpinner) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(indicatorSize),
@@ -152,7 +153,7 @@ fun LinDoMascot(
     }
 
     val isActivelyLoading = state in setOf(LinDoMascotState.Loading, LinDoMascotState.Refreshing)
-    val moving = LocalLinDoAnimations.current && animate && isActivelyLoading
+    val moving = !LocalPalette.current.isLightweight && LocalLinDoAnimations.current && animate && isActivelyLoading
     val effectiveArtwork = selectedArtwork ?: LinDoIconArtwork.EmblemAuto
 
     if (isActivelyLoading) {
@@ -259,7 +260,7 @@ fun LinDoWaveDots(
     dotSize: Dp = 4.dp,
     modifier: Modifier = Modifier
 ) {
-    val moving = LocalLinDoAnimations.current
+    val moving = !LocalPalette.current.isLightweight && LocalLinDoAnimations.current
     val transition = if (moving) rememberInfiniteTransition(label = "wave_dots") else null
     Row(
         modifier = modifier,
@@ -832,13 +833,19 @@ fun LinDoEmptyState(
 }
 
 @Composable
-fun LinDoFeedbackRow(message: String, state: LinDoMascotState, modifier: Modifier = Modifier) {
+fun LinDoFeedbackRow(
+    message: String,
+    state: LinDoMascotState,
+    modifier: Modifier = Modifier,
+    onVerifyClick: (() -> Unit)? = null,
+    verifyActionTestTag: String? = null
+) {
     val palette = LocalPalette.current
     val secondaryText = palette.inkSecondary
     val openWeb = LocalOpenInAppWebUrl.current
     val hasActiveCountdown = rememberHasActiveRateLimitCountdown()
     val showSiteVerifyAction = state == LinDoMascotState.NetworkError &&
-        openWeb != null &&
+        (onVerifyClick != null || openWeb != null) &&
         (message.isSiteVerificationError() || shouldOfferChallenge429ManualVerifyAction(
             message = message,
             hasActiveRateLimitCountdown = hasActiveCountdown
@@ -864,9 +871,20 @@ fun LinDoFeedbackRow(message: String, state: LinDoMascotState, modifier: Modifie
         )
         if (showSiteVerifyAction) {
             TextButton(
-                onClick = { openWeb?.invoke("https://linux.do/") },
+                onClick = {
+                    if (onVerifyClick != null) {
+                        onVerifyClick()
+                    } else {
+                        openWeb?.invoke("https://linux.do/")
+                    }
+                },
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                modifier = Modifier.heightIn(min = 28.dp)
+                modifier = Modifier
+                    .heightIn(min = 28.dp)
+                    .then(
+                        if (!verifyActionTestTag.isNullOrBlank()) Modifier.testTag(verifyActionTestTag)
+                        else Modifier
+                    )
             ) {
                 Text(
                     text = LinDoCommonCopy.GO_VERIFY.text,

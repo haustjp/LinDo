@@ -13,6 +13,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
+import do_.linux.lindo.core.links.PlatformAndroidSystemSettings
 import do_.linux.lindo.core.model.PostItemModel
 import do_.linux.lindo.core.model.TopicDetailModel
 import do_.linux.lindo.core.model.TopicRepliesFilterMode
@@ -448,6 +449,71 @@ class CommunityCustomizationTest {
             CommunityCustomization.onPersist = null
             CommunityCustomization.update(original)
             CommunityCustomization.onPersist = previousPersist
+        }
+    }
+
+    @Test fun navigationInteractionSettingsAlignAllTenRowTitlesAt50Dp() {
+        val original = CommunityCustomization.preferences
+        val prevSupports = PlatformAndroidSystemSettings.supportsAppLinkDefaultSetting
+        val prevEnabled = PlatformAndroidSystemSettings.isLinuxDoDefaultOpenEnabled
+        val prevOpener = PlatformAndroidSystemSettings.openAppLinkDefaultSettings
+        var openedSystemLinkSettings = 0
+        try {
+            CommunityCustomization.restore(showMotto = false, keepTopics = false, order = null)
+            PlatformAndroidSystemSettings.supportsAppLinkDefaultSetting = true
+            PlatformAndroidSystemSettings.isLinuxDoDefaultOpenEnabled = false
+            PlatformAndroidSystemSettings.openAppLinkDefaultSettings = { openedSystemLinkSettings += 1 }
+
+            runDesktopComposeUiTest(width = 390, height = 1200) {
+                setContent {
+                    Column {
+                        NavigationInteractionSettingsSection()
+                    }
+                }
+                waitForIdle()
+
+                val expectedTitles = listOf(
+                    "启动后自动打开首帖",
+                    "收藏点击行为",
+                    "悬浮刷新按钮",
+                    "右侧纵向楼层滑块",
+                    "内置浏览器打开外链",
+                    "锁定手机竖屏浏览",
+                    "默认打开站内链接",
+                    "启动默认首页页签",
+                    "主导航栏排序",
+                    "发现页板块排序"
+                )
+                val leftByTitle = expectedTitles.associateWith { title ->
+                    onNodeWithText(title, useUnmergedTree = true).getUnclippedBoundsInRoot().left
+                }
+                val minLeft = leftByTitle.values.minOrNull()!!
+                val maxLeft = leftByTitle.values.maxOrNull()!!
+                assertTrue(
+                    maxLeft - minLeft <= 0.5.dp,
+                    "All 10 Navigation & Interaction row titles must align within <= 0.5.dp, got: $leftByTitle"
+                )
+                leftByTitle.forEach { (title, left) ->
+                    assertTrue(
+                        kotlin.math.abs((left - 50.dp).value) <= 0.5f,
+                        "Expected '$title' left edge at 50.dp (±0.5.dp), got $left"
+                    )
+                }
+
+                // Verify right-side borderless (i) info disclosure and click action on row 7
+                edt { onNodeWithContentDescription("查看「默认打开站内链接」说明").performClick() }
+                waitForIdle()
+                onNodeWithText("在系统设置中勾选关联 linux.do 域名后", substring = true).assertExists()
+
+                edt { onNodeWithTag("customization_default_open_links_row").performClick() }
+                waitForIdle()
+                assertEquals(1, openedSystemLinkSettings)
+            }
+        } finally {
+            PlatformAndroidSystemSettings.supportsAppLinkDefaultSetting = prevSupports
+            PlatformAndroidSystemSettings.isLinuxDoDefaultOpenEnabled = prevEnabled
+            PlatformAndroidSystemSettings.openAppLinkDefaultSettings = prevOpener
+            CommunityCustomization.update(original)
         }
     }
 }

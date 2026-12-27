@@ -33,6 +33,7 @@ import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -1596,5 +1597,141 @@ class TopicReaderAndFeedFeaturesUiTest {
             waitForText("INLINE_PLAYER_MOUNTED")
             waitForText("正在内嵌播放")
             assertEquals(listOf(videoUrl), startedInlineUrls.toList())
+        }
+
+    @Test
+    fun composerWriteAndLargeUploadChallengeForceRefreshTrueWhileReadingSyncPillStaysRetired() =
+        runDesktopComposeUiTest(width = 440, height = 960) {
+            val openedUrls = CopyOnWriteArrayList<String>()
+            val capturedForceRefreshFlags = CopyOnWriteArrayList<Boolean>()
+            var onDismissCallback by mutableStateOf<(() -> Unit)?>(null)
+            var onVerifiedCallback by mutableStateOf<(() -> Unit)?>(null)
+            PlatformWebLoginHost.webLoginRenderer = { url, onDismiss, onVerified, _ ->
+                val isVerify = do_.linux.lindo.core.network.webPagePurpose(url) ==
+                    do_.linux.lindo.core.network.WebPagePurpose.VERIFICATION
+                val fr = remember(url) { PlatformWebLoginHost.consumeOneShotForceRefresh(isVerify) }
+                LaunchedEffect(url) {
+                    openedUrls.add(url)
+                    capturedForceRefreshFlags.add(fr)
+                }
+                onDismissCallback = onDismiss
+                onVerifiedCallback = onVerified
+            }
+
+            // Simulate > 512 KB image picked & hitting Cloudflare 403 challenge on upload
+            val largeImageBytes = ByteArray(600 * 1024) { (it and 0x7F).toByte() }
+            PlatformRichMediaBridge.pickMultipleMedia = { _, onPicked ->
+                onPicked(listOf(PickedMediaFile("large_shot.png", "image/png", largeImageBytes)))
+            }
+            do_.linux.lindo.core.discourse.PlatformMediaPicker.webViewBinaryUploadExecutor = { _, _, rawBytes ->
+                assertTrue(rawBytes.size > 512 * 1024, "Must exercise > 512 KB binary upload path")
+                403 to "<!--lindo-cf-challenge--><!DOCTYPE html><title>Just a moment...</title>"
+            }
+
+            UserApiKeyAuthManager.requireBrowserTransportOnly = true
+            UserApiKeyAuthManager.recordWebSessionLogin("alice", "Alice", "", trustLevel = 3, userId = 10)
+            CookieSentinel.ingestRawCookieString("_t=valid_write_session_tok", domain = "linux.do", hostOnly = true)
+            UserApiKeyAuthManager.webViewHttpExecutor = { url, method, _, _ ->
+                when {
+                    method == "POST" && url.contains("/posts") ->
+                        403 to "<!--lindo-cf-challenge--><!DOCTYPE html><title>Just a moment...</title>"
+                    url.contains("/latest.json") -> 200 to """
+                        {
+                          "users": [{"id": 1, "username": "alice", "name": "Alice"}],
+                          "topic_list": {"topics": [{"id": 100, "title": "上传与发帖验证测试帖", "slug": "home", "posts_count": 1, "views": 10, "posters": [{"user_id": 1}]}]}
+                        }
+                    """.trimIndent()
+                    url.contains("/t/100.json") -> 200 to """
+                        {
+                          "id": 100,
+                          "title": "上传与发帖验证测试帖",
+                          "posts_count": 1,
+                          "post_stream": {
+                            "stream": [1001],
+                            "posts": [{"id": 1001, "post_number": 1, "username": "alice", "name": "Alice", "cooked": "<p>正文</p>"}]
+                          }
+                        }
+                    """.trimIndent()
+                    else -> 200 to "{}"
+                }
+            }
+
+            try {
+                setContent {
+                    TestTheme {
+                        LinDoApp(systemAnimationsEnabled = false)
+                    }
+                }
+
+                // 1. Even after 3+ timings hard challenges, user-facing "阅读计数受阻" pill NEVER renders
+                waitForText("上传与发帖验证测试帖")
+                repeat(4) { NetworkPolicyEngine.noteTimingsHardChallenge("cf_timings_stale") }
+                waitForIdle()
+                edt {
+                    assertTrue(
+                        onAllNodesWithTag("reading_sync_verify_pill").fetchSemanticsNodes().isEmpty(),
+                        "Retired reading_sync_verify_pill must never render"
+                    )
+                    assertTrue(
+                        onAllNodesWithText("阅读计数受阻 · 去验证").fetchSemanticsNodes().isEmpty(),
+                        "Retired '阅读计数受阻 · 去验证' banner must never render"
+                    )
+                }
+
+                // 2. Open topic -> open reply composer -> trigger > 512 KB image upload challenge -> click "去验证"
+                edt { onNodeWithText("上传与发帖验证测试帖").performClick() }
+                waitForText("正文")
+                waitForTag("reader_quick_reply_btn")
+                edt { onNodeWithTag("reader_quick_reply_btn").performClick() }
+                val imageToolDesc = do_.linux.lindo.core.copy.LinDoComposerCopy.TOOLBAR_IMAGE.text
+                waitUntil(timeoutMillis = 5_000L) {
+                    edt { onAllNodesWithContentDescription(imageToolDesc).fetchSemanticsNodes().isNotEmpty() }
+                }
+                edt { onNodeWithContentDescription(imageToolDesc).performClick() }
+                waitForTag("workbench_upload_go_verify")
+                edt {
+                    assertEquals(
+                        1,
+                        onAllNodesWithText(do_.linux.lindo.core.copy.LinDoCommonCopy.GO_VERIFY.text).fetchSemanticsNodes().size,
+                        "Upload challenge row must render strictly ONE '去验证' action"
+                    )
+                    onNodeWithTag("workbench_upload_go_verify").performClick()
+                }
+                waitUntil(timeoutMillis = 5_000L) { openedUrls.contains("https://linux.do/challenge#lindo-verify") }
+                assertEquals(
+                    listOf(true),
+                    capturedForceRefreshFlags.toList(),
+                    "> 512 KB upload challenge '去验证' must pass forceRefresh = true"
+                )
+                edt { onVerifiedCallback?.invoke() }
+                waitForIdle()
+
+                // 3. Submit reply -> hits write 403 CF challenge -> both auto-open AND manual "去验证" pass forceRefresh = true
+                openedUrls.clear()
+                capturedForceRefreshFlags.clear()
+                edt {
+                    onAllNodes(hasSetTextAction()).onLast().performTextInput("这是一条测试回复内容，用于验证写挑战强制刷新")
+                }
+                val sendLabel = do_.linux.lindo.core.copy.LinDoCommonCopy.SEND.text
+                val goVerifyLabel = do_.linux.lindo.core.copy.LinDoCommonCopy.GO_VERIFY.text
+                waitForText(sendLabel)
+                edt { onNodeWithText(sendLabel).performClick() }
+                waitUntil(timeoutMillis = 5_000L) { openedUrls.size == 1 }
+                assertEquals(listOf(true), capturedForceRefreshFlags.toList(), "Auto-opened write verify must pass forceRefresh = true")
+                edt { onDismissCallback?.invoke() }
+                waitForText(goVerifyLabel)
+                edt { onAllNodesWithText(goVerifyLabel).onLast().performClick() }
+                waitUntil(timeoutMillis = 5_000L) { openedUrls.size == 2 }
+                assertEquals(
+                    listOf(true, true),
+                    capturedForceRefreshFlags.toList(),
+                    "Composer write challenge '去验证' must pass forceRefresh = true"
+                )
+            } finally {
+                PlatformRichMediaBridge.pickMultipleMedia = null
+                do_.linux.lindo.core.discourse.PlatformMediaPicker.webViewBinaryUploadExecutor = null
+                PlatformWebLoginHost.resetForTest()
+                NetworkPolicyEngine.resetReadingSyncChallengeState()
+            }
         }
 }

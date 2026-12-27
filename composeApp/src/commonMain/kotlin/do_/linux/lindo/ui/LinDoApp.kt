@@ -787,13 +787,23 @@ internal fun LinDoApp(
         rootFocusManager.clearFocus(force = true)
         rootKeyboardController?.hide()
         overlays.guestLoginPrompt = null
-        // Reactive "去验证" and general web links MUST always keep forceRefresh = false (never sticky!)
-
-        PlatformWebLoginHost.armOneShotForceRefresh(false)
-        val trimmed = url.trim()
+        val rawTrimmed = url.trim()
+        val isForceRefreshVerify = rawTrimmed.endsWith("#lindo-verify-force", ignoreCase = true)
+        // Write / upload challenges (`#lindo-verify-force`) arm one-shot `forceRefresh = true`
+        // routing straight to `https://linux.do/challenge`; reactive read "去验证" and general
+        // web links keep `forceRefresh = false` (never sticky!).
+        PlatformWebLoginHost.armOneShotForceRefresh(isForceRefreshVerify)
+        val trimmed = if (isForceRefreshVerify) {
+            rawTrimmed.dropLast("#lindo-verify-force".length) + "#lindo-verify"
+        } else {
+            rawTrimmed
+        }
         val isExplicitVerifyTarget = trimmed.endsWith("#lindo-verify", ignoreCase = true)
         val isSiteRecovery = trimmed.trimEnd('/').equals("https://linux.do", ignoreCase = true)
-        if ((isExplicitVerifyTarget || isSiteRecovery) && (isVerificationModalOpen() || overlays.openingVerifyModal || handleConnectionAction())) return
+        if ((isExplicitVerifyTarget || isSiteRecovery) && (isVerificationModalOpen() || overlays.openingVerifyModal || handleConnectionAction())) {
+            if (isForceRefreshVerify) PlatformWebLoginHost.armOneShotForceRefresh(false)
+            return
+        }
         if (isExplicitVerifyTarget || isSiteRecovery) {
             do_.linux.lindo.core.network.NetworkPolicyEngine.verifyCoordinator.clearCooldownForManualVerify()
             LinuxDoRepository.clearChallengeCooldown()
@@ -802,17 +812,18 @@ internal fun LinDoApp(
             PlatformSessionRecovery.verifyPillVisible = false
         }
         if (isExplicitVerifyTarget) {
-            // Preserve the affected topic/page URL for the verification renderer while keeping
-            // overlays.activeWebLoginUrl canonical so single-flight modal guards stay invariant.
-            PlatformSessionRecovery.preferredVerifyPageUrl =
+            // Preserve the affected topic/page URL for read verification while forcing `null`
+            // (`https://linux.do/challenge`) whenever `isForceRefreshVerify == true`.
+            PlatformSessionRecovery.preferredVerifyPageUrl = if (isForceRefreshVerify) {
+                null
+            } else {
                 do_.linux.lindo.core.cf.AndroidVerificationEnginePolicy.resolveExplicitVerifyPageUrl(trimmed)
+            }
             overlays.pendingVerifyTargetUrl = "https://linux.do/challenge#lindo-verify"
-            overlays.siteVerifyFromReadingSyncPill = false
             overlays.showSiteVerifySheet = true
         } else if (isSiteRecovery) {
             PlatformSessionRecovery.preferredVerifyPageUrl = null
             overlays.pendingVerifyTargetUrl = "https://linux.do/challenge#lindo-verify"
-            overlays.siteVerifyFromReadingSyncPill = false
             overlays.showSiteVerifySheet = true
         } else if (hasEmbeddedWebLogin) {
             cancelPendingVerifyModalIfAny()
@@ -820,7 +831,6 @@ internal fun LinDoApp(
         } else {
             val normalized = trimmed.trimEnd('/')
             if (normalized.equals("https://linux.do", ignoreCase = true)) {
-                overlays.siteVerifyFromReadingSyncPill = false
                 overlays.showSiteVerifySheet = true
             } else {
                 UserApiKeyAuthManager.openExternalUrlLauncher?.invoke(url)
@@ -2045,6 +2055,41 @@ internal fun LinDoApp(
             overlays.lastSiteVerifiedAtMs = System.currentTimeMillis()
             siteVerificationRestoreVersion++
         }
+        PlatformSessionRecovery.onBridgeVerified = { autoReplaying, refreshBlocked ->
+            do_.linux.lindo.core.network.NetworkPolicyEngine.clearVerifyAttentionAndSnooze()
+            PlatformSessionRecovery.verifyPillVisible = false
+            val detailVisible = (feed.mobileShowingDetail && !isWideLayout) || (isWideLayout && feed.currentTab == MainTab.HOME)
+            val detailSettledBlocked = detailVisible &&
+                feed.activeTopicSummary != null &&
+                !feed.isLoadingDetail &&
+                feed.activeTopicDetail?.let {
+                    it.loadError.isVerificationRecoverableError(it.loadErrorIsChallenge429)
+                } == true
+            val feedSettledBlocked = feed.currentTab == MainTab.HOME &&
+                (isWideLayout || !feed.mobileShowingDetail) &&
+                !feed.isLoadingTopics &&
+                feed.feedError.isVerificationRecoverableError(feed.feedErrorIsChallenge429)
+            val loadMoreSettledBlocked = feed.currentTab == MainTab.HOME &&
+                (isWideLayout || !feed.mobileShowingDetail) &&
+                feed.loadMoreError &&
+                !feed.isLoadingMoreTopics &&
+                feed.loadMoreErrorMessage.isVerificationRecoverableError(feed.loadMoreErrorIsChallenge429)
+            val hasSettledBlockedSurface = detailSettledBlocked || feedSettledBlocked || loadMoreSettledBlocked
+            if (autoReplaying || !refreshBlocked) {
+                // Rust 1x auto-replay is already in flight: only recover another visible surface
+                // already sitting in a settled verification error, avoiding a post-verify 2x burst.
+                if (hasSettledBlockedSurface) {
+                    siteVerificationRestoreVersion++
+                }
+                scope.launch {
+                    delay(800L)
+                    overlays.lastSiteVerifiedAtMs = System.currentTimeMillis()
+                }
+            } else {
+                overlays.lastSiteVerifiedAtMs = System.currentTimeMillis()
+                siteVerificationRestoreVersion++
+            }
+        }
         PlatformSessionRecovery.dismissStaleVerifyModalOnLongResume = {
             PlatformSessionRecovery.onDismissBridgeModal?.invoke()
             if (overlays.activeWebLoginUrl?.let { do_.linux.lindo.core.network.webPagePurpose(it) } ==
@@ -2060,6 +2105,7 @@ internal fun LinDoApp(
             finishVerifyWaiters(VerificationDialogResult.Expired)
             PlatformSessionRecovery.openEmbeddedVerifyModal = null
             PlatformSessionRecovery.onSilentVerifyPassed = null
+            PlatformSessionRecovery.onBridgeVerified = null
             PlatformSessionRecovery.dismissStaleVerifyModalOnLongResume = null
         }
     }
@@ -3486,15 +3532,13 @@ internal fun LinDoApp(
                 val forumStage = PlatformSessionRecovery.forumConnection.stage
                 val bridgeModalOpen = PlatformSessionRecovery.isBridgeModalVisible?.invoke() == true
                 val showVerificationStatus = (forumStage != ForumConnectionStage.Idle || overlays.delayedVerifyPill || PlatformSessionRecovery.verifyPillVisible || showVerifyAttentionPill) && !overlays.showSiteVerifySheet && !bridgeModalOpen && overlays.activeWebLoginUrl == null && !authCompleting
-                val showReadingSyncPill = isAuthorized && do_.linux.lindo.core.network.NetworkPolicyEngine.readingSyncVerifyNeeded &&
-                    !showVerificationStatus && !overlays.showSiteVerifySheet && !bridgeModalOpen && overlays.activeWebLoginUrl == null && !authCompleting
                 val activeExpiredUser = sessionExpiredBannerUser?.takeIf {
                     !isAuthorized && !overlays.showAuthSheet && overlays.activeWebLoginUrl == null && overlays.guestLoginPrompt == null
                 }
 
                 val pauseLiveReplies = verificationActive || showVerificationStatus || authCompleting ||
                     overlays.showAuthSheet || overlays.activeWebLoginUrl != null || overlays.guestLoginPrompt != null
-                val showSessionNotices = showVerificationStatus || showReadingSyncPill || overlays.verificationFeedbackNotice != null || activeExpiredUser != null
+                val showSessionNotices = showVerificationStatus || overlays.verificationFeedbackNotice != null || activeExpiredUser != null
                 val sessionNotices: @Composable androidx.compose.foundation.layout.BoxScope.(
                     useWide: Boolean,
                     viewportWidth: Dp,
@@ -3507,7 +3551,6 @@ internal fun LinDoApp(
                         mobileShowingDetail = feed.mobileShowingDetail,
                         showVerificationStatus = showVerificationStatus,
                         showVerifyAttentionPill = showVerifyAttentionPill,
-                        showReadingSyncPill = showReadingSyncPill,
                         forumStage = forumStage,
                         activeExpiredUser = activeExpiredUser,
                         isVerificationModalOpen = ::isVerificationModalOpen,

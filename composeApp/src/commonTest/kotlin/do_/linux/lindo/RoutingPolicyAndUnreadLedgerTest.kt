@@ -301,9 +301,12 @@ class RoutingPolicyAndUnreadLedgerTest {
         det.noteChallenge429(t0 + 65_000L)
         assertTrue(det.shouldRotateEchStickyIpOnChallenge429(echActive = true, verifying = false, nowMs = t0 + 65_000L))
 
-        // 2. Samsung SM-S9180 timeline: 1st verify pass followed 173s (< 5m) later by challenge-429 rotates sticky IP
+        // 2. Post-verify sticky-IP protection: a single post-pass challenge-429 (e.g. 44s later)
+        //    must NOT self-destructively rotate sticky IP; 2nd post-pass hit within 5m rotates once.
         det.reset()
         det.noteVerifyPassed(t0)
+        det.noteChallenge429(t0 + 44_000L)
+        assertFalse(det.shouldRotateEchStickyIpOnChallenge429(echActive = true, verifying = false, nowMs = t0 + 44_000L))
         det.noteChallenge429(t0 + 173_000L)
         assertTrue(det.shouldRotateEchStickyIpOnChallenge429(echActive = true, verifying = false, nowMs = t0 + 173_000L))
         assertFalse(det.shouldRotateEchStickyIpOnChallenge429(echActive = true, verifying = false, nowMs = t0 + 180_000L))
@@ -645,32 +648,27 @@ class RoutingPolicyAndUnreadLedgerTest {
         assertEquals(do_.linux.lindo.core.connect.ScreenTrackEngine.STATUS_SITE_VERIFICATION_REQUIRED, repo.sendTopicTimings(batch))
         assertFalse(NetworkPolicyEngine.readingSyncVerifyNeeded)
 
-        // 3rd hard challenge (even interleaved with GET 200) lights up ONLY the isolated reading-sync hint
+        // 3rd+ hard challenge (even interleaved with GET 200) stays isolated in ScreenTrack without
+        // ever nagging the user via `readingSyncVerifyNeeded` or `verifyAttentionNeeded`.
         assertEquals(do_.linux.lindo.core.connect.ScreenTrackEngine.STATUS_SITE_VERIFICATION_REQUIRED, repo.sendTopicTimings(batch))
-        assertTrue(NetworkPolicyEngine.readingSyncVerifyNeeded)
+        assertFalse(NetworkPolicyEngine.readingSyncVerifyNeeded)
         assertFalse(NetworkPolicyEngine.verifyAttentionNeeded)
+        assertTrue(NetworkPolicyEngine.hasUnresolvedTimingsChallenge())
         assertFalse(repo.isBackgroundChallengeCooldownActive())
         assertEquals(0, stickyRotated)
 
-        // Dismiss suppresses repeats for the same stale cf_clearance, then a different cf re-arms after 3 hits
-        NetworkPolicyEngine.dismissReadingSyncVerifyHint("cf_old_25a54a")
-        assertFalse(NetworkPolicyEngine.readingSyncVerifyNeeded)
-        NetworkPolicyEngine.noteTimingsHardChallenge("cf_old_25a54a")
-        assertFalse(NetworkPolicyEngine.readingSyncVerifyNeeded)
-
-        // Clicking verify arms one-shot force refresh clearance and hides the pill
         NetworkPolicyEngine.armReadingSyncForceVerify()
         assertFalse(NetworkPolicyEngine.readingSyncVerifyNeeded)
         assertTrue(NetworkPolicyEngine.consumeForceRefreshClearanceOnNextManualVerify())
         assertFalse(NetworkPolicyEngine.consumeForceRefreshClearanceOnNextManualVerify())
 
-        // Healthy timings 200 resets the counter & hint cleanly
-        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge("cf_new_ticket"))
-        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge("cf_new_ticket"))
-        assertTrue(NetworkPolicyEngine.noteTimingsHardChallenge("cf_new_ticket"))
-        assertTrue(NetworkPolicyEngine.readingSyncVerifyNeeded)
+        // Healthy timings 200 resets unresolved challenge counter cleanly
+        repeat(3) { assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge("cf_new_ticket")) }
+        assertFalse(NetworkPolicyEngine.readingSyncVerifyNeeded)
+        assertTrue(NetworkPolicyEngine.hasUnresolvedTimingsChallenge())
         UserApiKeyAuthManager.webViewHttpExecutor = { _, _, _, _ -> 200 to "{}" }
         assertEquals(200, repo.sendTopicTimings(batch))
+        assertFalse(NetworkPolicyEngine.hasUnresolvedTimingsChallenge())
         assertFalse(NetworkPolicyEngine.readingSyncVerifyNeeded)
 
         // Same-session _t cookie rotation during HTTP 200 /notifications.json must never throw false Authentication failure

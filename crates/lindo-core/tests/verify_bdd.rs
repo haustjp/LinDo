@@ -1222,3 +1222,97 @@ fn bdd_write_challenge_and_post_pass_rechallenge_route_directly_to_challenge_and
         LiveClearanceProbeFailureDisposition::CountFailureAttempt
     );
 }
+
+#[test]
+fn bdd_ffi_in_place_switch_loop_detection_fg_write_challenge_and_harmony_canonical_bg_tracker() {
+    use lindo_core::domains::verify_routing::is_challenge_route_url;
+
+    // 1) Both `/challenge` and ECH single-request wire alias `/__lindo_silent_challenge__` are canonical challenge routes
+    assert!(is_challenge_route_url("https://linux.do/challenge"));
+    assert!(is_challenge_route_url("https://linux.do/__lindo_silent_challenge__"));
+    assert!(is_challenge_route_url("https://linux.do/__lindo_silent_challenge__?ts=1"));
+    assert!(!is_challenge_route_url("https://linux.do/latest.json"));
+
+    // 2) `ug_decide_in_place_network_switch` reads scope `verify_coord` ineffective-clearance AND `loop_detector` state
+    //    so standard `"需要完成站点验证"` recommends `"ech_force_direct"` (`proxy_multi_exit`) when looping!
+    let scope = "bdd_ffi_in_place_loop_scope";
+    let t0 = 1_810_000_000_000i64;
+    let _ = dispatch_sync_command("ug_net_reset_for_testing", &json!({ "scope": scope, "nowMs": t0 }));
+
+    let baseline = dispatch_sync_command(
+        "ug_decide_in_place_network_switch",
+        &json!({
+            "scope": scope,
+            "nowMs": t0,
+            "isCfChallenge": true,
+            "httpStatus": 403,
+            "proxyOrVpnActive": true,
+            "errorText": "需要完成站点验证",
+            "echMode": "smart_auto",
+            "echSupported": true,
+            "vpnYielded": false
+        }),
+    )
+    .unwrap();
+    assert_eq!(baseline["show"], json!(false));
+
+    // Simulate 2 distinct verify passes (>2s apart) + challenge hit -> loop detected!
+    let _ = dispatch_sync_command("ug_loop_note_verify_passed", &json!({ "scope": scope, "nowMs": t0 }));
+    let _ = dispatch_sync_command(
+        "ug_loop_note_verify_passed",
+        &json!({ "scope": scope, "nowMs": t0 + 15_000 }),
+    );
+    let _ = dispatch_sync_command(
+        "ug_loop_note_challenge_429",
+        &json!({ "scope": scope, "nowMs": t0 + 25_000 }),
+    );
+    let looped = dispatch_sync_command(
+        "ug_decide_in_place_network_switch",
+        &json!({
+            "scope": scope,
+            "nowMs": t0 + 26_000,
+            "isCfChallenge": true,
+            "httpStatus": 403,
+            "proxyOrVpnActive": true,
+            "errorText": "需要完成站点验证",
+            "echMode": "smart_auto",
+            "echSupported": true,
+            "vpnYielded": false
+        }),
+    )
+    .unwrap();
+    assert_eq!(looped["show"], json!(true));
+    assert_eq!(looped["reason"], json!("proxy_multi_exit"));
+    assert_eq!(looped["recommendedMode"], json!("ech_force_direct"));
+
+    // 3) `ug_net_note_fg_write_challenge` / `ug_net_set_fg_write_challenge` also marks `verify_coord.note_write_challenge()`
+    let _ = dispatch_sync_command(
+        "ug_net_note_fg_write_challenge",
+        &json!({ "scope": scope, "pending": true }),
+    );
+    let v_snap = dispatch_sync_command(
+        "ug_verify_snapshot",
+        &json!({ "scope": scope, "nowMs": t0 + 27_000 }),
+    )
+    .unwrap();
+    assert_eq!(v_snap["unresolvedWriteChallenge"], json!(true));
+
+    // 4) `"harmony"` shares `canonical_bg_challenge_tracker()` with `"android"` (3-platform parity)
+    let _ = dispatch_sync_command("ug_bg_tracker_reset", &json!({ "scope": "harmony" }));
+    let _ = dispatch_sync_command(
+        "ug_bg_tracker_on_challenge",
+        &json!({
+            "scope": "harmony",
+            "isWrite": true,
+            "hasHealthyClearance": false,
+            "nowMs": t0
+        }),
+    );
+    let android_has_writes = dispatch_sync_command(
+        "ug_bg_tracker_has_unresolved_writes",
+        &json!({ "scope": "android" }),
+    )
+    .unwrap();
+    assert_eq!(android_has_writes, json!(true));
+    let _ = dispatch_sync_command("ug_bg_tracker_reset", &json!({ "scope": "harmony" }));
+}

@@ -13,6 +13,7 @@ export type LinDoMascotState = 'loading' | 'refreshing' | 'empty' | 'error' | 'e
 @Component
 export struct LinDoMascot {
   @StorageProp(LIGHTWEIGHT_STYLE_KEY) @Watch('onMotionPropsChanged') lightweight: boolean = false;
+  @Prop @Watch('onMotionPropsChanged') isLightweight: boolean = false;
   @Prop @Watch('onMotionPropsChanged') state: LinDoMascotState = 'loading';
   @Prop sizeVp: number = 56;
   @Prop @Watch('onMotionPropsChanged') compact: boolean = false;
@@ -44,12 +45,16 @@ export struct LinDoMascot {
     }
   }
 
+  private isLightweightMode(): boolean {
+    return this.lightweight || this.isLightweight;
+  }
+
   private isActivelyLoading(): boolean {
     return this.state === 'loading' || this.state === 'refreshing';
   }
 
   private shouldAnimate(): boolean {
-    return !this.lightweight && this.enableAnimations && this.animate && this.isActivelyLoading();
+    return !this.isLightweightMode() && this.animate && this.isActivelyLoading();
   }
 
   private applyInitialPose(): void {
@@ -144,7 +149,7 @@ export struct LinDoMascot {
 
   build() {
     Stack({ alignContent: Alignment.Center }) {
-      if (this.lightweight && this.isActivelyLoading()) {
+      if (this.isLightweightMode() && this.isActivelyLoading()) {
         LoadingProgress()
           .width(this.lightweightSpinnerSize())
           .height(this.lightweightSpinnerSize())
@@ -174,7 +179,7 @@ export struct LinDoMascot {
         }
         .width(this.resolvedRingSize())
         .height(this.resolvedRingSize())
-      } else if (this.lightweight) {
+      } else if (this.isLightweightMode()) {
         if (this.state === 'error') {
           LinDoIcon({ name: 'AlertTriangle', sizeVp: Math.min(28, this.sizeVp), color: this.resolvedAccentHex() })
         } else if (this.state === 'end' || this.state === 'success') {
@@ -195,8 +200,8 @@ export struct LinDoMascot {
         })
       }
     }
-    .width(this.isActivelyLoading() && !this.lightweight ? this.resolvedRingSize() : this.sizeVp)
-    .height(this.isActivelyLoading() && !this.lightweight ? this.resolvedRingSize() : this.sizeVp)
+    .width(this.isActivelyLoading() && !this.isLightweightMode() ? this.resolvedRingSize() : this.sizeVp)
+    .height(this.isActivelyLoading() && !this.isLightweightMode() ? this.resolvedRingSize() : this.sizeVp)
     .onAppear(() => {
       this.isMounted = true;
       if (this.hasLaunchedMotion) {
@@ -219,9 +224,11 @@ export struct LinDoMascot {
  */
 @Component
 export struct LinDoWaveDots {
+  @StorageProp(LIGHTWEIGHT_STYLE_KEY) @Watch('onMotionPropsChanged') lightweight: boolean = false;
+  @Prop @Watch('onMotionPropsChanged') isLightweight: boolean = false;
   @Prop colorHex: string = '#9CA3AF';
   @Prop dotSizeVp: number = 4;
-  @Prop @Watch('onEnableAnimationsChanged') enableAnimations: boolean = true;
+  @Prop enableAnimations: boolean = true;
 
   @State private phase0: number = 0.5;
   @State private phase1: number = 0.5;
@@ -246,8 +253,12 @@ export struct LinDoWaveDots {
     }
   }
 
+  private shouldAnimate(): boolean {
+    return !this.lightweight && !this.isLightweight;
+  }
+
   private applyInitialPhase(): void {
-    const startVal: number = this.enableAnimations ? 0 : 0.5;
+    const startVal: number = this.shouldAnimate() ? 0 : 0.5;
     this.phase0 = startVal;
     this.phase1 = startVal;
     this.phase2 = startVal;
@@ -261,7 +272,7 @@ export struct LinDoWaveDots {
     }
   }
 
-  private onEnableAnimationsChanged(): void {
+  private onMotionPropsChanged(): void {
     this.clearMotionTimer();
     this.hasLaunchedMotion = false;
     if (!this.isMounted) {
@@ -271,19 +282,19 @@ export struct LinDoWaveDots {
     this.runSafeAnimateTo({ duration: 0, iterations: 1 }, () => {
       this.applyInitialPhase();
     });
-    if (this.enableAnimations) {
+    if (this.shouldAnimate()) {
       this.scheduleMotionStart();
     }
   }
 
   private scheduleMotionStart(): void {
     this.clearMotionTimer();
-    if (!this.isMounted || !this.enableAnimations) {
+    if (!this.isMounted || !this.shouldAnimate()) {
       return;
     }
     this.motionTimerId = setTimeout(() => {
       this.motionTimerId = -1;
-      if (!this.isMounted || !this.enableAnimations) {
+      if (!this.isMounted || !this.shouldAnimate()) {
         return;
       }
       this.launchWaveMotion();
@@ -395,6 +406,10 @@ export struct LinDoLoadingIndicator {
     return s;
   }
 
+  shouldAnimateLoading(): boolean {
+    return !this.palette.isLightweight;
+  }
+
   build() {
     if (this.compact) {
       Row({ space: 0 }) {
@@ -402,8 +417,8 @@ export struct LinDoLoadingIndicator {
           state: this.state,
           sizeVp: 24,
           compact: true,
-          animate: true,
-          enableAnimations: this.enableAnimations,
+          animate: this.shouldAnimateLoading(),
+          isLightweight: this.palette.isLightweight,
           appIconArtwork: this.appIconArtwork,
           isDark: this.palette.isDark,
           spinnerColorHex: this.palette.brandGold
@@ -419,7 +434,7 @@ export struct LinDoLoadingIndicator {
         LinDoWaveDots({
           colorHex: this.palette.inkSecondary,
           dotSizeVp: 3.5,
-          enableAnimations: this.enableAnimations
+          isLightweight: this.palette.isLightweight
         })
       }
       .width('100%')
@@ -432,8 +447,8 @@ export struct LinDoLoadingIndicator {
           state: this.state,
           sizeVp: 56,
           compact: false,
-          animate: true,
-          enableAnimations: this.enableAnimations,
+          animate: this.shouldAnimateLoading(),
+          isLightweight: this.palette.isLightweight,
           appIconArtwork: this.appIconArtwork,
           isDark: this.palette.isDark,
           spinnerColorHex: this.palette.brandGold
@@ -449,7 +464,7 @@ export struct LinDoLoadingIndicator {
           LinDoWaveDots({
             colorHex: this.palette.inkSecondary,
             dotSizeVp: 4,
-            enableAnimations: this.enableAnimations
+            isLightweight: this.palette.isLightweight
           })
         }
         .alignItems(VerticalAlign.Center)
@@ -945,8 +960,8 @@ export struct LinearPulseLoadingFooter {
   @Prop showRefreshAtEnd: boolean = false;
   @Prop @Watch('onTailRefreshChanged') isRefreshingAtEnd: boolean = false;
   @Prop endStatusText: string = '';
-  @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
-  @Prop @Watch('onTailRefreshChanged') enableAnimations: boolean = true;
+  @Prop @Watch('onTailRefreshChanged') palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
+  @Prop enableAnimations: boolean = true;
   @Prop appIconArtwork: AppIconArtworkKey = 'emblem_auto';
   @Prop spinnerColorHex: string = '';
   onLoadMore: () => void = () => {};
@@ -986,19 +1001,19 @@ export struct LinearPulseLoadingFooter {
     this.runSafeSpinAnimateTo({ duration: 0, iterations: 1 }, () => {
       this.tailSpinAngle = 0;
     });
-    if (this.isRefreshingAtEnd) {
+    if (this.isRefreshingAtEnd && !this.palette.isLightweight) {
       this.scheduleTailSpin();
     }
   }
 
   private scheduleTailSpin(): void {
     this.clearTailSpinTimer();
-    if (!this.isSpinMounted || !this.isRefreshingAtEnd) {
+    if (!this.isSpinMounted || !this.isRefreshingAtEnd || this.palette.isLightweight) {
       return;
     }
     this.tailSpinTimerId = setTimeout(() => {
       this.tailSpinTimerId = -1;
-      if (!this.isSpinMounted || !this.isRefreshingAtEnd) {
+      if (!this.isSpinMounted || !this.isRefreshingAtEnd || this.palette.isLightweight) {
         return;
       }
       this.runSafeSpinAnimateTo(
@@ -1031,8 +1046,8 @@ export struct LinearPulseLoadingFooter {
           state: 'loading',
           sizeVp: 22,
           compact: true,
-          animate: true,
-          enableAnimations: this.enableAnimations,
+          animate: !this.palette.isLightweight,
+          isLightweight: this.palette.isLightweight,
           appIconArtwork: this.appIconArtwork,
           isDark: this.palette.isDark
         })
@@ -1045,7 +1060,7 @@ export struct LinearPulseLoadingFooter {
         LinDoWaveDots({
           colorHex: this.palette.inkSecondary,
           dotSizeVp: 3.5,
-          enableAnimations: this.enableAnimations
+          isLightweight: this.palette.isLightweight
         })
       }
       .width('100%')
@@ -1114,8 +1129,8 @@ export struct LinearPulseLoadingFooter {
             state: this.isRefreshingAtEnd ? 'loading' : 'end',
             sizeVp: 22,
             compact: true,
-            animate: this.isRefreshingAtEnd,
-            enableAnimations: this.enableAnimations,
+            animate: this.isRefreshingAtEnd && !this.palette.isLightweight,
+            isLightweight: this.palette.isLightweight,
             appIconArtwork: this.appIconArtwork,
             isDark: this.palette.isDark
           })

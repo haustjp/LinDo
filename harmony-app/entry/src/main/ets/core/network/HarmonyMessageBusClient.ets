@@ -54,6 +54,11 @@ export class HarmonyMessageBusClient {
     return this.liveConfirmed && !this.endpointUnsupported && !this.suspended;
   }
 
+  getCursorForChannel(channel: string): number {
+    const cur: number | undefined = this.cursors.get(channel);
+    return cur !== undefined ? cur : -1;
+  }
+
   bindCallbacks(callbacks: HarmonyMessageBusCallbacks | null): void {
     this.callbacks = callbacks;
   }
@@ -261,7 +266,9 @@ export class HarmonyMessageBusClient {
             this.cursors.set(ch, mid);
           }
           if (ch.startsWith('/notification/')) {
-            notifyTriggered = true;
+            if (msgRec['lindoSuppressedEcho'] !== true) {
+              notifyTriggered = true;
+            }
           } else if (ch.startsWith('/chat/')) {
             chatTriggered = true;
           }

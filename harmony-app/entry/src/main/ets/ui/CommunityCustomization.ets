@@ -886,9 +886,8 @@ export struct CustomizationSetting {
       })
       }
 
-      // 导航顺序触发行
       Row({ space: 8 }) {
-        Text('导航顺序')
+        Text('主导航栏排序')
           .fontSize(15)
           .fontColor(this.palette.inkPrimary)
         Text(this.navOrderExpanded ? '拖动排序' : this.navOrderSummary())
@@ -918,101 +917,15 @@ export struct CustomizationSetting {
       })
 
       if (this.navOrderExpanded) {
-        Column({ space: 6 }) {
-          Column({ space: 0 }) {
-            ForEach(this.navOrder, (navItem: NavigationItemKey) => {
-              Row({ space: 10 }) {
-                LinDoIcon({ name: navItemIconName(navItem), sizeVp: 16, color: this.palette.inkSecondary })
-                Text(navItemDisplayLabel(navItem))
-                  .fontSize(14)
-                  .fontColor(this.palette.inkPrimary)
-                  .layoutWeight(1)
-
-                Stack({ alignContent: Alignment.Center }) {
-                  GripDotsIcon({
-                    active: this.draggingKey === navItem,
-                    palette: this.palette
-                  })
-                }
-                .width(48)
-                .height(48)
-                .priorityGesture(
-                  PanGesture({ direction: PanDirection.Vertical, distance: 3 })
-                    .onActionStart(() => {
-                      const liveIdx: number = this.navOrder.indexOf(navItem);
-                      if (liveIdx < 0) {
-                        return;
-                      }
-                      this.suppressNavDropAnim = false;
-                      this.draggingKey = navItem;
-                      this.dragStartIndex = liveIdx;
-                      this.dragOffsetY = 0;
-                    })
-                    .onActionUpdate((ev: GestureEvent) => {
-                      if (this.draggingKey !== navItem || this.dragStartIndex < 0) {
-                        return;
-                      }
-                      const minDy: number = -this.dragStartIndex * 48;
-                      const maxDy: number = (this.navOrder.length - 1 - this.dragStartIndex) * 48;
-                      this.dragOffsetY = Math.max(minDy, Math.min(maxDy, ev.offsetY));
-                    })
-                    .onActionEnd(() => {
-                      this.commitDragReorder();
-                    })
-                    .onActionCancel(() => {
-                      this.draggingKey = '';
-                      this.dragStartIndex = -1;
-                      this.dragOffsetY = 0;
-                    })
-                )
-              }
-              .width('100%')
-              .height(48)
-              .padding({ left: 14 })
-              .borderRadius(10)
-              .backgroundColor(this.draggingKey === navItem ? this.palette.cardSurface : Color.Transparent)
-              .border({
-                width: this.draggingKey === navItem ? 1 : 0,
-                color: this.draggingKey === navItem ? withHexAlpha(this.palette.brandGold, 'A6') : Color.Transparent
-              })
-              .shadow(this.draggingKey === navItem
-                ? { radius: 10, color: '#2E000000', offsetX: 0, offsetY: 3 }
-                : { radius: 0, color: '#00000000', offsetX: 0, offsetY: 0 })
-              .translate({ x: 0, y: this.visualTranslateY(navItem) })
-              .animation(
-                this.enableAnimations && !this.suppressNavDropAnim && this.draggingKey !== navItem
-                  ? { duration: 155, curve: Curve.EaseOut }
-                  : { duration: 0 }
-              )
-              .zIndex(this.draggingKey === navItem ? 10 : 1)
-            }, (navItem: NavigationItemKey) => navItem)
-          }
-          .width('100%')
-          .borderRadius(10)
-          .backgroundColor(this.palette.subtleSurface)
-
-          if (!this.isNavOrderDefault()) {
-            Row() {
-              Text('恢复默认导航顺序')
-                .fontSize(12)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.activeChipText)
-                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                .onClick(() => {
-                  this.onUpdateNavOrder(DEFAULT_NAV_ORDER.slice());
-                })
-            }
-            .width('100%')
-            .justifyContent(FlexAlign.End)
-          }
+        Column() {
+          this.navOrderEditorContent()
         }
         .width('100%')
         .transition(this.navOrderPanelTransition())
       }
 
-      // v1.1.59 发现页板块顺序触发行
       Row({ space: 8 }) {
-        Text('发现页板块顺序')
+        Text('发现页板块排序')
           .fontSize(15)
           .fontColor(this.palette.inkPrimary)
         Text(this.discoverOrderExpanded ? '拖动排序' : this.discoverOrderSummary())
@@ -1042,105 +955,240 @@ export struct CustomizationSetting {
       })
 
       if (this.discoverOrderExpanded) {
-        Column({ space: 6 }) {
-          Column({ space: 0 }) {
-            ForEach(this.discoverSectionOrder, (sec: DiscoverSectionKey) => {
-              Row({ space: 10 }) {
-                LinDoIcon({ name: discoverSectionIconName(sec), sizeVp: 16, color: this.palette.inkSecondary })
-                Text(discoverSectionDisplayLabel(sec))
-                  .fontSize(14)
-                  .fontColor(this.palette.inkPrimary)
-                  .layoutWeight(1)
-
-                Stack({ alignContent: Alignment.Center }) {
-                  GripDotsIcon({
-                    active: this.draggingDiscoverKey === sec,
-                    palette: this.palette
-                  })
-                }
-                .width(48)
-                .height(48)
-                .priorityGesture(
-                  PanGesture({ direction: PanDirection.Vertical, distance: 3 })
-                    .onActionStart(() => {
-                      const liveIdx: number = this.discoverSectionOrder.indexOf(sec);
-                      if (liveIdx < 0) {
-                        return;
-                      }
-                      this.suppressDiscoverDropAnim = false;
-                      this.draggingDiscoverKey = sec;
-                      this.dragDiscoverStartIndex = liveIdx;
-                      this.dragDiscoverOffsetY = 0;
-                    })
-                    .onActionUpdate((ev: GestureEvent) => {
-                      if (this.draggingDiscoverKey !== sec || this.dragDiscoverStartIndex < 0) {
-                        return;
-                      }
-                      const minDy: number = -this.dragDiscoverStartIndex * 48;
-                      const maxDy: number = (this.discoverSectionOrder.length - 1 - this.dragDiscoverStartIndex) * 48;
-                      this.dragDiscoverOffsetY = Math.max(minDy, Math.min(maxDy, ev.offsetY));
-                    })
-                    .onActionEnd(() => {
-                      this.commitDiscoverDragReorder();
-                    })
-                    .onActionCancel(() => {
-                      this.draggingDiscoverKey = '';
-                      this.dragDiscoverStartIndex = -1;
-                      this.dragDiscoverOffsetY = 0;
-                    })
-                )
-              }
-              .width('100%')
-              .height(48)
-              .padding({ left: 14 })
-              .borderRadius(10)
-              .backgroundColor(this.draggingDiscoverKey === sec ? this.palette.cardSurface : Color.Transparent)
-              .border({
-                width: this.draggingDiscoverKey === sec ? 1 : 0,
-                color: this.draggingDiscoverKey === sec ? withHexAlpha(this.palette.brandGold, 'A6') : Color.Transparent
-              })
-              .shadow(this.draggingDiscoverKey === sec
-                ? { radius: 10, color: '#2E000000', offsetX: 0, offsetY: 3 }
-                : { radius: 0, color: '#00000000', offsetX: 0, offsetY: 0 })
-              .translate({ x: 0, y: this.visualDiscoverTranslateY(sec) })
-              .animation(
-                this.enableAnimations && !this.suppressDiscoverDropAnim && this.draggingDiscoverKey !== sec
-                  ? { duration: 155, curve: Curve.EaseOut }
-                  : { duration: 0 }
-              )
-              .zIndex(this.draggingDiscoverKey === sec ? 10 : 1)
-            }, (sec: DiscoverSectionKey) => sec)
-          }
-          .width('100%')
-          .borderRadius(10)
-          .backgroundColor(this.palette.subtleSurface)
-
-          if (!this.isDiscoverOrderDefault()) {
-            Row() {
-              Text('恢复默认板块顺序')
-                .fontSize(12)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.activeChipText)
-                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                .onClick(() => {
-                  this.onUpdateDiscoverSectionOrder(DEFAULT_DISCOVER_SECTION_ORDER.slice());
-                })
-            }
-            .width('100%')
-            .justifyContent(FlexAlign.End)
-          }
+        Column() {
+          this.discoverOrderEditorContent()
         }
         .width('100%')
         .transition(this.navOrderPanelTransition())
       }
     }
     .width('100%')
-    .padding(this.orderOnly ? { left: 16, right: 16 } : { left: 34 })
+    .padding({ left: 34 })
+  }
+
+  @Builder
+  private navOrderEditorContent() {
+    Column({ space: 6 }) {
+      Column({ space: 0 }) {
+        ForEach(this.navOrder, (navItem: NavigationItemKey) => {
+          Row({ space: 10 }) {
+            LinDoIcon({ name: navItemIconName(navItem), sizeVp: 16, color: this.palette.inkSecondary })
+            Text(navItemDisplayLabel(navItem))
+              .fontSize(14)
+              .fontColor(this.palette.inkPrimary)
+              .layoutWeight(1)
+
+            Stack({ alignContent: Alignment.Center }) {
+              GripDotsIcon({
+                active: this.draggingKey === navItem,
+                palette: this.palette
+              })
+            }
+            .width(48)
+            .height(48)
+            .priorityGesture(
+              PanGesture({ direction: PanDirection.Vertical, distance: 3 })
+                .onActionStart(() => {
+                  const liveIdx: number = this.navOrder.indexOf(navItem);
+                  if (liveIdx < 0) {
+                    return;
+                  }
+                  this.suppressNavDropAnim = false;
+                  this.draggingKey = navItem;
+                  this.dragStartIndex = liveIdx;
+                  this.dragOffsetY = 0;
+                })
+                .onActionUpdate((ev: GestureEvent) => {
+                  if (this.draggingKey !== navItem || this.dragStartIndex < 0) {
+                    return;
+                  }
+                  const minDy: number = -this.dragStartIndex * 48;
+                  const maxDy: number = (this.navOrder.length - 1 - this.dragStartIndex) * 48;
+                  this.dragOffsetY = Math.max(minDy, Math.min(maxDy, ev.offsetY));
+                })
+                .onActionEnd(() => {
+                  this.commitDragReorder();
+                })
+                .onActionCancel(() => {
+                  this.draggingKey = '';
+                  this.dragStartIndex = -1;
+                  this.dragOffsetY = 0;
+                })
+            )
+          }
+          .width('100%')
+          .height(48)
+          .padding({ left: 14 })
+          .borderRadius(10)
+          .backgroundColor(this.draggingKey === navItem ? this.palette.cardSurface : Color.Transparent)
+          .border({
+            width: this.draggingKey === navItem ? 1 : 0,
+            color: this.draggingKey === navItem ? withHexAlpha(this.palette.brandGold, 'A6') : Color.Transparent
+          })
+          .shadow(this.draggingKey === navItem
+            ? { radius: 10, color: '#2E000000', offsetX: 0, offsetY: 3 }
+            : { radius: 0, color: '#00000000', offsetX: 0, offsetY: 0 })
+          .translate({ x: 0, y: this.visualTranslateY(navItem) })
+          .animation(
+            this.enableAnimations && !this.suppressNavDropAnim && this.draggingKey !== navItem
+              ? { duration: 155, curve: Curve.EaseOut }
+              : { duration: 0 }
+          )
+          .zIndex(this.draggingKey === navItem ? 10 : 1)
+        }, (navItem: NavigationItemKey) => navItem)
+      }
+      .width('100%')
+      .borderRadius(10)
+      .backgroundColor(this.palette.subtleSurface)
+
+      if (!this.isNavOrderDefault()) {
+        Row() {
+          Text('恢复默认导航顺序')
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.activeChipText)
+            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+            .onClick(() => {
+              this.onUpdateNavOrder(DEFAULT_NAV_ORDER.slice());
+            })
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.End)
+      }
+    }
+    .width('100%')
+  }
+
+  @Builder
+  private discoverOrderEditorContent() {
+    Column({ space: 6 }) {
+      Column({ space: 0 }) {
+        ForEach(this.discoverSectionOrder, (sec: DiscoverSectionKey) => {
+          Row({ space: 10 }) {
+            LinDoIcon({ name: discoverSectionIconName(sec), sizeVp: 16, color: this.palette.inkSecondary })
+            Text(discoverSectionDisplayLabel(sec))
+              .fontSize(14)
+              .fontColor(this.palette.inkPrimary)
+              .layoutWeight(1)
+
+            Stack({ alignContent: Alignment.Center }) {
+              GripDotsIcon({
+                active: this.draggingDiscoverKey === sec,
+                palette: this.palette
+              })
+            }
+            .width(48)
+            .height(48)
+            .priorityGesture(
+              PanGesture({ direction: PanDirection.Vertical, distance: 3 })
+                .onActionStart(() => {
+                  const liveIdx: number = this.discoverSectionOrder.indexOf(sec);
+                  if (liveIdx < 0) {
+                    return;
+                  }
+                  this.suppressDiscoverDropAnim = false;
+                  this.draggingDiscoverKey = sec;
+                  this.dragDiscoverStartIndex = liveIdx;
+                  this.dragDiscoverOffsetY = 0;
+                })
+                .onActionUpdate((ev: GestureEvent) => {
+                  if (this.draggingDiscoverKey !== sec || this.dragDiscoverStartIndex < 0) {
+                    return;
+                  }
+                  const minDy: number = -this.dragDiscoverStartIndex * 48;
+                  const maxDy: number = (this.discoverSectionOrder.length - 1 - this.dragDiscoverStartIndex) * 48;
+                  this.dragDiscoverOffsetY = Math.max(minDy, Math.min(maxDy, ev.offsetY));
+                })
+                .onActionEnd(() => {
+                  this.commitDiscoverDragReorder();
+                })
+                .onActionCancel(() => {
+                  this.draggingDiscoverKey = '';
+                  this.dragDiscoverStartIndex = -1;
+                  this.dragDiscoverOffsetY = 0;
+                })
+            )
+          }
+          .width('100%')
+          .height(48)
+          .padding({ left: 14 })
+          .borderRadius(10)
+          .backgroundColor(this.draggingDiscoverKey === sec ? this.palette.cardSurface : Color.Transparent)
+          .border({
+            width: this.draggingDiscoverKey === sec ? 1 : 0,
+            color: this.draggingDiscoverKey === sec ? withHexAlpha(this.palette.brandGold, 'A6') : Color.Transparent
+          })
+          .shadow(this.draggingDiscoverKey === sec
+            ? { radius: 10, color: '#2E000000', offsetX: 0, offsetY: 3 }
+            : { radius: 0, color: '#00000000', offsetX: 0, offsetY: 0 })
+          .translate({ x: 0, y: this.visualDiscoverTranslateY(sec) })
+          .animation(
+            this.enableAnimations && !this.suppressDiscoverDropAnim && this.draggingDiscoverKey !== sec
+              ? { duration: 155, curve: Curve.EaseOut }
+              : { duration: 0 }
+          )
+          .zIndex(this.draggingDiscoverKey === sec ? 10 : 1)
+        }, (sec: DiscoverSectionKey) => sec)
+      }
+      .width('100%')
+      .borderRadius(10)
+      .backgroundColor(this.palette.subtleSurface)
+
+      if (!this.isDiscoverOrderDefault()) {
+        Row() {
+          Text('恢复默认板块顺序')
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.activeChipText)
+            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+            .onClick(() => {
+              this.onUpdateDiscoverSectionOrder(DEFAULT_DISCOVER_SECTION_ORDER.slice());
+            })
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.End)
+      }
+    }
+    .width('100%')
+  }
+
+  @Builder
+  private orderOnlyRows() {
+    Column({ space: 0 }) {
+      ExpandableSettingRow({
+        iconName: 'Layers',
+        title: '主导航栏排序',
+        valueText: this.navOrderSummary(),
+        expandedValueText: '拖动排序',
+        fullWidth: true,
+        showDivider: true,
+        palette: this.palette,
+        enableAnimations: this.enableAnimations,
+        contentBuilder: () => {
+          this.navOrderEditorContent()
+        }
+      })
+
+      ExpandableSettingRow({
+        iconName: 'Compass',
+        title: '发现页板块排序',
+        valueText: this.discoverOrderSummary(),
+        expandedValueText: '拖动排序',
+        fullWidth: true,
+        showDivider: this.showDivider,
+        palette: this.palette,
+        enableAnimations: this.enableAnimations,
+        contentBuilder: () => {
+          this.discoverOrderEditorContent()
+        }
+      })
+    }
+    .width('100%')
   }
 
   build() {
     if (this.orderOnly) {
-      this.customizationBody()
+      this.orderOnlyRows()
     } else {
       ExpandableSettingRow({
         iconName: 'Wrench',

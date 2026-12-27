@@ -611,6 +611,7 @@ impl BridgeEngine {
             rt.pending_interactive_challenge = false;
             rt.last_challenge_url = None;
             rt.fg_challenge_until = None;
+            rt.fg_challenge_is_write = false;
             rt.bg_challenge_until = None;
             rt.challenge_429_streak = 0;
             rt.cf_attention_notified = false;
@@ -623,6 +624,7 @@ impl BridgeEngine {
         let mut rt = self.inner.lock().unwrap();
         rt.challenge_429_streak = 0;
         rt.fg_challenge_until = None;
+        rt.fg_challenge_is_write = false;
         rt.media_cooldown_until = None;
     }
 
@@ -668,6 +670,7 @@ impl BridgeEngine {
         key.finish()
     }
 
+    #[cfg(test)]
     pub(super) fn record_operation_challenge(
         &self,
         is_challenge_429: bool,
@@ -676,6 +679,28 @@ impl BridgeEngine {
         now: Instant,
         operation: Option<u64>,
         manual: bool,
+    ) -> bool {
+        self.record_operation_challenge_for_kind(
+            is_challenge_429,
+            server_wait_ms,
+            in_verification,
+            now,
+            operation,
+            manual,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn record_operation_challenge_for_kind(
+        &self,
+        is_challenge_429: bool,
+        server_wait_ms: Option<u64>,
+        in_verification: bool,
+        now: Instant,
+        operation: Option<u64>,
+        manual: bool,
+        is_write: bool,
     ) -> bool {
         if in_verification || !is_challenge_429 || server_wait_ms.is_some() {
             return false;
@@ -688,6 +713,7 @@ impl BridgeEngine {
         let mut rt = self.inner.lock().unwrap();
         if rt.fg_challenge_until != Some(until) {
             rt.fg_challenge_operation = operation;
+            rt.fg_challenge_is_write = is_write;
             rt.rate_limit_epoch = rt.rate_limit_epoch.wrapping_add(1);
         }
         rt.challenge_429_streak = classifier.consecutive_hits();
@@ -698,6 +724,16 @@ impl BridgeEngine {
     }
 
     pub(super) fn announce_ready_connection(app: &CoreHostHandle, round: u64, refresh_blocked: bool) {
+        Self::announce_ready_connection_with_meta(app, round, refresh_blocked, false, false);
+    }
+
+    pub(super) fn announce_ready_connection_with_meta(
+        app: &CoreHostHandle,
+        round: u64,
+        refresh_blocked: bool,
+        is_silent_mode: bool,
+        caller_still_waiting: bool,
+    ) {
         let _ = app.emit(
             "lindo://verify-pill",
             json!({ "visible": false, "round": round, "stage": "done" }),
@@ -705,7 +741,11 @@ impl BridgeEngine {
         let _ = app.emit("lindo://cf-attention-needed", false);
         let _ = app.emit(
             "lindo://verified",
-            json!({ "refreshBlocked": refresh_blocked }),
+            json!({
+                "refreshBlocked": refresh_blocked,
+                "silent": is_silent_mode,
+                "autoReplaying": caller_still_waiting
+            }),
         );
     }
 
@@ -782,10 +822,62 @@ impl BridgeEngine {
         op: &str,
         params: Value,
     ) -> Result<Value, String> {
+        struct LocalNotifActivityGuard<'a> {
+            engine: &'a BridgeEngine,
+            session_gen: u64,
+            is_mark_read: bool,
+        }
+        impl<'a> LocalNotifActivityGuard<'a> {
+            fn enter(engine: &'a BridgeEngine, is_mark_read: bool) -> Self {
+                let session_gen = engine.session_generation.load(Ordering::Acquire);
+                engine
+                    .inner
+                    .lock()
+                    .unwrap()
+                    .message_bus
+                    .note_local_notifications_op(now_epoch_ms() as i64, true, is_mark_read);
+                Self {
+                    engine,
+                    session_gen,
+                    is_mark_read,
+                }
+            }
+        }
+        impl Drop for LocalNotifActivityGuard<'_> {
+            fn drop(&mut self) {
+                if self.engine.session_generation.load(Ordering::Acquire) == self.session_gen {
+                    self.engine
+                        .inner
+                        .lock()
+                        .unwrap()
+                        .message_bus
+                        .note_local_notifications_op(
+                            now_epoch_ms() as i64,
+                            false,
+                            self.is_mark_read,
+                        );
+                }
+            }
+        }
+
         match op {
             "poll_message_bus" => self.poll_message_bus_isolated(app, params).await,
             "message_bus_status" => Ok(self.message_bus_status_json()),
-            _ => crate::discourse::execute_async(self, app, op, params).await,
+            _ => {
+                let is_first_notif_page = op == "fetch_notifications_page"
+                    && params
+                        .get("nextPageUrl")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .is_none_or(str::is_empty);
+                let is_mark_notif_read = op == "mark_notifications_read";
+                let _notif_activity_guard = if is_first_notif_page || is_mark_notif_read {
+                    Some(LocalNotifActivityGuard::enter(self, is_mark_notif_read))
+                } else {
+                    None
+                };
+                crate::discourse::execute_async(self, app, op, params).await
+            }
         }
     }
 
@@ -1135,6 +1227,7 @@ impl BridgeEngine {
 
         let idempotent_early =
             !in_verification && !connection_probe && (method_upper == "GET" || method_upper == "HEAD");
+        let mut wait_for_verify_cleanup = false;
         {
             let rt = self.inner.lock().unwrap();
             if !in_verification {
@@ -1163,7 +1256,7 @@ impl BridgeEngine {
                         });
                     }
                     // Allow foreground/interactive-search idempotent GETs to join an active
-                    // `verify_coord` flight instead of failing fast; writes still fail safely.
+                    // `verify_coord` flight instead of failing fast.
                     let can_join_flight =
                         idempotent_early && self.verify_coord.lock().unwrap().is_active();
                     if !can_join_flight {
@@ -1180,7 +1273,17 @@ impl BridgeEngine {
                                 }),
                             });
                         }
-                        joined_active_verify = true;
+                        if !idempotent_early
+                            && !rt.verify_loop_active
+                            && !self.verify_coord.lock().unwrap().is_active()
+                        {
+                            // `run_verify_loop_with_mode` already finished and is only completing
+                            // post-loop `/about` cleanup: wait briefly for cleanup to release
+                            // `verify_lock` instead of rejecting with a phantom open-verify error!
+                            wait_for_verify_cleanup = true;
+                        } else {
+                            joined_active_verify = true;
+                        }
                     }
                 }
                 if is_timings_req {
@@ -1204,9 +1307,16 @@ impl BridgeEngine {
             }
         }
 
+        if wait_for_verify_cleanup {
+            drop(self.verify_lock.lock().await);
+        }
+
         let _active_bridge_op = (!passive_poll && !in_verification).then(|| self.enter_active_bridge_op());
 
         if joined_active_verify {
+            // Escalate any active hidden `HeadlessPopOnDemand` / `SilentOnly` flight to `Manual`
+            // (0ms reveal!) so we NEVER tell the user to complete an invisible verify window.
+            let _ = self.escalate_active_verify_window_to_manual(false);
             return Err("请先完成已打开的站点验证，再重试操作".into());
         }
         // Reuse failures on the same route. Only an explicit probe on a changed
@@ -1291,8 +1401,11 @@ impl BridgeEngine {
         };
 
         let idempotent = !in_verification && !connection_probe && (method_upper == "GET" || method_upper == "HEAD");
-        let operation = (idempotent && !is_background)
+        let read_operation = (idempotent && !is_background)
             .then(|| Self::challenge_read_key(session_gen, &method_upper, url));
+        let write_operation = (!in_verification && !connection_probe && !is_background && is_write && !is_telemetry_poll)
+            .then(|| Self::challenge_read_key(session_gen, &method_upper, url));
+        let operation = read_operation.or(write_operation);
         // Background identity checks must not trigger a second recovery+replay chain
         // alongside the independent session/document confirmation below.
         let passive_auth_read = idempotent && is_background
@@ -1539,6 +1652,11 @@ impl BridgeEngine {
                                 rt.last_challenge_url = Some(url.to_string());
                             }
                         }
+                    }
+                    if verifying_now && !idempotent && !is_background {
+                        let _ = self.escalate_active_verify_window_to_manual(
+                            self.verify_coord.lock().unwrap().has_unresolved_write_challenge(),
+                        );
                     }
                     let _ = (is_timings_req, boot_challenged, verifying_now);
                     return Ok(SiteHttpResponse {
@@ -2049,10 +2167,7 @@ impl BridgeEngine {
         if is_timings_req {
             self.note_timing_response(Instant::now(), is_challenge && !wait_only, rate_limited_ms);
             if is_challenge && !is_challenge_429 && !wait_only {
-                let emit_verify_pill = self.note_timings_hard_challenge();
-                if emit_verify_pill {
-                    let _ = app.emit("lindo://reading-sync-verify-needed", true);
-                }
+                let _ = self.note_timings_hard_challenge();
                 self.maybe_spawn_silent_reading_sync_refresh(app);
             } else if (200..300).contains(&status) && !is_challenge {
                 self.clear_reading_sync_challenge_state(Some(app));
@@ -2061,7 +2176,7 @@ impl BridgeEngine {
                 self.challenge_loop_detector.lock().unwrap().note_background_challenge_429(now_epoch_ms());
             }
         } else if is_challenge && !wait_only && !is_shared_csrf {
-            if is_write && !is_challenge_429 && !is_telemetry_poll {
+            if is_write && !is_telemetry_poll {
                 self.verify_coord.lock().unwrap().note_write_challenge();
             }
             let had_healthy_cf = self.cf_authority.lock().unwrap().has_healthy_incumbent();
@@ -2161,8 +2276,14 @@ impl BridgeEngine {
                         );
                     }
                     self.emit_challenge_loop_hint_if_changed(app);
-                    let emit = self.record_operation_challenge(
-                        true, rate_limited_ms, in_verification, Instant::now(), operation, explicit_retry,
+                    let emit = self.record_operation_challenge_for_kind(
+                        true,
+                        rate_limited_ms,
+                        in_verification,
+                        Instant::now(),
+                        operation,
+                        explicit_retry,
+                        is_write,
                     );
                     let post_rotate_rejected = !rotated_sticky
                         && self
@@ -2194,6 +2315,7 @@ impl BridgeEngine {
                     let ech_snap = crate::ech_desktop::current_snapshot();
                     let (rotated_sticky, pass_age, chl_count) = {
                         let mut det = self.challenge_loop_detector.lock().unwrap();
+                        det.note_foreground_hard_challenge(now_ms);
                         let rot = det.should_rotate_ech_sticky_ip_on_challenge_429(
                             ech_snap.active,
                             in_verification,
@@ -2202,7 +2324,7 @@ impl BridgeEngine {
                         (
                             rot,
                             det.last_pass_age_secs(now_ms),
-                            det.recent_challenge_429_count(now_ms),
+                            det.post_pass_challenge_hit_count(now_ms),
                         )
                     };
                     if rotated_sticky {
@@ -2261,7 +2383,7 @@ impl BridgeEngine {
             }
             self.api_pacer.lock().unwrap().on_success(now);
             let same_epoch = self.inner.lock().unwrap().rate_limit_epoch == rate_limit_epoch_at_dispatch;
-            let confirmed_read = operation.is_some()
+            let confirmed_read = read_operation.is_some()
                 && same_epoch
                 && !had_unauth_logged_hdr
                 && Self::healthy_api_payload(&body);
@@ -2305,6 +2427,7 @@ impl BridgeEngine {
                 if healthy_after_challenge {
                     rt.challenge_429_streak = 0;
                     rt.fg_challenge_until = None;
+                    rt.fg_challenge_is_write = false;
                 }
                 if !is_background {
                     if confirmed_read {
@@ -2546,7 +2669,6 @@ impl BridgeEngine {
         Box::pin(async move {
         use crate::domains::verify_routing::AutoVerifyWindowMode;
 
-        let (_, typing_guard) = self.ui_typing_guard_state(now_epoch_ms());
         if silent_only {
             // Background interactive search / tag picker (`Discourse-Background: true`):
             // NEVER preempt an active foreground request or open any UI.
@@ -2559,7 +2681,7 @@ impl BridgeEngine {
                 return AutoVerifyFlightResult::default();
             }
         }
-        let requested_pres = if silent_only || typing_guard {
+        let requested_pres = if silent_only {
             VerifyPresentation::Silent
         } else {
             VerifyPresentation::Blocking
@@ -2623,6 +2745,7 @@ impl BridgeEngine {
             VerifyJoin::Leader {
                 round,
                 presentation,
+                escalate_to_challenge,
                 escalate_notify,
                 ..
             } => {
@@ -2643,11 +2766,13 @@ impl BridgeEngine {
                     }
                 }
                 let is_dark = self.current_is_dark();
+                let panel_shown = Arc::new(AtomicBool::new(false));
                 // Detach the leader verification flight onto Tokio whenever `app.bridge_engine()`
                 // is available so cancelling/timing-out the originating `discourse_call` NEVER
                 // drops `SiteWindow` mid-Turnstile or kills concurrent `Follower` requests!
                 if let Some(engine_arc) = app.bridge_engine() {
                     let host_clone = app.clone();
+                    let panel_shown_task = Arc::clone(&panel_shown);
                     let (tx, rx) = tokio::sync::oneshot::channel::<AutoVerifyFlightResult>();
                     crate::host::spawn_async(async move {
                         let res = engine_arc
@@ -2658,11 +2783,16 @@ impl BridgeEngine {
                                 false,
                                 None,
                                 window_mode,
+                                Some(round),
                                 Some(presentation.as_ref()),
+                                Some(escalate_to_challenge.as_ref()),
                                 Some(escalate_notify.as_ref()),
+                                Some(panel_shown_task.as_ref()),
                             )
                             .await;
                         let passed = matches!(res, Ok(true));
+                        let final_pres =
+                            VerifyPresentation::from_u8(presentation.load(Ordering::Acquire));
                         let out = guard.complete(passed, Instant::now());
                         let flight_res = AutoVerifyFlightResult {
                             attempted: true,
@@ -2673,12 +2803,21 @@ impl BridgeEngine {
                         };
                         let caller_still_waiting = tx.send(flight_res).is_ok();
                         if out.passed {
-                            // If the originating caller already cancelled/navigated away, pass
-                            // `refresh_blocked = true` so the UI reloads blocked views automatically.
-                            Self::announce_ready_connection(
+                            let ended_silent_only = silent_only
+                                && matches!(
+                                    final_pres,
+                                    VerifyPresentation::Silent | VerifyPresentation::Proactive
+                                );
+                            let was_shown = panel_shown_task.load(Ordering::Acquire);
+                            let is_silent_mode =
+                                ended_silent_only || (!was_shown && caller_still_waiting);
+                            let refresh_blocked = !ended_silent_only && !caller_still_waiting;
+                            Self::announce_ready_connection_with_meta(
                                 &host_clone,
                                 round,
-                                !caller_still_waiting,
+                                refresh_blocked,
+                                is_silent_mode,
+                                caller_still_waiting,
                             );
                         }
                     });
@@ -2696,14 +2835,32 @@ impl BridgeEngine {
                             false,
                             None,
                             window_mode,
+                            Some(round),
                             Some(presentation.as_ref()),
+                            Some(escalate_to_challenge.as_ref()),
                             Some(escalate_notify.as_ref()),
+                            Some(panel_shown.as_ref()),
                         )
                         .await;
                     let passed = matches!(res, Ok(true));
+                    let final_pres =
+                        VerifyPresentation::from_u8(presentation.load(Ordering::Acquire));
                     let out = guard.complete(passed, Instant::now());
                     if out.passed {
-                        Self::announce_ready_connection(app, round, false);
+                        let ended_silent_only = silent_only
+                            && matches!(
+                                final_pres,
+                                VerifyPresentation::Silent | VerifyPresentation::Proactive
+                            );
+                        let was_shown = panel_shown.load(Ordering::Acquire);
+                        let is_silent_mode = ended_silent_only || !was_shown;
+                        Self::announce_ready_connection_with_meta(
+                            app,
+                            round,
+                            false,
+                            is_silent_mode,
+                            true,
+                        );
                     }
                     AutoVerifyFlightResult {
                         attempted: true,
@@ -2725,6 +2882,11 @@ impl BridgeEngine {
             return Err("正在确认登录账号，请稍后再试".to_string());
         }
         if rt.verifying || rt.bootstrap_challenged {
+            let is_verifying = rt.verifying;
+            drop(rt);
+            if is_verifying {
+                let _ = self.escalate_active_verify_window_to_manual(false);
+            }
             return Ok(Some(SiteHttpResponse {
                 status: 403,
                 body: format!("{CF_CHALLENGE_PREFIX}verifying"),
@@ -3042,8 +3204,23 @@ impl BridgeEngine {
         let ineffective_clearance = false;
         let mut origin_reloaded_once = false;
 
+        let upload_operation = Some(Self::challenge_read_key(
+            session_gen,
+            "POST",
+            "https://linux.do/uploads.json",
+        ));
         let route_start = crate::ech_desktop::diagnostic_route();
         let (res, dispatched_cf, dispatched_verify_pass_epoch): (Value, Option<String>, u64) = loop {
+            let wait_for_cleanup = {
+                let rt = self.inner.lock().unwrap();
+                rt.verifying
+                    && !rt.verify_loop_active
+                    && !rt.login_window_open
+                    && !self.verify_coord.lock().unwrap().is_active()
+            };
+            if wait_for_cleanup {
+                drop(self.verify_lock.lock().await);
+            }
             let _acct = self.account_lock.read().await;
             if self.session_generation.load(Ordering::Acquire) != session_gen {
                 return Err("账号会话已切换，上传已取消".to_string());
@@ -3113,8 +3290,8 @@ impl BridgeEngine {
             self.inner.lock().unwrap().record_wait(Instant::now(), ms, false, true);
         }
         if is_challenge && rate_limited_ms.is_none() {
+            self.verify_coord.lock().unwrap().note_write_challenge();
             if !is_challenge_429 {
-                self.verify_coord.lock().unwrap().note_write_challenge();
                 // M5: Attribute challenge strictly to the pre-dispatch `cf_clearance` (and only if no
                 // active verify pass — rotated OR verified_without_rotation — completed while this
                 // up-to-105s upload was in flight).
@@ -3126,14 +3303,38 @@ impl BridgeEngine {
                 }
                 self.inner.lock().unwrap().last_challenge_url = None;
             }
+            let now_ms = now_epoch_ms();
+            let ech_snap = crate::ech_desktop::current_snapshot();
             let emit_cf_attention = if is_challenge_429 {
-                self.challenge_loop_detector
-                    .lock()
-                    .unwrap()
-                    .note_challenge_429(now_epoch_ms());
+                let rotated = {
+                    let mut det = self.challenge_loop_detector.lock().unwrap();
+                    det.note_challenge_429(now_ms);
+                    det.should_rotate_ech_sticky_ip_on_challenge_429(ech_snap.active, false, now_ms)
+                };
+                if rotated {
+                    let _ = lindo_ech::rotate_sticky_ip_for_challenge();
+                    self.cf_authority.lock().unwrap().note_sticky_ip_rotated();
+                }
                 self.emit_challenge_loop_hint_if_changed(app);
-                self.record_operation_challenge(true, rate_limited_ms, false, Instant::now(), None, false)
+                self.record_operation_challenge_for_kind(
+                    true,
+                    rate_limited_ms,
+                    false,
+                    Instant::now(),
+                    upload_operation,
+                    false,
+                    true,
+                )
             } else if self.verify_coord.lock().unwrap().pending_connection().is_none() {
+                let rotated = {
+                    let mut det = self.challenge_loop_detector.lock().unwrap();
+                    det.note_foreground_hard_challenge(now_ms);
+                    det.should_rotate_ech_sticky_ip_on_challenge_429(ech_snap.active, false, now_ms)
+                };
+                if rotated {
+                    let _ = lindo_ech::rotate_sticky_ip_for_challenge();
+                    self.cf_authority.lock().unwrap().note_sticky_ip_rotated();
+                }
                 self.inner.lock().unwrap().cf_attention_notified = true;
                 true
             } else {
@@ -3145,7 +3346,17 @@ impl BridgeEngine {
         } else if (200..300).contains(&status) && !is_challenge {
             let now = Instant::now();
             self.api_pacer.lock().unwrap().on_success(now);
-            let healthy_after_challenge = self.cf_429_classifier.lock().unwrap().confirm(None, now);
+            let healthy_after_challenge = self
+                .cf_429_classifier
+                .lock()
+                .unwrap()
+                .confirm(upload_operation, now);
+            if healthy_after_challenge {
+                let mut rt = self.inner.lock().unwrap();
+                rt.challenge_429_streak = 0;
+                rt.fg_challenge_until = None;
+                rt.fg_challenge_is_write = false;
+            }
             let has_bg_writes = {
                 let mut tr = self.bg_challenge_tracker.lock().unwrap();
                 tr.note_healthy_response(true);

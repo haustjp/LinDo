@@ -2071,17 +2071,20 @@ export class DiscourseClient {
         rateLimited: false,
         challengeRequired: false,
         retryAfterMs: 0,
-        transientError: false
+        transientError: false,
+        status: 401,
+        unauthenticated: true
       };
     }
     const now: number = Date.now();
-    if (DiscourseClient.getCfBlockUntilMs() > now || ArkWebApiBridge.shared().isBackgroundChallengeCooldownActive()) {
+    if (DiscourseClient.getCfBlockUntilMs() > now) {
       return {
         ok: false,
         rateLimited: false,
         challengeRequired: true,
         retryAfterMs: 0,
-        transientError: false
+        transientError: false,
+        status: 403
       };
     }
     const rateLimitUntil: number = DiscourseClient.getServerRateLimitUntilMs();
@@ -2130,7 +2133,8 @@ export class DiscourseClient {
           rateLimited: false,
           challengeRequired: true,
           retryAfterMs: 0,
-          transientError: false
+          transientError: false,
+          status: timingCall.status
         };
       }
       if (timingCall.status === 429) {
@@ -2140,28 +2144,36 @@ export class DiscourseClient {
           rateLimited: true,
           challengeRequired: false,
           retryAfterMs: timingCall.rateLimitedMs !== undefined ? timingCall.rateLimitedMs : 0,
-          transientError: false
+          transientError: false,
+          status: 429
         };
       }
-      const isTransientErr: boolean = timingCall.errorCode !== 'stale_session' &&
+      const isCallUnauth: boolean = timingCall.isUnauthenticated === true || timingCall.errorCode === 'unauthenticated';
+      const isTransientErr: boolean = !isCallUnauth &&
+        timingCall.errorCode !== 'stale_session' &&
         timingCall.errorCode !== 'signing_in' &&
         timingCall.errorCode !== 'aborted' &&
-        (timingCall.status === 0 || timingCall.status === 408 || (timingCall.status >= 500 && timingCall.status <= 599));
+        (timingCall.status === 0 || timingCall.status === 403 || timingCall.status === 408 ||
+          timingCall.status === 422 || (timingCall.status >= 500 && timingCall.status <= 599));
       return {
         ok: false,
         rateLimited: false,
         challengeRequired: false,
         retryAfterMs: 0,
-        transientError: isTransientErr
+        transientError: isTransientErr,
+        status: timingCall.status,
+        unauthenticated: isCallUnauth
       };
     }
     const outcomeRec: Record<string, Object> | null = asRecord(timingCall.data);
     const outStatus: number = readNum(outcomeRec, 'status', 0);
     const outChallenge: boolean = readBool(outcomeRec, 'isChallenge', false);
     const outRateLimited: boolean = readBool(outcomeRec, 'isRateLimited', false) || outStatus === 429;
+    const outUnauthenticated: boolean = readBool(outcomeRec, 'isUnauthenticated', false);
     const outRetryMs: number = readNum(outcomeRec, 'retryAfterMs', 0);
     const outOk: boolean = readBool(outcomeRec, 'ok', false);
-    const outTransient: boolean = readBool(outcomeRec, 'transientError', false);
+    const outTransient: boolean = readBool(outcomeRec, 'transientError', false) ||
+      (!outUnauthenticated && (outStatus === 403 || outStatus === 422));
     if (outStatus === 429 || outChallenge) {
       DiagnosticLogger.warn('NETWORK', 'Timings', 'Deferred POST /topics/timings status=' + outStatus.toString());
     }
@@ -2171,7 +2183,8 @@ export class DiscourseClient {
         rateLimited: false,
         challengeRequired: true,
         retryAfterMs: 0,
-        transientError: false
+        transientError: false,
+        status: outStatus
       };
     }
     if (outRateLimited) {
@@ -2180,7 +2193,8 @@ export class DiscourseClient {
         rateLimited: true,
         challengeRequired: false,
         retryAfterMs: outRetryMs,
-        transientError: false
+        transientError: false,
+        status: outStatus
       };
     }
     // A successful CSRF preflight, HTML sign-in page or a late reply from another owner is not a timings receipt.
@@ -2197,7 +2211,8 @@ export class DiscourseClient {
         rateLimited: false,
         challengeRequired: false,
         retryAfterMs: 0,
-        transientError: false
+        transientError: false,
+        status: outStatus
       };
     }
     DiagnosticLogger.warn('NETWORK', 'Timings', 'Unconfirmed ' + summary);
@@ -2206,7 +2221,9 @@ export class DiscourseClient {
       rateLimited: false,
       challengeRequired: false,
       retryAfterMs: 0,
-      transientError: outTransient
+      transientError: outTransient,
+      status: outStatus,
+      unauthenticated: outUnauthenticated
     };
   }
 

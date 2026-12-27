@@ -3,7 +3,7 @@ use lindo_core::unified_net_guard::dispatch_sync_command;
 use serde_json::json;
 
 #[test]
-fn bdd_screentrack_isolates_timings_challenges_and_enforces_network_scoped_snoozes() {
+fn bdd_screentrack_isolates_timings_challenges_retires_nagging_pill_and_enforces_network_scoped_snoozes() {
     let scope = "bdd_screentrack_scope";
     dispatch_sync_command(
         "ug_net_reset_for_testing",
@@ -11,7 +11,9 @@ fn bdd_screentrack_isolates_timings_challenges_and_enforces_network_scoped_snooz
     );
 
     // Given: `POST /topics/timings` hits 3 consecutive hard challenges on `wifi_home`
-    for expected_trigger in [false, false, true] {
+    // Product invariant: user-facing "阅读计数受阻" nagging state (`readingSyncVerifyNeeded` / `triggered`)
+    // MUST NEVER become `true`, while `hasUnresolvedTimingsChallenge` tracks queued timings isolation cleanly.
+    for _ in 0..3 {
         let res = dispatch_sync_command(
             "ug_net_note_reading_sync_challenge",
             &json!({
@@ -22,21 +24,20 @@ fn bdd_screentrack_isolates_timings_challenges_and_enforces_network_scoped_snooz
             }),
         )
         .unwrap();
-        assert_eq!(res["triggered"], expected_trigger);
+        assert_eq!(res["triggered"], false);
     }
 
-    // Then: only non-intrusive `readingSyncVerifyNeeded` lights up; foreground `verifyAttentionNeeded` stays false
     let net_status = dispatch_sync_command(
         "ug_net_query_status",
         &json!({ "scope": scope, "nowMs": 1_000 }),
     )
     .unwrap();
-    assert_eq!(net_status["readingSyncVerifyNeeded"], true);
+    assert_eq!(net_status["readingSyncVerifyNeeded"], false);
     assert_eq!(net_status["hasUnresolvedTimingsChallenge"], true);
     assert_eq!(net_status["verifyAttentionNeeded"], false);
     assert_eq!(net_status["shouldBlockBackgroundForRateLimit"], false);
 
-    // When: user dismisses hint on `wifi_home`, even if `cf_clearance` is cleared to null, 30m snooze suppresses repeats
+    // Dismiss & unresolved-verify 15m/30m route-scoped snooze state remains ABI-compatible and suppresses silent refresh
     dispatch_sync_command(
         "ug_net_dismiss_reading_sync_hint",
         &json!({
@@ -60,22 +61,6 @@ fn bdd_screentrack_isolates_timings_challenges_and_enforces_network_scoped_snooz
         assert_eq!(res["triggered"], false);
     }
 
-    // When: user switches network (`wifi_home` -> `cell_5g`), snooze invalidates and 3 hits re-notify
-    for expected_trigger in [false, false, true] {
-        let res = dispatch_sync_command(
-            "ug_net_note_reading_sync_challenge",
-            &json!({
-                "scope": scope,
-                "carriedCf": null,
-                "netSig": "cell_5g",
-                "nowMs": 65_000
-            }),
-        )
-        .unwrap();
-        assert_eq!(res["triggered"], expected_trigger);
-    }
-
-    // When: user taps verify (`arm`) and closes modal without passing, 15m unresolved snooze prevents nagging loop
     dispatch_sync_command(
         "ug_net_arm_reading_sync_force_verify",
         &json!({ "scope": scope }),
@@ -153,7 +138,7 @@ fn bdd_bridge_engine_screentrack_dismiss_unresolved_and_force_refresh_contracts(
     // When: dismiss_reading_sync_verify_hint is invoked with carriedCf (matching Android/Harmony FFI)
     engine.dismiss_reading_sync_verify_hint(None, Some("cf_poisoned_1"));
     let st = engine.reading_sync_status_json();
-    assert_eq!(st["readingSyncVerifyNeeded"], false);
+    assert_eq!(st["verifyNeeded"], false);
     assert!(st["snoozedUntilMs"].as_i64().unwrap_or(0) > 0);
 
     // When: manual verification finishes without passing after arming force verify
@@ -161,7 +146,7 @@ fn bdd_bridge_engine_screentrack_dismiss_unresolved_and_force_refresh_contracts(
     engine.arm_reading_sync_force_verify();
     engine.note_reading_sync_verify_finished_without_pass(None);
     let st_after = engine.reading_sync_status_json();
-    assert_eq!(st_after["readingSyncVerifyNeeded"], false);
+    assert_eq!(st_after["verifyNeeded"], false);
     assert!(st_after["snoozedUntilMs"].as_i64().unwrap_or(0) > 0);
 
     // When: session switches to a different user, residual screentrack & snooze state is cleared symmetrically
@@ -174,39 +159,36 @@ fn bdd_bridge_engine_screentrack_dismiss_unresolved_and_force_refresh_contracts(
         ..Default::default()
     });
     let st_switched = engine.reading_sync_status_json();
-    assert_eq!(st_switched["readingSyncVerifyNeeded"], false);
+    assert_eq!(st_switched["verifyNeeded"], false);
     assert_eq!(st_switched["forceRefreshArmed"], false);
     assert_eq!(st_switched["hasUnresolved"], false);
     assert_eq!(st_switched["snoozedUntilMs"], 0);
 }
 
 #[test]
-fn bdd_screentrack_snooze_not_bypassed_by_cookie_after_unresolved_or_none_dismiss() {
+fn bdd_screentrack_snooze_suppresses_silent_refresh_and_invalidates_on_network_switch() {
     use lindo_core::domains::screentrack::ScreenTrackStateMachine;
 
     let mut sm = ScreenTrackStateMachine::default();
-    // Given: 3 hard challenges with no cf_clearance trigger hint on wifi_a
+    // Given: 3 hard challenges with no cf_clearance never light `reading_sync_verify_needed`
     assert!(!sm.note_timings_hard_challenge(None, "wifi_a", 1_000));
     assert!(!sm.note_timings_hard_challenge(None, "wifi_a", 2_000));
-    assert!(sm.note_timings_hard_challenge(None, "wifi_a", 3_000));
+    assert!(!sm.note_timings_hard_challenge(None, "wifi_a", 3_000));
+    assert!(!sm.reading_sync_verify_needed);
 
-    // When: user dismisses hint with no cookie; later requests on SAME network carry cf_a
+    // When: user dismisses hint on `wifi_a`; silent refresh is suppressed on `wifi_a` during 30m snooze
     sm.dismiss_verify_hint(None, "wifi_a", 4_000);
-    for t in [10_000, 11_000, 12_000] {
-        assert!(!sm.note_timings_hard_challenge(Some("cf_a"), "wifi_a", t));
-    }
+    assert!(!sm.is_silent_refresh_viable("wifi_a", 10_000));
+    assert!(!sm.try_claim_silent_refresh("wifi_a", 10_000, true));
 
-    // When: user explicitly arms & exits verification without passing on wifi_b
+    // When: user explicitly arms & exits verification without passing on `wifi_b`
     sm.arm_force_verify();
     sm.on_verification_finished_without_pass("wifi_b", 20_000);
-    // Then: even a non-empty cf_clearance on SAME network stays snoozed for 15 minutes
-    for t in [30_000, 31_000, 32_000] {
-        assert!(!sm.note_timings_hard_challenge(Some("cf_new_on_same_net"), "wifi_b", t));
-    }
-    // Switching networks invalidates snooze and allows re-trigger after 3 hits
+    // Then: `wifi_b` stays snoozed for 15 minutes, while switching to `cell_5g` invalidates snooze
+    assert!(!sm.is_silent_refresh_viable("wifi_b", 30_000));
+    assert!(sm.is_silent_refresh_viable("cell_5g", 30_000));
     assert!(!sm.note_timings_hard_challenge(Some("cf_new_on_same_net"), "cell_5g", 33_000));
-    assert!(!sm.note_timings_hard_challenge(Some("cf_new_on_same_net"), "cell_5g", 34_000));
-    assert!(sm.note_timings_hard_challenge(Some("cf_new_on_same_net"), "cell_5g", 35_000));
+    assert!(!sm.reading_sync_verify_needed);
 
     // FFI exposure for canonical streak delay & isolated timing backoff handle lifecycle
     assert_eq!(
@@ -318,12 +300,19 @@ fn bdd_screentrack_silent_refresh_enforces_route_scoped_15m_cooldown_and_single_
         true
     ));
 
-    // When: network route switches (`wifi_home` -> `cell_5g`)
-    // Then: the new route gets 1 fresh silent attempt immediately
+    // When: network route switches (`wifi_home` -> `cell_5g`) and `timing_backoff` was deferred
+    let _ = sm.timing_backoff.record(42, t0 + 55_000);
+    assert!(sm.timing_backoff.remaining(42, t0 + 60_000) > 0);
+    // Then: the new route gets 1 fresh silent attempt immediately; on `Succeeded`, `timing_backoff`
+    // resets immediately so queued timings drain, while `consecutive_timings_hard_challenges` stays
+    // intact until the real `POST /topics/timings` 2xx calls `note_timings_healthy()`!
     assert!(sm.try_claim_silent_refresh("cell_5g", t0 + 60_000, true));
     sm.finish_silent_refresh(true);
     assert!(!sm.silent_refresh_in_flight);
     assert!(!sm.reading_sync_verify_needed);
+    assert_eq!(sm.timing_backoff.remaining(42, t0 + 60_000), 0);
+    assert_eq!(sm.consecutive_timings_hard_challenges, 1);
+    sm.note_timings_healthy();
     assert_eq!(sm.consecutive_timings_hard_challenges, 0);
     assert!(!sm.has_unresolved_timings_challenge);
 
@@ -361,25 +350,30 @@ fn bdd_screentrack_pending_silent_refresh_arms_when_busy_and_runs_once_idle_even
     assert!(!sm.note_timings_hard_challenge(None, "cell_5g", t0 + 1_000));
     assert!(!sm.try_claim_silent_refresh("cell_5g", t0 + 1_000, false));
 
-    // Hit #3 lights the pill, yet route cooldown hasn't been spent so pending silent refresh stays armed
-    assert!(sm.note_timings_hard_challenge(None, "cell_5g", t0 + 2_000));
-    assert!(sm.reading_sync_verify_needed);
+    // Hit #3 NEVER lights `reading_sync_verify_needed`, and pending silent refresh stays armed
+    assert!(!sm.note_timings_hard_challenge(None, "cell_5g", t0 + 2_000));
+    assert!(!sm.reading_sync_verify_needed);
     assert!(!sm.try_claim_silent_refresh("cell_5g", t0 + 2_000, false));
     assert!(sm.pending_silent_refresh);
 
     // When: foreground finishes (`can_run_now = true`)
-    // Then: deferred silent refresh claims the slot even though Hit 3 lit the pill
+    // Then: deferred silent refresh claims the slot
     assert!(
         sm.try_claim_silent_refresh("cell_5g", t0 + 2_500, true),
-        "Deferred silent refresh must execute once foreground drains even if Hit 3 already lit the pill"
+        "Deferred silent refresh must execute once foreground drains"
     );
     assert!(!sm.pending_silent_refresh);
     assert!(sm.silent_refresh_in_flight);
 
-    // When: silent /challenge succeeds -> pill and consecutive counters clear atomically
+    // When: silent refresh succeeds -> resets timing_backoff, leaves consecutive_timings_hard_challenges
+    // for the real `POST /topics/timings` 2xx (`note_timings_healthy`)
+    let _ = sm.timing_backoff.record(1, t0 + 2_500);
     sm.finish_silent_refresh(true);
     assert!(!sm.silent_refresh_in_flight);
     assert!(!sm.reading_sync_verify_needed);
+    assert_eq!(sm.timing_backoff.remaining(1, t0 + 2_600), 0);
+    assert_eq!(sm.consecutive_timings_hard_challenges, 3);
+    sm.note_timings_healthy();
     assert_eq!(sm.consecutive_timings_hard_challenges, 0);
 
     // Contrast: user dismiss clears any armed pending_silent_refresh
@@ -391,7 +385,7 @@ fn bdd_screentrack_pending_silent_refresh_arms_when_busy_and_runs_once_idle_even
 }
 
 #[test]
-fn bdd_screentrack_preemption_does_not_burn_15m_cooldown_and_defers_pill_until_silent_exhausted() {
+fn bdd_screentrack_preemption_does_not_burn_15m_cooldown_and_never_surfaces_nagging_pill() {
     use lindo_core::domains::screentrack::{
         ScreenTrackStateMachine, SilentRefreshOutcome, READING_SYNC_MAX_PREEMPT_RETRIES,
         READING_SYNC_SILENT_PREEMPT_BACKOFF_MS, READING_SYNC_SILENT_REFRESH_COOLDOWN_MS,
@@ -401,7 +395,7 @@ fn bdd_screentrack_preemption_does_not_burn_15m_cooldown_and_defers_pill_until_s
     let t0: i64 = 1_798_359_012_160;
 
     // Given: Samsung SM-S9380 hits POST /topics/timings CF 403 (`cf#68a061`) on `ech_wifi`
-    // and starts silent `/challenge` refresh
+    // and starts silent refresh
     assert!(
         !sm.note_timings_hard_challenge_with_silent_capability(
             Some("cf_68a061"),
@@ -412,7 +406,7 @@ fn bdd_screentrack_preemption_does_not_burn_15m_cooldown_and_defers_pill_until_s
     );
     assert!(sm.try_claim_silent_refresh("ech_wifi", t0, true));
 
-    // When: 4.64s later user taps "热门", preempting the in-flight silent `/challenge`
+    // When: 4.64s later user taps "热门", preempting the in-flight silent refresh
     let t_preempt = t0 + 4_704;
     let emit_pill =
         sm.finish_silent_refresh_with_outcome(SilentRefreshOutcome::Preempted, "ech_wifi", t_preempt);
@@ -428,32 +422,13 @@ fn bdd_screentrack_preemption_does_not_burn_15m_cooldown_and_defers_pill_until_s
     );
     assert!(sm.is_silent_refresh_viable("ech_wifi", t_preempt + 1_000));
 
-    // Even if Hits #2 and #3 arrive while silent auto-pass is still viable, pill stays suppressed!
-    assert!(
-        !sm.note_timings_hard_challenge_with_silent_capability(
-            Some("cf_68a061"),
-            "ech_wifi",
-            t_preempt + 1_500,
-            true
-        )
-    );
-    assert!(
-        !sm.note_timings_hard_challenge_with_silent_capability(
-            Some("cf_68a061"),
-            "ech_wifi",
-            t_preempt + 2_500,
-            true
-        ),
-        "Hit #3 must not prematurely flash the manual verify pill while silent auto-pass is still viable"
-    );
-    assert!(!sm.reading_sync_verify_needed);
-
     // Within the short preempt backoff (< 4.5s), slot waits cleanly
     assert!(!sm.try_claim_silent_refresh("ech_wifi", t_preempt + 2_000, true));
     assert!(sm.pending_silent_refresh);
 
-    // When: user enters the quiet reading window (`16:10:31`) past preempt backoff
+    // When: user enters the quiet reading window past preempt backoff
     let t_quiet = t_preempt + READING_SYNC_SILENT_PREEMPT_BACKOFF_MS + 500;
+    let _ = sm.timing_backoff.record(42, t_quiet);
     assert!(
         sm.try_claim_silent_refresh("ech_wifi", t_quiet, true),
         "Quiet reading window after preemption must immediately claim silent refresh"
@@ -466,13 +441,16 @@ fn bdd_screentrack_preemption_does_not_burn_15m_cooldown_and_defers_pill_until_s
         )
     );
     assert!(!sm.reading_sync_verify_needed);
+    assert_eq!(sm.timing_backoff.remaining(42, t_quiet + 10_380), 0);
+    assert_eq!(sm.consecutive_timings_hard_challenges, 1);
+    sm.note_timings_healthy();
     assert!(!sm.has_unresolved_timings_challenge);
     assert_eq!(sm.consecutive_timings_hard_challenges, 0);
     // After success, anti-loop 15m stamp IS active on `ech_wifi`
     assert!(!sm.try_claim_silent_refresh("ech_wifi", t_quiet + 20_000, true));
 
-    // Scenario B: On another route `cell_interactive`, 3 challenges accumulate while silent is viable,
-    // then silent `/challenge` hits an interactive Turnstile checkbox (`Exhausted`) -> pill lights up!
+    // Scenario B: Even when 3 challenges accumulate and silent refresh finishes `Exhausted`,
+    // the retired "阅读计数受阻" nagging state (`reading_sync_verify_needed`) MUST remain `false`!
     let mut sm_interactive = ScreenTrackStateMachine::default();
     for step in 0..3 {
         assert!(
@@ -487,21 +465,21 @@ fn bdd_screentrack_preemption_does_not_burn_15m_cooldown_and_defers_pill_until_s
     assert!(!sm_interactive.reading_sync_verify_needed);
     assert!(sm_interactive.try_claim_silent_refresh("cell_interactive", t0 + 4_000, true));
     assert!(
-        sm_interactive.finish_silent_refresh_with_outcome(
+        !sm_interactive.finish_silent_refresh_with_outcome(
             SilentRefreshOutcome::Exhausted,
             "cell_interactive",
             t0 + 5_200
         ),
-        "Exhausting silent refresh after >=3 deferred hits must immediately surface the fallback pill"
+        "Retired reading_sync_verify_needed nagging state must NEVER become true even on Exhausted"
     );
-    assert!(sm_interactive.reading_sync_verify_needed);
+    assert!(!sm_interactive.reading_sync_verify_needed);
     assert!(!sm_interactive.try_claim_silent_refresh(
         "cell_interactive",
         t0 + 5_200 + READING_SYNC_SILENT_REFRESH_COOLDOWN_MS - 1,
         true
     ));
 
-    // Scenario C: Exceeding READING_SYNC_MAX_PREEMPT_RETRIES degrades cleanly to Exhausted (no infinite loop)
+    // Scenario C: Exceeding READING_SYNC_MAX_PREEMPT_RETRIES degrades cleanly to Exhausted (15m cooldown, no pill)
     let mut sm_cap = ScreenTrackStateMachine::default();
     for step in 0..3 {
         let _ = sm_cap.note_timings_hard_challenge_with_silent_capability(
@@ -521,13 +499,12 @@ fn bdd_screentrack_preemption_does_not_burn_15m_cooldown_and_defers_pill_until_s
         ));
         cur_t += READING_SYNC_SILENT_PREEMPT_BACKOFF_MS + 1_000;
     }
-    // The (MAX + 1)-th preemption degrades to Exhausted, stamps 15m cooldown, and surfaces the pill
     assert!(sm_cap.try_claim_silent_refresh("wifi_busy", cur_t, true));
-    assert!(sm_cap.finish_silent_refresh_with_outcome(
+    assert!(!sm_cap.finish_silent_refresh_with_outcome(
         SilentRefreshOutcome::Preempted,
         "wifi_busy",
         cur_t + 500
     ));
-    assert!(sm_cap.reading_sync_verify_needed);
+    assert!(!sm_cap.reading_sync_verify_needed);
     assert!(!sm_cap.pending_silent_refresh);
 }

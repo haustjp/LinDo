@@ -177,7 +177,7 @@ export const App: React.FC = () => {
     authModalStartAdding, setAuthModalStartAdding, showQrLoginModal, setShowQrLoginModal,
     authCompleting, setAuthCompleting, switchingBusy, setSwitchingBusy, showLogoutConfirm,
     setShowLogoutConfirm, cfAttentionDismissed, setCfAttentionDismissed,
-    readingSyncVerifyNeeded, setReadingSyncVerifyNeeded, readingSyncDismissed, setReadingSyncDismissed,
+    setReadingSyncVerifyNeeded, setReadingSyncDismissed,
   } = useSessionStore();
   const {
     preferences, setPreferences, readFloors, setReadFloors, drafts, setDrafts,
@@ -692,9 +692,19 @@ export const App: React.FC = () => {
   const connectionPending = verification.stage === "unavailable";
   const verifyActive = verification.pillVisible || verification.manualBusy;
   const pauseTimings = verification.attentionNeeded || verification.pillVisible || verification.stage === "panel" || connectionRecovering || connectionPending;
+  const deferTimingsResume = useRef(false);
+  const wasPausedForTimings = useRef(false);
   useEffect(() => {
-    if (pauseTimings) pauseAndDropPendingTimings();
-    else resumeTimingsAfterVerify();
+    if (pauseTimings) {
+      deferTimingsResume.current = false;
+      wasPausedForTimings.current = true;
+      pauseAndDropPendingTimings();
+    } else if (wasPausedForTimings.current) {
+      wasPausedForTimings.current = false;
+      if (!deferTimingsResume.current) {
+        resumeTimingsAfterVerify();
+      }
+    }
   }, [pauseTimings]);
   const homeReady = homeReadyAccount === (currentUser?.username ?? "");
   const discoverSession = useMemo(createDiscoverSession, [communityOwner, isAuthorized]);
@@ -2774,6 +2784,7 @@ export const App: React.FC = () => {
       deferredGuest,
       previousAuth,
       manualVerifyInFlight,
+      deferTimingsResume,
       recoveryStarted,
       recoveryRead,
       recoverVerifiedView,
@@ -4736,7 +4747,12 @@ export const App: React.FC = () => {
             });
           }
         }}
-        onTriggerVerify={handleReactiveVerify}
+        onTriggerVerify={(opts) => {
+          void handleTriggerVerify({
+            forceRefresh: opts?.forceRefresh ?? true,
+            source: "page",
+          });
+        }}
       />
     );
   };
@@ -4843,7 +4859,6 @@ export const App: React.FC = () => {
             hasUpdate={Boolean(updateInfo?.hasUpdate)}
             isMacos={platform === "macos"}
             cfAttentionNeeded={cfAttentionNeeded && !cfAttentionDismissed}
-            readingSyncVerifyNeeded={isAuthorized && readingSyncVerifyNeeded && !readingSyncDismissed}
             connectionPending={connectionPending}
             verifyActive={verifyActive}
             pinnedTopics={pinnedTopics}
@@ -4862,12 +4877,7 @@ export const App: React.FC = () => {
             onUnpinTopic={unpinTopic}
             onMovePinnedTopic={movePinnedTopic}
             onTriggerVerify={() => {
-              if (!cfAttentionNeeded && readingSyncVerifyNeeded) {
-                setReadingSyncVerifyNeeded(false);
-                void handleTriggerVerify({ source: "sidebar", forceRefresh: true });
-              } else {
-                void handleTriggerVerify({ source: "sidebar" });
-              }
+              void handleTriggerVerify({ source: "sidebar" });
             }}
             onJumpToLatestMessage={() => requestMessageJump()}
             onSelectTab={(tab) => {
@@ -6533,12 +6543,9 @@ export const App: React.FC = () => {
         inMainApp={inMainApp}
         isWideLayout={isWideLayout && !sidebarCollapsed}
         isMacos={isMacos}
-        isAuthorized={isAuthorized}
         pillVisible={verification.pillVisible}
         cfAttentionNeeded={cfAttentionNeeded}
         cfAttentionDismissed={cfAttentionDismissed}
-        readingSyncVerifyNeeded={readingSyncVerifyNeeded}
-        readingSyncDismissed={readingSyncDismissed}
         composerOpen={Boolean(composerReq)}
         narrowShowingReader={narrowShowingReader}
         hasActiveSummary={Boolean(activeSummary)}
@@ -6580,8 +6587,6 @@ export const App: React.FC = () => {
             void loadFeed({ reason: "manual" });
           }
         }}
-        onSetReadingSyncVerifyNeeded={setReadingSyncVerifyNeeded}
-        onSetReadingSyncDismissed={setReadingSyncDismissed}
         onSetRescueSwitching={setRescueSwitching}
         onSetSiteWindowRescue={setSiteWindowRescue}
         onSetPreferences={setPreferences}

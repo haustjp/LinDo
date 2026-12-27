@@ -491,6 +491,26 @@ export class Cf429AdaptiveClassifier {
   }
 }
 
+export class CfClearanceAuthority {
+  noteVerifyRotated(value: string, nowMs: number = Date.now(), issueUpdatedAtMs: number = 0): boolean {
+    const clean: string = value.trim();
+    if (clean.length === 0) {
+      return false;
+    }
+    const issueTs: number = issueUpdatedAtMs > 0 ? Math.floor(issueUpdatedAtMs) : 0;
+    const issuePart: string = issueTs > 0
+      ? ',"issueUpdatedAtMs":' + HarmonyRustSync.encodeInt(issueTs)
+      : '';
+    return HarmonyRustSync.callBool(
+      'ug_cf_note_verify_rotated',
+      HarmonyRustSync.scopedPrefix() +
+        ',"value":' + HarmonyRustSync.encodeStr(clean) +
+        ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) +
+        issuePart + '}'
+    );
+  }
+}
+
 export class ReadCoalescer<T> {
   private readonly flights: Map<string, Promise<T>> = new Map<string, Promise<T>>();
 
@@ -522,6 +542,7 @@ export class NetworkPolicyEngine {
   private static readonly mediaTokenBucket: AdaptiveTokenBucket = new AdaptiveTokenBucket(2.0, 0.8, 2.5, 3.0, true, 'media');
   private static readonly cf429Classifier: Cf429AdaptiveClassifier = new Cf429AdaptiveClassifier(true);
   static readonly challengeLoopDetector: ChallengeLoopDetector = new ChallengeLoopDetector(true);
+  static readonly cfClearanceAuthority: CfClearanceAuthority = new CfClearanceAuthority();
   private static readonly readCoalescer: ReadCoalescer<BridgeHttpResponse> = new ReadCoalescer<BridgeHttpResponse>();
 
   private static readRecoveryListeners: Array<() => void> = [];
@@ -574,14 +595,15 @@ export class NetworkPolicyEngine {
 
   static noteTimingsHardChallenge(cfKey: string = '', nowMs: number = Date.now(), netSig: string = ''): boolean {
     const effectiveSig: string = netSig.length > 0 ? netSig : ('net_' + NetworkPolicyEngine.getNetworkChangeEpoch().toString());
-    const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+    HarmonyRustSync.callObj(
       'ug_net_note_reading_sync_challenge',
       HarmonyRustSync.scopedPrefix() +
         ',"carriedCf":' + HarmonyRustSync.encodeStr(cfKey) +
         ',"netSig":' + HarmonyRustSync.encodeStr(effectiveSig) +
         ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) + '}'
     );
-    return res !== null && readBool(res, 'readingSyncVerifyNeeded', false);
+    // Product decision: user-facing `readingSyncVerifyNeeded` nagging state is retired across all platforms.
+    return false;
   }
 
   static noteTimingsHealthy(): void {
@@ -592,11 +614,11 @@ export class NetworkPolicyEngine {
   }
 
   static isReadingSyncVerifyNeeded(): boolean {
-    const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+    HarmonyRustSync.callObj(
       'ug_net_reading_sync_status',
       HarmonyRustSync.scopedPrefix() + '}'
     );
-    return res !== null && readBool(res, 'readingSyncVerifyNeeded', false);
+    return false;
   }
 
   static getReadingSyncStatus(): Record<string, Object> | null {

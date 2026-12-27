@@ -38,6 +38,10 @@ import { channelRows } from "../lib/communityTools";
 import { publishForumBadges, subscribeForumBadges } from "../lib/notifications/forumBadges";
 import { fetchUserBadges, readCachedUserBadges } from "../lib/topics/api";
 import { ProfileSettingsView } from "../screens/ProfileScreen";
+import { ProfileWorkbenchPane } from "../components/ProfileWorkbench";
+import { ExpandableSetting } from "../screens/profile/ProfileSettingPrimitives";
+import { ToggleSettingRow } from "../screens/SettingsScreen";
+import { NavigationOrderSettings } from "../components/NavigationOrderSettings";
 import {
   ProfileBadgesTwoRow,
   pickTwoRowBadges,
@@ -1028,5 +1032,151 @@ describe("我的页面", () => {
     const publicBadges = await fetchUserBadges("public_visitor", false, false);
     expect(publicBadges.map((b) => b.id)).toEqual([77]);
     expect(readCachedUserBadges("public_visitor")).toEqual([]);
+  });
+
+  it("aligns ProfileWorkbench 我的帖子 shimmer, manual refresh feedback, and rounded-full error pills 1:1 with 收藏, and keeps ExpandableSetting L2 row title font-normal", async () => {
+    let resolveTopics!: (val: any) => void;
+    let callNum = 0;
+    invokeMock.mockImplementation(async (cmd: string, args: any) => {
+      if (cmd === "discourse_call" && args?.op === "fetch_user_actions") {
+        callNum += 1;
+        if (callNum === 1) {
+          return await new Promise((resolve) => {
+            resolveTopics = resolve;
+          });
+        }
+        if (callNum === 2) {
+          throw JSON.stringify({
+            code: "challenge",
+            messageZh: "需要完成站点安全验证",
+            status: 403,
+            retryable: true,
+            isChallenge: true,
+            isUnauthenticated: false,
+          });
+        }
+        return {
+          items: [
+            {
+              topicId: 3374964,
+              postNumber: 1,
+              title: "我的第一篇发布话题",
+              excerpt: "内容摘要",
+              createdAt: "2026-12-28T01:00:00Z",
+              actionType: 4,
+            },
+          ],
+        };
+      }
+      return {};
+    });
+
+    const container = mountElement(
+      React.createElement(
+        "div",
+        null,
+        React.createElement(ProfileWorkbenchPane, {
+          section: "topics",
+          isAuthorized: true,
+          currentUser: {
+            userId: 42,
+            username: "jedilus",
+            displayName: "Jedilus",
+            avatarTemplate: "",
+            trustLevel: 3,
+          },
+          readFloors: {},
+          drafts: {},
+          knownTopics: [],
+          selectedTopicId: null,
+          onSelectSection: () => {},
+          onBackToProfile: () => {},
+          onOpenTopicById: () => {},
+          onSelectStandaloneDraft: () => {},
+          onResumeComposerDraft: () => {},
+          onRequestGuestLogin: () => {},
+          onHistoryCleared: () => {},
+          onDraftsChanged: () => {},
+          onTriggerVerify: vi.fn(),
+        }),
+        React.createElement(ExpandableSetting, {
+          icon: React.createElement("span", null, "I"),
+          title: "启动默认首页页签",
+          value: "动态",
+          expanded: false,
+          onToggle: () => {},
+          children: null,
+        }),
+        React.createElement(ToggleSettingRow, {
+          icon: React.createElement("span", null, "T"),
+          title: "启动后自动打开首帖",
+          checked: false,
+          onChange: () => {},
+        }),
+        React.createElement(NavigationOrderSettings, {
+          onChange: () => {},
+        })
+      )
+    );
+
+    // 1. Initial load renders 6 shimmer rows & top-bar spinning refresh button even with html.lindo-reduce-motion
+    document.documentElement.classList.add("lindo-reduce-motion");
+    try {
+      expect(container.querySelectorAll(".lindo-shimmer").length).toBe(12);
+      const refreshBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="profile-workbench-refresh-btn"]'
+      );
+      expect(refreshBtn).not.toBeNull();
+      expect(refreshBtn!.querySelector('[data-refresh-state="spinning"]')).not.toBeNull();
+
+      // Resolve empty list -> shows mascot empty state
+      await act(async () => {
+        resolveTopics({ items: [] });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(container.textContent).toContain("暂未发布过话题");
+
+      // 2. Click top-bar refresh -> fails with challenge -> renders rounded-full px-4 py-1 verify + retry pills
+      await act(async () => {
+        refreshBtn!.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const retryBtn = Array.from(container.querySelectorAll("button")).find(
+        (b) => b.textContent?.trim() === "重试"
+      )!;
+      const verifyBtn = Array.from(container.querySelectorAll("button")).find(
+        (b) => b.textContent?.trim() === "去验证"
+      )!;
+      expect(retryBtn).toBeTruthy();
+      expect(verifyBtn).toBeTruthy();
+      expect(retryBtn.className).toContain("rounded-full");
+      expect(retryBtn.className).toContain("px-4");
+      expect(verifyBtn.className).toContain("rounded-full");
+      expect(verifyBtn.className).toContain("px-4");
+
+      // 3. Click 重试 -> recovers and renders topic
+      await act(async () => {
+        retryBtn.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(container.textContent).toContain("我的第一篇发布话题");
+
+      // 4. L2 Settings row typography & alignment parity: ExpandableSetting, ToggleSettingRow, and NavigationOrderSettings all use font-normal + gap-3.5
+      for (const label of ["启动默认首页页签", "启动后自动打开首帖", "主导航栏排序"]) {
+        const titleNode = Array.from(container.querySelectorAll("span")).find(
+          (s) => s.children.length === 0 && s.textContent === label
+        )!;
+        expect(titleNode).toBeTruthy();
+        const rowFlex = titleNode.parentElement!;
+        expect(rowFlex.className).toContain("gap-3.5");
+        expect(rowFlex.className).toContain("font-normal");
+        expect(rowFlex.className).not.toContain("font-medium");
+      }
+    } finally {
+      document.documentElement.classList.remove("lindo-reduce-motion");
+    }
   });
 });

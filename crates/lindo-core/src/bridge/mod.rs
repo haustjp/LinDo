@@ -123,17 +123,20 @@ pub struct BridgeEngine {
     warmup_spawned: AtomicBool,
     #[doc(hidden)]
     pub inner: StdMutex<BridgeRuntime>,
-    verify_coord: Arc<StdMutex<VerifyCoordinator>>,
+    #[doc(hidden)]
+    pub verify_coord: Arc<StdMutex<VerifyCoordinator>>,
     cf_authority: Arc<StdMutex<CfClearanceAuthority>>,
     cf_429_classifier: StdMutex<Cf429AdaptiveClassifier>,
     bg_challenge_tracker: StdMutex<BackgroundChallengeTracker>,
-    challenge_loop_detector: StdMutex<ChallengeLoopDetector>,
+    #[doc(hidden)]
+    pub challenge_loop_detector: StdMutex<ChallengeLoopDetector>,
     last_loop_hint_visible: AtomicBool,
     media_cache: StdMutex<MediaCacheState>,
     media_inflight: StdMutex<HashMap<String, Arc<tokio::sync::watch::Sender<Option<Result<ForumMediaPayload, String>>>>>>,
     pub(crate) draft_seq_watermarks: StdMutex<HashMap<(u64, String, String), i64>>,
     verify_event_notify: Notify,
     site_window_force_direct_reload: AtomicU64,
+    site_window_force_reveal: AtomicBool,
 }
 
 
@@ -172,6 +175,7 @@ pub struct BridgeRuntime {
     rate_limit_epoch: u64,
     fg_challenge_until: Option<Instant>,
     fg_challenge_operation: Option<u64>,
+    fg_challenge_is_write: bool,
     early_retry_until: Option<Instant>,
     uncertain_session: Option<([u8; 32], Instant)>,
     bg_challenge_until: Option<Instant>,
@@ -185,6 +189,7 @@ pub struct BridgeRuntime {
     pub(super) silent_reading_sync_active: bool,
     cf_attention_notified: bool,
     pub verifying: bool,
+    pub(super) verify_loop_active: bool,
     login_window_open: bool,
     has_browser_rt_cookie: bool,
     pending_verified_csrf: Option<(String, String)>,
@@ -349,13 +354,17 @@ impl BridgeRuntime {
         &self, now: Instant, operation: Option<u64>, explicit_retry: bool,
     ) -> Option<SiteHttpResponse> {
         self.rate_limit_response(now).or_else(|| {
-            // A deliberate retry can test the original read, without waking background work.
+            // A deliberate retry can test the original read/write, without waking background work.
             if explicit_retry && operation.is_some() && operation == self.fg_challenge_operation {
                 return None;
             }
             let remaining = self.fg_challenge_until?.checked_duration_since(now)?;
             if remaining.is_zero() { return None; }
-            // A global pause blocks every request. Only the original read owns the verify action.
+            // Write-scoped challenge-429s must never freeze unrelated foreground reads or other writes for 30s.
+            if self.fg_challenge_is_write && operation != self.fg_challenge_operation {
+                return None;
+            }
+            // A global pause blocks every request. Only the original operation owns the verify action.
             Some(if operation.is_some() && operation == self.fg_challenge_operation {
                 SiteHttpResponse::challenge_backoff()
             } else {
@@ -499,6 +508,7 @@ impl BridgeEngine {
                 rate_limit_epoch: 0,
                 fg_challenge_until: None,
                 fg_challenge_operation: None,
+                fg_challenge_is_write: false,
                 early_retry_until: None,
                 uncertain_session: None,
                 bg_challenge_until: None,
@@ -512,6 +522,7 @@ impl BridgeEngine {
                 silent_reading_sync_active: false,
                 cf_attention_notified: false,
                 verifying: false,
+                verify_loop_active: false,
                 login_window_open: false,
                 has_browser_rt_cookie: false,
                 pending_verified_csrf: None,
@@ -540,7 +551,40 @@ impl BridgeEngine {
             draft_seq_watermarks: StdMutex::new(HashMap::new()),
             verify_event_notify: Notify::new(),
             site_window_force_direct_reload: AtomicU64::new(0),
+            site_window_force_reveal: AtomicBool::new(false),
         })
+    }
+
+    pub fn has_ineffective_clearance_or_loop(&self) -> bool {
+        self.verify_coord
+            .lock()
+            .unwrap()
+            .has_unresolved_ineffective_clearance()
+            || self
+                .challenge_loop_detector
+                .lock()
+                .unwrap()
+                .is_loop_detected(now_epoch_ms())
+    }
+
+    pub(super) fn escalate_active_verify_window_to_manual(
+        &self,
+        force_challenge: bool,
+    ) -> bool {
+        let loop_active = self.inner.lock().unwrap().verify_loop_active;
+        let mut coord = self.verify_coord.lock().unwrap();
+        if force_challenge || coord.has_unresolved_write_challenge() {
+            let _ = coord.request_active_escalate_to_challenge();
+        }
+        let coord_escalated = coord.escalate_active_presentation(VerifyPresentation::Manual);
+        drop(coord);
+        if loop_active || coord_escalated {
+            self.site_window_force_reveal.store(true, Ordering::Release);
+            self.notify_verify_event();
+            true
+        } else {
+            false
+        }
     }
 
 

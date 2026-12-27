@@ -1403,6 +1403,13 @@ pub fn step_connect_uploads(
                     && resp.target_dispatched != Some(false)
                     && !is_html
                     && !biz_err;
+                let is_csrf_error = !resp.is_challenge
+                    && !unauth
+                    && matches!(resp.status, 403 | 422)
+                    && {
+                        let lower_body = resp.body.to_ascii_lowercase();
+                        lower_body.contains("csrf") || lower_body.contains("authenticity token")
+                    };
                 let transient_error = !ok
                     && !resp.is_challenge
                     && resp.status != 429
@@ -1410,6 +1417,7 @@ pub fn step_connect_uploads(
                     && !locally_deferred
                     && (resp.status == 0
                         || resp.status == 408
+                        || is_csrf_error
                         || (500..=599).contains(&resp.status)
                         || ((200..300).contains(&resp.status)
                             && resp.target_dispatched == Some(false)));
@@ -1463,7 +1471,7 @@ pub fn step_connect_uploads(
             let include_present = params
                 .get("includePresentHeader")
                 .and_then(Value::as_bool)
-                .unwrap_or(true);
+                .unwrap_or(false);
             let mut req = HttpRequestSpec::post_form(
                 format!("{LINUX_DO_ORIGIN}/topics/timings"),
                 form,

@@ -217,18 +217,31 @@ pub async fn decide_in_place_network_switch(
         st.preferences.ech_routing_mode.clone()
     });
     let snap = ech_desktop::refresh_status_snapshot(&mode_pref);
-    Ok(lindo_core::domains::verify_routing::decide_in_place_network_switch(
-        is_background.unwrap_or(false),
-        is_offline.unwrap_or(false),
-        http_status.unwrap_or(0),
-        retry_after_secs.unwrap_or(0),
-        is_cf_challenge.unwrap_or(false),
-        error_text.as_deref().unwrap_or(""),
-        snap.supported,
-        &mode_pref,
-        snap.proxy_or_vpn_active,
-        snap.vpn_yielded,
-    ))
+    let has_ineffective_or_loop = engine
+        .verify_coord
+        .lock()
+        .unwrap()
+        .has_unresolved_ineffective_clearance()
+        || engine
+            .challenge_loop_detector
+            .lock()
+            .unwrap()
+            .is_loop_detected(lindo_core::bridge::now_epoch_ms());
+    Ok(
+        lindo_core::domains::verify_routing::decide_in_place_network_switch_with_loop_state(
+            is_background.unwrap_or(false),
+            is_offline.unwrap_or(false),
+            http_status.unwrap_or(0),
+            retry_after_secs.unwrap_or(0),
+            is_cf_challenge.unwrap_or(false),
+            error_text.as_deref().unwrap_or(""),
+            snap.supported,
+            &mode_pref,
+            snap.proxy_or_vpn_active,
+            snap.vpn_yielded,
+            has_ineffective_or_loop,
+        ),
+    )
 }
 
 #[tauri::command]

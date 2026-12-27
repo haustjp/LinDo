@@ -157,47 +157,28 @@ internal fun UserMyTopicsSheet(
                         onClick = {
                             browse.loaded = false
                             manualRecoveryRequested = true
+                            isLoading = true
                             reloadToken++
-                        },
-                        modifier = Modifier.size(36.dp)
+                        }
                     ) {
                         Icon(
                             imageVector = LinDoIcons.Refresh,
                             contentDescription = LinDoCommonCopy.REFRESH.text,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(19.dp),
                             tint = palette.inkSecondary
                         )
                     }
                 }
             )
+            HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
 
             when {
-                isLoading && items.isEmpty() -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                isLoading -> {
+                    Box(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        contentAlignment = Alignment.Center
                     ) {
-                        repeat(6) {
-                            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                                Box(
-                                    Modifier
-                                        .fillMaxWidth(0.78f)
-                                        .height(15.dp)
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(palette.subtleSurface)
-                                )
-                                Box(
-                                    Modifier
-                                        .fillMaxWidth(0.42f)
-                                        .height(12.dp)
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(palette.subtleSurface)
-                                )
-                                HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
-                            }
-                        }
+                        LinDoLoadingIndicator(label = LinDoCommonCopy.LOADING.text)
                     }
                 }
 
@@ -205,6 +186,7 @@ internal fun UserMyTopicsSheet(
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                         LinDoLoadFailure(loadError!!) {
                             manualRecoveryRequested = true
+                            isLoading = true
                             reloadToken++
                         }
                     }
@@ -212,15 +194,25 @@ internal fun UserMyTopicsSheet(
 
                 items.isEmpty() -> {
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        LinDoEmptyState(message = "暂未发布过话题")
+                        LinDoEmptyState(message = "暂未发布过话题", showMascot = true)
                     }
                 }
 
                 else -> {
                     LazyColumn(
                         state = browse.list,
-                        modifier = Modifier.weight(1f).fillMaxWidth().testTag("user_my_topics_list")
+                        modifier = Modifier.weight(1f).fillMaxWidth().testTag("user_my_topics_list"),
+                        contentPadding = PaddingValues(vertical = 4.dp)
                     ) {
+                        if (loadError != null) {
+                            item(key = "error") {
+                                LinDoLoadFailure(loadError!!) {
+                                    manualRecoveryRequested = true
+                                    isLoading = true
+                                    reloadToken++
+                                }
+                            }
+                        }
                         itemsIndexed(items, key = { idx, act -> "my_topic_${act.topicId}_$idx" }) { _, act ->
                             ProfileActivityRow(
                                 activity = act,
@@ -228,20 +220,17 @@ internal fun UserMyTopicsSheet(
                             ) {
                                 onSelectTopic(act.topicId, act.title)
                             }
-                            HorizontalDivider(
-                                modifier = Modifier.padding(horizontal = 16.dp),
-                                thickness = 0.5.dp,
-                                color = palette.hairline
-                            )
                         }
-                        item(key = "my_topics_footer") {
-                            LinearPulseLoadingFooter(
-                                isLoadingMore = isLoadingMore,
-                                hasMore = hasMore,
-                                loadedCount = items.size,
-                                isError = loadMoreError,
-                                onLoadMore = ::loadMoreMyTopics
-                            )
+                        if (loadError == null) {
+                            item(key = "my_topics_footer") {
+                                LinearPulseLoadingFooter(
+                                    isLoadingMore = isLoadingMore,
+                                    hasMore = hasMore,
+                                    loadedCount = items.size,
+                                    isError = loadMoreError,
+                                    onLoadMore = ::loadMoreMyTopics
+                                )
+                            }
                         }
                     }
                 }
@@ -257,7 +246,9 @@ internal fun UserMyTopicsSheet(
 internal fun LazyListScope.publicUserProfileInPlaceSkeletonItems() {
     item(key = "profile_in_place_skeleton") {
         val palette = LocalPalette.current
-        val animateSkeleton = do_.linux.lindo.ui.LocalLinDoAnimations.current && !palette.isLightweight
+        // Two-Tier Motion (AGENTS.md §6): functional loading skeletons animate by default
+        // (!palette.isLightweight and OS motion LocalLinDoAnimations.current), never gated on `enableAnimations`.
+        val animateSkeleton = !palette.isLightweight && do_.linux.lindo.ui.LocalLinDoAnimations.current
         val pulseAlpha = if (animateSkeleton) {
             val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "publicUserProfileSkeleton")
             transition.animateFloat(

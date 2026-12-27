@@ -3393,3 +3393,628 @@ fn test_desktop_linux_tls_profile_uses_classic_gnutls_compatible_curves_without_
     assert!(!curves.contains("MLKEM"));
     assert!(!curves.contains("P-521"));
 }
+
+fn parse_client_hello_extensions_and_groups(record: &[u8]) -> (Vec<u16>, Vec<u16>) {
+    assert!(record.len() >= 9, "TLS record too short: {}", record.len());
+    assert_eq!(record[0], 0x16, "expected TLS Handshake record (0x16)");
+    let rec_len = usize::from(u16::from_be_bytes([record[3], record[4]]));
+    assert!(record.len() >= 5 + rec_len, "incomplete TLS record");
+    let hs = &record[5..5 + rec_len];
+    assert_eq!(hs[0], 0x01, "expected ClientHello (0x01)");
+    let hs_len = (usize::from(hs[1]) << 16) | (usize::from(hs[2]) << 8) | usize::from(hs[3]);
+    assert!(hs.len() >= 4 + hs_len, "incomplete ClientHello body");
+    let body = &hs[4..4 + hs_len];
+
+    // legacy_version (2) + random (32)
+    let mut pos = 34;
+    let sid_len = usize::from(body[pos]);
+    pos += 1 + sid_len;
+    let cs_len = usize::from(u16::from_be_bytes([body[pos], body[pos + 1]]));
+    pos += 2 + cs_len;
+    let comp_len = usize::from(body[pos]);
+    pos += 1 + comp_len;
+    let ext_total_len = usize::from(u16::from_be_bytes([body[pos], body[pos + 1]]));
+    pos += 2;
+    let ext_end = pos + ext_total_len;
+    assert!(body.len() >= ext_end, "incomplete ClientHello extensions");
+
+    let mut ext_types = Vec::new();
+    let mut groups = Vec::new();
+    while pos + 4 <= ext_end {
+        let ext_type = u16::from_be_bytes([body[pos], body[pos + 1]]);
+        let ext_len = usize::from(u16::from_be_bytes([body[pos + 2], body[pos + 3]]));
+        pos += 4;
+        let ext_data = &body[pos..pos + ext_len];
+        pos += ext_len;
+        ext_types.push(ext_type);
+        if ext_type == 0x000a && ext_data.len() >= 2 {
+            let list_len = usize::from(u16::from_be_bytes([ext_data[0], ext_data[1]]));
+            let mut gpos = 2;
+            while gpos + 2 <= 2 + list_len && gpos + 2 <= ext_data.len() {
+                groups.push(u16::from_be_bytes([ext_data[gpos], ext_data[gpos + 1]]));
+                gpos += 2;
+            }
+        }
+    }
+    (ext_types, groups)
+}
+
+async fn capture_chromium_wire_client_hello(major: u32) -> (Vec<u16>, Vec<u16>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server_task = tokio::spawn(async move {
+        let (mut tcp, _) = listener.accept().await.unwrap();
+        let mut buf = Vec::with_capacity(2048);
+        let mut hdr = [0u8; 5];
+        tcp.read_exact(&mut hdr).await.unwrap();
+        let rec_len = usize::from(u16::from_be_bytes([hdr[3], hdr[4]]));
+        buf.extend_from_slice(&hdr);
+        let mut payload = vec![0u8; rec_len];
+        tcp.read_exact(&mut payload).await.unwrap();
+        buf.extend_from_slice(&payload);
+        drop(tcp);
+        buf
+    });
+
+    let mut builder = SslConnector::builder(SslMethod::tls_client()).unwrap();
+    builder.set_grease_enabled(true);
+    let _ = builder.set_alpn_protos(b"\x02h2\x08http/1.1");
+    tls_upstream::apply_chromium_tls_profile_to_builder(&mut builder, major);
+    let connector = builder.build();
+
+    let tcp_cli = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let mut cfg = connector.configure().unwrap();
+    let _ = cfg.add_application_settings(b"h2");
+    cfg.set_alps_use_new_codepoint(tls_upstream::chromium_alps_use_new_codepoint(major));
+    cfg.set_enable_ech_grease(true);
+    let ssl = cfg.into_ssl("linux.do").unwrap();
+    let mut tls_cli = SslStream::new(ssl, tcp_cli).unwrap();
+    let _ = Pin::new(&mut tls_cli).connect().await;
+
+    let raw = server_task.await.unwrap();
+    parse_client_hello_extensions_and_groups(&raw)
+}
+
+#[tokio::test]
+async fn test_chromium_client_hello_wire_curves_and_alps_match_major_version() {
+    let _serial = global_test_lock().lock().await;
+    const GROUP_X25519_MLKEM768: u16 = 0x11ec;
+    const GROUP_X25519: u16 = 0x001d;
+    const EXT_ALPS_NEW: u16 = 17613; // 0x44cd (Chrome 134+)
+    const EXT_ALPS_OLD: u16 = 17513; // 0x4469 (Chrome <= 133)
+
+    // Boot default `0` and modern `134`: ML-KEM768 + new ALPS 17613
+    for modern_major in [0u32, 134] {
+        let (exts, groups) = capture_chromium_wire_client_hello(modern_major).await;
+        assert!(
+            groups.contains(&GROUP_X25519_MLKEM768),
+            "major={modern_major} must advertise X25519MLKEM768, got groups={groups:x?}"
+        );
+        assert!(
+            exts.contains(&EXT_ALPS_NEW) && !exts.contains(&EXT_ALPS_OLD),
+            "major={modern_major} must send ALPS 17613 (0x44cd), got exts={exts:?}"
+        );
+    }
+
+    // HarmonyOS / legacy WebView `114`: classic X25519 (NO ML-KEM768) + legacy ALPS 17513
+    let (exts_114, groups_114) = capture_chromium_wire_client_hello(114).await;
+    assert!(
+        !groups_114.contains(&GROUP_X25519_MLKEM768) && groups_114.contains(&GROUP_X25519),
+        "Chrome 114 must NOT advertise X25519MLKEM768, got groups={groups_114:x?}"
+    );
+    assert!(
+        exts_114.contains(&EXT_ALPS_OLD) && !exts_114.contains(&EXT_ALPS_NEW),
+        "Chrome 114 must send legacy ALPS 17513 (0x4469), got exts={exts_114:?}"
+    );
+
+    // Chrome `132`: has X25519MLKEM768 (>= 131), but still legacy ALPS 17513 (< 134)
+    let (exts_132, groups_132) = capture_chromium_wire_client_hello(132).await;
+    assert!(
+        groups_132.contains(&GROUP_X25519_MLKEM768),
+        "Chrome 132 must advertise X25519MLKEM768, got groups={groups_132:x?}"
+    );
+    assert!(
+        exts_132.contains(&EXT_ALPS_OLD) && !exts_132.contains(&EXT_ALPS_NEW),
+        "Chrome 132 must send legacy ALPS 17513 (0x4469), got exts={exts_132:?}"
+    );
+}
+
+#[tokio::test]
+async fn test_upstream_pool_hot_updates_chromium_major_rebuilds_connector_and_clears_h2_pool() {
+    let _serial = global_test_lock().lock().await;
+    set_browser_major_version(0);
+    stop_gateway();
+
+    let ech_cfg = base64::engine::general_purpose::STANDARD
+        .decode("/g0AOgAAIAAguy8p4+MFfgQZ1S/F9EEYd2+NthzqT992B5uTYGxaYkgACAABAAEAAQADAAdlY2guY29tAAA=")
+        .unwrap();
+    let ech_key = base64::engine::general_purpose::STANDARD
+        .decode("nx3rjPVWNbMfaatuM+8AnorXKBktqxI3lEvHfD+pH4I=")
+        .unwrap();
+    let ech_list = base64::engine::general_purpose::STANDARD
+        .decode("AD7+DQA6AAAgACC7Lynj4wV+BBnVL8X0QRh3b422HOpP33YHm5NgbFpiSAAIAAEAAQABAAMAB2VjaC5jb20AAA==")
+        .unwrap();
+
+    let (up_ca_pem, up_ca_key) = ca::generate_root_ca_pem().unwrap();
+    let up_ca = CaAuthority::from_pem(&up_ca_pem, &up_ca_key).unwrap();
+    let up_leaf = up_ca.leaf_for_host("linux.do").unwrap();
+
+    let mut up_acc_builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls_server()).unwrap();
+    up_acc_builder.set_certificate(&up_leaf.cert).unwrap();
+    up_acc_builder.set_private_key(&up_leaf.key).unwrap();
+    up_acc_builder.set_alpn_select_callback(|_, protos| {
+        let mut p = 0usize;
+        while p < protos.len() {
+            let l = protos[p] as usize;
+            p += 1;
+            if p + l <= protos.len() && &protos[p..p + l] == b"h2" {
+                return Ok(&protos[p..p + l]);
+            }
+            p += l;
+        }
+        Err(boring2::ssl::AlpnError::NOACK)
+    });
+    let up_acceptor = Arc::new(up_acc_builder.build());
+    unsafe {
+        boring_sys2::init();
+        let hpke_key = boring_sys2::EVP_HPKE_KEY_new();
+        assert_eq!(
+            boring_sys2::EVP_HPKE_KEY_init(
+                hpke_key,
+                boring_sys2::EVP_hpke_x25519_hkdf_sha256(),
+                ech_key.as_ptr(),
+                ech_key.len(),
+            ),
+            1
+        );
+        let ech_keys = boring_sys2::SSL_ECH_KEYS_new();
+        assert_eq!(
+            boring_sys2::SSL_ECH_KEYS_add(ech_keys, 1, ech_cfg.as_ptr(), ech_cfg.len(), hpke_key),
+            1
+        );
+        assert_eq!(
+            boring_sys2::SSL_CTX_set1_ech_keys(up_acceptor.context().as_ptr() as *mut _, ech_keys),
+            1
+        );
+        boring_sys2::SSL_ECH_KEYS_free(ech_keys);
+        boring_sys2::EVP_HPKE_KEY_free(hpke_key);
+    }
+
+    let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_addr = upstream_listener.local_addr().unwrap();
+    let up_accept_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let up_accept_count_srv = Arc::clone(&up_accept_count);
+    let srv_task = tokio::spawn(async move {
+        while let Ok((tcp, _)) = upstream_listener.accept().await {
+            let conn_idx =
+                up_accept_count_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            let ssl = Ssl::new(up_acceptor.context()).unwrap();
+            let mut tls = SslStream::new(ssl, tcp).unwrap();
+            Pin::new(&mut tls).accept().await.unwrap();
+            assert!(tls.ssl().ech_accepted());
+            let svc = hyper::service::service_fn(
+                move |req: hyper::Request<hyper::body::Incoming>| async move {
+                    let pq = req.uri().path_and_query().map(|v| v.as_str()).unwrap_or("/");
+                    let body = format!("hot-conn{conn_idx}:{pq}");
+                    Ok::<_, std::convert::Infallible>(hyper::Response::new(
+                        http_body_util::Full::new(bytes::Bytes::from(body)),
+                    ))
+                },
+            );
+            tokio::spawn(async move {
+                let _ = hyper::server::conn::http2::Builder::new(
+                    hyper_util::rt::TokioExecutor::new(),
+                )
+                .serve_connection(hyper_util::rt::TokioIo::new(tls), svc)
+                .await;
+            });
+        }
+    });
+
+    let (gw_ca_pem, gw_ca_key) = ca::generate_root_ca_pem().unwrap();
+    let gw_ca = CaAuthority::from_pem(&gw_ca_pem, &gw_ca_key).unwrap();
+    let gw_ca_cert = boring2::x509::X509::from_pem(gw_ca_pem.as_bytes()).unwrap();
+    let doh = DohResolver::new().unwrap();
+    let up_ca_x509 = boring2::x509::X509::from_pem(up_ca_pem.as_bytes()).unwrap();
+    let upstream = UpstreamPool::new_with_test_override(
+        Arc::clone(&doh),
+        tls_upstream::TestTargetOverride {
+            addr: upstream_addr,
+            ech_config_list: ech_list,
+            ca_cert: up_ca_x509,
+        },
+    )
+    .unwrap();
+    assert_eq!(upstream.current_chromium_major(), 0);
+    let conn_initial = upstream.connector_arc_for_test();
+
+    let mut server = GatewayServer::start(Arc::clone(&gw_ca), doh, Arc::clone(&upstream))
+        .await
+        .unwrap();
+    let proxy_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), server.listen_port);
+
+    let mut client_tcp = tokio::net::TcpStream::connect(proxy_addr).await.unwrap();
+    client_tcp
+        .write_all(b"CONNECT linux.do:443 HTTP/1.1\r\nHost: linux.do:443\r\n\r\n")
+        .await
+        .unwrap();
+    let mut conn_resp = [0u8; 64];
+    let n = client_tcp.read(&mut conn_resp).await.unwrap();
+    assert!(std::str::from_utf8(&conn_resp[..n])
+        .unwrap()
+        .contains("200 Connection Established"));
+
+    let mut cli_builder = SslConnector::builder(SslMethod::tls_client()).unwrap();
+    cli_builder.set_verify(SslVerifyMode::PEER);
+    let mut cli_store = X509StoreBuilder::new().unwrap();
+    cli_store.add_cert(gw_ca_cert).unwrap();
+    cli_builder.set_verify_cert_store(cli_store.build()).unwrap();
+    let _ = cli_builder.set_alpn_protos(b"\x08http/1.1");
+    let ssl = cli_builder
+        .build()
+        .configure()
+        .unwrap()
+        .into_ssl("linux.do")
+        .unwrap();
+    let mut cli_tls = SslStream::new(ssl, client_tcp).unwrap();
+    Pin::new(&mut cli_tls).connect().await.unwrap();
+
+    // 1. First request populates H2 pool under boot default `major = 0`.
+    cli_tls
+        .write_all(b"GET /step1 HTTP/1.1\r\nHost: linux.do\r\n\r\n")
+        .await
+        .unwrap();
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 512];
+    loop {
+        let r = cli_tls.read(&mut tmp).await.unwrap();
+        assert!(r > 0);
+        buf.extend_from_slice(&tmp[..r]);
+        if String::from_utf8_lossy(&buf).contains("hot-conn1:/step1") {
+            break;
+        }
+    }
+    assert_eq!(up_accept_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(upstream.pooled_h2_count_for_test(), 1);
+
+    // 2. Hot-update `0 -> 114`: must rebuild SslConnector, update atomic major, and clear h2_pool.
+    upstream.set_chromium_major(114);
+    assert_eq!(upstream.current_chromium_major(), 114);
+    let conn_114 = upstream.connector_arc_for_test();
+    assert!(
+        !Arc::ptr_eq(&conn_initial, &conn_114),
+        "set_chromium_major(0 -> 114) must rebuild and swap SslConnector"
+    );
+    assert_eq!(
+        upstream.pooled_h2_count_for_test(),
+        0,
+        "set_chromium_major(0 -> 114) must clear stale pooled H2 connections"
+    );
+
+    // 3. Subsequent request establishes a fresh upstream TLS+ECH connection (#2) with rebuilt connector.
+    cli_tls
+        .write_all(b"GET /step2 HTTP/1.1\r\nHost: linux.do\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut second_buf = Vec::new();
+    cli_tls.read_to_end(&mut second_buf).await.unwrap();
+    let second_text = String::from_utf8_lossy(&second_buf);
+    assert!(
+        second_text.contains("hot-conn2:/step2"),
+        "expected fresh connection #2 after set_chromium_major, got: {second_text}"
+    );
+    assert_eq!(up_accept_count.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert_eq!(upstream.pooled_h2_count_for_test(), 1);
+
+    // 4. Calling set_chromium_major(114) again with the same major is a no-op (keeps connector & H2 pool).
+    upstream.set_chromium_major(114);
+    assert!(Arc::ptr_eq(&conn_114, &upstream.connector_arc_for_test()));
+    assert_eq!(upstream.pooled_h2_count_for_test(), 1);
+
+    server.stop();
+    srv_task.abort();
+
+    // 5. Verify global `set_browser_major_version(114)` dynamically updates active `GatewayState.upstream`.
+    let _port = start_gateway_with_mode(
+        &gw_ca_pem,
+        &gw_ca_key,
+        0,
+        false,
+        proxy::GatewayRouteMode::SystemTlsBridge { http_proxy: None },
+    )
+    .unwrap();
+    let gw_conn_before = {
+        let guard = gateway_lock().lock();
+        let st = guard.as_ref().expect("gateway should be active");
+        assert_eq!(st.upstream.current_chromium_major(), 0);
+        st.upstream.connector_arc_for_test()
+    };
+    set_browser_major_version(114);
+    assert_eq!(tls_upstream::chromium_major_version(), 114);
+    {
+        let guard = gateway_lock().lock();
+        let st = guard.as_ref().expect("gateway should remain active");
+        assert_eq!(st.upstream.current_chromium_major(), 114);
+        assert!(
+            !Arc::ptr_eq(&gw_conn_before, &st.upstream.connector_arc_for_test()),
+            "set_browser_major_version(114) must hot-swap active GatewayState.upstream connector"
+        );
+    }
+    set_browser_major_version(0);
+    stop_gateway();
+}
+
+#[tokio::test]
+async fn test_silent_challenge_sentinel_rewrites_path_and_strips_only_cf_clearance_on_single_request() {
+    let _serial = global_test_lock().lock().await;
+
+    // 1. Unit checks: origin-form & H2 full-URI, query preservation, multi-header cookies, empty-cookie removal.
+    let mut req1 = http::Request::builder()
+        .uri("/__lindo_silent_challenge__")
+        .header(
+            http::header::COOKIE,
+            "_t=tok_1; cf_clearance=old_cf_val; _forum_session=sess_2; __cf_bm=bm_3; _cfuvid=uv_4",
+        )
+        .body(())
+        .unwrap();
+    assert!(proxy::rewrite_silent_challenge_request("linux.do", &mut req1));
+    assert_eq!(req1.uri().to_string(), "/challenge");
+    assert_eq!(
+        req1.headers().get(http::header::COOKIE).unwrap().to_str().unwrap(),
+        "_t=tok_1; _forum_session=sess_2; __cf_bm=bm_3; _cfuvid=uv_4"
+    );
+
+    // H2 full URI with query string + multiple `cookie` header fields + similar cookie names
+    let mut req_h2 = http::Request::builder()
+        .uri("https://linux.do/__lindo_silent_challenge__?__lindo_probe=1&ts=42")
+        .header(http::header::COOKIE, "_t=b64=val==")
+        .header(http::header::COOKIE, "cf_clearance=drop_only_this_header")
+        .header(
+            http::header::COOKIE,
+            "my_cf_clearance=keep_a; cf_clearance=drop_b; cf_clearance_v2=keep_c; __cf_bm=bm_ok",
+        )
+        .body(())
+        .unwrap();
+    assert!(proxy::rewrite_silent_challenge_request("LINUX.DO.", &mut req_h2));
+    assert_eq!(
+        req_h2.uri().to_string(),
+        "https://linux.do/challenge?__lindo_probe=1&ts=42"
+    );
+    let h2_cookies: Vec<&str> = req_h2
+        .headers()
+        .get_all(http::header::COOKIE)
+        .iter()
+        .map(|v| v.to_str().unwrap())
+        .collect();
+    assert_eq!(
+        h2_cookies,
+        vec![
+            "_t=b64=val==",
+            "my_cf_clearance=keep_a; cf_clearance_v2=keep_c; __cf_bm=bm_ok"
+        ]
+    );
+
+    // Removing `cf_clearance` when it is the sole cookie must drop the `Cookie` header completely.
+    let mut req_only_cf = http::Request::builder()
+        .uri("/__lindo_silent_challenge__?x=1")
+        .header(http::header::COOKIE, "cf_clearance=stale_1; cf_clearance=stale_2")
+        .body(())
+        .unwrap();
+    assert!(proxy::rewrite_silent_challenge_request("linux.do", &mut req_only_cf));
+    assert_eq!(req_only_cf.uri().to_string(), "/challenge?x=1");
+    assert!(!req_only_cf.headers().contains_key(http::header::COOKIE));
+
+    // Normal `/challenge`, `/latest.json`, subpath `/__lindo_silent_challenge__/sub`, and non-MITM hosts stay untouched.
+    for (host, path) in [
+        ("linux.do", "/challenge"),
+        ("linux.do", "/latest.json"),
+        ("linux.do", "/__lindo_silent_challenge__/sub"),
+        ("challenges.cloudflare.com", "/__lindo_silent_challenge__"),
+    ] {
+        let mut untouched = http::Request::builder()
+            .uri(path)
+            .header(http::header::COOKIE, "_t=t1; cf_clearance=keep_live")
+            .body(())
+            .unwrap();
+        assert!(!proxy::rewrite_silent_challenge_request(host, &mut untouched));
+        assert_eq!(untouched.uri().to_string(), path);
+        assert_eq!(
+            untouched.headers().get(http::header::COOKIE).unwrap().to_str().unwrap(),
+            "_t=t1; cf_clearance=keep_live"
+        );
+    }
+
+    // 2. End-to-end local MITM gateway -> ECH H2 upstream verification:
+    // Request 1 (`/__lindo_silent_challenge__?renew=1`) arrives upstream as `/challenge?renew=1` WITHOUT `cf_clearance`,
+    // while Request 2 (`/latest.json`) on the very same session preserves `cf_clearance=live_cf`!
+    let ech_cfg = base64::engine::general_purpose::STANDARD
+        .decode("/g0AOgAAIAAguy8p4+MFfgQZ1S/F9EEYd2+NthzqT992B5uTYGxaYkgACAABAAEAAQADAAdlY2guY29tAAA=")
+        .unwrap();
+    let ech_key = base64::engine::general_purpose::STANDARD
+        .decode("nx3rjPVWNbMfaatuM+8AnorXKBktqxI3lEvHfD+pH4I=")
+        .unwrap();
+    let ech_list = base64::engine::general_purpose::STANDARD
+        .decode("AD7+DQA6AAAgACC7Lynj4wV+BBnVL8X0QRh3b422HOpP33YHm5NgbFpiSAAIAAEAAQABAAMAB2VjaC5jb20AAA==")
+        .unwrap();
+
+    let (up_ca_pem, up_ca_key) = ca::generate_root_ca_pem().unwrap();
+    let up_ca = CaAuthority::from_pem(&up_ca_pem, &up_ca_key).unwrap();
+    let up_leaf = up_ca.leaf_for_host("linux.do").unwrap();
+
+    let mut up_acc_builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls_server()).unwrap();
+    up_acc_builder.set_certificate(&up_leaf.cert).unwrap();
+    up_acc_builder.set_private_key(&up_leaf.key).unwrap();
+    up_acc_builder.set_alpn_select_callback(|_, protos| {
+        let mut p = 0usize;
+        while p < protos.len() {
+            let l = protos[p] as usize;
+            p += 1;
+            if p + l <= protos.len() && &protos[p..p + l] == b"h2" {
+                return Ok(&protos[p..p + l]);
+            }
+            p += l;
+        }
+        Err(boring2::ssl::AlpnError::NOACK)
+    });
+    let up_acceptor = Arc::new(up_acc_builder.build());
+    unsafe {
+        boring_sys2::init();
+        let hpke_key = boring_sys2::EVP_HPKE_KEY_new();
+        assert_eq!(
+            boring_sys2::EVP_HPKE_KEY_init(
+                hpke_key,
+                boring_sys2::EVP_hpke_x25519_hkdf_sha256(),
+                ech_key.as_ptr(),
+                ech_key.len(),
+            ),
+            1
+        );
+        let ech_keys = boring_sys2::SSL_ECH_KEYS_new();
+        assert_eq!(
+            boring_sys2::SSL_ECH_KEYS_add(ech_keys, 1, ech_cfg.as_ptr(), ech_cfg.len(), hpke_key),
+            1
+        );
+        assert_eq!(
+            boring_sys2::SSL_CTX_set1_ech_keys(up_acceptor.context().as_ptr() as *mut _, ech_keys),
+            1
+        );
+        boring_sys2::SSL_ECH_KEYS_free(ech_keys);
+        boring_sys2::EVP_HPKE_KEY_free(hpke_key);
+    }
+
+    let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_addr = upstream_listener.local_addr().unwrap();
+    let srv_task = tokio::spawn(async move {
+        if let Ok((tcp, _)) = upstream_listener.accept().await {
+            let ssl = Ssl::new(up_acceptor.context()).unwrap();
+            let mut tls = SslStream::new(ssl, tcp).unwrap();
+            Pin::new(&mut tls).accept().await.unwrap();
+            let svc = hyper::service::service_fn(
+                |req: hyper::Request<hyper::body::Incoming>| async move {
+                    let pq = req
+                        .uri()
+                        .path_and_query()
+                        .map(|v| v.as_str())
+                        .unwrap_or("/")
+                        .to_string();
+                    let cookies: Vec<String> = req
+                        .headers()
+                        .get_all(http::header::COOKIE)
+                        .iter()
+                        .filter_map(|v| v.to_str().ok().map(str::to_string))
+                        .collect();
+                    let joined = cookies.join(" | ");
+                    let body = format!("UPSTREAM pq={pq} cookies=[{joined}]");
+                    Ok::<_, std::convert::Infallible>(
+                        hyper::Response::builder()
+                            .status(200)
+                            .header("content-length", body.len().to_string())
+                            .body(http_body_util::Full::new(bytes::Bytes::from(body)))
+                            .unwrap(),
+                    )
+                },
+            );
+            let _ = hyper::server::conn::http2::Builder::new(
+                hyper_util::rt::TokioExecutor::new(),
+            )
+            .serve_connection(hyper_util::rt::TokioIo::new(tls), svc)
+            .await;
+        }
+    });
+
+    let (gw_ca_pem, gw_ca_key) = ca::generate_root_ca_pem().unwrap();
+    let gw_ca = CaAuthority::from_pem(&gw_ca_pem, &gw_ca_key).unwrap();
+    let gw_ca_cert = boring2::x509::X509::from_pem(gw_ca_pem.as_bytes()).unwrap();
+    let doh = DohResolver::new().unwrap();
+    let up_ca_x509 = boring2::x509::X509::from_pem(up_ca_pem.as_bytes()).unwrap();
+    let upstream = UpstreamPool::new_with_test_override(
+        Arc::clone(&doh),
+        tls_upstream::TestTargetOverride {
+            addr: upstream_addr,
+            ech_config_list: ech_list,
+            ca_cert: up_ca_x509,
+        },
+    )
+    .unwrap();
+    let mut server = GatewayServer::start(Arc::clone(&gw_ca), doh, upstream)
+        .await
+        .unwrap();
+    let proxy_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), server.listen_port);
+
+    let mut client_tcp = tokio::net::TcpStream::connect(proxy_addr).await.unwrap();
+    client_tcp
+        .write_all(b"CONNECT linux.do:443 HTTP/1.1\r\nHost: linux.do:443\r\n\r\n")
+        .await
+        .unwrap();
+    let mut conn_resp = [0u8; 64];
+    let n = client_tcp.read(&mut conn_resp).await.unwrap();
+    assert!(std::str::from_utf8(&conn_resp[..n])
+        .unwrap()
+        .contains("200 Connection Established"));
+
+    let mut cli_builder = SslConnector::builder(SslMethod::tls_client()).unwrap();
+    cli_builder.set_verify(SslVerifyMode::PEER);
+    let mut cli_store = X509StoreBuilder::new().unwrap();
+    cli_store.add_cert(gw_ca_cert).unwrap();
+    cli_builder.set_verify_cert_store(cli_store.build()).unwrap();
+    let _ = cli_builder.set_alpn_protos(b"\x08http/1.1");
+    let ssl = cli_builder
+        .build()
+        .configure()
+        .unwrap()
+        .into_ssl("linux.do")
+        .unwrap();
+    let mut cli_tls = SslStream::new(ssl, client_tcp).unwrap();
+    Pin::new(&mut cli_tls).connect().await.unwrap();
+
+    // Request 1: silent challenge sentinel
+    cli_tls
+        .write_all(
+            b"GET /__lindo_silent_challenge__?renew=1 HTTP/1.1\r\n\
+              Host: linux.do\r\n\
+              Cookie: _t=live_t; cf_clearance=live_cf; _forum_session=live_fs; __cf_bm=live_bm; _cfuvid=live_uv\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let mut r1 = Vec::new();
+    let mut tmp = [0u8; 512];
+    let expected_r1 =
+        "UPSTREAM pq=/challenge?renew=1 cookies=[_t=live_t; _forum_session=live_fs; __cf_bm=live_bm; _cfuvid=live_uv]";
+    loop {
+        let n = cli_tls.read(&mut tmp).await.unwrap();
+        assert!(n > 0);
+        r1.extend_from_slice(&tmp[..n]);
+        if String::from_utf8_lossy(&r1).contains(expected_r1) {
+            break;
+        }
+    }
+    assert!(
+        !String::from_utf8_lossy(&r1).contains("cf_clearance"),
+        "cf_clearance must be stripped from silent challenge wire request: {}",
+        String::from_utf8_lossy(&r1)
+    );
+
+    // Request 2: normal forum request on the same connection keeps `cf_clearance=live_cf` intact!
+    cli_tls
+        .write_all(
+            b"GET /latest.json HTTP/1.1\r\n\
+              Host: linux.do\r\n\
+              Cookie: _t=live_t; cf_clearance=live_cf; _forum_session=live_fs\r\n\
+              Connection: close\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let mut r2 = Vec::new();
+    cli_tls.read_to_end(&mut r2).await.unwrap();
+    let r2_text = String::from_utf8_lossy(&r2);
+    assert!(
+        r2_text.contains(
+            "UPSTREAM pq=/latest.json cookies=[_t=live_t; cf_clearance=live_cf; _forum_session=live_fs]"
+        ),
+        "subsequent normal request must preserve live cf_clearance, got: {r2_text}"
+    );
+
+    server.stop();
+    srv_task.abort();
+}

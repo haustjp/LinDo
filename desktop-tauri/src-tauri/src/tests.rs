@@ -1976,3 +1976,65 @@
         let public_v6 = url::Url::parse("https://[2606:4700:4700::1111]/asset.zip").unwrap();
         assert!(validate_attachment_redirect_url(&public_v6).is_ok());
     }
+
+    #[test]
+    fn desktop_in_place_switch_uses_engine_ineffective_clearance_and_loop_state() {
+        let engine = BridgeEngine::new(PersistedState::default());
+        let check_switch = || {
+            let has_ineffective_or_loop = engine
+                .verify_coord
+                .lock()
+                .unwrap()
+                .has_unresolved_ineffective_clearance()
+                || engine
+                    .challenge_loop_detector
+                    .lock()
+                    .unwrap()
+                    .is_loop_detected(lindo_core::bridge::now_epoch_ms());
+            lindo_core::domains::verify_routing::decide_in_place_network_switch_with_loop_state(
+                false,
+                false,
+                403,
+                0,
+                true,
+                "需要完成站点验证",
+                true,
+                "smart_auto",
+                true,
+                false,
+                has_ineffective_or_loop,
+            )
+        };
+
+        // First plain challenge without ineffective clearance or loop stays suppressed (`cf_verify_primary`).
+        let first = check_switch();
+        assert!(!first.show);
+        assert_eq!(first.suppress_reason, "cf_verify_primary");
+
+        // Real scenario: round 1 passes verification, then post-pass replay hits challenge (`record_ineffective_clearance`)
+        // on proxy mode -> even plain `"需要完成站点验证"` surfaces one-tap `proxy_multi_exit` -> `ech_force_direct`.
+        let now = Instant::now();
+        {
+            let mut coord = engine.verify_coord.lock().unwrap();
+            let round = match coord.join_or_start(
+                lindo_core::net_policy::VerifyPresentation::Blocking,
+                now,
+                false,
+            ) {
+                lindo_core::net_policy::VerifyJoin::Leader { round, .. } => round,
+                _ => panic!("expected Leader"),
+            };
+            coord.finish_flight(
+                round,
+                true,
+                false,
+                lindo_core::net_policy::VerifyPresentation::Blocking,
+                now,
+            );
+            coord.record_ineffective_clearance(round, now);
+        }
+        let after_ineffective = check_switch();
+        assert!(after_ineffective.show);
+        assert_eq!(after_ineffective.reason, "proxy_multi_exit");
+        assert_eq!(after_ineffective.recommended_mode, "ech_force_direct");
+    }

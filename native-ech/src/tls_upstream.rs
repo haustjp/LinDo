@@ -1,5 +1,12 @@
 use std::collections::HashMap;
-#[cfg(not(any(target_os = "macos", target_os = "ios", all(target_os = "linux", not(target_env = "ohos")))))]
+#[cfg(any(
+    test,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        all(target_os = "linux", not(target_env = "ohos"))
+    ))
+))]
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::pin::Pin;
@@ -7,7 +14,14 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-#[cfg(not(any(target_os = "macos", target_os = "ios", all(target_os = "linux", not(target_env = "ohos")))))]
+#[cfg(any(
+    test,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        all(target_os = "linux", not(target_env = "ohos"))
+    ))
+))]
 use boring2::ssl::{CertificateCompressionAlgorithm, CertificateCompressor};
 use boring2::ssl::{SslConnector, SslConnectorBuilder, SslMethod, SslVerifyMode, SslVersion};
 use boring2::x509::store::X509StoreBuilder;
@@ -19,7 +33,7 @@ use hyper::body::Incoming;
 use hyper::client::conn::{http1, http2};
 use hyper::{Request, Response};
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
-use parking_lot::Mutex as SyncMutex;
+use parking_lot::{Mutex as SyncMutex, RwLock as SyncRwLock};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::timeout;
 use tokio_boring2::SslStream;
@@ -119,10 +133,24 @@ pub fn reset_ech_handshake_stats() {
     LAST_ECH_ACCEPTED.store(false, Ordering::Relaxed);
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "ios", all(target_os = "linux", not(target_env = "ohos")))))]
+#[cfg(any(
+    test,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        all(target_os = "linux", not(target_env = "ohos"))
+    ))
+))]
 struct BrotliCertDecompressor;
 
-#[cfg(not(any(target_os = "macos", target_os = "ios", all(target_os = "linux", not(target_env = "ohos")))))]
+#[cfg(any(
+    test,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        all(target_os = "linux", not(target_env = "ohos"))
+    ))
+))]
 impl CertificateCompressor for BrotliCertDecompressor {
     const ALGORITHM: CertificateCompressionAlgorithm = CertificateCompressionAlgorithm::BROTLI;
     const CAN_COMPRESS: bool = false;
@@ -175,13 +203,14 @@ struct PooledH2Entry {
 }
 
 pub struct UpstreamPool {
-    connector: Arc<SslConnector>,
+    connector: SyncRwLock<Arc<SslConnector>>,
+    extra_ca: Option<X509>,
     doh: Arc<DohResolver>,
     h2_pool: SyncMutex<HashMap<PoolKey, PooledH2Entry>>,
     connect_locks: SyncMutex<HashMap<String, Arc<AsyncMutex<()>>>>,
     /// Chromium major the connector's TLS profile was built for (`0` = unknown/modern). Kept so
     /// per-connection ALPS codepoint selection matches the rest of the emulated ClientHello.
-    chromium_major: u32,
+    chromium_major: AtomicU32,
     /// Single-flight guard for `spawn_hedged_primary_check`.
     hedged_primary_check_in_flight: Arc<AtomicBool>,
     test_override: Option<TestTargetOverride>,
@@ -230,11 +259,12 @@ impl UpstreamPool {
         let chromium_major = chromium_major_version();
         let builder = build_chromium_connector_builder_for_major(None, chromium_major)?;
         Ok(Arc::new(Self {
-            connector: Arc::new(builder.build()),
+            connector: SyncRwLock::new(Arc::new(builder.build())),
+            extra_ca: None,
             doh,
             h2_pool: SyncMutex::new(HashMap::new()),
             connect_locks: SyncMutex::new(HashMap::new()),
-            chromium_major,
+            chromium_major: AtomicU32::new(chromium_major),
             hedged_primary_check_in_flight: Arc::new(AtomicBool::new(false)),
             test_override: None,
             #[cfg(test)]
@@ -249,13 +279,16 @@ impl UpstreamPool {
         override_cfg: TestTargetOverride,
     ) -> Result<Arc<Self>, String> {
         let chromium_major = chromium_major_version();
-        let builder = build_chromium_connector_builder_for_major(Some(&override_cfg.ca_cert), chromium_major)?;
+        let extra_ca = Some(override_cfg.ca_cert.clone());
+        let builder =
+            build_chromium_connector_builder_for_major(extra_ca.as_ref(), chromium_major)?;
         Ok(Arc::new(Self {
-            connector: Arc::new(builder.build()),
+            connector: SyncRwLock::new(Arc::new(builder.build())),
+            extra_ca,
             doh,
             h2_pool: SyncMutex::new(HashMap::new()),
             connect_locks: SyncMutex::new(HashMap::new()),
-            chromium_major,
+            chromium_major: AtomicU32::new(chromium_major),
             hedged_primary_check_in_flight: Arc::new(AtomicBool::new(false)),
             test_override: Some(override_cfg),
             #[cfg(test)]
@@ -273,18 +306,68 @@ impl UpstreamPool {
         tls_timeout: Duration,
     ) -> Result<Arc<Self>, String> {
         let chromium_major = chromium_major_version();
-        let builder = build_chromium_connector_builder_for_major(Some(ca_cert), chromium_major)?;
+        let extra_ca = Some(ca_cert.clone());
+        let builder =
+            build_chromium_connector_builder_for_major(extra_ca.as_ref(), chromium_major)?;
         Ok(Arc::new(Self {
-            connector: Arc::new(builder.build()),
+            connector: SyncRwLock::new(Arc::new(builder.build())),
+            extra_ca,
             doh,
             h2_pool: SyncMutex::new(HashMap::new()),
             connect_locks: SyncMutex::new(HashMap::new()),
-            chromium_major,
+            chromium_major: AtomicU32::new(chromium_major),
             hedged_primary_check_in_flight: Arc::new(AtomicBool::new(false)),
             test_override: None,
             test_ip_port_map: Some(ip_port_map),
             test_tls_timeout: Some(tls_timeout),
         }))
+    }
+
+    fn current_connector(&self) -> Arc<SslConnector> {
+        Arc::clone(&self.connector.read())
+    }
+
+    pub fn current_chromium_major(&self) -> u32 {
+        self.chromium_major.load(Ordering::Acquire)
+    }
+
+    /// Hot-updates the active `UpstreamPool`'s emulated Chromium TLS profile (extension permutation,
+    /// ML-KEM curves, and ALPS codepoint) and evicts pooled H2 sessions when `major` changes after boot.
+    pub fn set_chromium_major(&self, major: u32) {
+        let prev = self.chromium_major.load(Ordering::Acquire);
+        let profile_changed = chromium_tls_profile(prev) != chromium_tls_profile(major)
+            || chromium_alps_use_new_codepoint(prev) != chromium_alps_use_new_codepoint(major);
+        if !profile_changed && prev == major {
+            return;
+        }
+        let Ok(builder) = build_chromium_connector_builder_for_major(self.extra_ca.as_ref(), major)
+        else {
+            return;
+        };
+        let rebuilt = Arc::new(builder.build());
+        {
+            let mut guard = self.connector.write();
+            let cur = self.chromium_major.load(Ordering::Acquire);
+            if cur == major
+                && chromium_tls_profile(cur) == chromium_tls_profile(major)
+                && chromium_alps_use_new_codepoint(cur) == chromium_alps_use_new_codepoint(major)
+            {
+                return;
+            }
+            *guard = rebuilt;
+            self.chromium_major.store(major, Ordering::Release);
+        }
+        self.clear_h2_pool();
+    }
+
+    #[cfg(test)]
+    pub fn connector_arc_for_test(&self) -> Arc<SslConnector> {
+        self.current_connector()
+    }
+
+    #[cfg(test)]
+    pub fn pooled_h2_count_for_test(&self) -> usize {
+        self.h2_pool.lock().len()
     }
 
     fn host_connect_lock(&self, host: &str) -> Arc<AsyncMutex<()>> {
@@ -1013,14 +1096,16 @@ impl UpstreamPool {
             crate::proxy::connect_passthrough_with_spec(sni_host, 443, proxy_spec, listen_port)
                 .await?;
 
-        let mut cfg = self
-            .connector
+        let connector = self.current_connector();
+        let mut cfg = connector
             .configure()
             .map_err(|e| format!("system bridge connector configure: {e}"))?;
         #[cfg(not(any(target_os = "macos", target_os = "ios", all(target_os = "linux", not(target_env = "ohos")))))]
         {
             let _ = cfg.add_application_settings(b"h2");
-            cfg.set_alps_use_new_codepoint(chromium_alps_use_new_codepoint(self.chromium_major));
+            cfg.set_alps_use_new_codepoint(chromium_alps_use_new_codepoint(
+                self.chromium_major.load(Ordering::Acquire),
+            ));
         }
         cfg.set_enable_ech_grease(true);
 
@@ -1071,9 +1156,11 @@ impl UpstreamPool {
         ech_list: &[u8],
         tls_handshake_timeout: Duration,
     ) -> Result<EstablishedTls, SingleHandshakeError> {
+        let connector = self.current_connector();
+        let chromium_major = self.chromium_major.load(Ordering::Acquire);
         handshake_tls_ech(
-            &self.connector,
-            self.chromium_major,
+            &connector,
+            chromium_major,
             host,
             edge_ip,
             dial_addr,
@@ -1101,10 +1188,10 @@ impl UpstreamPool {
         if self.hedged_primary_check_in_flight.swap(true, Ordering::AcqRel) {
             return;
         }
-        let connector = Arc::clone(&self.connector);
+        let connector = self.current_connector();
         let doh = Arc::clone(&self.doh);
         let in_flight = Arc::clone(&self.hedged_primary_check_in_flight);
-        let chromium_major = self.chromium_major;
+        let chromium_major = self.chromium_major.load(Ordering::Acquire);
         let host = host.to_string();
         let ech_list = ech_list.to_vec();
         tokio::spawn(async move {
@@ -1546,32 +1633,47 @@ fn build_chromium_connector_builder_for_major(
 
     #[cfg(not(any(target_os = "macos", target_os = "ios", all(target_os = "linux", not(target_env = "ohos")))))]
     {
-        // Chromium (Android System WebView / Windows WebView2 / HarmonyOS ArkWeb) TLS profile:
-        // adapt extension permutation & post-quantum curves to the reported Chromium major version.
-        let (permute, curves) = chromium_tls_profile(chromium_major);
-        builder.set_permute_extensions(permute);
-        if builder.set_curves_list(curves).is_err() {
-            let _ = builder.set_curves_list("X25519:P-256:P-384");
-        }
-        let _ = builder.set_cipher_list(
-            "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:\
-             ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:\
-             ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:\
-             ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:\
-             ECDHE-RSA-AES128-SHA:ECDHE-RSA-AES256-SHA:\
-             AES128-GCM-SHA256:AES256-GCM-SHA384:AES128-SHA:AES256-SHA",
-        );
-        let _ = builder.set_sigalgs_list(
-            "ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:rsa_pkcs1_sha256:\
-             ecdsa_secp384r1_sha384:rsa_pss_rsae_sha384:rsa_pkcs1_sha384:\
-             rsa_pss_rsae_sha512:rsa_pkcs1_sha512",
-        );
-        let _ = builder.add_certificate_compression_algorithm(BrotliCertDecompressor);
+        apply_chromium_tls_profile_to_builder(&mut builder, chromium_major);
     }
 
     let _ = builder.set_alpn_protos(b"\x02h2\x08http/1.1");
 
     Ok(builder)
+}
+
+#[cfg(any(
+    test,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        all(target_os = "linux", not(target_env = "ohos"))
+    ))
+))]
+pub(crate) fn apply_chromium_tls_profile_to_builder(
+    builder: &mut SslConnectorBuilder,
+    chromium_major: u32,
+) {
+    // Chromium (Android System WebView / Windows WebView2 / HarmonyOS ArkWeb) TLS profile:
+    // adapt extension permutation & post-quantum curves to the reported Chromium major version.
+    let (permute, curves) = chromium_tls_profile(chromium_major);
+    builder.set_permute_extensions(permute);
+    if builder.set_curves_list(curves).is_err() {
+        let _ = builder.set_curves_list("X25519:P-256:P-384");
+    }
+    let _ = builder.set_cipher_list(
+        "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:\
+         ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:\
+         ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:\
+         ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:\
+         ECDHE-RSA-AES128-SHA:ECDHE-RSA-AES256-SHA:\
+         AES128-GCM-SHA256:AES256-GCM-SHA384:AES128-SHA:AES256-SHA",
+    );
+    let _ = builder.set_sigalgs_list(
+        "ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:rsa_pkcs1_sha256:\
+         ecdsa_secp384r1_sha384:rsa_pss_rsae_sha384:rsa_pkcs1_sha384:\
+         rsa_pss_rsae_sha512:rsa_pkcs1_sha512",
+    );
+    let _ = builder.add_certificate_compression_algorithm(BrotliCertDecompressor);
 }
 
 fn strip_default_https_port(host: &str) -> &str {

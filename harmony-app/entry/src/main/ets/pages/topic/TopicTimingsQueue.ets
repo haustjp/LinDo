@@ -353,8 +353,15 @@ export class TopicTimingsQueue {
             blockUntil
           );
         }
-      } else if (res.transientError) {
-        if (activeBatch.attempts < TopicTimingsQueue.MAX_RETRIES) {
+      } else {
+        const httpStatus: number = res.status !== undefined ? res.status : 0;
+        const isUnauth: boolean = res.unauthenticated === true || !ArkWebApiBridge.shared().hasAuthCookie();
+        const isPermanentDropStatus: boolean =
+          isUnauth || httpStatus === 400 || httpStatus === 401 || httpStatus === 404 || httpStatus === 410;
+        const isRecoverableCsrfOrForbidden: boolean =
+          !isPermanentDropStatus && (httpStatus === 403 || httpStatus === 422);
+        if (isRecoverableCsrfOrForbidden) {
+          // Never drop Connect reading floors or dwell time on non-unauthenticated HTTP 403/422 (e.g. BAD CSRF).
           const idx: number = Math.min(
             TopicTimingsQueue.RETRY_BACKOFFS_MS.length - 1,
             activeBatch.attempts
@@ -367,12 +374,27 @@ export class TopicTimingsQueue {
             activeBatch.attempts + 1,
             Date.now() + backoffMs
           );
-        } else {
-          DiagnosticLogger.warn(
-            'NETWORK',
-            'Timings',
-            'Dropped timing batch after max retries topicId=' + activeBatch.topicId.toString()
-          );
+        } else if (!isPermanentDropStatus && (res.transientError || (httpStatus >= 500 && httpStatus <= 599) || httpStatus === 408)) {
+          if (activeBatch.attempts < TopicTimingsQueue.MAX_RETRIES) {
+            const idx: number = Math.min(
+              TopicTimingsQueue.RETRY_BACKOFFS_MS.length - 1,
+              activeBatch.attempts
+            );
+            const backoffMs: number = TopicTimingsQueue.RETRY_BACKOFFS_MS[idx];
+            TopicTimingsQueue.consolidateBatch(
+              activeBatch.topicId,
+              activeBatch.topicTimeMs,
+              activeBatch.timings,
+              activeBatch.attempts + 1,
+              Date.now() + backoffMs
+            );
+          } else {
+            DiagnosticLogger.warn(
+              'NETWORK',
+              'Timings',
+              'Dropped timing batch after max retries topicId=' + activeBatch.topicId.toString()
+            );
+          }
         }
       }
     } catch (_err) {
