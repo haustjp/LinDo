@@ -8,10 +8,10 @@ const read = name => fs.readFileSync(root + name + '.ets','utf8')
 const noop = () => {}
 const defaultMocks = new Proxy({}, {get:()=>noop})
 const lib = {
-  SessionStore:{saveSessionCookies:async()=>{}, refreshSavedAccountCookiesIfPresent:async()=>{}, loadLastUsername:()=>''},
+  SessionStore:{saveSessionCookies:async()=>{}, refreshSavedAccountCookiesIfPresent:async()=>{}, loadLastUsername:()=>'', loadUserBadgesRaw:()=>'', saveUserBadgesRaw:noop},
   util:{Base64Helper: class {}}, DiagnosticLogger:defaultMocks, EchGatewayBridge:defaultMocks,
-  NotificationItem:class {},
-  asRecord:x=>x, readNum:(o,k,d)=>o[k]??d
+  NotificationItem:class {}, GrantedBadgeItem:class {},
+  asRecord:x=>x, asArray:x=>Array.isArray(x)?x:[], readNum:(o,k,d)=>o?.[k]??d, readStr:(o,k,d)=>o?.[k]??d, readBool:(o,k,d)=>Boolean(o?.[k]??d)
 }
 const singletonModules = new Set(['core/network/LindoCoreSyncDispatcher'])
 const singletonModuleCache = new Map()
@@ -206,6 +206,10 @@ async function verifyProtectedStorage() {
   S.saveLightweight(true)
   assert.equal(S.loadPreferences().lightweight,true)
   S.saveLightweight(false)
+  S.saveUserBadgesRaw('lucas', '[{"id":10,"name":"活跃用户"}]')
+  assert.equal(S.loadUserBadgesRaw('@Lucas'), '[{"id":10,"name":"活跃用户"}]')
+  S.saveUserBadgesRaw('lucas', '')
+  assert.equal(S.loadUserBadgesRaw('lucas'), '')
   assert.equal(S.loadPreferences().enableAnimations,true)
   assert.equal(S.browserAgentChanged('a'),false)
   assert.equal(S.browserAgentChanged('a'),false)
@@ -3587,6 +3591,43 @@ async function verifySessionStabilityAndCoreGovernance() {
         assert.equal(cookieWrites.some((w) => w.spec.startsWith('_t=')), false)
         assert.ok(cookieJar.includes('_t=keep_harmony_t'))
         assert.equal(cookieJar.includes('cf_clearance='), false)
+
+        // setCookies supports cf_clearance (ReadingSync Stage-2 non-destructive rollback) & clearForumClearance(keepValue)
+        await h.dispatchCommandAsync(
+          104,
+          'setCookies',
+          JSON.stringify({ cookies: [{ name: 'cf_clearance', value: 'cf_win_domain', hostOnly: false }] }),
+          5000,
+          h.lifecycleEpoch
+        )
+        assert.ok(cookieJar.includes('cf_clearance=cf_win_domain'))
+        assert.ok(cookieJar.includes('_t=keep_harmony_t'))
+        await h.dispatchCommandAsync(
+          105,
+          'clearForumClearance',
+          JSON.stringify({ keepValue: 'cf_win_domain' }),
+          5000,
+          h.lifecycleEpoch
+        )
+        assert.ok(cookieJar.includes('cf_clearance=cf_win_domain'))
+        assert.ok(cookieJar.includes('_t=keep_harmony_t'))
+
+        // noteOriginProbeClean unlocks HTTP 200 forum reload after Turnstile while preserving `/challenge` 404
+        h.notePageBegin('https://linux.do/t/3438630')
+        h.noteModalChallengeDetected(true)
+        assert.equal(h.isMainFrameChallenged(), true)
+        assert.equal(h.isInteractiveRequired(), true)
+        h.notePageBegin('https://linux.do/t/3438630')
+        h.noteOriginProbeClean('https://linux.do/t/3438630')
+        assert.equal(h.isMainFrameChallenged(), false)
+        assert.equal(h.isInteractiveRequired(), false)
+        assert.equal(h.mainFrameStatus, 200)
+
+        h.notePageBegin('https://linux.do/challenge')
+        h.noteMainFrameNavigation('https://linux.do/challenge', 404, false)
+        h.noteOriginProbeClean('https://linux.do/challenge')
+        assert.equal(h.mainFrameStatus, 404)
+        assert.equal(h.origin404, true)
       }
 
       // Brand v4 one-time PreferencesStore app icon migration (3 paths: legacy default, post-migration revert, custom icon)

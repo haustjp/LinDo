@@ -221,6 +221,7 @@ if base_ref:
     changed.update(git_lines("diff", "--name-only", base_ref))
 changed.update(git_lines("diff", "--name-only"))
 changed.update(git_lines("diff", "--cached", "--name-only"))
+changed.update(git_lines("ls-files", "--others", "--exclude-standard"))
 
 # Ignore pure lockstep version-bump lines so a manifest bump alone does not force unrelated stacks.
 VERSION_LINE_PATTERNS = {

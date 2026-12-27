@@ -216,12 +216,21 @@ html.dark .self .chat-bubble { background: color-mix(in srgb, var(--active-chip-
 .chat-empty strong { font-size: 1.13em; color: var(--ink-primary); margin-top: 6px; }
 .chat-empty span { font-size: .96em; overflow-wrap: anywhere; }
 .chat-empty svg { color: var(--ink-tertiary); }
+@keyframes chat-skeleton-pulse {
+  0%, 100% { opacity: 0.52; }
+  50% { opacity: 1; }
+}
 .chat-skeleton { padding: var(--chat-gap); text-align: center; color: var(--ink-secondary); font-size: .94em; overflow-y: auto; }
 .chat-skeleton div { display:flex; align-items: center; gap: 12px; margin: 4px 0 24px; }
-.chat-skeleton i { background: var(--tonal-pill); width: 38px; height: 38px; border-radius: 50%; }
-.chat-skeleton b { background: var(--tonal-pill); width: 38%; height: 12px; margin-top: -18px; border-radius: 10px; }
+.chat-skeleton i { background: var(--tonal-pill); width: 38px; height: 38px; border-radius: 50%; animation: chat-skeleton-pulse 1.25s ease-in-out infinite; }
+.chat-skeleton b { background: var(--tonal-pill); width: 38%; height: 12px; margin-top: -18px; border-radius: 10px; animation: chat-skeleton-pulse 1.25s ease-in-out infinite; }
 .chat-skeleton b::after { content:""; display: block; margin-top: 20px; height: 10px; width: 145%; background: var(--subtle-surface); border-radius: 10px; }
 .chat-skeleton div:nth-child(even) b { width: 44%; }
+html.lindo-theme-lightweight .chat-skeleton i,
+html.lindo-theme-lightweight .chat-skeleton b { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  .chat-skeleton i, .chat-skeleton b { animation: none; }
+}
 @media (max-width: 740px) {
   .lindo-chat .chat-top { padding-left: 10px; }
   .lindo-chat footer small { display: none; }

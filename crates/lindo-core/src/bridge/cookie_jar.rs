@@ -345,6 +345,7 @@ impl BridgeEngine {
 
         let now_ms = now_epoch_ms();
         let mut missing_t_to_reseed: Vec<Value> = Vec::new();
+        let mut winning_cf_to_dedupe: Option<String> = None;
         let mut state_to_save: Option<PersistedState> = None;
         let mut persist_event_payload: Option<Value> = None;
         let found_t: Option<String>;
@@ -368,6 +369,9 @@ impl BridgeEngine {
                 (win, cf_auth.updated_at_ms)
             };
             let has_winning_cf = winning_cf.is_some();
+            if cf_candidates.len() > 1 {
+                winning_cf_to_dedupe = winning_cf.clone();
+            }
             if let Some(cf_val) = winning_cf {
                 deduped.insert("cf_clearance".to_string(), (cf_val, false));
             }
@@ -490,6 +494,22 @@ impl BridgeEngine {
                 if let Some(host) = global_core_host() {
                     let _ = host.emit("lindo://persist-session-cookies", payload);
                 }
+            }
+        }
+        if let Some(keep_cf) = winning_cf_to_dedupe {
+            let can_sweep_cf = {
+                let st = self.state.lock().unwrap();
+                let matches = self.matches_session_sync_snapshot(&st, &entry_snap);
+                let verifying = self.inner.lock().unwrap().verifying;
+                matches && (verified || !verifying)
+            };
+            if can_sweep_cf {
+                let _ = native_call(
+                    "clearForumClearance",
+                    json!({ "keepValue": keep_cf }),
+                    crate::platform_bridge::COOKIE_OPERATION_SECS,
+                )
+                .await;
             }
         }
         if !missing_t_to_reseed.is_empty() {

@@ -53,6 +53,7 @@ export class PreferencesStore {
   private static readonly KEY_CHAT_RICH: string = 'ui_chat_rich_v1';
   private static readonly KEY_MINI_APPS_PREFIX: string = 'lindo_mini_apps_v1_';
   private static readonly KEY_BOOKMARK_TAGS_PREFIX: string = 'lindo_bookmark_tags_';
+  private static readonly KEY_USER_BADGES_PREFIX: string = 'lindo_user_badges_v1_';
   private static readonly KEY_LAST_VIEWED_FLOORS: string = 'topic_last_viewed_floors';
   private static readonly KEY_CHAT_READ_LEDGER: string = 'chat_read_ledger_v1';
   private static readonly KEY_NOTIF_READ_LEDGER: string = 'notif_read_ledger_v1';
@@ -367,6 +368,37 @@ export class PreferencesStore {
   static saveMiniAppsRaw(ownerKey: string, jsonStr: string): void {
     const cleanOwner: string = ownerKey.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '_');
     const key: string = PreferencesStore.KEY_MINI_APPS_PREFIX + (cleanOwner.length > 0 ? cleanOwner : '__guest__');
+    const cleanJson: string = jsonStr.trim();
+    if (cleanJson.length === 0) {
+      PreferenceBackend.deleteSyncAndFlush(key);
+    } else {
+      PreferenceBackend.putSyncAndFlush(key, cleanJson);
+    }
+  }
+
+  static loadUserBadgesRaw(ownerKey: string): string {
+    const p: preferences.Preferences | null = PreferenceBackend.pref;
+    if (p === null) {
+      return '';
+    }
+    const cleanOwner: string = ownerKey.trim().toLowerCase().replace(/^@/, '').replace(/[^a-z0-9._-]/g, '_');
+    if (cleanOwner.length === 0) {
+      return '';
+    }
+    const key: string = PreferencesStore.KEY_USER_BADGES_PREFIX + cleanOwner;
+    try {
+      return (p.getSync(key, '') as string).trim();
+    } catch (_err) {
+      return '';
+    }
+  }
+
+  static saveUserBadgesRaw(ownerKey: string, jsonStr: string): void {
+    const cleanOwner: string = ownerKey.trim().toLowerCase().replace(/^@/, '').replace(/[^a-z0-9._-]/g, '_');
+    if (cleanOwner.length === 0) {
+      return;
+    }
+    const key: string = PreferencesStore.KEY_USER_BADGES_PREFIX + cleanOwner;
     const cleanJson: string = jsonStr.trim();
     if (cleanJson.length === 0) {
       PreferenceBackend.deleteSyncAndFlush(key);

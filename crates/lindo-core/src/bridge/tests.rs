@@ -771,19 +771,37 @@
 
     #[test]
     fn issue9_quick_navigation_does_not_flash_a_panel() {
-        use std::time::Duration;
-        assert!(BridgeEngine::present_site_window(true, false, false, Duration::ZERO));
-        assert!(BridgeEngine::present_site_window(false, true, false, Duration::ZERO));
-        assert!(!BridgeEngine::present_site_window(false, false, false, Duration::from_millis(5500)));
-        assert!(BridgeEngine::present_site_window(false, false, false, Duration::from_secs(6)));
-        assert!(BridgeEngine::present_site_window(false, false, true, Duration::from_millis(1200)));
+        use crate::domains::verify_routing::{should_reveal_verify_window, AutoVerifyWindowMode};
+        let manual = AutoVerifyWindowMode::ManualOrInteractive;
+        assert!(should_reveal_verify_window(manual, true, false, false, false, false, 0));
+        assert!(should_reveal_verify_window(manual, false, true, false, false, false, 0));
+        assert!(!should_reveal_verify_window(manual, false, false, false, false, false, 5_500));
+        assert!(should_reveal_verify_window(manual, false, false, false, false, false, 6_000));
+        assert!(should_reveal_verify_window(manual, false, false, true, false, false, 1_200));
 
         // Explicit `/challenge` (`force_refresh=true`) opens immediately once the main-frame challenge arrives,
         // without flashing a blank window before challenge status is observed, while reactive checks keep 1.2s grace.
-        assert!(BridgeEngine::present_site_window_with_force(false, false, true, true, Duration::ZERO));
-        assert!(!BridgeEngine::present_site_window_with_force(false, false, false, true, Duration::ZERO));
-        assert!(!BridgeEngine::present_site_window_with_force(false, false, true, false, Duration::from_millis(500)));
-        assert!(BridgeEngine::present_site_window_with_force(false, false, true, false, Duration::from_millis(1200)));
+        assert!(should_reveal_verify_window(manual, false, false, true, true, false, 0));
+        assert!(!should_reveal_verify_window(manual, false, false, false, true, false, 0));
+        assert!(!should_reveal_verify_window(manual, false, false, true, false, false, 500));
+        assert!(should_reveal_verify_window(manual, false, false, true, false, false, 1_200));
+
+        // HeadlessPopOnDemand: invisible during non-interactive JS challenge (<12s), pops 0ms on
+        // interactive Turnstile unless IME typing guard is active, and SilentOnly NEVER reveals UI.
+        let pop = AutoVerifyWindowMode::HeadlessPopOnDemand;
+        assert!(!should_reveal_verify_window(pop, false, false, true, false, false, 5_000));
+        assert!(should_reveal_verify_window(pop, false, true, true, false, false, 0));
+        assert!(!should_reveal_verify_window(pop, false, true, true, false, true, 15_000));
+        assert!(should_reveal_verify_window(pop, false, false, true, false, false, 12_000));
+        assert!(!should_reveal_verify_window(
+            AutoVerifyWindowMode::SilentOnly,
+            false,
+            true,
+            true,
+            true,
+            false,
+            30_000
+        ));
     }
 
     #[test]
@@ -795,7 +813,7 @@
             "cancelled": false,
             "userReloading": false
         });
-        // Under 8s: never triggers
+        // Under 8s: never triggers even when VPN forced direct yield (`vpn_yielded = true`)
         assert!(!transport.slow_direct_under_vpn_stall(
             &challenged_status,
             Some((Duration::from_secs(1), "connecting")),
@@ -803,6 +821,19 @@
             true,
             true,
             true,
+            true,
+            true,
+        ));
+        // Physical NIC bypass active (`ech_active = true, vpn_yielded = false`): NEVER falsely blames VPN!
+        assert!(!transport.slow_direct_under_vpn_stall(
+            &challenged_status,
+            Some((Duration::from_secs(2), "connecting")),
+            Duration::from_secs(15),
+            true,
+            true,
+            true,
+            true,
+            false,
         ));
         // Wrong mode or no VPN/proxy: never triggers
         assert!(!transport.slow_direct_under_vpn_stall(
@@ -812,6 +843,8 @@
             true,
             false,
             true,
+            false,
+            true,
         ));
         assert!(!transport.slow_direct_under_vpn_stall(
             &challenged_status,
@@ -820,12 +853,16 @@
             true,
             true,
             false,
+            false,
+            true,
         ));
         // Tunnel already exchanged bytes (Turnstile widget is loading normally): never triggers
         assert!(!transport.slow_direct_under_vpn_stall(
             &challenged_status,
             Some((Duration::from_secs(2), "exchanged")),
             Duration::from_secs(10),
+            true,
+            true,
             true,
             true,
             true,
@@ -838,6 +875,8 @@
             true,
             true,
             true,
+            true,
+            true,
         ));
         assert!(!transport.slow_direct_under_vpn_stall(
             &json!({ "mainFrameChallenge": true, "cancelled": true }),
@@ -846,8 +885,10 @@
             true,
             true,
             true,
+            true,
+            true,
         ));
-        // >=8s on force_direct + active proxy/VPN while tunnel is still connecting/absent -> triggers bidirectional rescue
+        // >=8s on force_direct + active proxy/VPN when direct yielded (`vpn_yielded = true`) or ECH inactive -> triggers rescue
         assert!(transport.slow_direct_under_vpn_stall(
             &challenged_status,
             Some((Duration::from_secs(2), "connecting")),
@@ -855,6 +896,18 @@
             true,
             true,
             true,
+            true,
+            true,
+        ));
+        assert!(transport.slow_direct_under_vpn_stall(
+            &challenged_status,
+            Some((Duration::from_secs(2), "connecting")),
+            Duration::from_secs(8),
+            true,
+            true,
+            true,
+            false,
+            false,
         ));
         // Healthy established TLS tunnel gets 14s grace so normal 8-12s Turnstile loads don't false-alarm
         assert!(!transport.slow_direct_under_vpn_stall(
@@ -864,11 +917,15 @@
             true,
             true,
             true,
+            true,
+            true,
         ));
         assert!(transport.slow_direct_under_vpn_stall(
             &challenged_status,
             Some((Duration::from_secs(2), "established")),
             Duration::from_secs(14),
+            true,
+            true,
             true,
             true,
             true,
@@ -881,11 +938,15 @@
             true,
             true,
             true,
+            true,
+            true,
         ));
         assert!(!transport.slow_direct_under_vpn_stall(
             &challenged_status,
             None,
             Duration::from_secs(15),
+            true,
+            true,
             true,
             true,
             true,
@@ -3915,5 +3976,1033 @@
             poll_eval_count.load(Ordering::SeqCst),
             1,
             "404 circuit breaker must block any 2nd MessageBus network dispatch"
+        );
+    }
+
+    #[test]
+    fn silent_reading_sync_refresh_recovers_across_preemption_sticky_incumbent_and_stage2_purge() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        struct RecordingHost {
+            events: std::sync::Mutex<Vec<(String, Value)>>,
+        }
+        impl crate::host::CoreHostBackend for RecordingHost {
+            fn emit_json(&self, event: &str, payload: Value) {
+                self.events.lock().unwrap().push((event.to_string(), payload));
+            }
+            fn open_external_url(&self, _url: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn bridge_engine(&self) -> Option<Arc<BridgeEngine>> {
+                None
+            }
+        }
+        let rec_host = Arc::new(RecordingHost {
+            events: std::sync::Mutex::new(Vec::new()),
+        });
+        let host = CoreHostHandle::from_arc(rec_host.clone());
+
+        let mut st = PersistedState::default();
+        st.current_user = Some(
+            serde_json::from_value(json!({
+                "userId": 42, "username": "jedilus", "displayName": "Jedilus", "avatarTemplate": ""
+            }))
+            .unwrap(),
+        );
+        st.raw_cookies = "_t=tok_live_1; cf_clearance=cf_68a061".to_string();
+        let engine = Arc::new(BridgeEngine::new(st));
+        {
+            let mut inner = engine.inner.lock().unwrap();
+            inner.initialized = true;
+            inner.origin_ready = true;
+            inner.last_built_route_signature = "ech_wifi_sig".to_string();
+        }
+        // Seed sticky incumbent `cf_68a061` (healthy for GETs, rejected by POST /topics/timings)
+        engine
+            .cf_authority
+            .lock()
+            .unwrap()
+            .commit_verified_clearance("cf_68a061", now_epoch_ms());
+
+        // 3 hard timings challenges arrive while silent refresh is capable -> pill MUST stay deferred
+        assert!(!engine.note_timings_hard_challenge());
+        assert!(!engine.note_timings_hard_challenge());
+        assert!(!engine.note_timings_hard_challenge());
+
+        // 1) Attempt 1 is preempted mid-flight by a foreground request (`active_fg_requests = 1`)
+        {
+            let inner = engine.inner.lock().unwrap();
+            assert!(inner.screentrack.lock().unwrap().try_claim_silent_refresh(
+                "ech_wifi_sig",
+                now_epoch_ms() as i64,
+                true
+            ));
+        }
+        let eng_for_hook = Arc::clone(&engine);
+        let hook_preempt: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
+            Arc::new(move |method, _params| match method {
+                "cookies" => Ok(json!({
+                    "cookies": [
+                        { "name": "_t", "value": "tok_live_1", "domain": "linux.do", "hostOnly": true },
+                        { "name": "cf_clearance", "value": "cf_68a061", "domain": ".linux.do", "hostOnly": false }
+                    ]
+                })),
+                "navigate" => {
+                    // Simulate user tapping "热门" while `/challenge` is loading
+                    eng_for_hook.active_fg_requests.store(1, Ordering::SeqCst);
+                    Ok(json!({}))
+                }
+                _ => Ok(json!({})),
+            });
+        rt.block_on(TEST_NATIVE_CALL_HOOK.scope(hook_preempt, async {
+            engine.run_silent_reading_sync_refresh(&host).await;
+        }));
+        engine.active_fg_requests.store(0, Ordering::SeqCst);
+
+        // Preemption MUST NOT burn the 15-minute cooldown or pop the manual verify pill
+        {
+            let inner = engine.inner.lock().unwrap();
+            let sm = inner.screentrack.lock().unwrap();
+            assert_eq!(sm.last_silent_refresh_at_ms, 0);
+            assert!(sm.pending_silent_refresh);
+            assert!(!sm.reading_sync_verify_needed);
+        }
+
+        // 2) Attempt 2: Stage-1 reaches `origin404` WITH ONLY `cf_68a061` (stale ticket bypassed GET `/challenge`),
+        //    automatically runs Stage-2 `clearForumClearance` + `/challenge` reload, and mints `cf_9cbd61`
+        //    EVEN WHEN `cf_68a061` transiently coexists in the cookie jar!
+        {
+            let inner = engine.inner.lock().unwrap();
+            let mut sm = inner.screentrack.lock().unwrap();
+            sm.silent_refresh_retry_not_before_ms = 0;
+            assert!(sm.try_claim_silent_refresh("ech_wifi_sig", now_epoch_ms() as i64, true));
+        }
+        let cleared_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let cleared_for_hook = Arc::clone(&cleared_count);
+        let deduped_keep: Arc<StdMutex<Option<String>>> = Arc::new(StdMutex::new(None));
+        let deduped_for_hook = Arc::clone(&deduped_keep);
+        let hook_stage2: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
+            Arc::new(move |method, params| match method {
+                "cookies" => {
+                    if cleared_for_hook.load(Ordering::SeqCst) == 0 {
+                        Ok(json!({
+                            "cookies": [
+                                { "name": "_t", "value": "tok_live_1", "domain": "linux.do", "hostOnly": true },
+                                { "name": "cf_clearance", "value": "cf_68a061", "domain": ".linux.do", "hostOnly": false }
+                            ]
+                        }))
+                    } else {
+                        // Coexistence test: even if old `cf_68a061` AND new `cf_9cbd61` both appear,
+                        // silent refresh MUST pick `cf_9cbd61` and override sticky incumbent!
+                        Ok(json!({
+                            "cookies": [
+                                { "name": "_t", "value": "tok_live_1", "domain": "linux.do", "hostOnly": true },
+                                { "name": "cf_clearance", "value": "cf_68a061", "domain": ".linux.do", "hostOnly": false },
+                                { "name": "cf_clearance", "value": "cf_9cbd61", "domain": ".linux.do", "hostOnly": false }
+                            ]
+                        }))
+                    }
+                }
+                "clearForumClearance" => {
+                    let keep = params
+                        .get("keepValue")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if keep.is_empty() {
+                        cleared_for_hook.fetch_add(1, Ordering::SeqCst);
+                    } else {
+                        *deduped_for_hook.lock().unwrap() = Some(keep.to_string());
+                    }
+                    Ok(json!({}))
+                }
+                "status" => Ok(json!({ "interactiveRequired": false, "loading": false })),
+                "evaluate" => {
+                    let script = params["script"].as_str().unwrap_or("");
+                    if script.contains("/session/csrf.json") {
+                        return Ok(json!({ "ok": true, "csrf": "csrf_tok_ok" }));
+                    }
+                    if script.contains("origin404") {
+                        return Ok(json!({ "state": "origin404" }));
+                    }
+                    if script.contains("/__lindo_bridge__") {
+                        return Ok(json!("ok"));
+                    }
+                    Ok(json!(true))
+                }
+                _ => Ok(json!({})),
+            });
+        rt.block_on(TEST_NATIVE_CALL_HOOK.scope(hook_stage2, async {
+            engine.run_silent_reading_sync_refresh(&host).await;
+        }));
+
+        assert_eq!(
+            cleared_count.load(Ordering::SeqCst),
+            1,
+            "Stage-2 must clear stale forum clearance once when Stage-1 reached origin404 without rotation"
+        );
+        assert_eq!(
+            deduped_keep.lock().unwrap().as_deref(),
+            Some("cf_9cbd61"),
+            "Post-verify duplicate cf_clearance sweep must purge shadow copies while keeping winning cf_9cbd61"
+        );
+        assert_eq!(
+            engine.current_cf_clearance().as_deref(),
+            Some("cf_9cbd61"),
+            "Freshly minted cf_9cbd61 must promote over sticky incumbent cf_68a061"
+        );
+        let events = rec_host.events.lock().unwrap().clone();
+        assert!(
+            events.iter().any(|(ev, _)| ev == "lindo://reading-sync-recovered"),
+            "Must emit lindo://reading-sync-recovered after silent Stage-2 pass"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|(ev, val)| ev == "lindo://reading-sync-verify-needed" && *val == json!(true)),
+            "Must never flash manual verify pill when silent auto-pass succeeds"
+        );
+
+        // HarmonyOS hostOnly=true format compatibility check
+        let mut excl = std::collections::HashSet::new();
+        excl.insert("cf_old".to_string());
+        let harmony_cookies = json!({
+            "cookies": [
+                { "name": "cf_clearance", "value": "cf_old", "domain": "linux.do", "hostOnly": true },
+                { "name": "cf_clearance", "value": "cf_harmony_fresh", "domain": "linux.do", "hostOnly": true },
+                { "name": "cf_clearance", "value": "cf_sub", "domain": "connect.linux.do", "hostOnly": true }
+            ]
+        });
+        assert_eq!(
+            BridgeEngine::extract_fresh_forum_clearance_from_cookies_val(&harmony_cookies, &excl)
+                .as_deref(),
+            Some("cf_harmony_fresh")
+        );
+    }
+
+    #[test]
+    fn bdd_headless_auto_verify_single_flight_replays_once_without_popup_and_circuit_breaks_ineffective_clearance() {
+        struct RecordingHost {
+            events: std::sync::Mutex<Vec<(String, Value)>>,
+        }
+        impl crate::host::CoreHostBackend for RecordingHost {
+            fn emit_json(&self, event: &str, payload: Value) {
+                self.events.lock().unwrap().push((event.to_string(), payload));
+            }
+            fn open_external_url(&self, _url: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn bridge_engine(&self) -> Option<Arc<BridgeEngine>> {
+                None
+            }
+        }
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let rec_host = Arc::new(RecordingHost {
+            events: std::sync::Mutex::new(Vec::new()),
+        });
+        let host = CoreHostHandle::from_arc(rec_host.clone());
+
+        let mut st = PersistedState::default();
+        st.current_user = Some(
+            serde_json::from_value(json!({
+                "userId": 42, "username": "jedilus", "displayName": "Jedilus", "avatarTemplate": ""
+            }))
+            .unwrap(),
+        );
+        st.raw_cookies = "_t=tok_live_1; cf_clearance=cf_stale_1".to_string();
+        let engine = Arc::new(BridgeEngine::new(st));
+        {
+            let mut inner = engine.inner.lock().unwrap();
+            inner.initialized = true;
+            inner.origin_ready = true;
+            inner.last_built_route_signature = "ech_direct_rmnet0".to_string();
+        }
+
+        // Case A: Foreground `GET /latest.json` hits `403 cf-mitigated: challenge` ->
+        // runs HeadlessPopOnDemand auto-verify (`show` NEVER called!), mints `cf_fresh_auto_1`,
+        // replays `GET /latest.json` once, and returns `200 OK`!
+        let show_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fetch_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let cleared_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let minted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+        let show_c = Arc::clone(&show_calls);
+        let fetch_c = Arc::clone(&fetch_calls);
+        let clear_c = Arc::clone(&cleared_calls);
+        let minted_c = Arc::clone(&minted);
+        let hook_pass: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
+            Arc::new(move |method, params| match method {
+                "show" => {
+                    show_c.fetch_add(1, Ordering::SeqCst);
+                    Ok(json!({}))
+                }
+                "clearForumClearance" => {
+                    clear_c.fetch_add(1, Ordering::SeqCst);
+                    Ok(json!({}))
+                }
+                "navigate" => {
+                    minted_c.store(true, Ordering::SeqCst);
+                    Ok(json!({}))
+                }
+                "cookies" => {
+                    if minted_c.load(Ordering::SeqCst) {
+                        Ok(json!({
+                            "cookies": [
+                                { "name": "_t", "value": "tok_live_1", "domain": "linux.do", "hostOnly": true },
+                                { "name": "cf_clearance", "value": "cf_fresh_auto_1", "domain": ".linux.do", "hostOnly": false }
+                            ]
+                        }))
+                    } else {
+                        Ok(json!({
+                            "cookies": [
+                                { "name": "_t", "value": "tok_live_1", "domain": "linux.do", "hostOnly": true },
+                                { "name": "cf_clearance", "value": "cf_stale_1", "domain": ".linux.do", "hostOnly": false }
+                            ]
+                        }))
+                    }
+                }
+                "status" => Ok(json!({
+                    "loading": false,
+                    "interactiveRequired": false,
+                    "mainFrameChallenge": false,
+                    "observedMainFrameChallenge": true,
+                    "origin404": false,
+                    "mainFrameStatus": 200
+                })),
+                "evaluate" => {
+                    let script = params["script"].as_str().unwrap_or("");
+                    if script.contains("/__lindo_bridge__") {
+                        return Ok(json!("ok"));
+                    }
+                    if script.contains("https://linux.do/latest.json") {
+                        if !script.contains("targetDispatched") {
+                            // SiteWindow post-verify reprobe
+                            return Ok(json!({
+                                "onOrigin": true,
+                                "ok": true,
+                                "status": 200,
+                                "challenged": false,
+                                "challenge": "",
+                                "contentType": "application/json",
+                                "body": "{\"topic_list\":{\"topics\":[]}}"
+                            }));
+                        }
+                        let n = fetch_c.fetch_add(1, Ordering::SeqCst);
+                        if n == 0 {
+                            return Ok(json!({
+                                "status": 403,
+                                "challenge": "challenge",
+                                "contentType": "text/html",
+                                "body": "<html>Just a moment...</html>"
+                            }));
+                        }
+                        return Ok(json!({
+                            "status": 200,
+                            "challenge": "",
+                            "contentType": "application/json",
+                            "body": "{\"topic_list\":{\"topics\":[{\"id\":99}]}}"
+                        }));
+                    }
+                    if script.contains("/session/csrf.json") {
+                        return Ok(json!({
+                            "onOrigin": true,
+                            "ok": true,
+                            "status": 200,
+                            "challenged": false,
+                            "challenge": "",
+                            "contentType": "application/json",
+                            "csrf": "csrf_ok_1",
+                            "body": "{\"csrf\":\"csrf_ok_1\"}"
+                        }));
+                    }
+                    if script.contains("/session/current.json") {
+                        return Ok(json!({
+                            "status": 200,
+                            "challenge": "",
+                            "contentType": "application/json",
+                            "body": "{\"current_user\":{\"id\":42,\"username\":\"jedilus\"}}"
+                        }));
+                    }
+                    // SiteWindow forum verification DOM probe -> already landed on ready forum DOM after JS challenge!
+                    Ok(json!({
+                        "forum": true,
+                        "challenge": false,
+                        "state": "ready",
+                        "user": { "id": 42, "username": "jedilus" }
+                    }))
+                }
+                _ => Ok(json!({})),
+            });
+
+        let resp_ok = rt
+            .block_on(TEST_NATIVE_CALL_HOOK.scope(hook_pass, async {
+                engine
+                    .request_unlocked(&host, "https://linux.do/latest.json", "GET", None, None, false, None)
+                    .await
+            }))
+            .expect("headless auto-verify + 1x replay must succeed");
+        assert_eq!(resp_ok.status, 200);
+        assert!(!resp_ok.is_challenge);
+        assert_eq!(
+            show_calls.load(Ordering::SeqCst),
+            0,
+            "Non-interactive Cloudflare JS challenge MUST pass invisibly without calling `show`!"
+        );
+        let diag = resp_ok.diag.expect("diag must be populated");
+        assert!(diag.verify_attempted);
+        assert!(diag.silent_cf_revalidated);
+        assert!(!diag.ineffective_clearance);
+
+        // Case B: Interactive tag picker (`GET /tags/filter/search.json` with `Discourse-Background: true`)
+        // MUST NOT be blocked by `bg_challenge_until` (armed by timings 403), while still respecting
+        // real server `429` `background_read_wait_until`!
+        {
+            let mut inner = engine.inner.lock().unwrap();
+            inner.bg_challenge_until = Some(Instant::now() + Duration::from_secs(25));
+            inner.background_read_wait_until = None;
+        }
+        let mut bg_headers = std::collections::HashMap::new();
+        bg_headers.insert("Discourse-Background".to_string(), "true".to_string());
+        let hook_tags: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
+            Arc::new(move |method, params| match method {
+                "evaluate" => {
+                    let script = params["script"].as_str().unwrap_or("");
+                    if script.contains("/tags/filter/search.json") {
+                        return Ok(json!({
+                            "status": 200,
+                            "challenge": "",
+                            "contentType": "application/json",
+                            "body": "{\"results\":[{\"id\":1,\"name\":\"latex\",\"count\":88}]}"
+                        }));
+                    }
+                    Ok(json!({ "ok": true, "csrf": "csrf_ok_1" }))
+                }
+                _ => Ok(json!({})),
+            });
+        let tag_resp = rt
+            .block_on(TEST_NATIVE_CALL_HOOK.scope(hook_tags, async {
+                engine
+                    .request_unlocked(
+                        &host,
+                        "https://linux.do/tags/filter/search.json?q=latex&limit=8&categoryId=4&filterForInput=true",
+                        "GET",
+                        None,
+                        Some(bg_headers.clone()),
+                        false,
+                        None,
+                    )
+                    .await
+            }))
+            .expect("tag search must bypass bg_challenge_until");
+        assert_eq!(tag_resp.status, 200);
+        assert!(tag_resp.body.contains("latex"));
+
+        // Real server 429 (`background_read_wait_until`) MUST STILL throttle interactive tag search!
+        {
+            let mut inner = engine.inner.lock().unwrap();
+            inner.background_read_wait_until = Some(Instant::now() + Duration::from_secs(12));
+        }
+        let tag_throttled = rt
+            .block_on(async {
+                engine
+                    .request_unlocked(
+                        &host,
+                        "https://linux.do/tags/filter/search.json?q=latex&limit=8",
+                        "GET",
+                        None,
+                        Some(bg_headers),
+                        false,
+                        None,
+                    )
+                    .await
+            })
+            .expect("server 429 backoff returns synthetic 429");
+        assert_eq!(tag_throttled.status, 429);
+
+        // Case C: Multi-exit proxy / QUIC-vs-TCP split (`cf_clearance` rejected immediately on 1x replay)
+        // MUST trip the 60s `ineffective_clearance` circuit breaker instead of looping!
+        {
+            let mut inner = engine.inner.lock().unwrap();
+            inner.bg_challenge_until = None;
+            inner.background_read_wait_until = None;
+        }
+        // Reset recent-pass cache by advancing route signature to simulate a fresh multi-exit proxy session
+        engine.inner.lock().unwrap().last_built_route_signature = "proxy_tun_fakeip_198_18".to_string();
+        let hook_ineffective: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
+            Arc::new(move |method, params| match method {
+                "cookies" => Ok(json!({
+                    "cookies": [
+                        { "name": "_t", "value": "tok_live_1", "domain": "linux.do", "hostOnly": true },
+                        { "name": "cf_clearance", "value": "cf_split_exit_bad", "domain": ".linux.do", "hostOnly": false }
+                    ]
+                })),
+                "status" => Ok(json!({
+                    "loading": false,
+                    "interactiveRequired": false,
+                    "mainFrameChallenge": false,
+                    "observedMainFrameChallenge": true,
+                    "mainFrameStatus": 200
+                })),
+                "evaluate" => {
+                    let script = params["script"].as_str().unwrap_or("");
+                    if script.contains("/__lindo_bridge__") {
+                        return Ok(json!("ok"));
+                    }
+                    if script.contains("https://linux.do/categories.json") {
+                        if !script.contains("targetDispatched") {
+                            // SiteWindow reprobe passed on navigation exit A, while actual API fetch hits proxy exit B!
+                            return Ok(json!({
+                                "onOrigin": true,
+                                "ok": true,
+                                "status": 200,
+                                "challenged": false,
+                                "challenge": "",
+                                "contentType": "application/json",
+                                "body": "{\"category_list\":{}}"
+                            }));
+                        }
+                        // Both initial fetch AND post-pass 1x replay still receive 403 CF challenge!
+                        return Ok(json!({
+                            "status": 403,
+                            "challenge": "challenge",
+                            "contentType": "text/html",
+                            "body": "<html>Just a moment...</html>"
+                        }));
+                    }
+                    if script.contains("/session/csrf.json") {
+                        return Ok(json!({
+                            "onOrigin": true,
+                            "ok": true,
+                            "status": 200,
+                            "challenged": false,
+                            "challenge": "",
+                            "contentType": "application/json",
+                            "csrf": "csrf_ok_2",
+                            "body": "{\"csrf\":\"csrf_ok_2\"}"
+                        }));
+                    }
+                    if script.contains("/session/current.json") {
+                        return Ok(json!({
+                            "status": 200,
+                            "challenge": "",
+                            "contentType": "application/json",
+                            "body": "{\"current_user\":{\"id\":42,\"username\":\"jedilus\"}}"
+                        }));
+                    }
+                    Ok(json!({
+                        "forum": true,
+                        "challenge": false,
+                        "state": "ready",
+                        "user": { "id": 42, "username": "jedilus" }
+                    }))
+                }
+                _ => Ok(json!({})),
+            });
+        let resp_breaker = rt
+            .block_on(TEST_NATIVE_CALL_HOOK.scope(hook_ineffective, async {
+                engine
+                    .request_unlocked(&host, "https://linux.do/categories.json", "GET", None, None, false, None)
+                    .await
+            }))
+            .expect("must return bounded 403 challenge with ineffective_clearance breaker armed");
+        assert_eq!(resp_breaker.status, 403);
+        assert!(resp_breaker.is_challenge);
+        let b_diag = resp_breaker.diag.expect("breaker diag");
+        assert!(b_diag.verify_attempted);
+        assert!(b_diag.ineffective_clearance);
+        assert!(b_diag.verify_cooldown_ms >= 50_000);
+
+        // Case D: `SilentOnly` interactive tag search hitting `403` CF challenge when Turnstile
+        // requires user interaction (`interactiveRequired: true`) OR reaches `OriginReachedWithoutChallenge`
+        // MUST NEVER invoke `show`, NEVER emit `lindo://cf-origin-without-challenge` toast, and NEVER
+        // wipe active foreground `bootstrap_challenged` state!
+        rec_host.events.lock().unwrap().clear();
+        show_calls.store(0, Ordering::SeqCst);
+        {
+            let mut inner = engine.inner.lock().unwrap();
+            inner.last_built_route_signature = "silent_tag_search_route".to_string();
+            inner.bootstrap_challenged = true;
+            inner.cf_attention_notified = true;
+        }
+        let show_d = Arc::clone(&show_calls);
+        let hook_silent_non_pass: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
+            Arc::new(move |method, params| match method {
+                "show" => {
+                    show_d.fetch_add(1, Ordering::SeqCst);
+                    Ok(json!({}))
+                }
+                "cookies" => Ok(json!({
+                    "cookies": [
+                        { "name": "_t", "value": "tok_live_1", "domain": "linux.do", "hostOnly": true }
+                    ]
+                })),
+                "status" => Ok(json!({
+                    "loading": false,
+                    "interactiveRequired": false,
+                    "mainFrameChallenge": false,
+                    "observedMainFrameChallenge": false,
+                    "origin404": true,
+                    "mainFrameStatus": 404
+                })),
+                "evaluate" => {
+                    let script = params["script"].as_str().unwrap_or("");
+                    if script.contains("/tags/filter/search.json") {
+                        return Ok(json!({
+                            "status": 403,
+                            "challenge": "challenge",
+                            "contentType": "text/html",
+                            "body": "<html>Just a moment...</html>"
+                        }));
+                    }
+                    Ok(json!({ "origin404": true }))
+                }
+                _ => Ok(json!({})),
+            });
+        let mut bg_hdr_d = std::collections::HashMap::new();
+        bg_hdr_d.insert("Discourse-Background".to_string(), "true".to_string());
+        let resp_silent_fail = rt
+            .block_on(TEST_NATIVE_CALL_HOOK.scope(hook_silent_non_pass, async {
+                engine
+                    .request_unlocked(
+                        &host,
+                        "https://linux.do/tags/filter/search.json?q=rust&limit=8",
+                        "GET",
+                        None,
+                        Some(bg_hdr_d),
+                        false,
+                        None,
+                    )
+                    .await
+            }))
+            .expect("SilentOnly non-pass returns bounded 403 silently");
+        assert_eq!(resp_silent_fail.status, 403);
+        assert_eq!(show_calls.load(Ordering::SeqCst), 0);
+        let d_events = rec_host.events.lock().unwrap().clone();
+        assert!(
+            !d_events.iter().any(|(ev, _)| ev == "lindo://cf-origin-without-challenge"),
+            "SilentOnly non-pass MUST NEVER emit phantom cf-origin-without-challenge toast"
+        );
+        assert!(
+            engine.inner.lock().unwrap().bootstrap_challenged,
+            "SilentOnly OriginReachedWithoutChallenge MUST NOT wipe active foreground bootstrap_challenged"
+        );
+    }
+
+    #[test]
+    fn bdd_silent_reading_sync_native_status_404_fast_stage2_and_message_bus_isolation() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        struct LocalHost;
+        impl crate::host::CoreHostBackend for LocalHost {
+            fn emit_json(&self, _event: &str, _payload: Value) {}
+            fn open_external_url(&self, _url: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn bridge_engine(&self) -> Option<Arc<BridgeEngine>> {
+                None
+            }
+        }
+        let host = CoreHostHandle::from_arc(Arc::new(LocalHost));
+
+        let mut init = PersistedState::default();
+        init.current_user = Some(
+            serde_json::from_value(json!({
+                "userId": 42, "username": "jedilus", "displayName": "Jedilus", "avatarTemplate": ""
+            }))
+            .unwrap(),
+        );
+        init.raw_cookies = "_t=tok_live_1; cf_clearance=cf_get_only_old".to_string();
+        init.cf_clearance_updated_at_ms = now_epoch_ms();
+        let engine = Arc::new(BridgeEngine::new(init));
+        {
+            let mut inner = engine.inner.lock().unwrap();
+            inner.initialized = true;
+            inner.origin_ready = true;
+            inner.last_seeded_token = "tok_live_1".to_string();
+            inner.last_built_route_signature = "ech_android_sig".to_string();
+            let mut sm = inner.screentrack.lock().unwrap();
+            assert!(sm.try_claim_silent_refresh("ech_android_sig", now_epoch_ms() as i64, true));
+        }
+
+        // Verify MessageBus defers with `verifying` while `silent_reading_sync_active` is true
+        // (preventing MessageBus from polling on `/challenge` 404 and tripping `endpoint_unsupported`).
+        {
+            engine.inner.lock().unwrap().silent_reading_sync_active = true;
+            let mb_res = rt
+                .block_on(engine.poll_message_bus_isolated(
+                    &host,
+                    json!({
+                        "clientId": "abcdef0123456789abcdef0123456789",
+                        "channels": { "/notification/42": -1 },
+                        "foreground": true
+                    }),
+                ))
+                .unwrap();
+            assert_eq!(mb_res["deferred"], json!(true));
+            assert_eq!(mb_res["disabledReason"], json!("verifying"));
+            assert_eq!(mb_res["unsupported"], json!(false));
+            engine.inner.lock().unwrap().silent_reading_sync_active = false;
+        }
+
+        // Simulate Android Chromium minimal `/challenge` 404 page where JS probe returns `{ state: "waiting" }`
+        // (no `#data-preloaded`, no `navigation.responseStatus`), while native `status` reports `origin404: true, mainFrameStatus: 404`.
+        let stage2_purged = Arc::new(AtomicBool::new(false));
+        let purged_ref = Arc::clone(&stage2_purged);
+        let hook: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
+            Arc::new(move |method, params| match method {
+                "cookies" => {
+                    if !purged_ref.load(Ordering::SeqCst) {
+                        Ok(json!({
+                            "cookies": [
+                                { "name": "_t", "value": "tok_live_1", "domain": "linux.do", "hostOnly": true },
+                                { "name": "cf_clearance", "value": "cf_get_only_old", "domain": ".linux.do", "hostOnly": false }
+                            ]
+                        }))
+                    } else {
+                        Ok(json!({
+                            "cookies": [
+                                { "name": "_t", "value": "tok_live_1", "domain": "linux.do", "hostOnly": true },
+                                { "name": "cf_clearance", "value": "cf_post_fresh_249", "domain": ".linux.do", "hostOnly": false }
+                            ]
+                        }))
+                    }
+                }
+                "clearForumClearance" => {
+                    if params.get("keepValue").and_then(Value::as_str).unwrap_or("").is_empty() {
+                        purged_ref.store(true, Ordering::SeqCst);
+                    }
+                    Ok(json!({}))
+                }
+                "status" => Ok(json!({
+                    "interactiveRequired": false,
+                    "loading": false,
+                    "documentPending": false,
+                    "mainFrameChallenge": false,
+                    "origin404": true,
+                    "mainFrameStatus": 404
+                })),
+                "evaluate" => {
+                    let script = params["script"].as_str().unwrap_or("");
+                    if script.contains("/session/csrf.json") {
+                        return Ok(json!({ "ok": true, "csrf": "csrf_249_ok" }));
+                    }
+                    if script.contains("inspectDesktopVerificationDocument") {
+                        // Minimal Chromium 404 document: left previous page (`waiting`, NOT `leaving`),
+                        // relying on native `status.origin404` / `mainFrameStatus == 404`!
+                        return Ok(json!({ "state": "waiting" }));
+                    }
+                    Ok(json!("ok"))
+                }
+                _ => Ok(json!({})),
+            });
+
+        let started = Instant::now();
+        rt.block_on(TEST_NATIVE_CALL_HOOK.scope(hook, async {
+            engine.run_silent_reading_sync_refresh(&host).await;
+        }));
+        assert!(
+            started.elapsed() < Duration::from_secs(6),
+            "Silent ReadingSync must recognize native 404 and complete Stage-2 in <6s instead of timing out at 22s"
+        );
+        assert!(stage2_purged.load(Ordering::SeqCst));
+        assert_eq!(
+            engine.current_cf_clearance().as_deref(),
+            Some("cf_post_fresh_249")
+        );
+        assert!(!engine.inner.lock().unwrap().silent_reading_sync_active);
+    }
+
+    #[test]
+    fn bdd_post_login_and_post_verify_quiet_shield_defers_bg_herds_and_sweeps_shadow_cf_cookie() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        struct LocalHost;
+        impl crate::host::CoreHostBackend for LocalHost {
+            fn emit_json(&self, _event: &str, _payload: Value) {}
+            fn open_external_url(&self, _url: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn bridge_engine(&self) -> Option<Arc<BridgeEngine>> {
+                None
+            }
+        }
+        let host = CoreHostHandle::from_arc(Arc::new(LocalHost));
+
+        let mut init = PersistedState::default();
+        init.current_user = Some(
+            serde_json::from_value(json!({
+                "userId": 7, "username": "alice", "displayName": "Alice", "avatarTemplate": ""
+            }))
+            .unwrap(),
+        );
+        init.raw_cookies = "_t=tok_alice_1; cf_clearance=cf_win_domain".to_string();
+        let engine = BridgeEngine::new(init);
+        {
+            let mut inner = engine.inner.lock().unwrap();
+            inner.initialized = true;
+            inner.origin_ready = true;
+            inner.last_seeded_token = "tok_alice_1".to_string();
+        }
+
+        // 1. Login/OTP completion (`needs_user = true, saw_challenge = false`) MUST arm the 20s quiet shield
+        //    so `+1.3s` post-login `/chat/api/me/channels` & `MessageBus` never burst into `429`.
+        engine.apply_verified_site_window_cooldown_reset(true, false);
+        assert!(engine.inner.lock().unwrap().post_verify_bg_quiet_until.is_some());
+
+        let mb_grace = rt
+            .block_on(engine.poll_message_bus_isolated(
+                &host,
+                json!({
+                    "clientId": "abcdef0123456789abcdef0123456789",
+                    "channels": { "/notification/7": -1 },
+                    "foreground": true
+                }),
+            ))
+            .unwrap();
+        assert_eq!(mb_grace["deferred"], json!(true));
+        assert_eq!(mb_grace["disabledReason"], json!("post_verify_quiet"));
+
+        let mut bg_headers = std::collections::HashMap::new();
+        bg_headers.insert("Discourse-Background".to_string(), "true".to_string());
+        let chat_bg = rt
+            .block_on(engine.request_unlocked(
+                &host,
+                "https://linux.do/chat/api/me/channels",
+                "GET",
+                None,
+                Some(bg_headers.clone()),
+                false,
+                None,
+            ))
+            .unwrap();
+        assert_eq!(chat_bg.status, 429);
+        assert!(chat_bg.diag.as_ref().is_some_and(|d| d.local_cooldown));
+
+        let card_bg = rt
+            .block_on(engine.request_unlocked(
+                &host,
+                "https://linux.do/u/bob/card.json",
+                "GET",
+                None,
+                Some(bg_headers),
+                false,
+                None,
+            ))
+            .unwrap();
+        assert_eq!(card_bg.status, 429);
+        assert!(card_bg.diag.as_ref().is_some_and(|d| d.local_cooldown));
+
+        // 2. Shadow host-only `cf_clearance` alongside `.linux.do` winner triggers targeted dedupe preserving `_t`.
+        let swept_keep: Arc<StdMutex<Option<String>>> = Arc::new(StdMutex::new(None));
+        let swept_ref = Arc::clone(&swept_keep);
+        let hook_dedupe: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
+            Arc::new(move |method, params| match method {
+                "cookies" => Ok(json!({
+                    "cookies": [
+                        { "name": "_t", "value": "tok_alice_1", "domain": "linux.do", "hostOnly": true },
+                        { "name": "cf_clearance", "value": "cf_shadow_host", "domain": "linux.do", "hostOnly": true },
+                        { "name": "cf_clearance", "value": "cf_win_domain", "domain": ".linux.do", "hostOnly": false }
+                    ]
+                })),
+                "clearForumClearance" => {
+                    *swept_ref.lock().unwrap() = params
+                        .get("keepValue")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    Ok(json!({}))
+                }
+                _ => Ok(json!({})),
+            });
+        let has_t = rt
+            .block_on(TEST_NATIVE_CALL_HOOK.scope(hook_dedupe, async {
+                engine.sync_cookies_from_webkit(false).await
+            }))
+            .unwrap();
+        assert!(has_t);
+        assert_eq!(swept_keep.lock().unwrap().as_deref(), Some("cf_win_domain"));
+        let raw_after = engine.state.lock().unwrap().raw_cookies.clone();
+        assert!(raw_after.contains("_t=tok_alice_1"));
+        assert!(raw_after.contains("cf_clearance=cf_win_domain"));
+        assert!(!raw_after.contains("cf_shadow_host"));
+    }
+
+    #[test]
+    fn write_challenge_routes_directly_to_challenge_and_live_breakout_survives_navigation_aborts() {
+        struct LocalHost;
+        impl crate::host::CoreHostBackend for LocalHost {
+            fn emit_json(&self, _event: &str, _payload: Value) {}
+            fn open_external_url(&self, _url: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn bridge_engine(&self) -> Option<Arc<BridgeEngine>> {
+                None
+            }
+        }
+        let host = CoreHostHandle::from_arc(Arc::new(LocalHost));
+
+        let mut init = PersistedState::default();
+        init.current_user = Some(
+            serde_json::from_value(json!({
+                "userId": 7, "username": "jedilus", "displayName": "Jedilus", "avatarTemplate": ""
+            }))
+            .unwrap(),
+        );
+        init.raw_cookies = "_t=tok_reply_1; cf_clearance=cf_old_read_only".to_string();
+        let engine = BridgeEngine::new(init);
+        {
+            let mut inner = engine.inner.lock().unwrap();
+            inner.initialized = true;
+            inner.origin_ready = true;
+            inner.last_seeded_token = "tok_reply_1".to_string();
+        }
+        engine
+            .cf_authority
+            .lock()
+            .unwrap()
+            .note_challenged(Some("cf_old_read_only"));
+        // Record an unresolved foreground write challenge (`POST /posts.json` reply hit 403 challenge).
+        engine
+            .verify_coord
+            .lock()
+            .unwrap()
+            .note_write_challenge();
+
+        let navigated_urls: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
+        let nav_ref = Arc::clone(&navigated_urls);
+        let csrf_probe_calls = Arc::new(AtomicUsize::new(0));
+        let csrf_ref = Arc::clone(&csrf_probe_calls);
+        let challenge_navigated = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let nav_flag_for_nav = Arc::clone(&challenge_navigated);
+        let nav_flag_for_cookies = Arc::clone(&challenge_navigated);
+        let cleared_cf = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cleared_for_clear = Arc::clone(&cleared_cf);
+        let cleared_for_cookies = Arc::clone(&cleared_cf);
+
+        let hook: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
+            Arc::new(move |method, params| match method {
+                "init" | "show" | "hide" | "setVerifyMask" | "setRescueButton"
+                | "setCookies" => Ok(json!({})),
+                "clearForumClearance" => {
+                    cleared_for_clear.store(true, Ordering::SeqCst);
+                    Ok(json!({}))
+                }
+                "navigate" => {
+                    if let Some(u) = params.get("url").and_then(Value::as_str) {
+                        nav_ref.lock().unwrap().push(u.to_string());
+                        if u == "https://linux.do/challenge" {
+                            nav_flag_for_nav.store(true, Ordering::SeqCst);
+                        }
+                    }
+                    Ok(json!({}))
+                }
+                "status" => Ok(json!({
+                    "url": "https://linux.do/challenge",
+                    "loading": false,
+                    "cancelled": false,
+                    "originCommitted": false,
+                    "documentPending": false,
+                    "mainFrameStatus": 403,
+                    "mainFrameChallenge": true,
+                    "observedMainFrameChallenge": true,
+                    "origin404": false,
+                    "interactiveRequired": true
+                })),
+                "cookies" => {
+                    // Before navigating to `/challenge`, jar has `cf_old_read_only` (until cleared);
+                    // once `/challenge` loads, Turnstile mints `cf_fresh_post_1`.
+                    if nav_flag_for_cookies.load(Ordering::SeqCst) {
+                        Ok(json!({
+                            "cookies": [
+                                { "name": "_t", "value": "tok_reply_1", "domain": "linux.do", "hostOnly": true },
+                                { "name": "cf_clearance", "value": "cf_fresh_post_1", "domain": ".linux.do", "hostOnly": false }
+                            ]
+                        }))
+                    } else if cleared_for_cookies.load(Ordering::SeqCst) {
+                        Ok(json!({
+                            "cookies": [
+                                { "name": "_t", "value": "tok_reply_1", "domain": "linux.do", "hostOnly": true }
+                            ]
+                        }))
+                    } else {
+                        Ok(json!({
+                            "cookies": [
+                                { "name": "_t", "value": "tok_reply_1", "domain": "linux.do", "hostOnly": true },
+                                { "name": "cf_clearance", "value": "cf_old_read_only", "domain": ".linux.do", "hostOnly": false }
+                            ]
+                        }))
+                    }
+                }
+                "evaluate" => {
+                    let script = params.get("script").and_then(Value::as_str).unwrap_or("");
+                    if script.contains("/session/csrf.json") {
+                        let call_idx = csrf_ref.fetch_add(1, Ordering::SeqCst);
+                        // First 2 probes simulate mid-reload aborted fetch (`status: 0`), which
+                        // previously blacklisted `cf_fresh_post_1` after 2 ticks! 3rd probe succeeds.
+                        if call_idx < 2 {
+                            return Ok(json!({
+                                "onOrigin": true,
+                                "ok": false,
+                                "status": 0,
+                                "challenged": false
+                            }));
+                        }
+                        return Ok(json!({
+                            "onOrigin": true,
+                            "ok": true,
+                            "status": 200,
+                            "challenged": false
+                        }));
+                    }
+                    if script.contains("location.origin === 'https://linux.do'") {
+                        return Ok(json!(true));
+                    }
+                    Ok(json!({ "state": "ready" }))
+                }
+                _ => Ok(json!({})),
+            });
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let passed = rt
+            .block_on(TEST_NATIVE_CALL_HOOK.scope(hook, async {
+                engine
+                    .complete_site_window(
+                        &host,
+                        SiteWindow::Verification,
+                        true,
+                        false, // even without manual force_refresh, unresolved write challenge routes to `/challenge`!
+                        Some("https://linux.do/t/3438630"),
+                    )
+                    .await
+            }))
+            .unwrap();
+
+        assert!(passed, "expected live clearance breakout to succeed on 3rd probe after 2 navigation-aborted status=0 probes");
+        let navs = navigated_urls.lock().unwrap().clone();
+        assert_eq!(
+            navs.first().map(String::as_str),
+            Some("https://linux.do/challenge"),
+            "unresolved write challenge must open https://linux.do/challenge directly instead of GET /t/3438630 (got {navs:?})"
+        );
+        assert!(
+            csrf_probe_calls.load(Ordering::SeqCst) >= 3,
+            "expected at least 3 csrf probes (2 status=0 aborts + 1 settled 200)"
+        );
+        let committed_raw = engine.state.lock().unwrap().raw_cookies.clone();
+        assert!(
+            committed_raw.contains("cf_clearance=cf_fresh_post_1"),
+            "expected fresh POST-capable clearance committed into state, got {committed_raw}"
         );
     }

@@ -126,6 +126,9 @@ internal class AndroidLindoWebViewHost(
     @Volatile var cancelled: Boolean = false
     @Volatile var loading: Boolean = false
     @Volatile var currentUrl: String = ""
+    private val navEpoch = java.util.concurrent.atomic.AtomicLong(0L)
+
+    fun currentNavEpoch(): Long = navEpoch.get()
     @Volatile var processTerminated: Boolean = false
     @Volatile var origin404: Boolean = false
     @Volatile var interactiveRequired: Boolean = false
@@ -431,6 +434,7 @@ internal class AndroidLindoWebViewHost(
             "lindo://reading-sync-recovered" -> {
                 NetworkPolicyEngine.syncReadingSyncVerifyFromCore(false)
                 NetworkPolicyEngine.resetReadingSyncChallengeState(clearDismiss = false)
+                LinuxDoRepository.clearBackgroundChallengeCooldown(force = false)
                 LinuxDoRepository.clearReadingTimingsBackoff()
                 ScreenTrackEngine.clearSendBlock()
             }
@@ -654,6 +658,7 @@ internal class AndroidLindoWebViewHost(
     }
 
     fun notePageStarted(url: String?) {
+        navEpoch.incrementAndGet()
         consecutiveEvalTimeouts.set(0)
         val cleanUrl = url.orEmpty()
         if (cleanUrl.isNotBlank()) {
@@ -749,6 +754,7 @@ internal class AndroidLindoWebViewHost(
             mainFrameChallengeCount += 1
         }
         origin404 = false
+        originCommitted = false
         if (interactive) {
             interactiveRequired = true
             // C1: Never leave full-screen settle mask covering an interactive 2nd-stage Turnstile checkbox.
@@ -756,6 +762,36 @@ internal class AndroidLindoWebViewHost(
             runUiSafeStateWrite {
                 bridgeMaskVisible = false
             }
+        }
+    }
+
+    /**
+     * Marks a settled Discourse forum DOM (`#data-preloaded` / `header.d-header`) clean after a
+     * post-Turnstile HTTP 200 reload (where Android `WebViewClient` does not emit `onReceivedHttpError`,
+     * leaving `mainFrameStatus == 0`). Never clobbers `/challenge` 404 or any `>= 400` HTTP error.
+     */
+    fun noteOriginProbeClean(url: String?) {
+        val cleanUrl = url.orEmpty().trim()
+        if (cleanUrl.isNotBlank()) {
+            currentUrl = cleanUrl
+            if (modalVisible && isLiveReloadableLinuxDoUrl(cleanUrl)) modalUrl = cleanUrl
+            if (isAllowedLinuxDoUrl(cleanUrl)) {
+                runUiSafeStateWrite { bridgeCurrentUrl = cleanUrl }
+            }
+        }
+        if (origin404 || mainFrameStatus >= 400) {
+            loading = false
+            runUiSafeStateWrite { bridgeLoading = false }
+            return
+        }
+        mainFrameStatus = 200
+        mainFrameChallenge = false
+        interactiveRequired = false
+        origin404 = false
+        originCommitted = true
+        loading = false
+        runUiSafeStateWrite {
+            bridgeLoading = false
         }
     }
 
@@ -827,7 +863,11 @@ internal class AndroidLindoWebViewHost(
             origin404 = false
             originCommitted = false
         } else {
-            val lowerPath = runCatching { android.net.Uri.parse(cleanUrl).path?.lowercase().orEmpty() }.getOrDefault("")
+            val lowerPath = runCatching {
+                android.net.Uri.parse(cleanUrl).path
+            }.getOrNull()?.lowercase()
+                ?: runCatching { java.net.URI(cleanUrl).path?.lowercase() }.getOrNull()
+                .orEmpty()
             val isOriginChallenge404 = httpStatus == 404 && (lowerPath == "/challenge" || lowerPath == "/challenge/")
             origin404 = isOriginChallenge404
             if (isOriginChallenge404) {
@@ -1191,37 +1231,76 @@ $script
                                 val obj = elem as? JsonObject ?: continue
                                 val name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
                                 val value = obj["value"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                                if ((name != "_t" && name != "_forum_session") || value.isBlank()) continue
-                                val maxAge = if (name == "_t") "; Max-Age=5184000" else ""
-                                val spec = "$name=$value; Path=/$maxAge; Secure; HttpOnly; SameSite=Lax"
-                                runCatching { cm.setCookie("https://linux.do", spec) }
+                                if (value.isBlank()) continue
+                                if (name == "_t" || name == "_forum_session") {
+                                    val maxAge = if (name == "_t") "; Max-Age=5184000" else ""
+                                    val spec = "$name=$value; Path=/$maxAge; Secure; HttpOnly; SameSite=Lax"
+                                    runCatching { cm.setCookie("https://linux.do", spec) }
+                                } else if (name == "cf_clearance") {
+                                    val domain = obj["domain"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                                    val hostOnly = obj["hostOnly"]?.jsonPrimitive?.booleanOrNull
+                                        ?: (!domain.startsWith("."))
+                                    val domainAttr = if (hostOnly) "" else "; Domain=.linux.do"
+                                    val spec = "cf_clearance=$value$domainAttr; Path=/; Max-Age=39600; Secure; HttpOnly; SameSite=None"
+                                    runCatching { cm.setCookie("https://linux.do", spec) }
+                                }
                             }
                             runCatching { cm.flush() }
                         }
                         NativeLindoCoreBridge.completeWebViewCommand(reqId, true, "{}")
                     }
                     "clearForumClearance" -> {
+                        val keepValue = params["keepValue"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                         val customClear = onClearForumClearance
-                        if (customClear != null) {
+                        if (customClear != null && keepValue.isEmpty()) {
                             runCatching { customClear() }
                         } else {
                             runOnCookieIo {
                                 val cm = getCookieManager()
                                 val origins = listOf("https://linux.do", "https://www.linux.do")
-                                val specs = listOf(
+                                val hostOnlySpecs = listOf(
                                     "cf_clearance=; Max-Age=0; Path=/; Secure; HttpOnly",
                                     "cf_clearance=; Max-Age=0; Path=/; Secure",
                                     "cf_clearance=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=None; Partitioned",
-                                    "cf_clearance=; Max-Age=0; Path=/; Secure; SameSite=None; Partitioned",
+                                    "cf_clearance=; Max-Age=0; Path=/; Secure; SameSite=None; Partitioned"
+                                )
+                                val allSpecs = hostOnlySpecs + listOf(
                                     "cf_clearance=; Max-Age=0; Domain=.linux.do; Path=/; Secure; HttpOnly",
                                     "cf_clearance=; Max-Age=0; Domain=.linux.do; Path=/; Secure",
                                     "cf_clearance=; Max-Age=0; Domain=.linux.do; Path=/; Secure; HttpOnly; SameSite=None; Partitioned",
                                     "cf_clearance=; Max-Age=0; Domain=.linux.do; Path=/; Secure; SameSite=None; Partitioned",
                                     "cf_clearance=; Max-Age=0; Domain=linux.do; Path=/; Secure; HttpOnly"
                                 )
-                                for (origin in origins) {
-                                    for (spec in specs) {
-                                        runCatching { cm.setCookie(origin, spec) }
+                                if (keepValue.isNotEmpty()) {
+                                    for (origin in origins) {
+                                        for (spec in hostOnlySpecs) {
+                                            runCatching { cm.setCookie(origin, spec) }
+                                        }
+                                    }
+                                    val afterHostPurge = runCatching { cm.getCookie("https://linux.do").orEmpty() }.getOrDefault("")
+                                    val cfValues = afterHostPurge.split(';')
+                                        .map { it.trim() }
+                                        .filter { it.startsWith("cf_clearance=") }
+                                        .map { it.removePrefix("cf_clearance=").trim() }
+                                        .filter { it.isNotEmpty() }
+                                    if (cfValues.size != 1 || cfValues.first() != keepValue) {
+                                        for (origin in origins) {
+                                            for (spec in allSpecs) {
+                                                runCatching { cm.setCookie(origin, spec) }
+                                            }
+                                        }
+                                        runCatching {
+                                            cm.setCookie(
+                                                "https://linux.do",
+                                                "cf_clearance=$keepValue; Domain=.linux.do; Path=/; Max-Age=39600; Secure; HttpOnly; SameSite=None"
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    for (origin in origins) {
+                                        for (spec in allSpecs) {
+                                            runCatching { cm.setCookie(origin, spec) }
+                                        }
                                     }
                                 }
                                 runCatching { cm.flush() }

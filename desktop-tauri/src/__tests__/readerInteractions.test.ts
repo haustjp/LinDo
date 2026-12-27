@@ -916,7 +916,15 @@ describe("Regression Audit Fixes (#153/#154)", () => {
         onClose,
       })
     );
-    expect(el.querySelector('[data-testid="lightbox-counter"]')?.textContent).toBe("1 / 3");
+    const dock = el.querySelector<HTMLDivElement>('[data-testid="lightbox-bottom-dock"]');
+    expect(dock).not.toBeNull();
+    const capsule = dock?.querySelector<HTMLDivElement>('[data-testid="lightbox-pager-capsule"]');
+    const actionCapsule = dock?.querySelector<HTMLDivElement>('[data-testid="lightbox-action-capsule"]');
+    expect(capsule).not.toBeNull();
+    expect(actionCapsule).not.toBeNull();
+    expect(capsule?.querySelector('[data-testid="lightbox-prev"]')).not.toBeNull();
+    expect(capsule?.querySelector('[data-testid="lightbox-counter"]')?.textContent).toBe("1 / 3");
+    expect(capsule?.querySelector('[data-testid="lightbox-next"]')).not.toBeNull();
 
     act(() => {
       el.querySelector<HTMLButtonElement>('[data-testid="lightbox-next"]')?.click();

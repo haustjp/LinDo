@@ -995,3 +995,230 @@ fn bdd_decode_html_snippet_preserves_discourse_emoji_img_alt_shortcodes() {
         "标题 结束"
     );
 }
+
+#[test]
+fn bdd_network_matrix_no_false_vpn_nag_under_physical_bypass_and_0ms_multi_exit_proxy_lock_rescue() {
+    use lindo_core::domains::verify_routing::{
+        decide_in_place_network_switch, should_flag_slow_direct_under_vpn_stall,
+        should_offer_immediate_proxy_exit_lock_rescue, should_reveal_verify_window,
+        AutoVerifyWindowMode,
+    };
+    use lindo_core::net::challenge_classify::is_interactive_search_target;
+
+    // 1) Physical NIC bypass active (`ech_force_direct` + `ech_active=true` + `vpn_yielded=false`,
+    //    matching 18:16 log `bypassBound=true, iface=rmnet_data0`):
+    //    NEVER falsely blame the bypassed VPN or flash yellow `"切至代理优先"` even after 15s!
+    assert!(!should_flag_slow_direct_under_vpn_stall(
+        true,  // is_force_direct
+        true,  // proxy_or_vpn_active
+        true,  // ech_active (physical NIC bypass bound!)
+        false, // vpn_yielded
+        false,
+        false,
+        Some("connecting"),
+        15_000,
+        true,
+    ));
+    // Only when direct yielded to VPN (`vpn_yielded=true`, e.g. `bindErrno=64`) or ECH failed to
+    // activate (`ech_active=false`) does >=8s unexchanged direct-under-VPN trigger rescue:
+    assert!(should_flag_slow_direct_under_vpn_stall(
+        true,
+        true,
+        true,
+        true, // vpn_yielded = true!
+        false,
+        false,
+        Some("connecting"),
+        8_000,
+        true,
+    ));
+    assert!(should_flag_slow_direct_under_vpn_stall(
+        true,
+        true,
+        false, // ech_active = false!
+        false,
+        false,
+        false,
+        None,
+        8_500,
+        true,
+    ));
+
+    // 2) Multi-exit / QUIC-vs-TCP split proxy (`smart_auto` / `system_default`, `ech_active=false`,
+    //    matching 18:03 & 18:08 Clash/Mihomo `tun0` FakeIP `198.18.0.2` where `cf_clearance` was
+    //    rejected 1.6s–3.0s after solve):
+    //    `0ms` immediate rescue recommends `ech_force_direct` to lock single physical exit IP + TCP!
+    assert!(should_offer_immediate_proxy_exit_lock_rescue(
+        true,      // ech_supported
+        false,     // ech_active
+        false,     // vpn_yielded
+        true,      // proxy_or_vpn_active
+        true,      // saw_challenge
+        Some(3),   // solved Turnstile 3s ago and already challenged again!
+    ));
+    assert!(!should_offer_immediate_proxy_exit_lock_rescue(
+        true,
+        false,
+        false,
+        true,
+        true,
+        Some(120), // >60s old pass is normal expiry/PoP rotation, not immediate split-exit loop
+    ));
+    assert!(!should_offer_immediate_proxy_exit_lock_rescue(
+        true,
+        true, // already in ECH direct
+        false,
+        true,
+        true,
+        Some(2),
+    ));
+
+    for mode in ["smart_auto", "system_default"] {
+        let switch_card = decide_in_place_network_switch(
+            false,                   // is_background
+            false,                   // is_offline
+            403,                     // http_status
+            0,                       // retry_after_secs
+            true,                    // is_cf_challenge
+            "ineffective_clearance", // error_text (multi-exit / ineffective clearance marker)
+            true,                    // ech_supported
+            mode,                    // ech_mode (`smart_auto` AND `system_default`)
+            true,                    // proxy_or_vpn_active
+            false,                   // vpn_yielded
+        );
+        assert!(switch_card.show);
+        assert_eq!(
+            switch_card.recommended_mode, "ech_force_direct",
+            "mode={mode} under proxy_multi_exit must recommend ech_force_direct"
+        );
+        assert_eq!(
+            switch_card.reason, "proxy_multi_exit",
+            "expected proxy_multi_exit reason, got {}",
+            switch_card.reason
+        );
+    }
+
+    // 3) Interactive user-facing search & tag picker classifier (exempted from timings `bg_challenge_until`
+    //    and eligible for strictly silent `SilentOnly` recovery without stealing IME focus) —
+    //    covering BOTH wire endpoints AND all 6 Domain-8 `discourse/<op>` FFI targets!
+    for op_url in [
+        "https://linux.do/tags/filter/search.json?q=latex&limit=8&categoryId=4",
+        "https://linux.do/search/query.json?term=rust",
+        "https://linux.do/u/search/users.json?term=jed",
+        "https://linux.do/discourse/fetch_category_allowed_tags",
+        "https://linux.do/discourse/search_browse_tags",
+        "https://linux.do/discourse/search_community",
+        "https://linux.do/discourse/search_topics_for_link_picker",
+        "https://linux.do/discourse/search_mention_users",
+        "https://linux.do/discourse/search_directory_users",
+    ] {
+        assert!(
+            is_interactive_search_target("GET", op_url),
+            "expected interactive search target for {op_url}"
+        );
+        let ffi_res = lindo_core::net::command_dispatch::dispatch_sync_command(
+            "ug_is_interactive_search_target",
+            &serde_json::json!({ "method": "GET", "url": op_url }),
+        )
+        .unwrap();
+        assert_eq!(ffi_res, serde_json::json!(true), "FFI mismatch for {op_url}");
+    }
+    assert!(!is_interactive_search_target(
+        "POST",
+        "https://linux.do/topics/timings"
+    ));
+    assert!(!is_interactive_search_target(
+        "POST",
+        "https://linux.do/message-bus/abc/poll?dlp=t"
+    ));
+
+    // 4) IME typing guard in `HeadlessPopOnDemand`: while user is typing LaTeX in Composer,
+    //    even an interactive Turnstile challenge MUST NOT pop a modal and steal keyboard focus!
+    assert!(!should_reveal_verify_window(
+        AutoVerifyWindowMode::HeadlessPopOnDemand,
+        false,
+        true,
+        true,
+        false,
+        true, // typing_guard_active
+        20_000,
+    ));
+    assert!(should_reveal_verify_window(
+        AutoVerifyWindowMode::HeadlessPopOnDemand,
+        false,
+        true,
+        true,
+        false,
+        false, // not typing -> pops immediately at 0ms when interactive Turnstile is required!
+        0,
+    ));
+}
+
+#[test]
+fn bdd_write_challenge_and_post_pass_rechallenge_route_directly_to_challenge_and_reload_aborts_never_blacklist_fresh_clearance() {
+    use lindo_core::domains::verify_routing::{
+        classify_live_clearance_probe_failure, should_route_verification_directly_to_challenge,
+        LiveClearanceProbeFailureDisposition,
+    };
+
+    // 1) Routine first-time GET read challenge (`effective_force_refresh=false`, no write challenge,
+    //    no recent pass within 45s) keeps preferred forum URL so unchallenged HTML+API recovers fast.
+    assert!(!should_route_verification_directly_to_challenge(
+        false,
+        false,
+        None
+    ));
+    assert!(!should_route_verification_directly_to_challenge(
+        false,
+        false,
+        Some(90),
+    ));
+
+    // 2) Active `POST /posts.json` / write challenge OR `<45s` post-pass re-challenge MUST route
+    //    directly to `https://linux.do/challenge` so Cloudflare mints a POST-capable clearance in 1 hop.
+    assert!(should_route_verification_directly_to_challenge(
+        false,
+        true, // unresolved write challenge!
+        None,
+    ));
+    assert!(should_route_verification_directly_to_challenge(
+        false,
+        false,
+        Some(12), // re-challenged 12s after previous pass!
+    ));
+    assert!(should_route_verification_directly_to_challenge(
+        true,
+        false,
+        None,
+    ));
+
+    // 3) Mid-navigation aborted `fetch('/session/csrf.json')` (`status == 0`, `loading == true`,
+    //    or `eval_succeeded == false` while Turnstile reloads the document) MUST NEVER blacklist
+    //    a freshly minted `cf_clearance`!
+    assert_eq!(
+        classify_live_clearance_probe_failure(true, true, 0, false, false),
+        LiveClearanceProbeFailureDisposition::TransientNavigationIgnore
+    );
+    assert_eq!(
+        classify_live_clearance_probe_failure(true, true, 500, false, true),
+        LiveClearanceProbeFailureDisposition::TransientNavigationIgnore
+    );
+    assert_eq!(
+        classify_live_clearance_probe_failure(false, false, 0, false, false),
+        LiveClearanceProbeFailureDisposition::TransientNavigationIgnore
+    );
+    // Real HTTP challenge rejection blacklists immediately:
+    assert_eq!(
+        classify_live_clearance_probe_failure(true, true, 403, true, false),
+        LiveClearanceProbeFailureDisposition::BlacklistImmediately
+    );
+    assert_eq!(
+        classify_live_clearance_probe_failure(true, true, 429, false, false),
+        LiveClearanceProbeFailureDisposition::BlacklistImmediately
+    );
+    // Settled non-challenge non-OK HTTP response (e.g. 500) counts toward bounded attempts:
+    assert_eq!(
+        classify_live_clearance_probe_failure(true, true, 500, false, false),
+        LiveClearanceProbeFailureDisposition::CountFailureAttempt
+    );
+}

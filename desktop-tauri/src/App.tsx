@@ -93,7 +93,7 @@ import { deleteCloudDraft } from "./lib/drafts/api";
 import { desktopScreenTrack, flushTopicTimingsNow, pauseAndDropPendingTimings, resumeTimingsAfterVerify } from "./lib/timings/api";
 import { resetNotificationReadState, drainPendingMarkReads, getShortCachedUnreadCount, getLatestCachedUnreadNotification, invalidateNotificationShortCache, recordConfirmedTopicFloorForNotifications } from "./lib/notifications/api";
 import { evaluateAndNotifyMessages, resetLocalNotificationState } from "./lib/notifications/localSystemNotify";
-import { fetchCustomRangeTopTopics, fetchPostsByIds, fetchTopicDetail, fetchTopicFeed, fetchUserBadges, refreshCurrentUserSession, seedForumBadges } from "./lib/topics/api";
+import { fetchCustomRangeTopTopics, fetchPostsByIds, fetchTopicDetail, fetchTopicFeed, fetchUserBadges, readCachedUserBadges, refreshCurrentUserSession, seedForumBadges } from "./lib/topics/api";
 import { hasViewerParticipatedInTopic, isLotteryTopicTags } from "./lib/mappers/discourseMappers";
 import { openOrCreateDirectMessageChannel } from "./lib/posts/api";
 import { subscribeForumBadges, getForumBadges } from "./lib/notifications/forumBadges";
@@ -457,26 +457,57 @@ export const App: React.FC = () => {
     "NOTIFICATIONS" | "PM" | "CHAT" | null
   >(null);
   const [inspectedBadge, setInspectedBadge] = useState<GrantedBadge | null>(null);
+  const [lastVerifiedAtMs, setLastVerifiedAtMs] = useState<number | null>(null);
   const [profileBadges, setProfileBadges] = useState<GrantedBadge[]>([]);
   const [profileBadgesLoading, setProfileBadgesLoading] = useState(false);
-  const [profileBadgesLoadedOwner, setProfileBadgesLoadedOwner] = useState("");
+  const [profileBadgesAttemptedOwner, setProfileBadgesAttemptedOwner] = useState("");
+  const [badgeNetRetrySeq, setBadgeNetRetrySeq] = useState(0);
+  const profileBadgesHydratedOwnerRef = useRef<string>("");
   const profileBadgesOwnerRef = useRef<string>("");
   const profileBadgesInFlightOwnerRef = useRef<string>("");
   useEffect(() => {
+    const bumpOnNetworkRestore = () => {
+      const owner = isAuthorized ? (currentUser?.username?.trim() || "") : "";
+      if (owner && currentTab === "PROFILE" && profileBadgesOwnerRef.current !== owner) {
+        setBadgeNetRetrySeq((seq) => seq + 1);
+      }
+    };
+    window.addEventListener("online", bumpOnNetworkRestore);
+    let unlistenEch: (() => void) | null = null;
+    let alive = true;
+    void listen("lindo://ech-updated", bumpOnNetworkRestore)
+      .then((fn) => {
+        if (alive) unlistenEch = fn;
+        else fn();
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+      window.removeEventListener("online", bumpOnNetworkRestore);
+      unlistenEch?.();
+    };
+  }, [currentTab, isAuthorized, currentUser?.username]);
+  useEffect(() => {
     const owner = isAuthorized ? (currentUser?.username?.trim() || "") : "";
     if (!owner) {
+      profileBadgesHydratedOwnerRef.current = "";
       profileBadgesOwnerRef.current = "";
       profileBadgesInFlightOwnerRef.current = "";
       setProfileBadges([]);
-      setProfileBadgesLoadedOwner("");
+      setProfileBadgesAttemptedOwner("");
       setProfileBadgesLoading(false);
       return;
     }
-    if (profileBadgesOwnerRef.current && profileBadgesOwnerRef.current !== owner) {
+    const cached = readCachedUserBadges(owner);
+    if (profileBadgesHydratedOwnerRef.current !== owner) {
+      profileBadgesHydratedOwnerRef.current = owner;
       profileBadgesOwnerRef.current = "";
       profileBadgesInFlightOwnerRef.current = "";
-      setProfileBadges([]);
-      setProfileBadgesLoadedOwner("");
+      setProfileBadges(cached);
+      setProfileBadgesAttemptedOwner(cached.length > 0 ? owner : "");
+      setProfileBadgesLoading(false);
+    } else if (cached.length > 0 && profileBadgesOwnerRef.current !== owner) {
+      setProfileBadges((prev) => (prev.length > 0 ? prev : cached));
     }
     if (
       currentTab !== "PROFILE" ||
@@ -487,18 +518,24 @@ export const App: React.FC = () => {
     }
     let cancelled = false;
     profileBadgesInFlightOwnerRef.current = owner;
-    setProfileBadgesLoading(true);
-    fetchUserBadges(owner, true)
+    if (cached.length === 0) {
+      setProfileBadgesLoading(true);
+    }
+    // Visible PROFILE tab without cached badges MUST run as foreground (`background = false`)
+    // so it preempts background ReadingSync `/challenge` locks instead of starving for 22s.
+    fetchUserBadges(owner, cached.length > 0, true)
       .then((list) => {
         if (!cancelled && profileBadgesInFlightOwnerRef.current === owner) {
           profileBadgesOwnerRef.current = owner;
           setProfileBadges(list);
-          setProfileBadgesLoadedOwner(owner);
+          setProfileBadgesAttemptedOwner(owner);
         }
       })
       .catch(() => {
         if (!cancelled && profileBadgesInFlightOwnerRef.current === owner) {
-          setProfileBadgesLoadedOwner(owner);
+          // Exit loading skeleton to `[徽章 >]` fallback on cold failure while keeping
+          // `profileBadgesOwnerRef.current !== owner` eligible for post-verify / network-restore retry.
+          setProfileBadgesAttemptedOwner(owner);
         }
       })
       .finally(() => {
@@ -515,7 +552,7 @@ export const App: React.FC = () => {
         profileBadgesInFlightOwnerRef.current = "";
       }
     };
-  }, [currentTab, isAuthorized, currentUser?.username]);
+  }, [currentTab, isAuthorized, currentUser?.username, lastVerifiedAtMs, badgeNetRetrySeq]);
   const [lightboxState, setLightboxState] = useState<{
     src: string;
     images?: string[];
@@ -741,7 +778,6 @@ export const App: React.FC = () => {
   ]);
   const [siteWindowRescue, setSiteWindowRescue] = useState<SiteWindowRescueEvent | null>(null);
   const [rescueSwitching, setRescueSwitching] = useState(false);
-  const [lastVerifiedAtMs, setLastVerifiedAtMs] = useState<number | null>(null);
   const lastFeedSyncedAtRef = useRef<number>(Date.now());
   const backgroundPollInFlightRef = useRef(false);
   const feedPollSchedule = useRef({ resumeAt: 0, retryAt: 0, failures: 0 });
@@ -4986,7 +5022,7 @@ export const App: React.FC = () => {
                   isAuthorized &&
                   Boolean(currentUser?.username?.trim()) &&
                   profileBadges.length === 0 &&
-                  (profileBadgesLoading || profileBadgesLoadedOwner !== (currentUser?.username?.trim() || ""))
+                  (profileBadgesLoading || profileBadgesAttemptedOwner !== (currentUser?.username?.trim() || ""))
                 }
                 savedAccounts={savedAccounts}
                 preferences={preferences}

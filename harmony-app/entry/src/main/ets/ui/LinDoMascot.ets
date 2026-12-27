@@ -877,7 +877,11 @@ export struct LinDoLoadFailure {
 
         Row({ space: 4 }) {
           LinDoIcon({ name: 'Refresh', sizeVp: 13, color: this.palette.inkSecondary })
-          Text(this.actionLabel)
+          Text(
+            this.challengeRequired && (this.actionLabel === LinDoCopy.GO_VERIFY || this.actionLabel === '验证并继续')
+              ? LinDoCopy.RETRY
+              : this.actionLabel
+          )
             .fontSize(11.8)
             .fontWeight(FontWeight.Normal)
             .fontColor(this.palette.inkSecondary)

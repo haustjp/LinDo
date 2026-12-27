@@ -704,7 +704,7 @@ export struct DiscoverTabView {
       } else if ((this.hotChallenge || this.hotError.length > 0) && this.hotTop10().length === 0) {
         LinDoLoadFailure({
           message: this.hotError.length > 0 ? this.hotError : '需要完成站点安全验证',
-          actionLabel: this.hotChallenge ? LinDoCopy.GO_VERIFY : LinDoCopy.RETRY,
+          actionLabel: LinDoCopy.RETRY,
           palette: this.palette,
           compact: true,
           challengeRequired: this.hotChallenge,

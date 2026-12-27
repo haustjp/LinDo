@@ -456,9 +456,14 @@ describe("SideRail shield indicator, Settings manual verify, and zero-CLS image 
       expect(getComputedStyle(img).animationName).toBe("lindo-img-skeleton-shimmer");
       expect(getComputedStyle(img).backgroundRepeat).toBe("no-repeat");
 
+      // Default heavy-effects off (`lindo-reduce-motion`) keeps functional image skeleton shimmer active,
+      // while Lightweight theme (`lindo-theme-lightweight`) suppresses skeleton animation cleanly.
       root.classList.add("lindo-reduce-motion");
+      expect(getComputedStyle(img).animationName).toBe("lindo-img-skeleton-shimmer");
+      root.classList.add("lindo-theme-lightweight");
       expect(getComputedStyle(img).animationName).toBe("none");
       expect(getComputedStyle(img).backgroundPositionX).toBe("-100%");
+      root.classList.remove("lindo-theme-lightweight");
       root.classList.remove("lindo-reduce-motion");
 
       markCookedImageLoaded(img);

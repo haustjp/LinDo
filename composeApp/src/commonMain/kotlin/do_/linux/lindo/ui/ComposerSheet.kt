@@ -1333,7 +1333,7 @@ private fun ComposerSheetEffects(
             val selected = state.draftMeta.tags.associateWith { name ->
                 tagState.tagIds[name] ?: tagState.tagIds[name.lowercase()]
             }
-            val fetched = kotlinx.coroutines.withTimeoutOrNull(6_500L) {
+            val fetched = kotlinx.coroutines.withTimeoutOrNull(20_000L) {
                 LinuxDoRepository.fetchCategoryAllowedTags(
                     state.draftMeta.categoryId ?: config.initialCategoryId,
                     cleanQuery,

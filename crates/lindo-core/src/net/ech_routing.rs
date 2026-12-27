@@ -106,7 +106,7 @@ pub fn parse_chromium_major_version(raw: &str) -> i32 {
         return 0;
     }
     let lower = trimmed.to_ascii_lowercase();
-    for marker in ["chrome/", "crios/"] {
+    for marker in ["chrome/", "crios/", "edg/"] {
         if let Some(pos) = lower.find(marker) {
             let after = &trimmed[pos + marker.len()..];
             let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
@@ -131,6 +131,48 @@ pub fn parse_chromium_major_version(raw: &str) -> i32 {
         }
     }
     0
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuntimeBindErrnoDisposition {
+    Ignore,
+    /// Transient Doze UID-idle / radio-wake error (`ENONET=64`, `ENETUNREACH=101`), attempts 1..=2:
+    /// retry after 700ms without tearing down an active ECH Direct gateway.
+    RetryTransient,
+    /// Repeated `ENONET(64)` / `ENETUNREACH(101)` (attempt >= 3): temporarily yield for 15s TTL
+    /// and schedule automatic recovery probe.
+    YieldTemporary,
+    /// Permanent OS VPN Lockdown (`EPERM=1`, `EACCES=13`): yield physical NIC bypass until
+    /// VPN or interface handle changes.
+    YieldLockdown,
+}
+
+impl RuntimeBindErrnoDisposition {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ignore => "IGNORE",
+            Self::RetryTransient => "RETRY_TRANSIENT",
+            Self::YieldTemporary => "YIELD_TEMPORARY",
+            Self::YieldLockdown => "YIELD_LOCKDOWN",
+        }
+    }
+}
+
+pub fn classify_runtime_bind_errno(
+    errno: i32,
+    consecutive_transient_hits: u32,
+) -> RuntimeBindErrnoDisposition {
+    match errno {
+        1 | 13 => RuntimeBindErrnoDisposition::YieldLockdown,
+        64 | 101 => {
+            if consecutive_transient_hits <= 2 {
+                RuntimeBindErrnoDisposition::RetryTransient
+            } else {
+                RuntimeBindErrnoDisposition::YieldTemporary
+            }
+        }
+        _ => RuntimeBindErrnoDisposition::Ignore,
+    }
 }
 
 pub fn decide_ech_gateway_route_full(

@@ -28,6 +28,31 @@ static void purgeSharedStorageAuthCookies(BOOL includePendingOAuth) {
     }
 }
 
+static NSHTTPCookie *makeForumClearanceCookie(NSString *value, BOOL hostOnly) {
+    if (!value.length) return nil;
+    NSURL *originUrl = [NSURL URLWithString:@"https://linux.do/"];
+    NSString *domPart = hostOnly ? @"" : @"; Domain=.linux.do";
+    NSString *header = [NSString stringWithFormat:@"cf_clearance=%@; Path=/%@; Max-Age=39600; Secure; HttpOnly; SameSite=None", value, domPart];
+    NSArray<NSHTTPCookie *> *parsed = [NSHTTPCookie cookiesWithResponseHeaderFields:@{@"Set-Cookie": header} forURL:originUrl];
+    if (parsed.count > 0) {
+        return parsed.firstObject;
+    }
+    NSMutableDictionary *props = [NSMutableDictionary dictionaryWithDictionary:@{
+        NSHTTPCookieName: @"cf_clearance",
+        NSHTTPCookieValue: value,
+        NSHTTPCookiePath: @"/",
+        NSHTTPCookieSecure: @"TRUE",
+        @"HttpOnly": @"TRUE",
+        NSHTTPCookieExpires: [NSDate dateWithTimeIntervalSinceNow:39600]
+    }];
+    if (hostOnly) {
+        props[NSHTTPCookieOriginURL] = originUrl;
+    } else {
+        props[NSHTTPCookieDomain] = @".linux.do";
+    }
+    return [NSHTTPCookie cookieWithProperties:props];
+}
+
 static NSHTTPCookie *makeHostOnlyForumCookie(NSString *name, NSString *value, BOOL persistent) {
     if (!name.length || !value.length) return nil;
     NSURL *originUrl = [NSURL URLWithString:@"https://linux.do/"];
@@ -101,12 +126,46 @@ static void deleteBridgeCookies(WKWebsiteDataStore *data, BOOL (^matches)(NSHTTP
     });
 }
 
-static void clearForumClearance(WKWebsiteDataStore *data, dispatch_block_t done) {
-    deleteBridgeCookies(data, ^BOOL(NSHTTPCookie *cookie) {
-        NSString *domain = cookie.domain.lowercaseString;
-        return [cookie.name isEqualToString:@"cf_clearance"] &&
-            ([domain isEqualToString:@"linux.do"] || [domain isEqualToString:@".linux.do"]);
-    }, done);
+static void clearForumClearanceKeeping(WKWebsiteDataStore *data, NSString *keepValue, dispatch_block_t done) {
+    NSString *trimmedKeep = [keepValue isKindOfClass:NSString.class]
+        ? [keepValue stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
+        : @"";
+    if (trimmedKeep.length == 0) {
+        deleteBridgeCookies(data, ^BOOL(NSHTTPCookie *cookie) {
+            NSString *domain = cookie.domain.lowercaseString;
+            return [cookie.name isEqualToString:@"cf_clearance"] &&
+                ([domain isEqualToString:@"linux.do"] || [domain isEqualToString:@".linux.do"]);
+        }, done);
+        return;
+    }
+    readBridgeCookies(data, ^(NSArray<NSHTTPCookie *> *cookies) {
+        BOOL hasDomainWinner = NO;
+        for (NSHTTPCookie *cookie in cookies) {
+            NSString *domain = cookie.domain.lowercaseString;
+            if ([cookie.name isEqualToString:@"cf_clearance"] &&
+                [domain isEqualToString:@".linux.do"] &&
+                [cookie.value isEqualToString:trimmedKeep]) {
+                hasDomainWinner = YES;
+                break;
+            }
+        }
+        WKHTTPCookieStore *store = data.httpCookieStore;
+        dispatch_group_t group = dispatch_group_create();
+        for (NSHTTPCookie *cookie in cookies) {
+            NSString *domain = cookie.domain.lowercaseString;
+            if (![cookie.name isEqualToString:@"cf_clearance"] ||
+                !([domain isEqualToString:@"linux.do"] || [domain isEqualToString:@".linux.do"])) {
+                continue;
+            }
+            BOOL shouldKeep = [cookie.value isEqualToString:trimmedKeep] &&
+                (!hasDomainWinner || [domain isEqualToString:@".linux.do"]);
+            if (!shouldKeep) {
+                dispatch_group_enter(group);
+                [store deleteCookie:cookie completionHandler:^{ dispatch_group_leave(group); }];
+            }
+        }
+        dispatch_group_notify(group, dispatch_get_main_queue(), done);
+    });
 }
 
 static void clearAccountSubdomains(WKWebsiteDataStore *data, dispatch_block_t done) {
@@ -381,17 +440,29 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
         } else if ([method isEqualToString:@"setCookies"]) {
             purgeSharedStorageAuthCookies(NO);
             NSArray<NSDictionary *> *incoming = [p[@"cookies"] isKindOfClass:NSArray.class] ? p[@"cookies"] : @[];
-            NSMutableSet<NSString *> *targetNames = [NSMutableSet new];
+            NSMutableSet<NSString *> *targetAuthNames = [NSMutableSet new];
             NSMutableArray<NSHTTPCookie *> *canonicalCookies = [NSMutableArray new];
+            NSString *restoredCfValue = nil;
+            BOOL restoredCfHostOnly = NO;
             for (NSDictionary *item in incoming) {
                 NSString *name = item[@"name"];
                 NSString *val = item[@"value"];
-                if (![name isEqual:@"_t"] && ![name isEqual:@"_forum_session"]) continue;
                 if (![val isKindOfClass:NSString.class] || !val.length) continue;
+                if ([name isEqual:@"cf_clearance"]) {
+                    BOOL hostOnly = [item[@"hostOnly"] isKindOfClass:NSNumber.class] ? [item[@"hostOnly"] boolValue] : NO;
+                    NSHTTPCookie *cfCookie = makeForumClearanceCookie(val, hostOnly);
+                    if (cfCookie) {
+                        restoredCfValue = val;
+                        restoredCfHostOnly = hostOnly;
+                        [canonicalCookies addObject:cfCookie];
+                    }
+                    continue;
+                }
+                if (![name isEqual:@"_t"] && ![name isEqual:@"_forum_session"]) continue;
                 BOOL persistent = [name isEqualToString:@"_t"];
                 NSHTTPCookie *cookie = makeHostOnlyForumCookie(name, val, persistent);
                 if (cookie) {
-                    [targetNames addObject:name];
+                    [targetAuthNames addObject:name];
                     [canonicalCookies addObject:cookie];
                 }
             }
@@ -409,8 +480,11 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
                     dispatch_group_t delGroup = dispatch_group_create();
                     for (NSHTTPCookie *c in existing) {
                         NSString *dom = [c.domain hasPrefix:@"."] ? [c.domain substringFromIndex:1] : c.domain;
-                        BOOL isNonCanonical = [c.domain hasPrefix:@"."] || ![c.path isEqualToString:@"/"];
-                        if ([dom.lowercaseString isEqualToString:@"linux.do"] && [targetNames containsObject:c.name] && isNonCanonical) {
+                        if (![dom.lowercaseString isEqualToString:@"linux.do"]) continue;
+                        BOOL isNonCanonicalAuth = [targetAuthNames containsObject:c.name] && ([c.domain hasPrefix:@"."] || ![c.path isEqualToString:@"/"]);
+                        BOOL isStaleCf = restoredCfValue.length > 0 && [c.name isEqualToString:@"cf_clearance"] &&
+                            (![c.value isEqualToString:restoredCfValue] || ![c.path isEqualToString:@"/"] || ([c.domain hasPrefix:@"."] == restoredCfHostOnly));
+                        if (isNonCanonicalAuth || isStaleCf) {
                             dispatch_group_enter(delGroup);
                             [store deleteCookie:c completionHandler:^{ dispatch_group_leave(delGroup); }];
                         }
@@ -547,7 +621,8 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
                 });
             });
         } else if ([method isEqualToString:@"clearForumClearance"]) {
-            clearForumClearance(dataStore, ^{ sendReply(callback, request, @{}, nil); });
+            NSString *keepValue = [p[@"keepValue"] isKindOfClass:NSString.class] ? p[@"keepValue"] : nil;
+            clearForumClearanceKeeping(dataStore, keepValue, ^{ sendReply(callback, request, @{}, nil); });
         } else if ([method isEqualToString:@"clearCookies"] || [method isEqualToString:@"deleteCookie"]) {
             readBridgeCookies(dataStore, ^(NSArray<NSHTTPCookie *> *cookies) {
                 dispatch_group_t group = dispatch_group_create();

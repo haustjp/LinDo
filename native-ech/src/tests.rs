@@ -105,7 +105,7 @@ fn test_mitm_policy_excludes_turnstile_challenges() {
     assert!(!proxy::should_mitm_host("github.com"));
 }
 
-fn global_test_lock() -> &'static tokio::sync::Mutex<()> {
+pub(crate) fn global_test_lock() -> &'static tokio::sync::Mutex<()> {
     static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
@@ -3169,4 +3169,227 @@ fn test_fakeip_test_net_and_ipv6_ula_rejected_and_enetunreach_vs_rst_classificat
     assert!(!tls_upstream::is_upstream_reset_error(
         "Network unreachable (os error 101)"
     ));
+}
+
+#[test]
+fn test_doh_negative_consensus_protects_ech_from_domestic_stripping_and_prevents_single_nxdomain_poisoning() {
+    // AddressHints / Ipv4 (`allow_nodata_abort = true`): 2 negative votes abort blocked overseas upstreams
+    assert!(!doh::should_abort_wave_on_negative_consensus(true, 0, 0));
+    assert!(!doh::should_abort_wave_on_negative_consensus(true, 1, 0));
+    assert!(!doh::should_abort_wave_on_negative_consensus(true, 0, 1));
+    assert!(doh::should_abort_wave_on_negative_consensus(true, 2, 0));
+    assert!(doh::should_abort_wave_on_negative_consensus(true, 0, 2));
+    assert!(doh::should_abort_wave_on_negative_consensus(true, 1, 1));
+
+    // DnsGoal::Ech / QTYPE_HTTPS ECH probe (`allow_nodata_abort = false`):
+    // 2 domestic DoH servers stripping `SVC_PARAM_ECH` (`nodata_votes = 2`) MUST NOT abort reachable `1.1.1.1`!
+    assert!(!doh::should_abort_wave_on_negative_consensus(false, 0, 2));
+    assert!(!doh::should_abort_wave_on_negative_consensus(false, 1, 1));
+    assert!(doh::should_abort_wave_on_negative_consensus(false, 2, 0));
+}
+
+#[tokio::test]
+async fn test_race_fastest_cf_ip_prefers_low_tls_rtt_over_fast_tcp_synack_middlebox() {
+    let _serial = global_test_lock().lock().await;
+    let (ca_pem, ca_key) = ca::generate_root_ca_pem().unwrap();
+    let ca_auth = CaAuthority::from_pem(&ca_pem, &ca_key).unwrap();
+    let leaf = ca_auth.leaf_for_host("cloudflare-ech.com").unwrap();
+
+    let mut acc_builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls_server()).unwrap();
+    acc_builder.set_certificate(&leaf.cert).unwrap();
+    acc_builder.set_private_key(&leaf.key).unwrap();
+    let acceptor = Arc::new(acc_builder.build());
+
+    // Edge A (simulating distant EU `-AMS`/`-FRA` behind local TCP proxy/CGNAT):
+    // instant TCP accept (0ms), but slow TLS 1.3 ServerHello (420ms).
+    let slow_tls_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let slow_tls_addr = slow_tls_listener.local_addr().unwrap();
+    let acc_slow = Arc::clone(&acceptor);
+    let slow_task = tokio::spawn(async move {
+        if let Ok((tcp, _)) = slow_tls_listener.accept().await {
+            tokio::time::sleep(std::time::Duration::from_millis(420)).await;
+            let ssl = Ssl::new(acc_slow.context()).unwrap();
+            let mut tls = SslStream::new(ssl, tcp).unwrap();
+            let _ = Pin::new(&mut tls).accept().await;
+        }
+    });
+
+    // Edge B (simulating nearby `-HKG`/`-SJC`): slightly later TCP accept (25ms),
+    // but fast end-to-end TLS 1.3 handshake (total ~45ms).
+    let fast_tls_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let fast_tls_addr = fast_tls_listener.local_addr().unwrap();
+    let acc_fast = Arc::clone(&acceptor);
+    let fast_task = tokio::spawn(async move {
+        if let Ok((tcp, _)) = fast_tls_listener.accept().await {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            let ssl = Ssl::new(acc_fast.context()).unwrap();
+            let mut tls = SslStream::new(ssl, tcp).unwrap();
+            let _ = Pin::new(&mut tls).accept().await;
+        }
+    });
+
+    let mut conn_builder = SslConnector::builder(SslMethod::tls_client()).unwrap();
+    conn_builder.set_verify(SslVerifyMode::PEER);
+    let mut store = X509StoreBuilder::new().unwrap();
+    store
+        .add_cert(boring2::x509::X509::from_pem(ca_pem.as_bytes()).unwrap())
+        .unwrap();
+    conn_builder.set_verify_cert_store(store.build()).unwrap();
+    let connector = Arc::new(conn_builder.build());
+
+    let eu_ip = Ipv4Addr::new(172, 67, 150, 25);
+    let asia_ip = Ipv4Addr::new(104, 18, 10, 118);
+    let winner = doh::race_fastest_cf_ip_with_addrs(
+        &connector,
+        &[(eu_ip, slow_tls_addr), (asia_ip, fast_tls_addr)],
+        "cloudflare-ech.com",
+        std::time::Duration::from_millis(1000),
+        std::time::Duration::from_millis(1000),
+    )
+    .await;
+
+    assert_eq!(
+        winner,
+        Some(asia_ip),
+        "verified TLS RTT race must pick low-RTT TLS PoP over shallow TCP SYN-ACK"
+    );
+    slow_task.abort();
+    fast_task.abort();
+}
+
+#[tokio::test]
+async fn test_rfc9849_zero_doh_bootstrap_harvests_authenticated_retry_configs() {
+    let _serial = global_test_lock().lock().await;
+    // Build a real BoringSSL ECH server whose outer public_name certificate is `cloudflare-ech.com`
+    // and whose active ECH key (config_id = 7) differs from the client's bootstrap placeholder (config_id = 254).
+    let placeholder = doh::build_rfc9849_bootstrap_ech_config_list("cloudflare-ech.com");
+    assert!(tls_upstream::is_valid_ech_config_list(&placeholder));
+
+    // SSL_ECH_KEYS_add expects a single ECHConfig (starting with 0xfe0d, stripping u16 list_len).
+    let mut server_ech_cfg = placeholder[2..].to_vec();
+    server_ech_cfg[4] = 0x07; // active server config_id = 7 != placeholder 0xfe
+    let ech_key = base64::engine::general_purpose::STANDARD
+        .decode("nx3rjPVWNbMfaatuM+8AnorXKBktqxI3lEvHfD+pH4I=")
+        .unwrap();
+    // Derive matching X25519 public key into server_ech_cfg[9..41] via BoringSSL EVP_HPKE_KEY
+    let (up_ca_pem, up_ca_key) = ca::generate_root_ca_pem().unwrap();
+    let up_ca = CaAuthority::from_pem(&up_ca_pem, &up_ca_key).unwrap();
+    let outer_leaf = up_ca.leaf_for_host("cloudflare-ech.com").unwrap();
+    let mut acc_builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls_server()).unwrap();
+    acc_builder.set_certificate(&outer_leaf.cert).unwrap();
+    acc_builder.set_private_key(&outer_leaf.key).unwrap();
+    let acceptor = Arc::new(acc_builder.build());
+    unsafe {
+        boring_sys2::init();
+        let hpke_key = boring_sys2::EVP_HPKE_KEY_new();
+        assert_eq!(
+            boring_sys2::EVP_HPKE_KEY_init(
+                hpke_key,
+                boring_sys2::EVP_hpke_x25519_hkdf_sha256(),
+                ech_key.as_ptr(),
+                ech_key.len(),
+            ),
+            1
+        );
+        let mut pub_buf = [0u8; 32];
+        let mut pub_len = 0usize;
+        assert_eq!(
+            boring_sys2::EVP_HPKE_KEY_public_key(
+                hpke_key,
+                pub_buf.as_mut_ptr(),
+                &mut pub_len,
+                pub_buf.len(),
+            ),
+            1
+        );
+        assert_eq!(pub_len, 32);
+        server_ech_cfg[9..41].copy_from_slice(&pub_buf);
+
+        let ech_keys = boring_sys2::SSL_ECH_KEYS_new();
+        assert_eq!(
+            boring_sys2::SSL_ECH_KEYS_add(
+                ech_keys,
+                1,
+                server_ech_cfg.as_ptr(),
+                server_ech_cfg.len(),
+                hpke_key,
+            ),
+            1
+        );
+        assert_eq!(
+            boring_sys2::SSL_CTX_set1_ech_keys(acceptor.context().as_ptr() as *mut _, ech_keys),
+            1
+        );
+        boring_sys2::SSL_ECH_KEYS_free(ech_keys);
+        boring_sys2::EVP_HPKE_KEY_free(hpke_key);
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let srv_addr = listener.local_addr().unwrap();
+    let acc_srv = Arc::clone(&acceptor);
+    let srv_task = tokio::spawn(async move {
+        for _ in 0..2 {
+            let Ok((tcp, _)) = listener.accept().await else { break };
+            let ssl = Ssl::new(acc_srv.context()).unwrap();
+            let mut tls = SslStream::new(ssl, tcp).unwrap();
+            let _ = Pin::new(&mut tls).accept().await;
+        }
+    });
+
+    let mut conn_builder = SslConnector::builder(SslMethod::tls_client()).unwrap();
+    conn_builder.set_verify(SslVerifyMode::PEER);
+    let mut store = X509StoreBuilder::new().unwrap();
+    store
+        .add_cert(boring2::x509::X509::from_pem(up_ca_pem.as_bytes()).unwrap())
+        .unwrap();
+    conn_builder.set_verify_cert_store(store.build()).unwrap();
+    let connector = Arc::new(conn_builder.build());
+
+    let edge_ip = Ipv4Addr::new(104, 20, 16, 234);
+    let (harvested_ech_list, winner_ip) = doh::bootstrap_ech_via_retry_configs_with_addrs(
+        &connector,
+        &[(edge_ip, srv_addr)],
+        "cloudflare-ech.com",
+        "linux.do",
+        std::time::Duration::from_secs(2),
+        std::time::Duration::from_secs(2),
+    )
+    .await
+    .expect("RFC 9849 retry_configs bootstrap should harvest live server ECHConfigList");
+
+    assert_eq!(winner_ip, edge_ip);
+    assert!(tls_upstream::is_valid_ech_config_list(&harvested_ech_list));
+    assert_eq!(
+        harvested_ech_list[6], 0x07,
+        "harvested retry_configs must contain server's active config_id=7"
+    );
+
+    // Second handshake using the harvested retry_configs must achieve `ech_accepted() == true`!
+    let (tcp2, _) = net_bind::connect_tcp(srv_addr, std::time::Duration::from_secs(2))
+        .await
+        .unwrap();
+    let mut cfg2 = connector.configure().unwrap();
+    cfg2.set_ech_config_list(&harvested_ech_list).unwrap();
+    // Server cert in this test is `cloudflare-ech.com`; inner host with ECH accepted uses inner cert,
+    // so verify with `cloudflare-ech.com` inner host here to confirm ECH decryption succeeded!
+    let ssl2 = cfg2.into_ssl("cloudflare-ech.com").unwrap();
+    let mut tls2 = SslStream::new(ssl2, tcp2).unwrap();
+    Pin::new(&mut tls2).connect().await.unwrap();
+    assert!(
+        tls2.ssl().ech_accepted(),
+        "harvested retry_configs must produce an accepted ECH handshake"
+    );
+    srv_task.abort();
+}
+
+#[test]
+fn test_desktop_linux_tls_profile_uses_classic_gnutls_compatible_curves_without_permutation() {
+    let (permute, curves) = tls_upstream::desktop_linux_tls_profile();
+    assert!(
+        !permute,
+        "WebKit2GTK / GnuTLS does not permute TLS ClientHello extensions"
+    );
+    assert_eq!(curves, "X25519:P-256:P-384");
+    assert!(!curves.contains("MLKEM"));
+    assert!(!curves.contains("P-521"));
 }

@@ -360,15 +360,38 @@ class CommunityPanelUiTest {
             }
         }
         waitForIdle()
+        onNodeWithTag("lightbox_bottom_dock").assertExists()
+        onNodeWithTag("lightbox_pager_capsule").assertExists()
+        onNodeWithTag("lightbox_action_capsule").assertExists()
         onNodeWithText("1 / 3").assertExists()
+        // Dual Liquid Glass islands sit side-by-side on the SAME single bottom row (left pager, right actions)
+        val capsuleBounds = onNodeWithTag("lightbox_pager_capsule").fetchSemanticsNode().boundsInRoot
+        val actionBounds = onNodeWithTag("lightbox_action_capsule").fetchSemanticsNode().boundsInRoot
+        val prevBounds = onNodeWithTag("lightbox_prev_btn").fetchSemanticsNode().boundsInRoot
+        val nextBounds = onNodeWithTag("lightbox_next_btn").fetchSemanticsNode().boundsInRoot
+        assertTrue(capsuleBounds.top > 400f, "Liquid Glass pager capsule must sit in lower dock (top=${capsuleBounds.top})")
+        assertTrue(
+            kotlin.math.abs(capsuleBounds.top - actionBounds.top) < 8f,
+            "Pager and action capsules must sit on the same horizontal row (pagerTop=${capsuleBounds.top}, actionTop=${actionBounds.top})"
+        )
+        assertTrue(
+            capsuleBounds.right < actionBounds.left,
+            "Pager capsule must sit to the left of action capsule (pagerRight=${capsuleBounds.right}, actionLeft=${actionBounds.left})"
+        )
+        assertTrue(prevBounds.right < nextBounds.left, "Prev button must sit left of Next button inside capsule")
+        onNodeWithTag("lightbox_prev_btn").assertIsNotEnabled()
+        onNodeWithTag("lightbox_next_btn").assertIsEnabled()
+
         onNodeWithTag("lightbox_next_btn").performClick()
         waitUntil(timeoutMillis = 3000) {
             onAllNodesWithText("2 / 3").fetchSemanticsNodes().isNotEmpty()
         }
+        onNodeWithTag("lightbox_prev_btn").assertIsEnabled()
         onNodeWithTag("lightbox_horizontal_pager").performTouchInput { swipeLeft() }
         waitUntil(timeoutMillis = 3000) {
             onAllNodesWithText("3 / 3").fetchSemanticsNodes().isNotEmpty()
         }
+        onNodeWithTag("lightbox_next_btn").assertIsNotEnabled()
         onNodeWithTag("lightbox_horizontal_pager").performTouchInput { swipeRight() }
         waitUntil(timeoutMillis = 3000) {
             onAllNodesWithText("2 / 3").fetchSemanticsNodes().isNotEmpty()

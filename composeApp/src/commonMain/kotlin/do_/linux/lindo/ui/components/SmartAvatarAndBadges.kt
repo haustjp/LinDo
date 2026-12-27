@@ -133,6 +133,9 @@ fun SmartAvatar(
         if (effectiveTemplate.isBlank() && allowLookup) {
             val clean = username.trim().removePrefix("@")
             if (clean.isNotEmpty() && clean != "L" && !clean.startsWith("user_")) {
+                if (LinuxDoRepository.isPostVerifyBackgroundQuietActive()) {
+                    kotlinx.coroutines.delay(1_800L)
+                }
                 val resolved = LinuxDoRepository.resolveUserAvatarTemplate(clean)
                 cachedVisual = LinuxDoRepository.getCachedUserVisualMeta(clean)
                 if (!resolved.isNullOrBlank()) {
@@ -174,6 +177,11 @@ fun SmartAvatar(
     } else {
         false
     }
+    // Two-Tier Motion: 头像加载骨架屏属于基础功能态加载反馈，默认开启脉冲动效（仅轻量主题、系统减动效或高速滚动时静止）
+    val skeletonMotionAllowed = !isLightweight &&
+        do_.linux.lindo.ui.LocalLinDoAnimations.current &&
+        LocalWindowInfo.current.isWindowFocused &&
+        !LocalLinDoListScrolling.current
 
     val platformContext = LocalPlatformContext.current
     // Scrolling pauses the animated layer, not the static image's lifetime.
@@ -345,7 +353,7 @@ fun SmartAvatar(
                     AvatarSkeletonPlaceholder(
                         isDark = palette.isDark,
                         baseTint = palette.inkSecondary,
-                        animate = motionEnabled && failedAttempt < 2,
+                        animate = skeletonMotionAllowed && failedAttempt < 2,
                         modifier = Modifier.fillMaxSize()
                     )
                 }

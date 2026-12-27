@@ -113,7 +113,7 @@ import do_.linux.lindo.ui.components.LinDoIcons
 @Composable
 private fun Modifier.postImageSkeleton(palette: LinDoThemePalette): Modifier {
     val base = background(palette.subtleSurface.copy(alpha = 0.78f))
-    if (!LocalLinDoHeavyEffects.current || !LocalWindowInfo.current.isWindowFocused) return base
+    if (palette.isLightweight || !LocalLinDoAnimations.current || !LocalWindowInfo.current.isWindowFocused) return base
 
     val progress = rememberInfiniteTransition(label = "postImageLoading").animateFloat(
         initialValue = 0f,
@@ -2458,6 +2458,7 @@ private fun LightboxSlidePage(
             },
         contentAlignment = Alignment.Center
     ) {
+        val slideBottomPad = 72.dp
         if (!fullLoaded && previewUrl.isNotBlank() && previewUrl != displayUrl) {
             AsyncImage(
                 model = previewUrl,
@@ -2466,7 +2467,7 @@ private fun LightboxSlidePage(
                 filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 8.dp, vertical = 52.dp)
+                    .padding(start = 8.dp, end = 8.dp, top = 52.dp, bottom = slideBottomPad)
                     .graphicsLayer {
                         scaleX = appliedScale
                         scaleY = appliedScale
@@ -2491,7 +2492,7 @@ private fun LightboxSlidePage(
                 },
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 8.dp, vertical = 52.dp)
+                    .padding(start = 8.dp, end = 8.dp, top = 52.dp, bottom = slideBottomPad)
                     .graphicsLayer {
                         scaleX = appliedScale
                         scaleY = appliedScale
@@ -2506,6 +2507,116 @@ private fun LightboxSlidePage(
     }
 }
 
+private fun Modifier.lightboxLiquidGlassSurface(isLightweight: Boolean): Modifier {
+    val shape = if (isLightweight) RoundedCornerShape(6.dp) else CircleShape
+    return if (isLightweight) {
+        this
+            .clip(shape)
+            .background(Color(0xE61A1D24))
+            .border(1.dp, Color.White.copy(alpha = 0.28f), shape)
+    } else {
+        this
+            .shadow(elevation = 14.dp, shape = shape, clip = false, ambientColor = Color.Black, spotColor = Color.Black)
+            .clip(shape)
+            .background(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0xC22D3546),
+                        Color(0xB3161B26)
+                    )
+                )
+            )
+            .border(
+                width = 0.85.dp,
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.40f),
+                        Color.White.copy(alpha = 0.14f)
+                    )
+                ),
+                shape = shape
+            )
+    }
+}
+
+@Composable
+private fun LightboxLiquidGlassPagerCapsule(
+    currentIndex: Int,
+    totalCount: Int,
+    isLightweight: Boolean,
+    onPrev: () -> Unit,
+    onNext: () -> Unit
+) {
+    val canPrev = currentIndex > 0
+    val canNext = currentIndex < totalCount - 1
+
+    Row(
+        modifier = Modifier
+            .testTag("lightbox_pager_capsule")
+            .height(44.dp)
+            .lightboxLiquidGlassSurface(isLightweight)
+            .pointerInput(Unit) { detectTapGestures { } }
+            .padding(horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .testTag("lightbox_prev_btn")
+                .clickable(
+                    enabled = canPrev,
+                    onClickLabel = LinDoReaderCopy.PREV_IMAGE_DESC.text,
+                    onClick = onPrev
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = LinDoIcons.ArrowLeft,
+                contentDescription = LinDoReaderCopy.PREV_IMAGE_DESC.text,
+                tint = if (canPrev) Color.White else Color.White.copy(alpha = 0.28f),
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        Box(
+            modifier = Modifier
+                .testTag("lightbox_page_indicator")
+                .widthIn(min = 48.dp)
+                .padding(horizontal = 4.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "${currentIndex + 1} / $totalCount",
+                color = Color.White,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .testTag("lightbox_next_btn")
+                .clickable(
+                    enabled = canNext,
+                    onClickLabel = LinDoReaderCopy.NEXT_IMAGE_DESC.text,
+                    onClick = onNext
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = LinDoIcons.ArrowRight,
+                contentDescription = LinDoReaderCopy.NEXT_IMAGE_DESC.text,
+                tint = if (canNext) Color.White else Color.White.copy(alpha = 0.28f),
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PostImageLightboxDialog(
     gallery: PostBlockNode.ImageGallery,
@@ -2544,6 +2655,7 @@ internal fun PostImageLightboxDialog(
     val fullUrl = gallery.fullUrls.getOrElse(currentIndex) { previewUrl }.ifBlank { previewUrl }
     val rawCaption = gallery.captions.getOrNull(currentIndex).orEmpty().trim()
     val backdropAlpha = (0.92f * (1f - (dismissDragY / 720f).coerceIn(0f, 0.7f))).coerceIn(0.28f, 0.92f)
+    val isLightweight = LocalPalette.current.isLightweight
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -2613,7 +2725,7 @@ internal fun PostImageLightboxDialog(
                 )
             }
 
-            // Top bar: gallery index / caption, zoom reset chip, Close button
+            // Top bar: caption, zoom reset chip, Close button
             Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -2622,22 +2734,6 @@ internal fun PostImageLightboxDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (totalCount > 1) {
-                    Box(
-                        modifier = Modifier
-                            .testTag("lightbox_page_indicator")
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color.White.copy(alpha = 0.14f))
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
-                    ) {
-                        Text(
-                            text = "${currentIndex + 1} / $totalCount",
-                            color = Color.White.copy(alpha = 0.92f),
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
                 if (rawCaption.isNotBlank()) {
                     Text(
                         text = rawCaption,
@@ -2686,55 +2782,7 @@ internal fun PostImageLightboxDialog(
                 }
             }
 
-            // Prev / Next arrows for multi-image galleries
-            if (totalCount > 1) {
-                if (currentIndex > 0) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .padding(start = 14.dp)
-                            .size(42.dp)
-                            .testTag("lightbox_prev_btn")
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.16f))
-                            .clickable {
-                                pagerScope.launch { pagerState.animateScrollToPage(currentIndex - 1) }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = LinDoIcons.ArrowLeft,
-                            contentDescription = LinDoReaderCopy.PREV_IMAGE_DESC.text,
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-                if (currentIndex < totalCount - 1) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .padding(end = 14.dp)
-                            .size(42.dp)
-                            .testTag("lightbox_next_btn")
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.16f))
-                            .clickable {
-                                pagerScope.launch { pagerState.animateScrollToPage(currentIndex + 1) }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = LinDoIcons.ArrowRight,
-                            contentDescription = LinDoReaderCopy.NEXT_IMAGE_DESC.text,
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-            }
-
-            // Bottom subtle action bar (Copy Link + Save to Gallery + Open Original)
+            // Bottom dual-island Liquid Glass dock (single horizontal row: left pager capsule, right action capsule)
             val saveScope = rememberCoroutineScope()
             var savingImage by remember(currentIndex) { mutableStateOf(false) }
             var saveToast by remember(currentIndex) { mutableStateOf<String?>(null) }
@@ -2747,9 +2795,10 @@ internal fun PostImageLightboxDialog(
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 saveToast?.let { toast ->
                     Text(
@@ -2764,101 +2813,119 @@ internal fun PostImageLightboxDialog(
                             .padding(horizontal = 12.dp, vertical = 5.dp)
                     )
                 }
-                Row(
+                FlowRow(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(Color.White.copy(alpha = 0.14f))
-                        .border(0.5.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(22.dp))
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        .fillMaxWidth()
+                        .testTag("lightbox_bottom_dock"),
+                    horizontalArrangement = if (totalCount > 1) {
+                        Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)
+                    } else {
+                        Arrangement.Center
+                    },
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .clickable(
-                                onClickLabel = if (copiedLink) LinDoReaderCopy.IMAGE_LINK_COPIED.text else LinDoReaderCopy.COPY_IMAGE_LINK.text
-                            ) {
-                                clipboard.setText(AnnotatedString(fullUrl))
-                                copiedLink = true
+                    if (totalCount > 1) {
+                        LightboxLiquidGlassPagerCapsule(
+                            currentIndex = currentIndex,
+                            totalCount = totalCount,
+                            isLightweight = isLightweight,
+                            onPrev = {
+                                if (currentIndex > 0) {
+                                    pagerScope.launch { pagerState.animateScrollToPage(currentIndex - 1) }
+                                }
                             },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (copiedLink) LinDoIcons.Check else LinDoIcons.Link,
-                            contentDescription = if (copiedLink) LinDoReaderCopy.IMAGE_LINK_COPIED.text else LinDoReaderCopy.COPY_IMAGE_LINK.text,
-                            tint = if (copiedLink) Color(0xFFF5C451) else Color.White,
-                            modifier = Modifier.size(17.dp)
+                            onNext = {
+                                if (currentIndex < totalCount - 1) {
+                                    pagerScope.launch { pagerState.animateScrollToPage(currentIndex + 1) }
+                                }
+                            }
                         )
                     }
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .width(0.5.dp)
-                            .height(16.dp)
-                            .background(Color.White.copy(alpha = 0.25f))
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .testTag("lightbox_save_image_btn")
-                            .clickable(enabled = !savingImage, onClickLabel = "保存图片") {
-                                val saver = PlatformRichMediaBridge.saveImageToGallery
-                                if (saver == null) {
-                                    clipboard.setText(AnnotatedString(fullUrl))
-                                    saveToast = "已复制图片链接"
-                                    return@clickable
-                                }
-                                savingImage = true
-                                val suggestedName = fullUrl.substringAfterLast('/').substringBefore('?').ifBlank { "lindo_image.jpg" }
-                                saveScope.launch {
-                                    val res = runCatching { saver(fullUrl, suggestedName) }.getOrElse { Result.failure(it) }
-                                    savingImage = false
-                                    saveToast = res.fold(
-                                        onSuccess = { it.ifBlank { "已保存到相册 Pictures/LinDo" } },
-                                        onFailure = { err -> err.message?.takeIf { it.isNotBlank() } ?: "保存图片失败" }
-                                    )
-                                }
-                            },
-                        contentAlignment = Alignment.Center
+                            .testTag("lightbox_action_capsule")
+                            .height(44.dp)
+                            .lightboxLiquidGlassSurface(isLightweight)
+                            .pointerInput(Unit) { detectTapGestures { } }
+                            .padding(horizontal = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        if (savingImage) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(15.dp),
-                                strokeWidth = 1.8.dp,
-                                color = Color.White
-                            )
-                        } else {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .clickable(
+                                    onClickLabel = if (copiedLink) LinDoReaderCopy.IMAGE_LINK_COPIED.text else LinDoReaderCopy.COPY_IMAGE_LINK.text
+                                ) {
+                                    clipboard.setText(AnnotatedString(fullUrl))
+                                    copiedLink = true
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
                             Icon(
-                                imageVector = LinDoIcons.Download,
-                                contentDescription = "保存图片",
-                                tint = Color.White,
+                                imageVector = if (copiedLink) LinDoIcons.Check else LinDoIcons.Link,
+                                contentDescription = if (copiedLink) LinDoReaderCopy.IMAGE_LINK_COPIED.text else LinDoReaderCopy.COPY_IMAGE_LINK.text,
+                                tint = if (copiedLink) Color(0xFFF5C451) else Color.White,
                                 modifier = Modifier.size(17.dp)
                             )
                         }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .width(0.5.dp)
-                            .height(16.dp)
-                            .background(Color.White.copy(alpha = 0.25f))
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .clickable(onClickLabel = LinDoReaderCopy.OPEN_ORIGINAL_IN_BROWSER.text) {
-                                onOpenLink(fullUrl)
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = LinDoIcons.ExternalLink,
-                            contentDescription = LinDoReaderCopy.OPEN_ORIGINAL_IN_BROWSER.text,
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .testTag("lightbox_save_image_btn")
+                                .clickable(enabled = !savingImage, onClickLabel = "保存图片") {
+                                    val saver = PlatformRichMediaBridge.saveImageToGallery
+                                    if (saver == null) {
+                                        clipboard.setText(AnnotatedString(fullUrl))
+                                        saveToast = "已复制图片链接"
+                                        return@clickable
+                                    }
+                                    savingImage = true
+                                    val suggestedName = fullUrl.substringAfterLast('/').substringBefore('?').ifBlank { "lindo_image.jpg" }
+                                    saveScope.launch {
+                                        val res = runCatching { saver(fullUrl, suggestedName) }.getOrElse { Result.failure(it) }
+                                        savingImage = false
+                                        saveToast = res.fold(
+                                            onSuccess = { it.ifBlank { "已保存到相册 Pictures/LinDo" } },
+                                            onFailure = { err -> err.message?.takeIf { it.isNotBlank() } ?: "保存图片失败" }
+                                        )
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (savingImage) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(15.dp),
+                                    strokeWidth = 1.8.dp,
+                                    color = Color.White
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = LinDoIcons.Download,
+                                    contentDescription = "保存图片",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .clickable(onClickLabel = LinDoReaderCopy.OPEN_ORIGINAL_IN_BROWSER.text) {
+                                    onOpenLink(fullUrl)
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = LinDoIcons.ExternalLink,
+                                contentDescription = LinDoReaderCopy.OPEN_ORIGINAL_IN_BROWSER.text,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
             }

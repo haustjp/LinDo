@@ -754,6 +754,37 @@ pub(crate) fn should_resolve_short_attachment(result: &SiteAttachmentDownloadRes
         )
 }
 
+/// Strips Cloudflare JA4/TLS-fingerprint-bound cookies (`cf_clearance`, `__cf_bm`, `_cfuvid`, `cf_chl_rc_*`)
+/// when Stage 2 `reqwest` runs directly over non-ECH rustls/native-tls (`!ech_active`), preventing
+/// Cloudflare from flagging a browser-bound `cf_clearance` replayed from a non-browser TLS fingerprint
+/// while still preserving Discourse `_t` session authentication.
+pub(crate) fn sanitize_attachment_cookie_header_for_transport(
+    raw_cookie_header: &str,
+    ech_active: bool,
+) -> String {
+    if ech_active || raw_cookie_header.trim().is_empty() {
+        return raw_cookie_header.to_string();
+    }
+    raw_cookie_header
+        .split(';')
+        .map(str::trim)
+        .filter(|pair| {
+            if pair.is_empty() {
+                return false;
+            }
+            let name = pair
+                .split_once('=')
+                .map(|(k, _)| k.trim())
+                .unwrap_or(pair);
+            !name.eq_ignore_ascii_case("cf_clearance")
+                && !name.eq_ignore_ascii_case("__cf_bm")
+                && !name.eq_ignore_ascii_case("_cfuvid")
+                && !name.to_ascii_lowercase().starts_with("cf_chl_rc")
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 pub(crate) fn build_attachment_http_client(user_agent: &str, use_ech_proxy: bool) -> Result<reqwest::Client, String> {
     let ua = if user_agent.trim().is_empty() {
         concat!("Lindo-Desktop/", env!("CARGO_PKG_VERSION"))
@@ -1264,11 +1295,14 @@ pub async fn download_and_open_site_attachment(
         ech_desktop::windows_webview_gateway_port(),
     );
     let client = build_attachment_http_client(&snapshot.user_agent, ech_active)?;
+    let mut effective_snapshot = snapshot.clone();
+    effective_snapshot.cookie_header =
+        sanitize_attachment_cookie_header_for_transport(&snapshot.cookie_header, ech_active);
 
     let lookup_host = tauri_host(&app);
     let lookup_app = &lookup_host;
     let mut http_result =
-        download_attachment_with_lookup(&client, &parsed_url, &snapshot, &stage_dir, |key| async move {
+        download_attachment_with_lookup(&client, &parsed_url, &effective_snapshot, &stage_dir, |key| async move {
             engine.resolve_upload_short_url(lookup_app, &key).await
         })
         .await?;
@@ -1331,5 +1365,25 @@ pub async fn download_and_open_site_attachment(
     }
 
     Ok(http_result)
+}
+
+#[cfg(test)]
+mod attachment_cookie_hygiene_tests {
+    use super::sanitize_attachment_cookie_header_for_transport;
+
+    #[test]
+    fn preserves_all_cookies_when_ech_gateway_is_active_and_strips_cf_cookies_on_direct_reqwest() {
+        let raw = "_t=tok_user_123; cf_clearance=cf_browser_ja4; __cf_bm=bm_1; _cfuvid=uv_1; cf_chl_rc_ni=2";
+        assert_eq!(
+            sanitize_attachment_cookie_header_for_transport(raw, true),
+            raw,
+            "ECH gateway speaks impersonated browser TLS on the same sticky_ip, so CF cookies stay intact"
+        );
+        assert_eq!(
+            sanitize_attachment_cookie_header_for_transport(raw, false),
+            "_t=tok_user_123",
+            "Non-ECH reqwest fallback must strip JA4-bound CF cookies while keeping Discourse _t"
+        );
+    }
 }
 

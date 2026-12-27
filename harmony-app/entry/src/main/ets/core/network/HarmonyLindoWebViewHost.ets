@@ -205,6 +205,14 @@ export class HarmonyLindoWebViewHost {
     return this.modalVisible;
   }
 
+  isInteractiveRequired(): boolean {
+    return this.interactiveRequired;
+  }
+
+  isMainFrameChallenged(): boolean {
+    return this.mainFrameChallenge;
+  }
+
   isOrigin404OrError(): boolean {
     return this.origin404 || this.mainFrameStatus >= 400;
   }
@@ -709,6 +717,7 @@ export class HarmonyLindoWebViewHost {
     this.mainFrameStatus = 200;
     this.mainFrameChallenge = false;
     this.mainFrameChallengeSinceMs = 0;
+    this.interactiveRequired = false;
     this.origin404 = false;
     this.originCommitted = true;
     this.loading = false;
@@ -1526,12 +1535,21 @@ export class HarmonyLindoWebViewHost {
         const rec: Record<string, Object> | null = asRecord(incoming[i]);
         const name: string = readStr(rec, 'name', '');
         const value: string = readStr(rec, 'value', '');
-        if ((name !== '_t' && name !== '_forum_session') || value.length === 0) {
+        if (value.length === 0) {
           continue;
         }
-        const maxAge: string = name === '_t' ? '; Max-Age=5184000' : '';
-        const spec: string = name + '=' + value + '; Path=/' + maxAge + '; Secure; HttpOnly; SameSite=Lax';
-        HarmonyLindoWebViewHost.safeConfigCookieSync('https://linux.do', spec, false, true);
+        if (name === '_t' || name === '_forum_session') {
+          const maxAge: string = name === '_t' ? '; Max-Age=5184000' : '';
+          const spec: string = name + '=' + value + '; Path=/' + maxAge + '; Secure; HttpOnly; SameSite=Lax';
+          HarmonyLindoWebViewHost.safeConfigCookieSync('https://linux.do', spec, false, true);
+        } else if (name === 'cf_clearance') {
+          const domain: string = readStr(rec, 'domain', '').trim();
+          const hostOnlyRaw: Object | undefined = rec !== null ? rec['hostOnly'] : undefined;
+          const hostOnly: boolean = typeof hostOnlyRaw === 'boolean' ? (hostOnlyRaw as boolean) : !domain.startsWith('.');
+          const domainAttr: string = hostOnly ? '' : '; Domain=.linux.do';
+          const spec: string = 'cf_clearance=' + value + domainAttr + '; Path=/; Max-Age=39600; Secure; HttpOnly; SameSite=None';
+          HarmonyLindoWebViewHost.safeConfigCookieSync('https://linux.do', spec, false, true);
+        }
       }
       await this.saveCookieAsyncBounded();
       LindoCoreBridge.completeCoreWebViewCommand(reqId, true, '{}');
@@ -1543,13 +1561,17 @@ export class HarmonyLindoWebViewHost {
         LindoCoreBridge.completeCoreWebViewCommand(reqId, false, '{"error":"HarmonyLindoWebViewHost unregistered"}');
         return;
       }
+      const keepValue: string = params !== null ? readStr(params, 'keepValue', '').trim() : '';
       const origins: string[] = ['https://linux.do', 'https://www.linux.do'];
       const expirySuffix: string = '; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT';
-      const specs: string[] = [
+      const hostOnlySpecs: string[] = [
         'cf_clearance=; Path=/; Secure; HttpOnly' + expirySuffix,
         'cf_clearance=; Path=/; Secure' + expirySuffix,
         'cf_clearance=; Path=/; Secure; HttpOnly; SameSite=None; Partitioned' + expirySuffix,
         'cf_clearance=; Path=/; Secure; SameSite=None; Partitioned' + expirySuffix,
+      ];
+      const specs: string[] = [
+        ...hostOnlySpecs,
         'cf_clearance=; Domain=.linux.do; Path=/; Secure; HttpOnly' + expirySuffix,
         'cf_clearance=; Domain=.linux.do; Path=/; Secure' + expirySuffix,
         'cf_clearance=; Domain=.linux.do; Path=/; Secure; HttpOnly; SameSite=None' + expirySuffix,
@@ -1557,6 +1579,47 @@ export class HarmonyLindoWebViewHost {
         'cf_clearance=; Domain=.linux.do; Path=/; Secure; SameSite=None; Partitioned' + expirySuffix,
         'cf_clearance=; Domain=linux.do; Path=/; Secure; HttpOnly' + expirySuffix,
       ];
+      if (keepValue.length > 0) {
+        for (let oi = 0; oi < origins.length; oi++) {
+          for (let si = 0; si < hostOnlySpecs.length; si++) {
+            HarmonyLindoWebViewHost.safeConfigCookieSync(origins[oi], hostOnlySpecs[si], false, true);
+          }
+        }
+        let needFullReseed: boolean = false;
+        try {
+          const hdr: string = webview.WebCookieManager.fetchCookieSync('https://linux.do') ?? '';
+          const parts: string[] = hdr.split(';');
+          const cfs: string[] = [];
+          for (let pi = 0; pi < parts.length; pi++) {
+            const seg: string = parts[pi].trim();
+            if (seg.startsWith('cf_clearance=')) {
+              const v: string = seg.substring('cf_clearance='.length).trim();
+              if (v.length > 0) {
+                cfs.push(v);
+              }
+            }
+          }
+          needFullReseed = cfs.length !== 1 || cfs[0] !== keepValue;
+        } catch (_err) {
+          needFullReseed = false;
+        }
+        if (needFullReseed) {
+          for (let oi = 0; oi < origins.length; oi++) {
+            for (let si = 0; si < specs.length; si++) {
+              HarmonyLindoWebViewHost.safeConfigCookieSync(origins[oi], specs[si], false, true);
+            }
+          }
+          HarmonyLindoWebViewHost.safeConfigCookieSync(
+            'https://linux.do',
+            'cf_clearance=' + keepValue + '; Domain=.linux.do; Path=/; Max-Age=39600; Secure; HttpOnly; SameSite=None',
+            false,
+            true
+          );
+        }
+        await this.saveCookieAsyncBounded();
+        LindoCoreBridge.completeCoreWebViewCommand(reqId, true, '{}');
+        return;
+      }
       let prevCf: string = '';
       for (let round = 0; round < 3; round++) {
         for (let oi = 0; oi < origins.length; oi++) {

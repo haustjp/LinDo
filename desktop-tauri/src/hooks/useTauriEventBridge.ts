@@ -11,7 +11,10 @@ import { emit, listen } from "@tauri-apps/api/event";
 import { currentRecoveryEpoch, updateDesktopSessionContext } from "../lib/session/desktopSessionContext";
 import { getEchStatus } from "../lib/bootstrap";
 import { discourseMessageBus } from "../lib/messageBus";
-import { resumeTimingsAfterVerify } from "../lib/timings/api";
+import {
+  resumeTimingsAfterSilentRecovery,
+  resumeTimingsAfterVerify,
+} from "../lib/timings/api";
 import { diagLog, observeRuntimePerf } from "../lib/diagnostics";
 import { guestBoot, readGuestChoice } from "../lib/guestAndLinks";
 import {
@@ -156,15 +159,24 @@ export function useTauriEventBridge(deps: UseTauriEventBridgeDeps, composerReq: 
             d.setCfAttentionDismissed(false);
             d.setReadingSyncVerifyNeeded(false);
             d.setReadingSyncDismissed(false);
-            resumeTimingsAfterVerify();
-            discourseMessageBus.onVerifiedOrRecovered();
-            if (d.manualVerifyInFlight.current) return;
+            if (d.manualVerifyInFlight.current) {
+              resumeTimingsAfterVerify();
+              discourseMessageBus.onVerifiedOrRecovered();
+              return;
+            }
             d.recoveryStarted.current = currentRecoveryEpoch();
-            d.recoveryRead.current =
+            const recoveryPromise =
               payload?.refreshBlocked === false
                 ? Promise.resolve()
-                : d.recoverVerifiedView.current();
-            d.setLastVerifiedAtMs((prev) => Math.max(Date.now(), (prev ?? 0) + 1));
+                : Promise.resolve(d.recoverVerifiedView.current()).catch(() => {});
+            d.recoveryRead.current = recoveryPromise;
+            // Serialize background wakeups strictly behind the user's primary visible page recovery
+            // so `MessageBus`, timings, and background refreshes never collide with post-verify page load.
+            void recoveryPromise.finally(() => {
+              resumeTimingsAfterVerify();
+              discourseMessageBus.onVerifiedOrRecovered();
+              d.setLastVerifiedAtMs((prev) => Math.max(Date.now(), (prev ?? 0) + 1));
+            });
           }),
           listen<{ level?: string; category?: string; tag?: string; summary?: string; detail?: string }>(
             "lindo://diag-event",
@@ -216,7 +228,7 @@ export function useTauriEventBridge(deps: UseTauriEventBridgeDeps, composerReq: 
             const d = depsRef.current;
             d.setReadingSyncVerifyNeeded(false);
             d.setReadingSyncDismissed(false);
-            resumeTimingsAfterVerify();
+            resumeTimingsAfterSilentRecovery();
           }),
           listen<boolean>("lindo://message-bus-recovered", () => {
             discourseMessageBus.onVerifiedOrRecovered();

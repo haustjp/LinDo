@@ -355,7 +355,7 @@ export struct ImageLightboxOverlay {
                 left: 8 + this.leftAvoidVp,
                 right: 8 + this.rightAvoidVp,
                 top: this.topAvoidVp + 56,
-                bottom: this.bottomAvoidVp + 68
+                bottom: this.bottomAvoidVp + 72
               })
               .scale({ x: this.scaleValue, y: this.scaleValue })
               .translate({
@@ -387,7 +387,7 @@ export struct ImageLightboxOverlay {
               left: 8 + this.leftAvoidVp,
               right: 8 + this.rightAvoidVp,
               top: this.topAvoidVp + 56,
-              bottom: this.bottomAvoidVp + 68
+              bottom: this.bottomAvoidVp + 72
             })
             .scale({ x: this.scaleValue, y: this.scaleValue })
             .translate({
@@ -576,18 +576,8 @@ export struct ImageLightboxOverlay {
         )
       )
 
-      // 顶部栏：多图页码 / 图片说明 / 缩放重置胶囊 / 关闭按钮
+      // 顶部栏：图片说明 / 缩放重置胶囊 / 关闭按钮（页码与左右切图已融合至中下液态玻璃胶囊）
       Row({ space: 10 }) {
-        if (this.images.length > 1) {
-          Text((this.currentIndex + 1).toString() + ' / ' + this.images.length.toString())
-            .fontSize(12.5)
-            .fontWeight(600)
-            .fontColor('#EBFFFFFF')
-            .backgroundColor('#24FFFFFF')
-            .borderRadius(14)
-            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-        }
-
         if (this.currentCaption().length > 0) {
           Text(this.currentCaption())
             .fontSize(13)
@@ -644,45 +634,8 @@ export struct ImageLightboxOverlay {
       .hitTestBehavior(this.showChrome ? HitTestMode.Default : HitTestMode.None)
       .animation({ duration: this.enableAnimations ? 180 : 0, curve: Curve.EaseOut })
 
-      // 多图左右切换箭头（独立定位避免 HitTestMode.Transparent 穿透误触关闭）
-      if (this.images.length > 1 && this.currentIndex > 0) {
-        Button() {
-          LinDoIcon({ name: 'ArrowLeft', sizeVp: 20, color: '#FFFFFF' })
-        }
-        .type(ButtonType.Circle)
-        .width(42)
-        .height(42)
-        .backgroundColor('#29FFFFFF')
-        .position({ x: 14 + this.leftAvoidVp, y: '50%' })
-        .markAnchor({ x: 0, y: 21 })
-        .opacity(this.showChrome ? 1.0 : 0.0)
-        .hitTestBehavior(this.showChrome ? HitTestMode.Default : HitTestMode.None)
-        .animation({ duration: this.enableAnimations ? 180 : 0, curve: Curve.EaseOut })
-        .onClick(() => {
-          this.stepSlide(-1);
-        })
-      }
-
-      if (this.images.length > 1 && this.currentIndex < this.images.length - 1) {
-        Button() {
-          LinDoIcon({ name: 'ArrowRight', sizeVp: 20, color: '#FFFFFF' })
-        }
-        .type(ButtonType.Circle)
-        .width(42)
-        .height(42)
-        .backgroundColor('#29FFFFFF')
-        .position({ x: '100%', y: '50%' })
-        .markAnchor({ x: 56 + this.rightAvoidVp, y: 21 })
-        .opacity(this.showChrome ? 1.0 : 0.0)
-        .hitTestBehavior(this.showChrome ? HitTestMode.Default : HitTestMode.None)
-        .animation({ duration: this.enableAnimations ? 180 : 0, curve: Curve.EaseOut })
-        .onClick(() => {
-          this.stepSlide(1);
-        })
-      }
-
-      // 底部居中 22vp 玻璃工具条（复制链接 | 保存到相册 | 原图打开）
-      Column({ space: 8 }) {
+      // 底部单行左右双岛液态玻璃控制坞：左 [ ‹  N / M  › ] · 右 [ 复制链接  保存  原图打开 ]
+      Column({ space: 10 }) {
         if (this.saveToast.length > 0) {
           Text(this.saveToast)
             .fontSize(12)
@@ -700,86 +653,169 @@ export struct ImageLightboxOverlay {
             )
         }
 
-        Row({ space: 4 }) {
-          Button() {
-            LinDoIcon({
-              name: this.copiedLink ? 'Check' : 'Link',
-              sizeVp: 17,
-              color: this.copiedLink ? '#F5C451' : '#FFFFFF'
+        Flex({
+          wrap: FlexWrap.Wrap,
+          justifyContent: this.images.length > 1 && (this.containerWidthVp <= 0 || (this.containerWidthVp - this.leftAvoidVp - this.rightAvoidVp) >= 340)
+            ? FlexAlign.SpaceBetween
+            : FlexAlign.Center,
+          alignItems: ItemAlign.Center
+        }) {
+          if (this.images.length > 1) {
+            Row() {
+              Button() {
+                LinDoIcon({
+                  name: 'ArrowLeft',
+                  sizeVp: 18,
+                  color: this.currentIndex > 0 ? '#FFFFFF' : '#47FFFFFF'
+                })
+              }
+              .type(ButtonType.Circle)
+              .width(44)
+              .height(44)
+              .backgroundColor(Color.Transparent)
+              .enabled(this.currentIndex > 0)
+              .onClick(() => {
+                this.stepSlide(-1);
+              })
+
+              Text((this.currentIndex + 1).toString() + ' / ' + this.images.length.toString())
+                .fontSize(13.5)
+                .fontWeight(600)
+                .fontColor('#FFFFFF')
+                .maxLines(1)
+                .textAlign(TextAlign.Center)
+                .constraintSize({ minWidth: 48 })
+                .padding({ left: 4, right: 4 })
+
+              Button() {
+                LinDoIcon({
+                  name: 'ArrowRight',
+                  sizeVp: 18,
+                  color: this.currentIndex < this.images.length - 1 ? '#FFFFFF' : '#47FFFFFF'
+                })
+              }
+              .type(ButtonType.Circle)
+              .width(44)
+              .height(44)
+              .backgroundColor(Color.Transparent)
+              .enabled(this.currentIndex < this.images.length - 1)
+              .onClick(() => {
+                this.stepSlide(1);
+              })
+            }
+            .height(44)
+            .margin({ top: 4, bottom: 4, left: 4, right: 4 })
+            .padding({ left: 2, right: 2 })
+            .borderRadius(this.lightweight ? 6 : 22)
+            .backgroundColor(this.lightweight ? '#E61A1D24' : '#8C1C2230')
+            .backgroundBlurStyle(this.lightweight ? BlurStyle.NONE : BlurStyle.Thin, { colorMode: ThemeColorMode.DARK })
+            .border({ width: 0.85, color: this.lightweight ? '#47FFFFFF' : '#52FFFFFF' })
+            .shadow(this.lightweight ? {
+              radius: 0,
+              color: Color.Transparent,
+              offsetX: 0,
+              offsetY: 0
+            } : {
+              radius: 18,
+              color: '#66000000',
+              offsetX: 0,
+              offsetY: 6
+            })
+            .alignItems(VerticalAlign.Center)
+            .hitTestBehavior(HitTestMode.Default)
+            .onClick(() => {})
+          }
+
+          Row({ space: 2 }) {
+            Button() {
+              LinDoIcon({
+                name: this.copiedLink ? 'Check' : 'Link',
+                sizeVp: 17,
+                color: this.copiedLink ? '#F5C451' : '#FFFFFF'
+              })
+            }
+            .type(ButtonType.Circle)
+            .width(44)
+            .height(44)
+            .backgroundColor(Color.Transparent)
+            .onClick(() => {
+              this.copyCurrentUrl();
+            })
+
+            Stack({ alignContent: Alignment.Center }) {
+              if (this.savingImage) {
+                LinDoWaveDots({
+                  colorHex: '#FFFFFF',
+                  dotSizeVp: 3,
+                  enableAnimations: this.enableAnimations
+                })
+              } else {
+                SaveButton({
+                  icon: SaveIconStyle.LINES,
+                  buttonType: ButtonType.Circle
+                })
+                  .width(44)
+                  .height(44)
+                  .backgroundColor(Color.Transparent)
+                  .iconColor('#FFFFFF')
+                  .iconSize(17)
+                  .onClick((_event: ClickEvent, result: SaveButtonOnClickResult) => {
+                    if (result === SaveButtonOnClickResult.SUCCESS) {
+                      this.saveCurrentImageToGallery();
+                    } else {
+                      this.showInlineSaveToast('保存未授权');
+                    }
+                  })
+              }
+            }
+            .width(44)
+            .height(44)
+            .borderRadius(22)
+
+            Button() {
+              LinDoIcon({ name: 'ExternalLink', sizeVp: 16, color: '#FFFFFF' })
+            }
+            .type(ButtonType.Circle)
+            .width(44)
+            .height(44)
+            .backgroundColor(Color.Transparent)
+            .onClick(() => {
+              this.openCurrentExternal();
             })
           }
-          .type(ButtonType.Circle)
-          .width(36)
-          .height(36)
-          .backgroundColor(Color.Transparent)
-          .onClick(() => {
-            this.copyCurrentUrl();
+          .height(44)
+          .margin({ top: 4, bottom: 4, left: 4, right: 4 })
+          .padding({ left: 2, right: 2 })
+          .borderRadius(this.lightweight ? 6 : 22)
+          .backgroundColor(this.lightweight ? '#E61A1D24' : '#8C1C2230')
+          .backgroundBlurStyle(this.lightweight ? BlurStyle.NONE : BlurStyle.Thin, { colorMode: ThemeColorMode.DARK })
+          .border({ width: 0.85, color: this.lightweight ? '#47FFFFFF' : '#52FFFFFF' })
+          .shadow(this.lightweight ? {
+            radius: 0,
+            color: Color.Transparent,
+            offsetX: 0,
+            offsetY: 0
+          } : {
+            radius: 18,
+            color: '#66000000',
+            offsetX: 0,
+            offsetY: 6
           })
-
-          Column()
-            .width(0.5)
-            .height(16)
-            .backgroundColor('#40FFFFFF')
-
-          Stack({ alignContent: Alignment.Center }) {
-            if (this.savingImage) {
-              LinDoWaveDots({
-                colorHex: '#FFFFFF',
-                dotSizeVp: 3,
-                enableAnimations: this.enableAnimations
-              })
-            } else {
-              SaveButton({
-                icon: SaveIconStyle.LINES,
-                buttonType: ButtonType.Circle
-              })
-                .width(36)
-                .height(36)
-                .backgroundColor(Color.Transparent)
-                .iconColor('#FFFFFF')
-                .iconSize(17)
-                .onClick((_event: ClickEvent, result: SaveButtonOnClickResult) => {
-                  if (result === SaveButtonOnClickResult.SUCCESS) {
-                    this.saveCurrentImageToGallery();
-                  } else {
-                    this.showInlineSaveToast('保存未授权');
-                  }
-                })
-            }
-          }
-          .width(36)
-          .height(36)
-          .borderRadius(18)
-
-          Column()
-            .width(0.5)
-            .height(16)
-            .backgroundColor('#40FFFFFF')
-
-          Button() {
-            LinDoIcon({ name: 'ExternalLink', sizeVp: 16, color: '#FFFFFF' })
-          }
-          .type(ButtonType.Circle)
-          .width(36)
-          .height(36)
-          .backgroundColor(Color.Transparent)
-          .onClick(() => {
-            this.openCurrentExternal();
-          })
+          .alignItems(VerticalAlign.Center)
+          .hitTestBehavior(HitTestMode.Default)
+          .onClick(() => {})
         }
-        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-        .borderRadius(22)
-        .backgroundColor(this.lightweight ? '#222222' : '#24FFFFFF')
-        .backgroundBlurStyle(this.lightweight ? BlurStyle.NONE : BlurStyle.Thin, { colorMode: ThemeColorMode.DARK })
-        .border({ width: 0.5, color: '#2EFFFFFF' })
-        .alignItems(VerticalAlign.Center)
+        .width('100%')
+        .constraintSize({ maxWidth: 460 })
+        .hitTestBehavior(this.showChrome ? HitTestMode.Transparent : HitTestMode.None)
       }
+      .width('100%')
       .alignItems(HorizontalAlign.Center)
-      .padding({ left: 16, right: 16, bottom: Math.max(16, this.bottomAvoidVp + 14) })
-      .position({ x: '50%', y: '100%' })
-      .markAnchor({ x: '50%', y: '100%' })
+      .padding({ left: 16 + this.leftAvoidVp, right: 16 + this.rightAvoidVp, bottom: Math.max(16, this.bottomAvoidVp + 10) })
+      .position({ x: 0, y: '100%' })
+      .markAnchor({ x: 0, y: '100%' })
       .opacity(this.showChrome ? 1.0 : 0.0)
-      .hitTestBehavior(this.showChrome ? HitTestMode.Default : HitTestMode.None)
+      .hitTestBehavior(this.showChrome ? HitTestMode.Transparent : HitTestMode.None)
       .animation({ duration: this.enableAnimations ? 180 : 0, curve: Curve.EaseOut })
     }
     .width('100%')

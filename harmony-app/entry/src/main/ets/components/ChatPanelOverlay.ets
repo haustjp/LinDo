@@ -574,6 +574,8 @@ export struct ChatPanelOverlay {
   @Prop @Watch('onNudgeSignalChanged') nudgeSignal: number = 0;
   @Prop enableAnimations: boolean = true;
   @Prop embeddedDirectoryMode: boolean = false;
+  @State private chatSkeletonAlpha: number = 1.0;
+  private chatSkeletonMountCount: number = 0;
   @Prop @Watch('onExternalFilterChanged') externalFilter: string = '';
   @Prop @Watch('onDirectoryRefreshSignalChanged') directoryRefreshSignal: number = 0;
   @Prop @Watch('onDirectoryTopSignalChanged') directoryTopSignal: number = 0;
@@ -1773,7 +1775,7 @@ export struct ChatPanelOverlay {
       }, (idx: number) => idx.toString())
 
       Row({ space: 8 }) {
-        if (this.enableAnimations) {
+        if (!this.palette.isLightweight) {
           LoadingProgress().width(16).height(16).color(this.palette.brandGold)
         }
         Text(label)
@@ -1785,6 +1787,35 @@ export struct ChatPanelOverlay {
     }
     .width('100%')
     .padding(18)
+    .opacity(this.palette.isLightweight ? 1.0 : this.chatSkeletonAlpha)
+    .onAppear(() => {
+      this.chatSkeletonMountCount += 1;
+      if (!this.palette.isLightweight && this.chatSkeletonMountCount === 1) {
+        this.chatSkeletonAlpha = 1.0;
+        try {
+          this.getUIContext().animateTo(
+            { duration: 850, curve: Curve.EaseInOut, iterations: -1, playMode: PlayMode.Alternate },
+            () => {
+              this.chatSkeletonAlpha = 0.48;
+            }
+          );
+        } catch (_err) {
+          this.chatSkeletonAlpha = 1.0;
+        }
+      }
+    })
+    .onDisAppear(() => {
+      this.chatSkeletonMountCount = Math.max(0, this.chatSkeletonMountCount - 1);
+      if (this.chatSkeletonMountCount === 0) {
+        try {
+          this.getUIContext().animateTo({ duration: 0, iterations: 1 }, () => {
+            this.chatSkeletonAlpha = 1.0;
+          });
+        } catch (_err) {
+          this.chatSkeletonAlpha = 1.0;
+        }
+      }
+    })
   }
 
   @Builder

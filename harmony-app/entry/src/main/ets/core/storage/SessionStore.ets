@@ -158,6 +158,8 @@ export class SessionStore {
   static saveMiniAppsRaw(ownerKey: string, jsonStr: string): void { PreferencesStore.saveMiniAppsRaw(ownerKey, jsonStr); }
   static loadBookmarkTagsRaw(ownerKey: string): string { return PreferencesStore.loadBookmarkTagsRaw(ownerKey); }
   static saveBookmarkTagsRaw(ownerKey: string, jsonStr: string): void { PreferencesStore.saveBookmarkTagsRaw(ownerKey, jsonStr); }
+  static loadUserBadgesRaw(ownerKey: string): string { return PreferencesStore.loadUserBadgesRaw(ownerKey); }
+  static saveUserBadgesRaw(ownerKey: string, jsonStr: string): void { PreferencesStore.saveUserBadgesRaw(ownerKey, jsonStr); }
   static loadLastViewedFloors(): string { return PreferencesStore.loadLastViewedFloors(); }
   static saveLastViewedFloors(encoded: string): void { PreferencesStore.saveLastViewedFloors(encoded); }
   static loadChatReadLedger(): string { return PreferencesStore.loadChatReadLedger(); }

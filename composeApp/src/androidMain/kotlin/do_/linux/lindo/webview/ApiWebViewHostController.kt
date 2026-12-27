@@ -415,15 +415,16 @@ internal suspend fun MainActivity.executeHttpViaRustBridgeEngine(
         // `targetDispatched = true`) so cancelled/aborted/unknown in-flight POST /posts.json
         // calls NEVER auto-retry and duplicate posts. Only explicit structured pre-dispatch
         // markers map to `csrf_failed` (pre-send abort).
+        val isAppPaused = errMsg.contains("app_paused")
         val isExplicitPreSend = errMsg.contains("pre_send_abort") ||
             errMsg.contains("csrf_failed") ||
             errMsg.contains("内容尚未提交") ||
             errMsg.contains("发送前的连接准备中断") ||
-            errMsg.contains("请先完成登录") ||
-            errMsg.contains("app_paused")
+            errMsg.contains("请先完成登录")
         val isVerifyBlocked = errMsg.contains("请先完成已打开的站点验证") ||
             errMsg.contains("正在进行站点验证")
         val diagTag = when {
+            isAppPaused -> "app_paused"
             isVerifyBlocked -> "silent_blocked_during_verify"
             isExplicitPreSend -> "csrf_failed"
             else -> "bridge_engine_err"

@@ -1180,4 +1180,106 @@ class BadgesAndStabilityBehaviorTest {
             ScreenTrackEngine.resetSessionState()
         }
     }
+
+    @Test
+    fun userBadgeDiskCachePersistsCompactEarnedBadgesAndHydratesZeroMsOnColdStart() = runTest {
+        val savedPersist = do_.linux.lindo.core.discourse.UserBadgeDiskCache.onPersist
+        try {
+            do_.linux.lindo.core.discourse.UserBadgeDiskCache.resetForTest()
+            var diskBlob: String? = null
+            do_.linux.lindo.core.discourse.UserBadgeDiskCache.onPersist = { encoded ->
+                diskBlob = encoded
+            }
+            UserApiKeyAuthManager.restorePersistedSession(
+                profile = AuthenticatedUserProfile(userId = 42, username = "jedilus", displayName = "Jedilus", trustLevel = 3),
+                apiKey = null,
+                rawCookies = "_t=tok_jedilus"
+            )
+            withMockHttp(
+                handler = { url, _, _, _ ->
+                    if (url.contains("/user-badges/jedilus.json")) {
+                        200 to """{
+                            "user_badges": [{"id": 91, "badge_id": 10, "count": 2, "granted_at": "2026-12-01T00:00:00Z"}],
+                            "badges": [{
+                                "id": 10,
+                                "name": "活跃用户",
+                                "description": "社区活跃贡献",
+                                "long_description": "<p>Very large HTML long description that should not bloat disk snapshot</p>",
+                                "badge_type_id": 2,
+                                "icon": "fa-certificate",
+                                "allow_title": true
+                            }]
+                        }"""
+                    } else {
+                        404 to "{}"
+                    }
+                }
+            ) {
+                val live = LinuxDoRepository.fetchUserBadges("jedilus", background = false)
+                assertEquals(1, live.size)
+                assertEquals("活跃用户", live.first().name)
+            }
+            val persistedJson = diskBlob
+            assertNotNull(persistedJson, "Earned badges for current user must persist to UserBadgeDiskCache")
+            assertFalse(
+                persistedJson.contains("Very large HTML long description"),
+                "Compact disk snapshot must strip bloated HTML longDescription"
+            )
+
+            // Simulate cold app restart: clear in-memory map, restore from disk JSON, and verify 0ms hit
+            do_.linux.lindo.core.discourse.UserBadgeDiskCache.resetForTest()
+            assertNull(LinuxDoRepository.getCachedUserBadges("jedilus"))
+            do_.linux.lindo.core.discourse.UserBadgeDiskCache.restore(persistedJson)
+            val restored = LinuxDoRepository.getCachedUserBadges("jedilus")
+            assertNotNull(restored)
+            assertEquals(1, restored.size)
+            assertEquals(10, restored.first().id)
+            assertEquals("活跃用户", restored.first().name)
+            assertEquals(2, restored.first().count)
+
+            // Account switch (`clearUserSessionCaches`) & viewing third-party public users must
+            // NEVER wipe other saved accounts' disk badges or persist third-party users!
+            UserApiKeyAuthManager.restorePersistedSession(
+                profile = AuthenticatedUserProfile(userId = 99, username = "bob_saved", displayName = "Bob", trustLevel = 2),
+                apiKey = null,
+                rawCookies = "_t=tok_bob"
+            )
+            LinuxDoRepository.clearUserSessionCaches()
+            assertNotNull(
+                LinuxDoRepository.getCachedUserBadges("jedilus"),
+                "Saved account disk badges must survive clearUserSessionCaches() on account switch"
+            )
+            withMockHttp(
+                handler = { url, _, _, _ ->
+                    when {
+                        url.contains("/user-badges/bob_saved.json") -> 200 to """{
+                            "user_badges": [{"id": 92, "badge_id": 11, "count": 1}],
+                            "badges": [{"id": 11, "name": "读者", "description": "阅读勋章", "badge_type_id": 3, "icon": "fa-book"}]
+                        }"""
+                        url.contains("/user-badges/stranger_public.json") -> 200 to """{
+                            "user_badges": [{"id": 93, "badge_id": 12, "count": 1}],
+                            "badges": [{"id": 12, "name": "路人勋章", "description": "三方用户", "badge_type_id": 3, "icon": "fa-user"}]
+                        }"""
+                        else -> 404 to "{}"
+                    }
+                }
+            ) {
+                LinuxDoRepository.fetchUserBadges("bob_saved", background = false)
+                LinuxDoRepository.fetchUserBadges("stranger_public", background = false)
+            }
+            val multiJson = diskBlob.orEmpty()
+            assertTrue(multiJson.contains("jedilus"), "First saved account must remain in disk snapshot: $multiJson")
+            assertTrue(multiJson.contains("bob_saved"), "Second saved account must be added to disk snapshot: $multiJson")
+            assertFalse(multiJson.contains("stranger_public"), "Third-party public user must NOT pollute disk badge snapshot: $multiJson")
+
+            // Removing a saved account purges only that account from UserBadgeDiskCache
+            do_.linux.lindo.core.discourse.UserBadgeDiskCache.remove("jedilus")
+            assertNull(LinuxDoRepository.getCachedUserBadges("jedilus"))
+            assertNotNull(LinuxDoRepository.getCachedUserBadges("bob_saved"))
+            assertFalse(diskBlob.orEmpty().contains("jedilus"))
+        } finally {
+            do_.linux.lindo.core.discourse.UserBadgeDiskCache.resetForTest()
+            do_.linux.lindo.core.discourse.UserBadgeDiskCache.onPersist = savedPersist
+        }
+    }
 }

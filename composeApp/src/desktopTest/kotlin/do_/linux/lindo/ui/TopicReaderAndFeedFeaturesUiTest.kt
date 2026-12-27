@@ -1141,8 +1141,8 @@ class TopicReaderAndFeedFeaturesUiTest {
                 setContent {
                     val palette = buildLinDoPalette(dark)
                     CompositionLocalProvider(
-                        LocalLinDoAnimations provides true,
-                        LocalLinDoHeavyEffects provides animate
+                        LocalLinDoAnimations provides animate,
+                        LocalLinDoHeavyEffects provides false
                     ) {
                         Box(Modifier.background(palette.cardSurface)) {
                             PostRichContent(listOf(gallery), palette, onOpenLink = {})

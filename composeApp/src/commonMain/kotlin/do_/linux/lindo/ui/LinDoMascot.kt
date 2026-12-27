@@ -584,7 +584,7 @@ fun LinDoStatePanel(
     val resolvedActionLabel = when {
         resolvedAction == null -> null
         offerDualVerifyAndRetry -> LinDoCommonCopy.GO_VERIFY.text
-        isSiteVerify && actionLabel == LinDoCommonCopy.RETRY.text -> LinDoCommonCopy.OPEN_WEB_VERIFY.text
+        isSiteVerify -> LinDoCommonCopy.OPEN_WEB_VERIFY.text
         isGuestLoginNeeded && actionLabel == LinDoCommonCopy.RETRY.text -> LinDoCommonCopy.GO_LOGIN.text
         else -> actionLabel
     }
@@ -594,9 +594,18 @@ fun LinDoStatePanel(
         showActionIcon && !isPermissionOrAuth && !isSiteVerify -> LinDoIcons.Refresh
         else -> null
     }
-    val offerRefreshAlongsideVerify = (offerDualVerifyAndRetry || isSiteVerify) && onRetry != null
-    val effectiveSecondaryLabel = if (offerRefreshAlongsideVerify && secondaryActionLabel == null) actionLabel else secondaryActionLabel
-    val effectiveSecondaryIcon = if (offerRefreshAlongsideVerify && secondaryActionLabel == null && showActionIcon) LinDoIcons.Refresh else null
+    val offerRefreshAlongsideVerify = (offerDualVerifyAndRetry || isSiteVerify) && onRetry != null && onRetry !== resolvedAction
+    val fallbackSecondaryLabel = if (
+        actionLabel == resolvedActionLabel ||
+        actionLabel == LinDoCommonCopy.OPEN_WEB_VERIFY.text ||
+        actionLabel == LinDoCommonCopy.GO_VERIFY.text
+    ) {
+        LinDoCommonCopy.RETRY.text
+    } else {
+        actionLabel
+    }
+    val effectiveSecondaryLabel = if (offerRefreshAlongsideVerify && secondaryActionLabel == null) fallbackSecondaryLabel else secondaryActionLabel
+    val effectiveSecondaryIcon = if (offerRefreshAlongsideVerify && secondaryActionLabel == null) LinDoIcons.Refresh else null
     val effectiveSecondaryAction: (() -> Unit)? = if (offerRefreshAlongsideVerify && secondaryActionLabel == null) onRetry else onSecondaryAction
     Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         LinDoStatusNotice(

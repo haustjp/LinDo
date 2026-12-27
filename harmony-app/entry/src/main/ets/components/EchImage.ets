@@ -3,7 +3,7 @@ import { AvatarTiming, DiagnosticLogger } from '../core/diagnostics/DiagnosticLo
 import { ArkWebApiBridge } from '../core/network/ArkWebApiBridge';
 import { EchImageCache, ImageLoadOutcome, ImageRequest } from '../core/network/EchImageCache';
 import { APP_STORAGE_APP_IN_FOREGROUND } from '../entryability/EntryAbility';
-import { HEAVY_EFFECTS_ENABLED_KEY } from '../core/theme/LinDoPalette';
+import { LIGHTWEIGHT_STYLE_KEY } from '../core/theme/LinDoPalette';
 import { APP_STORAGE_FEED_SCROLLING, APP_STORAGE_MEDIA_RECOVERY_EPOCH, APP_STORAGE_READER_SCROLLING } from '../ui/layout/LayoutMetrics';
 import { LinDoIcon } from './LinDoIcon';
 
@@ -57,7 +57,7 @@ export struct EchImage {
   @State private hidePlaceholder: boolean = false;
   @State private shimmerOffsetPct: number = -100;
   @StorageProp(APP_STORAGE_APP_IN_FOREGROUND) @Watch('onForegroundChanged') private appInForeground: boolean = true;
-  @StorageProp(HEAVY_EFFECTS_ENABLED_KEY) private heavyEffectsEnabled: boolean = false;
+  @StorageProp(LIGHTWEIGHT_STYLE_KEY) private isLightweightStyle: boolean = false;
   @StorageProp(APP_STORAGE_MEDIA_RECOVERY_EPOCH) @Watch('onMediaRecoveryEpochChanged') private mediaRecoveryEpoch: number = 0;
   private loadSeq: number = 0;
   private boundSeq: number = 0;
@@ -149,14 +149,16 @@ export struct EchImage {
 
   private scheduleShimmerMotion(): void {
     this.clearShimmerTimer();
-    if (!this.shimmerMounted || !this.appInForeground || !this.enableAnimations || !this.heavyEffectsEnabled || !this.showLoadingIcon ||
+    // Two-Tier Motion: image loading skeletons are functional loading animations and animate by default
+    // whenever not in Lightweight theme and app is in foreground (independent of `enableAnimations` / `heavyEffectsEnabled`).
+    if (!this.shimmerMounted || !this.appInForeground || this.isLightweightStyle || !this.showLoadingIcon ||
       this.decoded || this.failed || this.isAnyListScrolling()) {
       return;
     }
     this.shimmerOffsetPct = -100;
     this.shimmerTimerId = setTimeout(() => {
       this.shimmerTimerId = -1;
-      if (!this.shimmerMounted || !this.appInForeground || !this.enableAnimations || !this.heavyEffectsEnabled || this.decoded || this.failed) {
+      if (!this.shimmerMounted || !this.appInForeground || this.isLightweightStyle || this.decoded || this.failed) {
         return;
       }
       try {
@@ -468,7 +470,7 @@ export struct EchImage {
       if (this.localUri.length === 0 || !this.hidePlaceholder) {
         if (this.aspectRatioValue > 0 && this.imgHeight === 'auto') {
           Stack({ alignContent: Alignment.Start }) {
-            if (this.showLoadingIcon && !this.decoded && !this.failed && this.enableAnimations && this.appInForeground) {
+            if (this.showLoadingIcon && !this.decoded && !this.failed && !this.isLightweightStyle && this.appInForeground) {
               Column()
                 .width('50%')
                 .height('100%')
@@ -499,7 +501,7 @@ export struct EchImage {
           })
         } else {
           Stack({ alignContent: Alignment.Start }) {
-            if (this.showLoadingIcon && !this.decoded && !this.failed && this.enableAnimations && this.appInForeground) {
+            if (this.showLoadingIcon && !this.decoded && !this.failed && !this.isLightweightStyle && this.appInForeground) {
               Column()
                 .width('50%')
                 .height('100%')

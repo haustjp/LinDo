@@ -491,6 +491,15 @@ export class ScreenTrackController {
     this.scheduleAutoDrain();
   }
 
+  resumeAfterSilentRecovery(nowMs = this.nowFn()): void {
+    this.pausedForVerify = false;
+    this.consecutiveFailures = 0;
+    this.lastTickMs = nowMs;
+    this.lastActivityMs = nowMs;
+    this.blockSendingUntilMs = nowMs + 1_500;
+    this.scheduleAutoDrain();
+  }
+
   resetAll(): void {
     this.queueGeneration++;
     this.accountResetGeneration++;

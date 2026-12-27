@@ -582,6 +582,7 @@ object UserApiKeyAuthManager {
             currentUser?.let {
                 SavedAccounts.forget(it.username)
                 do_.linux.lindo.core.connect.ConnectReportCache.remove(it.username)
+                do_.linux.lindo.core.discourse.UserBadgeDiskCache.remove(it.username)
                 ScreenTrackEngine.clearPersistedQueueForAccount(it.username)
             }
         } else {

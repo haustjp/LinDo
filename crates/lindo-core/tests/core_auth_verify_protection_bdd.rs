@@ -160,3 +160,52 @@ fn bdd_core_invariants_missing_t_never_logs_out_and_auth_403_never_shows_vpn_swi
     assert!(!decision.show);
     assert_eq!(decision.suppress_reason, "auth_or_business_error");
 }
+
+#[test]
+fn bdd_sticky_ip_rotation_non_destructive_cf_authority_linkage_and_chromium_ua_parser() {
+    use lindo_core::net_policy::{parse_chromium_major_from_ua, CfClearanceAuthority};
+
+    let t0 = 1_798_375_000_000u64;
+    let mut auth = CfClearanceAuthority::default();
+    auth.confirm_healthy("cf_same_asn_ticket", t0);
+    assert!(auth.has_healthy_incumbent());
+    assert!(!auth.is_sticky_ip_rotation_unconfirmed());
+
+    // Scenario A: `sticky_ip` rotates within the same Cloudflare ASN, and the next request returns 200 OK.
+    // Core MUST keep `cf_same_asn_ticket` healthy without forcing an unnecessary Turnstile solve!
+    auth.note_sticky_ip_rotated();
+    assert!(auth.has_healthy_incumbent());
+    assert!(auth.is_sticky_ip_rotation_unconfirmed());
+    auth.confirm_healthy("cf_same_asn_ticket", t0 + 1_500);
+    assert!(auth.has_healthy_incumbent());
+    assert!(!auth.is_sticky_ip_rotation_unconfirmed());
+
+    // Scenario B: `sticky_ip` rotates to a different PoP that challenges `cf_same_asn_ticket`.
+    // Core immediately marks it challenged and clears the unconfirmed flag for upfront Stage-1 purge.
+    auth.note_sticky_ip_rotated();
+    assert!(auth.is_sticky_ip_rotation_unconfirmed());
+    auth.note_challenged(Some("cf_same_asn_ticket"));
+    assert!(!auth.has_healthy_incumbent());
+    assert!(auth.is_challenged("cf_same_asn_ticket"));
+    assert!(!auth.is_sticky_ip_rotation_unconfirmed());
+
+    // Scenario C: Windows WebView2 & Android Chromium major version extraction
+    assert_eq!(
+        parse_chromium_major_from_ua(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36 Edg/134.0.0.0"
+        ),
+        Some(134)
+    );
+    assert_eq!(
+        parse_chromium_major_from_ua(
+            "Mozilla/5.0 (Linux; Android 16; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.7204.63 Mobile Safari/537.36"
+        ),
+        Some(159)
+    );
+    assert_eq!(
+        parse_chromium_major_from_ua(
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15"
+        ),
+        None
+    );
+}

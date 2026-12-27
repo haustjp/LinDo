@@ -1576,9 +1576,13 @@ internal fun CommunityTopicReaderPane(
             ?: posts.firstOrNull { it.postNumber > 1 }?.postNumber
             ?: 2
     }
-    val isAtFloorOne by remember { derivedStateOf { visibleFloorState.value == 1 } }
+    val isAtFloorOne by remember(visibleFloorState) { derivedStateOf { visibleFloorState.value == 1 } }
+    val canScrollDownToComments by remember(readerListState) { derivedStateOf { readerListState.canScrollForward } }
     val showJumpToFirstComment = !isDetailInitialLoading &&
+        posts.isNotEmpty() &&
+        detail?.loadError == null &&
         isAtFloorOne &&
+        canScrollDownToComments &&
         floorJumpState.replyReturnFloor == null &&
         resumedFloorBanner == null &&
         (posts.any { it.postNumber > 1 } || postCount >= 2)
@@ -2082,7 +2086,6 @@ internal fun CommunityTopicReaderPane(
                             LinDoMascotState.NetworkError,
                             detail = detail.loadError,
                             onRetry = when {
-                                needsSiteVerify -> ({ onOpenWebUrl("https://linux.do/t/topic/${summary.id}#lindo-verify") })
                                 needsLogin -> ({
                                     requestGuestLogin?.invoke(
                                         GuestGateScenario.TOPIC_LOGIN_REQUIRED.titleCopy.text,
@@ -2093,7 +2096,6 @@ internal fun CommunityTopicReaderPane(
                                 else -> onRefresh
                             },
                             actionLabel = when {
-                                needsSiteVerify -> LinDoCommonCopy.OPEN_WEB_VERIFY.text
                                 needsLogin -> LinDoCommonCopy.GO_LOGIN.text
                                 detail.unavailable -> LinDoCommonCopy.BACK_TO_LIST.text
                                 else -> LinDoCommonCopy.RETRY.text

@@ -318,14 +318,18 @@ impl BridgeEngine {
             return;
         }
         let should_discover = {
+            let active_fg = self.active_fg_requests.load(Ordering::Acquire);
+            let now = Instant::now();
             let mut rt = self.inner.lock().unwrap();
             if rt.verifying
                 || rt.login_window_open
+                || rt.silent_reading_sync_active
                 || !rt.initialized
                 || !rt.origin_ready
                 || rt.bootstrap_challenged
                 || rt.bridge_evicted_idle
-                || rt.background_backoff(Instant::now()).is_some()
+                || rt.background_backoff(now).is_some()
+                || rt.message_bus_post_verify_grace_ms(now, active_fg).is_some()
                 || !rt.message_bus.can_attempt_discovery(now_ms)
             {
                 false
@@ -455,16 +459,19 @@ impl BridgeEngine {
         // Pre-dispatch bridge health & anti-storm gate (never wake evicted bridge or collide with verify/429).
         {
             let now = Instant::now();
+            let active_fg = self.active_fg_requests.load(Ordering::Acquire);
             let rt = self.inner.lock().unwrap();
             let defer_reason: Option<(&str, i64)> = if owner.is_empty() {
                 Some(("logged_out", 12_000))
-            } else if rt.verifying || rt.login_window_open {
-                Some(("verifying", 15_000))
+            } else if rt.verifying || rt.login_window_open || rt.silent_reading_sync_active {
+                Some(("verifying", 8_000))
             } else if !rt.initialized || !rt.origin_ready || rt.bootstrap_challenged || rt.bridge_evicted_idle {
                 Some(("bridge_not_ready", 12_000))
             } else if let Some(wait_resp) = rt.background_backoff(now) {
                 let wait = wait_resp.rate_limited_ms.unwrap_or(15_000).clamp(5_000, 180_000) as i64;
                 Some(("global_backoff", wait))
+            } else if let Some(grace_ms) = rt.message_bus_post_verify_grace_ms(now, active_fg) {
+                Some(("post_verify_quiet", grace_ms))
             } else {
                 None
             };

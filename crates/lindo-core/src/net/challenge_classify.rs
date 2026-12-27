@@ -253,12 +253,66 @@ pub fn is_passive_background_poll_url(method: &str, url: &str) -> bool {
                 | "notifications.json"
                 | "chat/api/me/channels"
                 | "chat/api/me/channels.json"
+                | "drafts.json"
+                | "emojis.json"
+                | "badges.json"
+                | "categories.json"
         ) {
+            return true;
+        }
+        if clean_path.starts_with("u/") && clean_path.ends_with("/card.json") {
             return true;
         }
         return clean_path.starts_with("t/") && clean_path.ends_with("/posts.json");
     }
     false
+}
+
+/// Canonical single-track classifier for user-initiated interactive search / tag-picker reads.
+/// These endpoints MUST keep `Discourse-Background: true` (never opening a visible foreground
+/// verify modal per `AGENTS.md §5`), while NEVER suffering collateral local `403 cooldown`
+/// blocks from unrelated background `POST /topics/timings` challenges.
+pub fn is_interactive_search_target(method: &str, url: &str) -> bool {
+    let upper = method.trim().to_ascii_uppercase();
+    if upper != "GET" && upper != "HEAD" {
+        return false;
+    }
+    let trimmed = url.trim();
+    let without_origin = if let Some(rest) = trimmed.strip_prefix("https://") {
+        let Some((host, after_host)) = rest.split_once('/') else {
+            return false;
+        };
+        if !crate::is_linux_do_host(host) {
+            return false;
+        }
+        after_host
+    } else if let Some(rest) = trimmed.strip_prefix('/') {
+        rest
+    } else {
+        trimmed
+    };
+    let clean_path = without_origin
+        .split('?')
+        .next()
+        .unwrap_or("")
+        .split('#')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('/');
+    matches!(
+        clean_path,
+        "search.json"
+            | "search/query.json"
+            | "u/search/users.json"
+            | "tags/filter/search"
+            | "tags/filter/search.json"
+            | "discourse/fetch_category_allowed_tags"
+            | "discourse/search_browse_tags"
+            | "discourse/search_community"
+            | "discourse/search_topics_for_link_picker"
+            | "discourse/search_mention_users"
+            | "discourse/search_directory_users"
+    )
 }
 
 pub fn is_transient_transport_failure(status: i32, body: &str) -> bool {

@@ -2426,7 +2426,7 @@ export class ArkWebApiBridge {
       return new BridgeHttpResponse(429, '{"localCooldown":true,"reason":"timings_backoff"}');
     }
 
-    // 过盾后 20s 后台静默期：压制被动后台轮询与阅读曝光，但放行主动退登确认探针
+    // 过盾后 20s 后台静默期：通过 Rust 单轨 `isPassiveBackgroundPollUrl` 压制被动后台轮询与预读，放行权威退登探针与用户搜索
     if (
       isEffectiveBg &&
       !isApiKeyRevoke &&
@@ -2998,6 +2998,16 @@ export class ArkWebApiBridge {
     }
     const hostMatch: RegExpMatchArray | null = url.match(/^https:\/\/([^\/:?#]+)/i);
     const host: string = hostMatch !== null ? hostMatch[1].toLowerCase() : '';
+    const isFirstPartyForumHost: boolean = host === 'linux.do' || host.endsWith('.linux.do');
+    const useEchProxy: boolean = host.length > 0 &&
+      EchGatewayBridge.isGatewayActive() &&
+      EchGatewayBridge.shouldMitmHost(host) &&
+      EchGatewayBridge.getListenPort() > 0;
+    // Never send OHOS native `http.createHttp()` TLS fingerprint directly to `linux.do` / `*.linux.do`
+    // when local ECH proxy is inactive (proxy/VPN route); keep first-party traffic strictly on ArkWeb.
+    if (isFirstPartyForumHost && !useEchProxy) {
+      return null;
+    }
     const hdr: Record<string, string> = {
       'Accept': 'image/*,*/*;q=0.8'
     };

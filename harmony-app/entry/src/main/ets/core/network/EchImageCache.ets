@@ -1518,8 +1518,10 @@ export class EchImageCache {
       timing.networkMs += elapsedMs;
     };
     const host: string = EchGatewayBridge.extractHostFromUrl(url);
-    // Main-site assets stay on ArkWeb with the bridge's own credentials policy.
-    if (EchImageCache.isExactLinuxDoOriginUrl(url)) {
+    const useEch: boolean = EchGatewayBridge.isGatewayActive() && EchGatewayBridge.shouldMitmHost(host);
+    // Main-site assets (and all `*.linux.do` first-party subdomains when ECH gateway is inactive on VPN/proxy routes)
+    // stay on ArkWeb with authentic Chromium TLS + CookieStore instead of OHOS native `http.createHttp()`.
+    if (EchImageCache.isExactLinuxDoOriginUrl(url) || (EchImageCache.isFirstPartyOriginHost(host) && !useEch)) {
       const bin: BinaryFetchResult = await ArkWebApiBridge.shared().fetchBinaryBase64Detailed(url, abandoned, onAttempt);
       if (bin.ok && bin.base64.length > 0) {
         try {
@@ -1550,7 +1552,6 @@ export class EchImageCache {
       EchImageCache.applyChromiumClientHints(hdr, ua);
     }
 
-    const useEch: boolean = EchGatewayBridge.isGatewayActive() && EchGatewayBridge.shouldMitmHost(host);
     const firstAttempt: NetStackImageAttempt = await EchImageCache.requestImageViaNetStack(url, host, hdr, useEch, timing, abandoned);
     if (firstAttempt.bytes !== null) {
       return firstAttempt;

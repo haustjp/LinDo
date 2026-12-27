@@ -360,6 +360,7 @@ export struct ProfileTabView {
   @Prop savedAccounts: SavedAccountEntry[] = [];
   @Prop userBadges: GrantedBadgeItem[] = [];
   @Prop userBadgesLoading: boolean = false;
+  @State private badgeSkeletonAlpha: number = 1.0;
   @Prop historyCount: number = 0;
   @Prop draftCount: number = 0;
   @Prop @Watch('onExternalBadgeSignal') openBadgesSignal: number = 0;
@@ -1513,6 +1514,31 @@ export struct ProfileTabView {
     .width('100%')
     .alignItems(HorizontalAlign.Start)
     .clip(true)
+    .opacity(this.palette.isLightweight ? 1.0 : this.badgeSkeletonAlpha)
+    .onAppear(() => {
+      if (!this.palette.isLightweight) {
+        this.badgeSkeletonAlpha = 1.0;
+        try {
+          this.getUIContext().animateTo(
+            { duration: 850, curve: Curve.EaseInOut, iterations: -1, playMode: PlayMode.Alternate },
+            () => {
+              this.badgeSkeletonAlpha = 0.44;
+            }
+          );
+        } catch (_err) {
+          this.badgeSkeletonAlpha = 1.0;
+        }
+      }
+    })
+    .onDisAppear(() => {
+      try {
+        this.getUIContext().animateTo({ duration: 0, iterations: 1 }, () => {
+          this.badgeSkeletonAlpha = 1.0;
+        });
+      } catch (_err) {
+        this.badgeSkeletonAlpha = 1.0;
+      }
+    })
     .overlay(this.badgeSkeletonRightFadeOverlay(), { align: Alignment.End })
     .id('profile_badges_skeleton')
   }

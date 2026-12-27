@@ -4082,12 +4082,11 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
 
   const showJumpToCommentsPill = Boolean(
     returnFloor === null &&
-      (currentVisibleFloor === 1 ||
-        ((scrollContainerRef.current?.scrollTop ?? 0) <= 24 &&
-          detail?.posts[0]?.postNumber === 1)) &&
+      currentVisibleFloor === 1 &&
       !isLoading &&
       !errorMessage &&
       detail &&
+      detail.posts.length > 0 &&
       (detail.posts.length >= 2 || (!onlyOpFilter && !summaryFilter && postCount >= 2))
   );
 

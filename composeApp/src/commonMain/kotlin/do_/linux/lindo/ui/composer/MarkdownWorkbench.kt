@@ -1789,15 +1789,12 @@ internal fun WorkbenchDrawerContent(
                                     state = LinDoMascotState.NetworkError,
                                     detail = errText,
                                     onRetry = {
-                                        if (needsVerify && openInAppWebUrl != null) {
-                                            openInAppWebUrl("https://linux.do/")
-                                        } else {
-                                            linkSearchRetryNonce++
-                                        }
+                                        linkSearchRetryNonce++
                                     },
-                                    actionLabel = if (needsVerify && openInAppWebUrl != null) LinDoCommonCopy.OPEN_WEB_VERIFY.text else LinDoCommonCopy.RETRY.text,
+                                    actionLabel = LinDoCommonCopy.RETRY.text,
                                     showActionIcon = !needsVerify,
-                                    emphasizeAction = needsVerify
+                                    emphasizeAction = needsVerify,
+                                    onVerify = openInAppWebUrl?.let { openUrl -> { openUrl("https://linux.do/challenge#lindo-verify") } }
                                 )
                             }
                         } else if (topicCandidates.isEmpty()) {

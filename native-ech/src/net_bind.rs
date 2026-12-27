@@ -546,6 +546,7 @@ mod tests {
 
     #[tokio::test]
     async fn loopback_connect_does_not_clobber_last_bound_physical() {
+        let _serial = crate::tests::global_test_lock().lock().await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let _accept = tokio::spawn(async move {

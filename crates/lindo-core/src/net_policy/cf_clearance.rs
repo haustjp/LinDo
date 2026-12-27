@@ -52,6 +52,19 @@ pub fn strip_cf_cookies_preserving_session(raw_cookies: &str) -> String {
         .join("; ")
 }
 
+/// Extracts Chromium/WebView2 major version from a User-Agent string (e.g. `Chrome/134.0.0.0` or `Edg/134.0.0.0`).
+pub fn parse_chromium_major_from_ua(ua: &str) -> Option<u32> {
+    if !ua.contains('/') {
+        return None;
+    }
+    let major = crate::net::ech_routing::parse_chromium_major_version(ua);
+    if (90..=300).contains(&major) {
+        Some(major as u32)
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CfClearanceAuthority {
     pub incumbent: Option<String>,
@@ -63,6 +76,7 @@ pub struct CfClearanceAuthority {
     pub verify_pass_epoch: u64,
     pub(super) last_verify_rotated_value: Option<String>,
     pub(super) last_verify_rotated_at_ms: u64,
+    pub(super) sticky_ip_rotated_unconfirmed: bool,
     // Tracks the evicted incumbent's own issue timestamp so `rehabilitate_verified_without_rotation`
     // and `rehabilitate_soft_429_if_confirmed` restore ONLY that ticket's exact age.
     pub(super) challenged_issue_timestamps: VecDeque<(String, u64)>,
@@ -105,6 +119,22 @@ impl CfClearanceAuthority {
     pub fn clear_incumbent(&mut self) {
         self.incumbent = None;
         self.updated_at_ms = 0;
+        self.sticky_ip_rotated_unconfirmed = false;
+    }
+
+    /// Marks that ECH `sticky_ip` rotated to a new Cloudflare PoP/edge IP while an incumbent
+    /// `cf_clearance` exists. Non-destructive: if the next request succeeds (`200 OK`),
+    /// [`Self::confirm_healthy`] clears the flag seamlessly without forcing an unnecessary Turnstile;
+    /// if the new edge IP challenges the old ticket, the first challenge immediately invalidates it
+    /// and skips Stage-1 deferral.
+    pub fn note_sticky_ip_rotated(&mut self) {
+        if self.incumbent.as_deref().is_some_and(|v| !v.trim().is_empty()) {
+            self.sticky_ip_rotated_unconfirmed = true;
+        }
+    }
+
+    pub fn is_sticky_ip_rotation_unconfirmed(&self) -> bool {
+        self.sticky_ip_rotated_unconfirmed
     }
 
     pub fn is_challenged(&self, value: &str) -> bool {
@@ -140,6 +170,7 @@ impl CfClearanceAuthority {
         if trimmed.is_empty() || self.is_challenged(trimmed) {
             return;
         }
+        self.sticky_ip_rotated_unconfirmed = false;
         if self.incumbent.as_deref() != Some(trimmed) {
             self.incumbent = Some(trimmed.to_string());
             self.updated_at_ms = now_ms;
@@ -208,6 +239,7 @@ impl CfClearanceAuthority {
             .unwrap_or(0);
         self.challenged_issue_timestamps.retain(|(v, _)| v != clean);
         let prev_same_incumbent = self.incumbent.as_deref() == Some(clean);
+        self.sticky_ip_rotated_unconfirmed = false;
         self.last_verify_rotated_value = Some(clean.to_string());
         self.last_verify_rotated_at_ms = now_ms;
         self.incumbent = Some(clean.to_string());
@@ -281,6 +313,7 @@ impl CfClearanceAuthority {
             .map(|s| s.to_string())
             .or_else(|| self.incumbent.clone());
         if let Some(dead) = target {
+            self.sticky_ip_rotated_unconfirmed = false;
             if self.incumbent.as_deref() == Some(dead.as_str()) {
                 if self.updated_at_ms > 0 {
                     let ts = self.updated_at_ms;
@@ -356,6 +389,7 @@ impl CfClearanceAuthority {
                 .as_deref()
                 .is_some_and(|inc| self.is_challenged(inc));
         if should_restore_incumbent {
+            self.sticky_ip_rotated_unconfirmed = false;
             self.incumbent = Some(clean.to_string());
             if saved_ts > 0 {
                 self.updated_at_ms = saved_ts;
@@ -375,6 +409,7 @@ impl CfClearanceAuthority {
         self.updated_at_ms = 0;
         self.last_verify_rotated_value = None;
         self.last_verify_rotated_at_ms = 0;
+        self.sticky_ip_rotated_unconfirmed = false;
     }
 
     pub fn mark_rotation_open(&mut self) {
@@ -478,6 +513,7 @@ impl CfClearanceAuthority {
         self.updated_at_ms = if prev_ts > 0 { prev_ts } else { now_ms };
         self.last_verify_rotated_value = Some(trimmed.to_string());
         self.last_verify_rotated_at_ms = now_ms;
+        self.sticky_ip_rotated_unconfirmed = false;
         self.verify_pass_epoch = self.verify_pass_epoch.saturating_add(1);
     }
 
@@ -486,6 +522,7 @@ impl CfClearanceAuthority {
         if trimmed.is_empty() {
             return;
         }
+        self.sticky_ip_rotated_unconfirmed = false;
         let prev_same_incumbent = self.incumbent.as_deref() == Some(trimmed);
         let known_challenged_ts = self
             .challenged_issue_timestamps

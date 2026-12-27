@@ -33,6 +33,13 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 arg_bool(args, "echSupported", true),
             )
         ),
+        "ug_classify_runtime_bind_errno" => json!(
+            crate::net::ech_routing::classify_runtime_bind_errno(
+                arg_i32(args, "errno", 0),
+                arg_i64(args, "consecutiveTransientHits", 0).max(0) as u32,
+            )
+            .as_str()
+        ),
         "ug_decide_rescue_banner" => {
             let reason = if arg_str(args, "reason") == Some("challenge_loop") {
                 crate::domains::verify_routing::RescueReason::ChallengeLoop
@@ -141,6 +148,10 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             ))
         }
         "ug_is_passive_background_poll_url" => json!(is_passive_background_poll_url(
+            arg_str(args, "method").unwrap_or("GET"),
+            arg_str(args, "url").unwrap_or("")
+        )),
+        "ug_is_interactive_search_target" => json!(is_interactive_search_target(
             arg_str(args, "method").unwrap_or("GET"),
             arg_str(args, "url").unwrap_or("")
         )),

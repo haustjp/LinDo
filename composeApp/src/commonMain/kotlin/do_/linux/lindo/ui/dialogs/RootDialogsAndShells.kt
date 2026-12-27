@@ -649,7 +649,9 @@ internal fun androidx.compose.foundation.layout.BoxScope.LinDoSessionNoticesOver
         val bottomPad = if (useWide) {
             dockClearanceBottom
         } else {
-            sysNavBottom + 14.dp
+            // Clear the Topic Reader's 48dp bottom floating capsule row (`sysNavBottom + 12dp + 48dp`)
+            // so `ReadingSyncVerifyPill` / `verify_attention` never overlaps `3 / 5 楼`.
+            sysNavBottom + 68.dp
         }
         Modifier
             .align(verifyPillAlign)

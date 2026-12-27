@@ -740,10 +740,17 @@ object ScreenTrackEngine {
         }
     }
 
-    fun clearSendBlock() = synchronized(lock) {
-        blockSendingUntilEpochMs = 0L
-        consecutiveFailures = 0
-        consecutiveVerificationBlocks = 0
+    fun clearSendBlock() {
+        val hasPending = synchronized(lock) {
+            blockSendingUntilEpochMs = 0L
+            consecutiveFailures = 0
+            consecutiveVerificationBlocks = 0
+            lastPacedDispatchMs = null
+            val nonEmpty = consolidatedQueue.isNotEmpty()
+            if (nonEmpty) pendingFlushSignal.set(true)
+            nonEmpty
+        }
+        if (hasPending) drainFlushSignalOutsideLock()
     }
 
     /**

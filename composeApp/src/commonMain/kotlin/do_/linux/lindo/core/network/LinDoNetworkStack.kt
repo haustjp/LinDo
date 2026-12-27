@@ -1461,6 +1461,15 @@ object LinuxDoRepository {
             }
         )
 
+    internal fun isInteractiveSearchTarget(method: String, url: String): Boolean =
+        do_.linux.lindo.core.NativeLindoCoreBridge.callSyncBool(
+            "ug_is_interactive_search_target",
+            buildJsonObject {
+                put("method", method)
+                put("url", url)
+            }
+        )
+
     // Jobs waiting for the foreground quiet period can wake in the same frame.
     // Space optional background reads and Android reading reports before acquiring a permit.
     private val homeReadMutex = Mutex()
@@ -1975,7 +1984,7 @@ object LinuxDoRepository {
             method == "POST" && url.substringBefore('?') == "https://linux.do/topics/timings" &&
                 timingBackoff.remaining(UserApiKeyAuthManager.sessionGeneration, now) > 0L -> "timings_backoff"
             isBackgroundReadWaiting(now) -> "server_wait"
-            isBackgroundChallengeCooldownActive(now) -> "challenge"
+            isBackgroundChallengeCooldownActive(now) && !isInteractiveSearchTarget(method, url) -> "challenge"
             isPostVerifyBackgroundQuietActive(now) &&
                 !isActiveSessionInvalidationProbe(sessionCheck) &&
                 isPassiveBackgroundPollUrl(method, url) -> "post_verify_quiet"

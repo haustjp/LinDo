@@ -1200,6 +1200,9 @@ export struct TopicDetailView {
     return availW >= 560 &&
       !this.loading &&
       this.detail !== null &&
+      this.detail.posts.length > 0 &&
+      this.errorMessage.length === 0 &&
+      !this.challengeRequired &&
       this.displayReadingFloor === 1 &&
       this.returnFloorNumber <= 0 &&
       !this.showResumedBanner &&
@@ -4102,7 +4105,7 @@ export struct TopicDetailView {
           Column({ space: 12 }) {
             LinDoLoadFailure({
               message: this.errorMessage.length > 0 ? this.errorMessage : '需要完成站点安全验证',
-              actionLabel: this.challengeRequired ? LinDoCopy.GO_VERIFY : LinDoCopy.RETRY,
+              actionLabel: LinDoCopy.RETRY,
               palette: this.palette,
               compact: false,
               challengeRequired: this.challengeRequired,

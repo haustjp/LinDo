@@ -41,6 +41,7 @@ GrantedBadge,
 PublicUserProfile,
 UserActivityItem
 } from "../lib/types";
+import { useUiVisualMode } from "../lib/uiVisualMode";
 
 import {
   classifyVerifyRecoveryError,
@@ -221,7 +222,7 @@ export const PublicUserCardModal: React.FC<{
     } else if (activeTab === "badges" && allBadges === null) {
       setBadgesLoading(true);
       setBadgesError(null);
-      fetchUserBadges(username)
+      fetchUserBadges(username, false, false)
         .then((list) => {
           if (!alive) return;
           setAllBadges(list);
@@ -1213,6 +1214,7 @@ export const ImageLightboxModal: React.FC<{
     setIdx(Math.max(0, Math.min(gallery.length - 1, initialIndex)));
   }, [src, gallery, initialIndex]);
   const currentSrc = gallery[idx] || src;
+  const { lightweight } = useUiVisualMode();
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [swipeOffsetX, setSwipeOffsetX] = useState(0);
@@ -1410,11 +1412,26 @@ export const ImageLightboxModal: React.FC<{
     }
   };
 
+  const capsuleSurfaceStyle: React.CSSProperties = lightweight
+    ? {
+        backgroundColor: "rgba(26, 29, 36, 0.90)",
+        border: "1px solid rgba(255, 255, 255, 0.28)",
+      }
+    : {
+        background:
+          "linear-gradient(180deg, rgba(46, 54, 72, 0.76) 0%, rgba(22, 27, 38, 0.82) 100%)",
+        backdropFilter: "blur(24px) saturate(180%)",
+        WebkitBackdropFilter: "blur(24px) saturate(180%)",
+        border: "0.75px solid rgba(255, 255, 255, 0.28)",
+        boxShadow:
+          "inset 0 1px 0 rgba(255, 255, 255, 0.20), 0 10px 28px rgba(0, 0, 0, 0.44)",
+      };
+
   // 标记图片灯箱浮层，供增强阅读弹窗判断 Esc 关闭优先级。
   return (
     <div
       data-lindo-lightbox="true"
-      className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/88 p-6 select-none"
+      className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/88 px-3 py-6 sm:p-6 select-none"
       onClick={() => {
         if (dragRef.current.didSwipe) {
           dragRef.current.didSwipe = false;
@@ -1507,40 +1524,6 @@ export const ImageLightboxModal: React.FC<{
         }
       }}
     >
-      {/* 左右切图按钮 */}
-      {gallery.length > 1 && (
-        <>
-          <button
-            type="button"
-            data-testid="lightbox-prev"
-            title="上一张 (←)"
-            aria-label="上一张"
-            onClick={(e) => {
-              e.stopPropagation();
-              stepSlide(-1);
-            }}
-            className="fixed left-5 top-1/2 z-50 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full text-white/85 transition-colors hover:bg-white/15 cursor-pointer"
-            style={{ backgroundColor: "rgba(24, 27, 34, 0.72)", border: "0.5px solid rgba(255,255,255,0.14)" }}
-          >
-            <LinDoIcons.ChevronLeft size={18} />
-          </button>
-          <button
-            type="button"
-            data-testid="lightbox-next"
-            title="下一张 (→)"
-            aria-label="下一张"
-            onClick={(e) => {
-              e.stopPropagation();
-              stepSlide(1);
-            }}
-            className="fixed right-5 top-1/2 z-50 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full text-white/85 transition-colors hover:bg-white/15 cursor-pointer"
-            style={{ backgroundColor: "rgba(24, 27, 34, 0.72)", border: "0.5px solid rgba(255,255,255,0.14)" }}
-          >
-            <LinDoIcons.ChevronRight size={18} />
-          </button>
-        </>
-      )}
-
       <div
         ref={stageRef}
         className="flex flex-1 items-center justify-center overflow-hidden w-full"
@@ -1627,10 +1610,19 @@ export const ImageLightboxModal: React.FC<{
       {gallery.length > 1 && (
         <div
           className="mt-3 flex max-w-[min(86vw,560px)] items-center gap-1.5 overflow-x-auto no-scrollbar rounded-xl px-2 py-1.5"
-          style={{
-            backgroundColor: "rgba(24, 27, 34, 0.78)",
-            border: "0.5px solid rgba(255,255,255,0.12)",
-          }}
+          style={
+            lightweight
+              ? {
+                  backgroundColor: "rgba(26, 29, 36, 0.90)",
+                  border: "1px solid rgba(255, 255, 255, 0.24)",
+                }
+              : {
+                  backgroundColor: "rgba(22, 26, 36, 0.68)",
+                  backdropFilter: "blur(18px) saturate(160%)",
+                  WebkitBackdropFilter: "blur(18px) saturate(160%)",
+                  border: "0.5px solid rgba(255,255,255,0.16)",
+                }
+          }
           onClick={(e) => e.stopPropagation()}
         >
           {gallery.map((imgUrl, thumbIdx) => (
@@ -1645,114 +1637,153 @@ export const ImageLightboxModal: React.FC<{
         </div>
       )}
 
+      {/* 底部单行并排液态玻璃双岛：左 [ ‹  N / M  › ] · 右 [ 缩放 + 复制/保存/外开/关闭 ] */}
       <div
-        className="mt-3 flex flex-wrap items-center justify-center gap-1.5 rounded-full px-4 py-1.5 shadow-2xl"
-        style={{
-          backgroundColor: "rgba(24, 27, 34, 0.92)",
-          border: "0.5px solid rgba(255,255,255,0.14)",
-          color: "#F3F4F6",
-        }}
+        data-testid="lightbox-bottom-dock"
+        className="mt-2.5 flex max-w-full flex-wrap items-center justify-center gap-3"
         onClick={(e) => e.stopPropagation()}
       >
         {gallery.length > 1 && (
-          <>
+          <div
+            data-testid="lightbox-pager-capsule"
+            className="flex h-10 w-max max-w-full items-center whitespace-nowrap rounded-full px-1.5 text-white"
+            style={capsuleSurfaceStyle}
+          >
+            <button
+              type="button"
+              data-testid="lightbox-prev"
+              title="上一张 (←)"
+              aria-label="上一张"
+              onClick={(e) => {
+                e.stopPropagation();
+                stepSlide(-1);
+              }}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white/95 transition-colors hover:bg-white/14 active:bg-white/20 cursor-pointer"
+            >
+              <LinDoIcons.ChevronLeft size={17} />
+            </button>
             <span
               data-testid="lightbox-counter"
-              className="px-1.5 text-[12px] tabular-nums text-white/75"
+              className="min-w-[52px] whitespace-nowrap px-2 text-center text-[13px] font-semibold tabular-nums tracking-tight text-white"
             >
               {idx + 1} / {gallery.length}
             </span>
-            <span className="h-3.5 w-[0.5px] bg-white/20" />
-          </>
+            <button
+              type="button"
+              data-testid="lightbox-next"
+              title="下一张 (→)"
+              aria-label="下一张"
+              onClick={(e) => {
+                e.stopPropagation();
+                stepSlide(1);
+              }}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white/95 transition-colors hover:bg-white/14 active:bg-white/20 cursor-pointer"
+            >
+              <LinDoIcons.ChevronRight size={17} />
+            </button>
+          </div>
         )}
-        <button
-          type="button"
-          onClick={() =>
-            setZoom((z) => {
-              const next = Math.max(0.5, Number((z - 0.25).toFixed(2)));
-              if (next <= 1) setPan({ x: 0, y: 0 });
-              return next;
-            })
-          }
-          className="rounded-full p-1 hover:bg-white/10 cursor-pointer"
-          title="缩小 (-)"
-        >
-          <LinDoIcons.ZoomOut size={16} />
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setZoom(1);
-            setPan({ x: 0, y: 0 });
+
+        <div
+          data-testid="lightbox-action-capsule"
+          className="flex h-10 w-max max-w-full items-center justify-center gap-1 whitespace-nowrap rounded-full px-3"
+          style={{
+            ...capsuleSurfaceStyle,
+            color: "#F3F4F6",
           }}
-          className="px-1.5 text-[12px] tabular-nums cursor-pointer"
-          title="重置缩放 (0)"
         >
-          {Math.round(zoom * 100)}%
-        </button>
-        <button
-          type="button"
-          onClick={() => setZoom((z) => Math.min(6, Number((z + 0.25).toFixed(2))))}
-          className="rounded-full p-1 hover:bg-white/10 cursor-pointer"
-          title="放大 (+)"
-        >
-          <LinDoIcons.ZoomIn size={16} />
-        </button>
-        <span className="h-3.5 w-[0.5px] bg-white/20" />
-        <button
-          type="button"
-          disabled={!displaySrc || failedImage === currentSrc}
-          onClick={() => void handleCopyImage()}
-          title={copiedMode === "image" ? "已复制图片" : "复制图片"}
-          aria-label="复制图片"
-          className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-white/10 cursor-pointer"
-          style={copiedMode === "image" ? { color: "var(--brand-gold)" } : undefined}
-        >
-          {copiedMode === "image" ? <LinDoIcons.Check size={15} /> : <LinDoIcons.Copy size={15} />}
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            void copyTextSafely(currentSrc);
-            setCopiedMode("link");
-            setTimeout(() => setCopiedMode("none"), 1500);
-          }}
-          title={copiedMode === "link" ? "已复制图片链接" : "复制图片链接"}
-          aria-label="复制图片链接"
-          className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-white/10 cursor-pointer"
-          style={copiedMode === "link" ? { color: "var(--brand-gold)" } : undefined}
-        >
-          {copiedMode === "link" ? <LinDoIcons.Check size={15} /> : <LinDoIcons.Link size={15} />}
-        </button>
-        <button
-          type="button"
-          disabled={!displaySrc || failedImage === currentSrc}
-          onClick={() => void handleSaveImage()}
-          title={copiedMode === "saved" ? "已保存图片" : "保存图片"}
-          aria-label="保存图片"
-          className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-white/10 cursor-pointer"
-          style={copiedMode === "saved" ? { color: "var(--brand-gold)" } : undefined}
-        >
-          {copiedMode === "saved" ? <LinDoIcons.Check size={15} /> : <LinDoIcons.Download size={15} />}
-        </button>
-        <button
-          type="button"
-          onClick={() => openUrl(currentSrc)}
-          title="浏览器打开原图"
-          aria-label="浏览器打开原图"
-          className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-white/10 cursor-pointer"
-        >
-          <LinDoIcons.ExternalLink size={15} />
-        </button>
-        <button
-          type="button"
-          onClick={onClose}
-          className="ml-0.5 flex h-7 w-7 items-center justify-center rounded-full hover:bg-white/10 cursor-pointer"
-          title="关闭 (Esc)"
-          aria-label="关闭"
-        >
-          <LinDoIcons.Close size={16} />
-        </button>
+          <button
+            type="button"
+            onClick={() =>
+              setZoom((z) => {
+                const next = Math.max(0.5, Number((z - 0.25).toFixed(2)));
+                if (next <= 1) setPan({ x: 0, y: 0 });
+                return next;
+              })
+            }
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full hover:bg-white/12 cursor-pointer"
+            title="缩小 (-)"
+            aria-label="缩小"
+          >
+            <LinDoIcons.ZoomOut size={16} />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setZoom(1);
+              setPan({ x: 0, y: 0 });
+            }}
+            className="flex h-8 shrink-0 items-center px-1.5 text-[12px] font-medium tabular-nums cursor-pointer rounded-full hover:bg-white/12"
+            title="重置缩放 (0)"
+            aria-label="重置缩放"
+          >
+            {Math.round(zoom * 100)}%
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.min(6, Number((z + 0.25).toFixed(2))))}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full hover:bg-white/12 cursor-pointer"
+            title="放大 (+)"
+            aria-label="放大"
+          >
+            <LinDoIcons.ZoomIn size={16} />
+          </button>
+          <span className="mx-0.5 h-3.5 w-[0.5px] shrink-0 bg-white/20" />
+          <button
+            type="button"
+            disabled={!displaySrc || failedImage === currentSrc}
+            onClick={() => void handleCopyImage()}
+            title={copiedMode === "image" ? "已复制图片" : "复制图片"}
+            aria-label="复制图片"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full hover:bg-white/12 cursor-pointer"
+            style={copiedMode === "image" ? { color: "var(--brand-gold)" } : undefined}
+          >
+            {copiedMode === "image" ? <LinDoIcons.Check size={15} /> : <LinDoIcons.Copy size={15} />}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              void copyTextSafely(currentSrc);
+              setCopiedMode("link");
+              setTimeout(() => setCopiedMode("none"), 1500);
+            }}
+            title={copiedMode === "link" ? "已复制图片链接" : "复制图片链接"}
+            aria-label="复制图片链接"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full hover:bg-white/12 cursor-pointer"
+            style={copiedMode === "link" ? { color: "var(--brand-gold)" } : undefined}
+          >
+            {copiedMode === "link" ? <LinDoIcons.Check size={15} /> : <LinDoIcons.Link size={15} />}
+          </button>
+          <button
+            type="button"
+            disabled={!displaySrc || failedImage === currentSrc}
+            onClick={() => void handleSaveImage()}
+            title={copiedMode === "saved" ? "已保存图片" : "保存图片"}
+            aria-label="保存图片"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full hover:bg-white/12 cursor-pointer"
+            style={copiedMode === "saved" ? { color: "var(--brand-gold)" } : undefined}
+          >
+            {copiedMode === "saved" ? <LinDoIcons.Check size={15} /> : <LinDoIcons.Download size={15} />}
+          </button>
+          <button
+            type="button"
+            onClick={() => openUrl(currentSrc)}
+            title="浏览器打开原图"
+            aria-label="浏览器打开原图"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full hover:bg-white/12 cursor-pointer"
+          >
+            <LinDoIcons.ExternalLink size={15} />
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full hover:bg-white/12 cursor-pointer"
+            title="关闭 (Esc)"
+            aria-label="关闭"
+          >
+            <LinDoIcons.Close size={16} />
+          </button>
+        </div>
       </div>
     </div>
   );

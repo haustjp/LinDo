@@ -132,7 +132,7 @@ object EchGatewayManager {
     private val dnsProbeExecutor = Executors.newFixedThreadPool(2) { r ->
         Thread(r, "lindo-ech-dns-probe").apply { isDaemon = true }
     }
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private val stateLock = Any()
     private val reconcileLock = Any()
 
@@ -152,6 +152,12 @@ object EchGatewayManager {
     private var vpnActive: Boolean = false
     private var vpnLockdownYielded: Boolean = false
     private var runtimeBindYieldHandle: Long = -1L
+    private var runtimeBindYieldUntilMs: Long = 0L
+    private var transientBindErrnoHandle: Long = -1L
+    private var transientBindErrnoHits: Int = 0
+    private var transientBindRetryScheduled: Boolean = false
+    private const val TRANSIENT_BIND_RETRY_DELAY_MS = 700L
+    private const val TRANSIENT_BIND_YIELD_TTL_MS = 15_000L
     private var upstreamFakeIpDetected: Boolean = false
     private var lastFakeIpProbeAtMs: Long = 0L
     private var dnsNetworkKey: String? = null
@@ -954,16 +960,50 @@ object EchGatewayManager {
             }
         }
         val physHandle = bestPhys?.handle ?: 0L
+        val nowMs = System.currentTimeMillis()
         val runtimeBindYielded = synchronized(stateLock) {
-            if (!vpnNow || physHandle == 0L || (runtimeBindYieldHandle != -1L && runtimeBindYieldHandle != physHandle)) {
+            transientBindRetryScheduled = false
+            if (!vpnNow ||
+                physHandle == 0L ||
+                (runtimeBindYieldHandle != -1L && runtimeBindYieldHandle != physHandle) ||
+                (runtimeBindYieldUntilMs > 0L && nowMs >= runtimeBindYieldUntilMs)
+            ) {
                 runtimeBindYieldHandle = -1L
+                runtimeBindYieldUntilMs = 0L
                 false
             } else {
                 runtimeBindYieldHandle == physHandle
             }
         }
-        val canBindPhys = !runtimeBindYielded && vpnNow && physHandle != 0L && NativeEchBridge.loaded &&
+        val rawCanBindPhys = !runtimeBindYielded && vpnNow && physHandle != 0L && NativeEchBridge.loaded &&
             runCatching { NativeEchBridge.nativeCanBindNetwork(physHandle) }.getOrDefault(false)
+        if (rawCanBindPhys) {
+            synchronized(stateLock) {
+                if (transientBindErrnoHandle == physHandle) {
+                    transientBindErrnoHandle = -1L
+                    transientBindErrnoHits = 0
+                }
+            }
+        } else if (!runtimeBindYielded && vpnNow && physHandle != 0L && NativeEchBridge.loaded) {
+            val probeErrno = runCatching {
+                org.json.JSONObject(NativeEchBridge.nativeGetStatusJson()).optInt("lastBindErrno", 0)
+            }.getOrDefault(0)
+            if (isRuntimeBindYieldErrno(probeErrno)) {
+                val keepExistingDirectAlive = handleBindErrnoFailure(
+                    failedHandle = physHandle,
+                    errno = probeErrno,
+                    ifaceName = bestPhys?.ifaceName.orEmpty(),
+                    nowMs = nowMs,
+                    triggerReconcileOnYield = false,
+                )
+                if (keepExistingDirectAlive && synchronized(stateLock) { activeGatewayPort > 0 }) {
+                    // Doze wake / radio transition briefly returned ENONET(64)/ENETUNREACH(101)
+                    // while EchDirect was already live: keep EchDirect intact until the +700ms re-probe!
+                    return@synchronized
+                }
+            }
+        }
+        val canBindPhys = rawCanBindPhys
         val routeDecision = decideEchGatewayRoute(
             mode = mode,
             vpnNow = vpnNow,
@@ -1592,32 +1632,148 @@ object EchGatewayManager {
                 "Live ECH active: ${EchRoutingPolicy.toDiagnosticLine()}"
             )
         }
-        // M5: If `can_bind_network()` preflight succeeded earlier but real TCP/DoH sockets now fail
-        // at runtime with ENONET(64) / EPERM(1) / EACCES(13) / ENETUNREACH(101) while `bypassVpnBound`
-        // is false, actively yield bypass_vpn to SystemTlsBridge so the user gets clean fallback + UI guidance.
+        // M5: Distinguish permanent OS VPN Lockdown (`EPERM=1`, `EACCES=13`) from transient
+        // Doze UID-idle / radio-wake errors (`ENONET=64`, `ENETUNREACH=101`):
+        // waking after long Doze sleep briefly returns `ENONET(64)` from `netd` for ~200-800ms
+        // before Android lifts the UID firewall, so retry twice at +700ms before any bounded 15s yield.
         if (snap.active && snap.bypassVpnRequested && !snap.bypassVpnBound && isRuntimeBindYieldErrno(snap.lastBindErrno)) {
             val failedHandle = phys?.handle ?: synchronized(stateLock) { lastAppliedHandle }
-            val newlyYielded = synchronized(stateLock) {
-                if (failedHandle > 0L && runtimeBindYieldHandle != failedHandle) {
-                    runtimeBindYieldHandle = failedHandle
-                    true
-                } else {
-                    false
-                }
-            }
-            if (newlyYielded) {
-                LinDoDiagnosticLogger.warn(
-                    DiagnosticCategory.NETWORK,
-                    "EchGateway",
-                    "Runtime physical socket bind failed (bindErrno=${snap.lastBindErrno}, iface=${snap.physicalIface}); yielding bypass_vpn to SystemTlsBridge"
+            if (failedHandle > 0L) {
+                handleBindErrnoFailure(
+                    failedHandle = failedHandle,
+                    errno = snap.lastBindErrno,
+                    ifaceName = snap.physicalIface,
+                    nowMs = System.currentTimeMillis(),
+                    triggerReconcileOnYield = true,
                 )
-                reconcileExecutor.execute {
-                    runCatching { reconcileInternal() }
-                }
             }
         }
     }
 
+    /**
+     * Applies single-track `ug_classify_runtime_bind_errno` state transitions for physical NIC
+     * socket bind failures (`ENONET=64`, `ENETUNREACH=101`, `EPERM=1`, `EACCES=13`).
+     * Returns `true` when in `RETRY_TRANSIENT` (caller should keep an already-active `EchDirect`
+     * gateway alive while waiting for the `+700ms` re-probe).
+     */
+    private fun handleBindErrnoFailure(
+        failedHandle: Long,
+        errno: Int,
+        ifaceName: String,
+        nowMs: Long,
+        triggerReconcileOnYield: Boolean,
+    ): Boolean {
+        var scheduleDelayedRetryMs = 0L
+        var logLine: String? = null
+        var reconcileNow = false
+        var retryingTransient = false
+        synchronized(stateLock) {
+            val hits = if (isTransientRadioWakeBindErrno(errno)) {
+                if (transientBindErrnoHandle == failedHandle) {
+                    transientBindErrnoHits + 1
+                } else {
+                    transientBindErrnoHandle = failedHandle
+                    1
+                }
+            } else {
+                0
+            }
+            if (hits > 0) {
+                transientBindErrnoHits = hits
+            }
+            when (classifyRuntimeBindErrno(errno, hits)) {
+                RuntimeBindErrnoDisposition.RETRY_TRANSIENT -> {
+                    retryingTransient = true
+                    if (!transientBindRetryScheduled) {
+                        transientBindRetryScheduled = true
+                        scheduleDelayedRetryMs = TRANSIENT_BIND_RETRY_DELAY_MS
+                        logLine = "Transient physical socket bind error after Doze/wake (bindErrno=$errno, attempt=$hits, iface=$ifaceName); scheduling ${TRANSIENT_BIND_RETRY_DELAY_MS}ms re-probe"
+                    }
+                }
+                RuntimeBindErrnoDisposition.YIELD_TEMPORARY -> {
+                    if (runtimeBindYieldHandle != failedHandle || (runtimeBindYieldUntilMs in 1L..nowMs)) {
+                        runtimeBindYieldHandle = failedHandle
+                        runtimeBindYieldUntilMs = nowMs + TRANSIENT_BIND_YIELD_TTL_MS
+                        transientBindErrnoHits = 0
+                        reconcileNow = triggerReconcileOnYield
+                        scheduleDelayedRetryMs = TRANSIENT_BIND_YIELD_TTL_MS + 200L
+                        logLine = "Repeated physical socket bind failures (bindErrno=$errno, iface=$ifaceName); temporarily yielding bypass_vpn for ${TRANSIENT_BIND_YIELD_TTL_MS / 1000}s"
+                    }
+                }
+                RuntimeBindErrnoDisposition.YIELD_LOCKDOWN -> {
+                    if (runtimeBindYieldHandle != failedHandle || runtimeBindYieldUntilMs != 0L) {
+                        runtimeBindYieldHandle = failedHandle
+                        runtimeBindYieldUntilMs = 0L
+                        reconcileNow = triggerReconcileOnYield
+                        logLine = "Runtime physical socket bind denied by VPN lockdown (bindErrno=$errno, iface=$ifaceName); yielding bypass_vpn to SystemTlsBridge"
+                    }
+                }
+                RuntimeBindErrnoDisposition.IGNORE -> {}
+            }
+        }
+        logLine?.let {
+            LinDoDiagnosticLogger.warn(DiagnosticCategory.NETWORK, "EchGateway", it)
+        }
+        if (reconcileNow) {
+            reconcileExecutor.execute {
+                runCatching { reconcileInternal() }
+            }
+        }
+        if (scheduleDelayedRetryMs > 0L) {
+            mainHandler.postDelayed(::reconcileAsyncIfChanged, scheduleDelayedRetryMs)
+        }
+        return retryingTransient
+    }
+
+    internal enum class RuntimeBindErrnoDisposition {
+        IGNORE,
+        RETRY_TRANSIENT,
+        YIELD_TEMPORARY,
+        YIELD_LOCKDOWN,
+    }
+
+    internal fun isPermanentLockdownBindErrno(errno: Int): Boolean =
+        errno == 1 || errno == 13
+
+    internal fun isTransientRadioWakeBindErrno(errno: Int): Boolean =
+        errno == 64 || errno == 101
+
     internal fun isRuntimeBindYieldErrno(errno: Int): Boolean =
-        errno == 64 || errno == 1 || errno == 13 || errno == 101
+        isPermanentLockdownBindErrno(errno) || isTransientRadioWakeBindErrno(errno)
+
+    internal fun classifyRuntimeBindErrno(
+        errno: Int,
+        consecutiveTransientHits: Int,
+    ): RuntimeBindErrnoDisposition {
+        val coreRes = if (NativeLindoCoreBridge.loaded) {
+            runCatching {
+                (NativeLindoCoreBridge.callSync(
+                    "ug_classify_runtime_bind_errno",
+                    buildJsonObject {
+                        put("errno", errno)
+                        put("consecutiveTransientHits", consecutiveTransientHits)
+                    }
+                ) as? kotlinx.serialization.json.JsonPrimitive)?.content
+            }.getOrNull()
+        } else {
+            null
+        }
+        return when (coreRes) {
+            "YIELD_LOCKDOWN" -> RuntimeBindErrnoDisposition.YIELD_LOCKDOWN
+            "RETRY_TRANSIENT" -> RuntimeBindErrnoDisposition.RETRY_TRANSIENT
+            "YIELD_TEMPORARY" -> RuntimeBindErrnoDisposition.YIELD_TEMPORARY
+            "IGNORE" -> RuntimeBindErrnoDisposition.IGNORE
+            else -> when {
+                isPermanentLockdownBindErrno(errno) -> RuntimeBindErrnoDisposition.YIELD_LOCKDOWN
+                isTransientRadioWakeBindErrno(errno) -> {
+                    if (consecutiveTransientHits <= 2) {
+                        RuntimeBindErrnoDisposition.RETRY_TRANSIENT
+                    } else {
+                        RuntimeBindErrnoDisposition.YIELD_TEMPORARY
+                    }
+                }
+                else -> RuntimeBindErrnoDisposition.IGNORE
+            }
+        }
+    }
 }

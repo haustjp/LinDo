@@ -87,6 +87,7 @@ export struct PublicUserCardOverlay {
   @State private card: PublicUserCardModel | null = null;
   @State private isFollowingUser: boolean = false;
   @State private loadingCard: boolean = true;
+  @State private profileSkeletonAlpha: number = 1.0;
   @State private errorMsg: string = '';
   @State private statsExpanded: boolean = false;
   @State private followBusy: boolean = false;
@@ -437,7 +438,35 @@ export struct PublicUserCardOverlay {
           Row().width('62%').height(13).borderRadius(4).backgroundColor(this.palette.subtleSurface)
         }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 12, bottom: 12 })
       }, (idx: number) => idx.toString())
-    }.alignItems(HorizontalAlign.Start).width('100%').padding({ top: 6 })
+    }
+    .alignItems(HorizontalAlign.Start)
+    .width('100%')
+    .padding({ top: 6 })
+    .opacity(this.palette.isLightweight ? 1.0 : this.profileSkeletonAlpha)
+    .onAppear(() => {
+      if (!this.palette.isLightweight) {
+        this.profileSkeletonAlpha = 1.0;
+        try {
+          this.getUIContext().animateTo(
+            { duration: 850, curve: Curve.EaseInOut, iterations: -1, playMode: PlayMode.Alternate },
+            () => {
+              this.profileSkeletonAlpha = 0.48;
+            }
+          );
+        } catch (_err) {
+          this.profileSkeletonAlpha = 1.0;
+        }
+      }
+    })
+    .onDisAppear(() => {
+      try {
+        this.getUIContext().animateTo({ duration: 0, iterations: 1 }, () => {
+          this.profileSkeletonAlpha = 1.0;
+        });
+      } catch (_err) {
+        this.profileSkeletonAlpha = 1.0;
+      }
+    })
   }
 
   @Builder

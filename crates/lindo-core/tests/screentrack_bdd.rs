@@ -389,3 +389,145 @@ fn bdd_screentrack_pending_silent_refresh_arms_when_busy_and_runs_once_idle_even
     sm.dismiss_verify_hint(None, "wifi_work", t0 + 51_000);
     assert!(!sm.pending_silent_refresh);
 }
+
+#[test]
+fn bdd_screentrack_preemption_does_not_burn_15m_cooldown_and_defers_pill_until_silent_exhausted() {
+    use lindo_core::domains::screentrack::{
+        ScreenTrackStateMachine, SilentRefreshOutcome, READING_SYNC_MAX_PREEMPT_RETRIES,
+        READING_SYNC_SILENT_PREEMPT_BACKOFF_MS, READING_SYNC_SILENT_REFRESH_COOLDOWN_MS,
+    };
+
+    let mut sm = ScreenTrackStateMachine::default();
+    let t0: i64 = 1_798_359_012_160;
+
+    // Given: Samsung SM-S9380 hits POST /topics/timings CF 403 (`cf#68a061`) on `ech_wifi`
+    // and starts silent `/challenge` refresh
+    assert!(
+        !sm.note_timings_hard_challenge_with_silent_capability(
+            Some("cf_68a061"),
+            "ech_wifi",
+            t0,
+            true
+        )
+    );
+    assert!(sm.try_claim_silent_refresh("ech_wifi", t0, true));
+
+    // When: 4.64s later user taps "热门", preempting the in-flight silent `/challenge`
+    let t_preempt = t0 + 4_704;
+    let emit_pill =
+        sm.finish_silent_refresh_with_outcome(SilentRefreshOutcome::Preempted, "ech_wifi", t_preempt);
+    assert!(!emit_pill, "Foreground preemption must never pop the verify pill");
+    assert!(!sm.reading_sync_verify_needed);
+    assert!(
+        sm.pending_silent_refresh,
+        "Preemption must re-arm pending_silent_refresh for the next quiet reading window"
+    );
+    assert_eq!(
+        sm.last_silent_refresh_at_ms, 0,
+        "Preemption MUST NOT stamp the 15-minute cooldown"
+    );
+    assert!(sm.is_silent_refresh_viable("ech_wifi", t_preempt + 1_000));
+
+    // Even if Hits #2 and #3 arrive while silent auto-pass is still viable, pill stays suppressed!
+    assert!(
+        !sm.note_timings_hard_challenge_with_silent_capability(
+            Some("cf_68a061"),
+            "ech_wifi",
+            t_preempt + 1_500,
+            true
+        )
+    );
+    assert!(
+        !sm.note_timings_hard_challenge_with_silent_capability(
+            Some("cf_68a061"),
+            "ech_wifi",
+            t_preempt + 2_500,
+            true
+        ),
+        "Hit #3 must not prematurely flash the manual verify pill while silent auto-pass is still viable"
+    );
+    assert!(!sm.reading_sync_verify_needed);
+
+    // Within the short preempt backoff (< 4.5s), slot waits cleanly
+    assert!(!sm.try_claim_silent_refresh("ech_wifi", t_preempt + 2_000, true));
+    assert!(sm.pending_silent_refresh);
+
+    // When: user enters the quiet reading window (`16:10:31`) past preempt backoff
+    let t_quiet = t_preempt + READING_SYNC_SILENT_PREEMPT_BACKOFF_MS + 500;
+    assert!(
+        sm.try_claim_silent_refresh("ech_wifi", t_quiet, true),
+        "Quiet reading window after preemption must immediately claim silent refresh"
+    );
+    assert!(
+        !sm.finish_silent_refresh_with_outcome(
+            SilentRefreshOutcome::Succeeded,
+            "ech_wifi",
+            t_quiet + 10_380
+        )
+    );
+    assert!(!sm.reading_sync_verify_needed);
+    assert!(!sm.has_unresolved_timings_challenge);
+    assert_eq!(sm.consecutive_timings_hard_challenges, 0);
+    // After success, anti-loop 15m stamp IS active on `ech_wifi`
+    assert!(!sm.try_claim_silent_refresh("ech_wifi", t_quiet + 20_000, true));
+
+    // Scenario B: On another route `cell_interactive`, 3 challenges accumulate while silent is viable,
+    // then silent `/challenge` hits an interactive Turnstile checkbox (`Exhausted`) -> pill lights up!
+    let mut sm_interactive = ScreenTrackStateMachine::default();
+    for step in 0..3 {
+        assert!(
+            !sm_interactive.note_timings_hard_challenge_with_silent_capability(
+                Some("cf_stale"),
+                "cell_interactive",
+                t0 + step * 1_000,
+                true
+            )
+        );
+    }
+    assert!(!sm_interactive.reading_sync_verify_needed);
+    assert!(sm_interactive.try_claim_silent_refresh("cell_interactive", t0 + 4_000, true));
+    assert!(
+        sm_interactive.finish_silent_refresh_with_outcome(
+            SilentRefreshOutcome::Exhausted,
+            "cell_interactive",
+            t0 + 5_200
+        ),
+        "Exhausting silent refresh after >=3 deferred hits must immediately surface the fallback pill"
+    );
+    assert!(sm_interactive.reading_sync_verify_needed);
+    assert!(!sm_interactive.try_claim_silent_refresh(
+        "cell_interactive",
+        t0 + 5_200 + READING_SYNC_SILENT_REFRESH_COOLDOWN_MS - 1,
+        true
+    ));
+
+    // Scenario C: Exceeding READING_SYNC_MAX_PREEMPT_RETRIES degrades cleanly to Exhausted (no infinite loop)
+    let mut sm_cap = ScreenTrackStateMachine::default();
+    for step in 0..3 {
+        let _ = sm_cap.note_timings_hard_challenge_with_silent_capability(
+            None,
+            "wifi_busy",
+            t0 + step * 500,
+            true,
+        );
+    }
+    let mut cur_t = t0 + 2_000;
+    for attempt in 1..=READING_SYNC_MAX_PREEMPT_RETRIES {
+        assert!(sm_cap.try_claim_silent_refresh("wifi_busy", cur_t, true), "attempt {attempt}");
+        assert!(!sm_cap.finish_silent_refresh_with_outcome(
+            SilentRefreshOutcome::Preempted,
+            "wifi_busy",
+            cur_t + 500
+        ));
+        cur_t += READING_SYNC_SILENT_PREEMPT_BACKOFF_MS + 1_000;
+    }
+    // The (MAX + 1)-th preemption degrades to Exhausted, stamps 15m cooldown, and surfaces the pill
+    assert!(sm_cap.try_claim_silent_refresh("wifi_busy", cur_t, true));
+    assert!(sm_cap.finish_silent_refresh_with_outcome(
+        SilentRefreshOutcome::Preempted,
+        "wifi_busy",
+        cur_t + 500
+    ));
+    assert!(sm_cap.reading_sync_verify_needed);
+    assert!(!sm_cap.pending_silent_refresh);
+}

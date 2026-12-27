@@ -488,6 +488,10 @@ html.lindo-reduce-motion .lindo-avatar-halo {
     opacity: 0.72;
     transform: none;
   }
+  .lindo-shimmer::after {
+    animation: none !important;
+    display: none !important;
+  }
 }
 
 /* Skip layout/paint & GPU tile allocation for far-offscreen floors across all desktop platforms (macOS WKWebView, Windows WebView2, Linux WebKitGTK) */
@@ -1350,7 +1354,7 @@ html:not(.dark) .lindo-cooked img.lindo-img-loading {
   display: none !important;
 }
 
-html.lindo-reduce-motion .lindo-cooked img.lindo-img-loading {
+html.lindo-theme-lightweight .lindo-cooked img.lindo-img-loading {
   animation: none;
   background-position: -100% 0;
   opacity: 1;

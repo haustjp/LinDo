@@ -71,7 +71,7 @@ pub fn is_valid_ech_config_list(bytes: &[u8]) -> bool {
     first_ver == 0xfe0d && first_len > 0 && 4 + first_len <= list_len
 }
 
-fn is_ech_rejected_error(err: &boring2::ssl::Error) -> bool {
+pub(crate) fn is_ech_rejected_error(err: &boring2::ssl::Error) -> bool {
     err.ssl_error().is_some_and(|stack| {
         stack
             .errors()
@@ -1499,9 +1499,9 @@ fn build_chromium_connector_builder_for_major(
     let _ = builder.set_min_proto_version(Some(SslVersion::TLS1_2));
     let _ = builder.set_max_proto_version(Some(SslVersion::TLS1_3));
 
-    #[cfg(any(target_os = "macos", target_os = "ios", all(target_os = "linux", not(target_env = "ohos"))))]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
-        // WebKit (macOS/iOS WKWebView / Linux WebKit2GTK) TLS profile: fixed extension order (no permutation), P-521 included, 17+ Safari/WebKit ciphers.
+        // Apple WebKit (macOS/iOS WKWebView) TLS profile: fixed extension order (no permutation), P-521 + X25519MLKEM768, 17+ Safari/WebKit ciphers.
         builder.set_permute_extensions(false);
         if builder
             .set_curves_list("X25519MLKEM768:X25519:P-256:P-384:P-521")
@@ -1520,6 +1520,27 @@ fn build_chromium_connector_builder_for_major(
             "ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:rsa_pkcs1_sha256:\
              ecdsa_secp384r1_sha384:ecdsa_secp521r1_sha512:\
              rsa_pss_rsae_sha384:rsa_pss_rsae_sha512:rsa_pkcs1_sha384:rsa_pkcs1_sha512",
+        );
+    }
+
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    {
+        // Desktop Linux WebKit2GTK (libsoup3 / GnuTLS) classic TLS 1.3 profile:
+        // fixed extension order (no Chromium permutation), classic X25519/P-256/P-384 curves
+        // (no Apple ML-KEM/P-521 or Chromium Brotli cert compression mismatch).
+        let (permute, curves) = desktop_linux_tls_profile();
+        builder.set_permute_extensions(permute);
+        let _ = builder.set_curves_list(curves);
+        let _ = builder.set_cipher_list(
+            "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:\
+             ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES128-GCM-SHA256:\
+             ECDHE-RSA-AES256-GCM-SHA384:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-RSA-AES128-GCM-SHA256:\
+             AES256-GCM-SHA384:AES128-GCM-SHA256",
+        );
+        let _ = builder.set_sigalgs_list(
+            "ecdsa_secp256r1_sha256:ecdsa_secp384r1_sha384:\
+             rsa_pss_rsae_sha256:rsa_pss_rsae_sha384:rsa_pss_rsae_sha512:\
+             rsa_pkcs1_sha256:rsa_pkcs1_sha384:rsa_pkcs1_sha512",
         );
     }
 
@@ -1555,6 +1576,11 @@ fn build_chromium_connector_builder_for_major(
 
 fn strip_default_https_port(host: &str) -> &str {
     host.strip_suffix(":443").unwrap_or(host)
+}
+
+#[cfg_attr(not(any(test, all(target_os = "linux", not(target_env = "ohos")))), allow(dead_code))]
+pub(crate) fn desktop_linux_tls_profile() -> (bool, &'static str) {
+    (false, "X25519:P-256:P-384")
 }
 
 fn strip_hop_by_hop_headers(headers: &mut http::HeaderMap, preserve_te_trailers: bool) {

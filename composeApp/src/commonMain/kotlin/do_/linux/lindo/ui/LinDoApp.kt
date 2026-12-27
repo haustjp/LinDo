@@ -43,6 +43,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import coil3.disk.directory
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import kotlinx.coroutines.async
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -509,6 +510,14 @@ internal fun LinDoApp(
     val authCompleting = otpExchangeInProgress || loginPageOpen
     var fullUserProfile by remember { mutableStateOf<UserFullProfileSummary?>(UserApiKeyAuthManager.fullProfileCache) }
     var isSyncingUserProfile by remember { mutableStateOf(false) }
+    var profileEarnedBadges by remember {
+        mutableStateOf(
+            UserApiKeyAuthManager.currentUser?.username
+                ?.let { LinuxDoRepository.getCachedUserBadges(it) }
+                .orEmpty()
+        )
+    }
+    var isLoadingProfileBadges by remember { mutableStateOf(false) }
     var liveUnreadNotificationCount by remember {
         mutableIntStateOf(UserApiKeyAuthManager.cachedUnreadNotificationCount)
     }
@@ -516,6 +525,13 @@ internal fun LinDoApp(
     val globalAuthTick by UserApiKeyAuthManager.authStateTick.collectAsState()
     val isAuthorized = remember(authVersion, globalAuthTick) { UserApiKeyAuthManager.isAuthorized() }
     val currentUser = remember(authVersion, globalAuthTick, fullUserProfile) { UserApiKeyAuthManager.currentUser }
+    LaunchedEffect(isAuthorized, currentUser?.username) {
+        profileEarnedBadges = if (isAuthorized && !currentUser?.username.isNullOrBlank()) {
+            LinuxDoRepository.getCachedUserBadges(currentUser.username).orEmpty()
+        } else {
+            emptyList()
+        }
+    }
 
     val community = remember(isAuthorized, currentUser?.username) {
         CommunityPanelState(if (isAuthorized) currentUser?.username.orEmpty() else "").also { state ->
@@ -1096,6 +1112,8 @@ internal fun LinDoApp(
         feed.pendingFeedSnapshot = PendingFeedSnapshot()
         fullUserProfile = null
         isSyncingUserProfile = false
+        profileEarnedBadges = emptyList()
+        isLoadingProfileBadges = false
         liveUnreadNotificationCount = 0
         lastProfileSyncedAtMs = 0L
         lastUnreadSyncedAtMs = 0L
@@ -1147,19 +1165,63 @@ internal fun LinDoApp(
         if (!UserApiKeyAuthManager.isAuthorized()) return
         if (background && homeReadySession != UserApiKeyAuthManager.sessionGeneration) return
         val now = System.currentTimeMillis()
-        if (!force && profileSyncJob?.isActive == true) return
-        if (!force && background && fullUserProfile != null && now - lastProfileSyncedAtMs in 0 until 90_000L) return
+        val activeUsername = UserApiKeyAuthManager.currentUser?.username
+            ?.takeIf { it.isNotBlank() && it != "linuxdo_user" }
+            ?: fullUserProfile?.username?.takeIf { it.isNotBlank() }
+        val cachedBadges = activeUsername?.let { LinuxDoRepository.getCachedUserBadges(it) }.orEmpty()
+        if (cachedBadges.isNotEmpty() && profileEarnedBadges.isEmpty()) {
+            profileEarnedBadges = cachedBadges
+        }
+        val needsBadges = !activeUsername.isNullOrBlank() && profileEarnedBadges.isEmpty() && cachedBadges.isEmpty()
+        if (!force && profileSyncJob?.isActive == true && !(needsBadges && !background)) return
+        if (!force && background && fullUserProfile != null && !needsBadges && now - lastProfileSyncedAtMs in 0 until 90_000L) return
         profileSyncJob?.cancel()
         val session = UserApiKeyAuthManager.sessionGeneration
         isSyncingUserProfile = true
+        if (needsBadges) {
+            isLoadingProfileBadges = true
+        }
         var currentJob: kotlinx.coroutines.Job? = null
         currentJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
+                val badgesDeferred = if (!activeUsername.isNullOrBlank()) {
+                    async {
+                        runCatching {
+                            LinuxDoRepository.fetchUserBadges(
+                                username = activeUsername,
+                                background = background && (profileEarnedBadges.isNotEmpty() || cachedBadges.isNotEmpty())
+                            )
+                        }.getOrNull()
+                    }
+                } else {
+                    null
+                }
                 val profile = LinuxDoRepository.fetchCurrentUserProfile(background = background)
+                val fetchedBadges = badgesDeferred?.await()
+                if (session == UserApiKeyAuthManager.sessionGeneration) {
+                    if (!fetchedBadges.isNullOrEmpty()) {
+                        profileEarnedBadges = fetchedBadges
+                    } else if (!activeUsername.isNullOrBlank() && profileEarnedBadges.isEmpty()) {
+                        LinuxDoRepository.getCachedUserBadges(activeUsername)
+                            ?.takeIf { it.isNotEmpty() }
+                            ?.let { profileEarnedBadges = it }
+                    }
+                }
                 if (profile != null && session == UserApiKeyAuthManager.sessionGeneration) {
                     val prevUnread = liveUnreadNotificationCount
                     val adjustedUnread = profile.unreadNotifications
                     fullUserProfile = profile
+                    if (profileEarnedBadges.isEmpty() && !profile.username.isBlank()) {
+                        val fallbackBadges = runCatching {
+                            LinuxDoRepository.fetchUserBadges(
+                                username = profile.username,
+                                background = background && profile.badges.isNotEmpty()
+                            )
+                        }.getOrNull()
+                        if (!fallbackBadges.isNullOrEmpty() && session == UserApiKeyAuthManager.sessionGeneration) {
+                            profileEarnedBadges = fallbackBadges
+                        }
+                    }
                     liveUnreadNotificationCount = adjustedUnread
                     lastUnreadSyncedAtMs = System.currentTimeMillis()
                     lastProfileSyncedAtMs = System.currentTimeMillis()
@@ -1168,6 +1230,7 @@ internal fun LinDoApp(
             } finally {
                 if (profileSyncJob === currentJob) {
                     isSyncingUserProfile = false
+                    isLoadingProfileBadges = false
                 }
             }
             // 不在启动/资料同步时预拉取全站 /badges.json 或 /emojis.json（避免触发 Cloudflare 429 突发挑战），改为打开徽章页或表情面板时按需懒加载
@@ -3557,8 +3620,15 @@ internal fun LinDoApp(
                                 isAuthorized = isAuthorized,
                                 currentUser = currentUser,
                                 fullProfile = fullUserProfile,
+                                earnedBadges = profileEarnedBadges,
                                 isLoadingProfile = isSyncingUserProfile,
-                                onAutoRefreshProfile = { syncUserProfile(background = true) },
+                                isLoadingBadges = isLoadingProfileBadges,
+                                onAutoRefreshProfile = {
+                                    // Visible PROFILE tab with missing profile/badges MUST run as foreground (`background = false`)
+                                    // so it preempts background ReadingSync `/challenge` locks instead of starving for 22s.
+                                    val coldVisibleProfile = fullUserProfile == null || profileEarnedBadges.isEmpty()
+                                    syncUserProfile(background = !coldVisibleProfile)
+                                },
                                 onToggleDark = { updateThemePref(!isDarkTheme) },
                                 onChangeFontScale = { updateFontScalePref(it) },
                                 onToggleAnimations = { updateAnimationsPref(!enableAnimations) },

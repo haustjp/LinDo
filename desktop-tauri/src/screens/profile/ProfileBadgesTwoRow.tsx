@@ -141,7 +141,7 @@ export const ProfileBadgesTwoRow: React.FC<{
   enableAnimations?: boolean;
   onInspectBadge?: (badge: GrantedBadge) => void;
   onOpenAll: () => void;
-}> = ({ badges, loading = false, enableAnimations = false, onInspectBadge, onOpenAll }) => {
+}> = ({ badges, loading = false, enableAnimations: _enableAnimations = false, onInspectBadge, onOpenAll }) => {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState<number>(560);
   const [fontScale, setFontScale] = useState<number>(() => readMetaFontScale());
@@ -223,7 +223,9 @@ export const ProfileBadgesTwoRow: React.FC<{
   );
 
   if (loading && badges.length === 0) {
-    const shimmerCls = enableAnimations ? "lindo-shimmer" : "";
+    // Two-Tier Motion: loading skeletons are functional loading animations and animate by default
+    // (CSS automatically disables `.lindo-shimmer::after` under `html.lindo-theme-lightweight` and `prefers-reduced-motion: reduce`).
+    const shimmerCls = "lindo-shimmer";
     const renderSkeletonRow = (widths: number[], rowKey: string) => (
       <div className="flex flex-nowrap items-center gap-1.5">
         {widths.map((barW, idx) => (

@@ -5,6 +5,7 @@ import do_.linux.lindo.ui.navigation.*
 import do_.linux.lindo.ui.overlays.*
 import do_.linux.lindo.ui.profile.*
 import do_.linux.lindo.ui.theme.*
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -256,7 +257,22 @@ internal fun UserMyTopicsSheet(
 internal fun LazyListScope.publicUserProfileInPlaceSkeletonItems() {
     item(key = "profile_in_place_skeleton") {
         val palette = LocalPalette.current
-        val blockColor = palette.subtleSurface
+        val animateSkeleton = do_.linux.lindo.ui.LocalLinDoAnimations.current && !palette.isLightweight
+        val pulseAlpha = if (animateSkeleton) {
+            val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "publicUserProfileSkeleton")
+            transition.animateFloat(
+                initialValue = 0.52f,
+                targetValue = 1.0f,
+                animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                    animation = androidx.compose.animation.core.tween(durationMillis = 850),
+                    repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
+                ),
+                label = "publicUserProfileSkeletonAlpha"
+            ).value
+        } else {
+            1.0f
+        }
+        val blockColor = palette.subtleSurface.copy(alpha = (palette.subtleSurface.alpha * pulseAlpha).coerceIn(0.08f, 1f))
         val blockShape = RoundedCornerShape(4.dp)
 
         Column(

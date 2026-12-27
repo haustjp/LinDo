@@ -18,7 +18,8 @@ use crate::net_policy::{
     BridgeTimeoutSpec, CallDeadline, Cf429AdaptiveClassifier, CfClearanceAuthority,
     BackgroundRequestPacer, ChallengeLoopDetector, EchDirectMicroPacer, PriorityGate,
     RequestPriority, SlidingWindowPacer,
-    VerificationTimeline, VerifyCoordinator, VerifyPresentation, VERIFY_TYPING_QUIET_GUARD_MS,
+    VerificationTimeline, VerifyCoordinator, VerifyFlightGuard, VerifyJoin, VerifyPresentation,
+    VERIFY_TYPING_QUIET_GUARD_MS,
 };
 use crate::forum_recovery::{ForumReadTarget, ReadResult};
 use crate::host::{global_core_host, register_global_core_host, spawn_async, CoreHostHandle};
@@ -111,12 +112,14 @@ pub struct BridgeEngine {
     api_pacer: StdMutex<AdaptiveTokenBucket>,
     media_pacer: StdMutex<AdaptiveTokenBucket>,
     active_fg_requests: AtomicUsize,
+    last_fg_activity_ms: AtomicU64,
     active_bridge_ops: AtomicUsize,
     last_active_bridge_use_ms: AtomicU64,
     session_generation: AtomicU64,
     nav_nonce_seq: AtomicU64,
     message_bus_req_seq: AtomicU64,
     pending_silent_reading_sync: AtomicBool,
+    silent_reading_sync_wakeup_seq: AtomicU64,
     warmup_spawned: AtomicBool,
     #[doc(hidden)]
     pub inner: StdMutex<BridgeRuntime>,
@@ -179,6 +182,7 @@ pub struct BridgeRuntime {
     session_auth: crate::domains::session_auth::SessionAuthStateMachine,
     pub(super) message_bus: crate::net::message_bus_policy::MessageBusPolicyState,
     pub(super) active_message_bus_req_key: Option<String>,
+    pub(super) silent_reading_sync_active: bool,
     cf_attention_notified: bool,
     pub verifying: bool,
     login_window_open: bool,
@@ -294,6 +298,14 @@ impl BridgeRuntime {
                 diag: Some(SiteHttpDiag { local_cooldown: true, ..Default::default() }),
             });
         }
+        self.background_server_wait_backoff(now)
+    }
+
+    /// Server-mandated 429 wait backoff for interactive user-initiated background reads
+    /// (`Discourse-Background: true` tag picker / topic search / user search).
+    /// Respects real server `429` deadlines (`background_read_wait_until`) while NEVER synthesizing
+    /// collateral `403 cooldown` errors from unrelated background `POST /topics/timings` challenges.
+    pub(super) fn background_server_wait_backoff(&self, now: Instant) -> Option<SiteHttpResponse> {
         let wait = self.background_read_wait_until?.checked_duration_since(now)?;
         (!wait.is_zero()).then(|| SiteHttpResponse::cooldown(wait.as_millis().max(1) as u64))
     }
@@ -301,6 +313,25 @@ impl BridgeRuntime {
     pub(super) fn passive_poll_post_verify_backoff(&self, now: Instant) -> Option<SiteHttpResponse> {
         let wait = self.post_verify_bg_quiet_until?.checked_duration_since(now)?;
         (!wait.is_zero()).then(|| SiteHttpResponse::cooldown(wait.as_millis().max(1) as u64))
+    }
+
+    /// Post-verify/post-login foreground recovery grace for `MessageBus` long-polling:
+    /// During the first 5s of the 20s `post_verify_bg_quiet_until` window (or whenever an active
+    /// foreground request is still recovering within that 20s window), defer `MessageBus` so the
+    /// user's primary visible page recovery completes solo without background burst competition.
+    pub(super) fn message_bus_post_verify_grace_ms(&self, now: Instant, active_fg: usize) -> Option<i64> {
+        let rem = self.post_verify_bg_quiet_until?.checked_duration_since(now)?;
+        if rem.is_zero() {
+            return None;
+        }
+        let rem_ms = rem.as_millis() as i64;
+        if rem_ms > 15_000 {
+            Some((rem_ms - 15_000).clamp(1_000, 5_500))
+        } else if active_fg > 0 {
+            Some(rem_ms.clamp(1_200, 4_000))
+        } else {
+            None
+        }
     }
 
     pub(super) fn upload_backoff(&self, now: Instant) -> Option<SiteHttpResponse> {
@@ -429,12 +460,14 @@ impl BridgeEngine {
             api_pacer: StdMutex::new(AdaptiveTokenBucket::new(6.0, 2.0, 0.8, 2.0)),
             media_pacer: StdMutex::new(AdaptiveTokenBucket::new(3.0, 2.0, 0.8, 2.5)),
             active_fg_requests: AtomicUsize::new(0),
+            last_fg_activity_ms: AtomicU64::new(0),
             active_bridge_ops: AtomicUsize::new(0),
             last_active_bridge_use_ms: AtomicU64::new(now_epoch_ms()),
             session_generation: AtomicU64::new(1),
             nav_nonce_seq: AtomicU64::new(1),
             message_bus_req_seq: AtomicU64::new(1),
             pending_silent_reading_sync: AtomicBool::new(false),
+            silent_reading_sync_wakeup_seq: AtomicU64::new(0),
             warmup_spawned: AtomicBool::new(false),
             inner: StdMutex::new(BridgeRuntime {
                 last_user_window: None,
@@ -476,6 +509,7 @@ impl BridgeEngine {
                 session_auth: crate::domains::session_auth::SessionAuthStateMachine::default(),
                 message_bus: crate::net::message_bus_policy::MessageBusPolicyState::default(),
                 active_message_bus_req_key: None,
+                silent_reading_sync_active: false,
                 cf_attention_notified: false,
                 verifying: false,
                 login_window_open: false,

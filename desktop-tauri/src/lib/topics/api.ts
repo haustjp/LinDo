@@ -18,7 +18,7 @@ import { forumTotal, splitSessionUnread } from "../messageUnread";
 import { ensureNotificationOwner, fetchNotificationsPage, invalidateNotificationShortCache, recordConfirmedTopicFloorForNotifications } from "../notifications/api";
 import { forum, publishForumBadges } from "../notifications/forumBadges";
 import { resolveAvatarUrl } from "../palette";
-import { buildOwnerExpectedSession, forceNextRetryUntilMs, rethrowDiscourseAsSiteError, serverRetryDeadline, SiteError, updateCurrentUserInRust } from "../session/desktopSessionContext";
+import { buildOwnerExpectedSession, forceNextRetryUntilMs, registerAccountCleanupListener, rethrowDiscourseAsSiteError, serverRetryDeadline, SiteError, updateCurrentUserInRust } from "../session/desktopSessionContext";
 import { siteEmojiGroup } from "../siteEmojiPacks";
 import type {
 CustomEmojiItem,
@@ -1159,7 +1159,86 @@ export async function fetchPendingPosts(username: string): Promise<PendingPostIt
   }
 }
 
-export async function fetchUserBadges(username: string, background = false): Promise<GrantedBadge[]> {
+const USER_BADGE_CACHE_KEY_PREFIX = "lindo_user_badges_v1:";
+const MAX_PERSISTED_BADGE_ACCOUNTS = 8;
+
+export function readCachedUserBadges(username: string): GrantedBadge[] {
+  const clean = String(username || "").trim().replace(/^@/, "").toLowerCase();
+  if (!clean) return [];
+  try {
+    const raw = globalThis.localStorage?.getItem(`${USER_BADGE_CACHE_KEY_PREFIX}${clean}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is GrantedBadge =>
+        Boolean(item) && typeof item.id === "number" && typeof item.name === "string"
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function clearCachedUserBadges(username?: string): void {
+  try {
+    const storage = globalThis.localStorage;
+    if (!storage) return;
+    const clean = String(username || "").trim().replace(/^@/, "").toLowerCase();
+    if (clean) {
+      storage.removeItem(`${USER_BADGE_CACHE_KEY_PREFIX}${clean}`);
+      return;
+    }
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < storage.length; i += 1) {
+      const k = storage.key(i);
+      if (k && k.startsWith(USER_BADGE_CACHE_KEY_PREFIX)) {
+        keysToRemove.push(k);
+      }
+    }
+    for (const k of keysToRemove) {
+      storage.removeItem(k);
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+registerAccountCleanupListener((username) => {
+  clearCachedUserBadges(username);
+});
+
+function writeCachedUserBadges(username: string, badges: GrantedBadge[]): void {
+  const clean = String(username || "").trim().replace(/^@/, "").toLowerCase();
+  if (!clean || badges.length === 0) return;
+  try {
+    const storage = globalThis.localStorage;
+    if (!storage) return;
+    const targetKey = `${USER_BADGE_CACHE_KEY_PREFIX}${clean}`;
+    if (storage.getItem(targetKey) == null) {
+      const existingKeys: string[] = [];
+      for (let i = 0; i < storage.length; i += 1) {
+        const k = storage.key(i);
+        if (k && k.startsWith(USER_BADGE_CACHE_KEY_PREFIX)) {
+          existingKeys.push(k);
+        }
+      }
+      while (existingKeys.length >= MAX_PERSISTED_BADGE_ACCOUNTS) {
+        const evict = existingKeys.shift();
+        if (evict) storage.removeItem(evict);
+      }
+    }
+    const compact = badges.map(({ longDescription: _omit, ...rest }) => rest);
+    storage.setItem(targetKey, JSON.stringify(compact));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export async function fetchUserBadges(
+  username: string,
+  background = false,
+  persistToDisk = true
+): Promise<GrantedBadge[]> {
   try {
     const res = await LindoDiscourseClient.fetchUserBadges({
       username,
@@ -1175,6 +1254,9 @@ export async function fetchUserBadges(username: string, background = false): Pro
       if (mapped.id > 0 && seen.has(mapped.id)) continue;
       if (mapped.id > 0) seen.add(mapped.id);
       out.push(mapped);
+    }
+    if (persistToDisk && out.length > 0) {
+      writeCachedUserBadges(username, out);
     }
     return out;
   } catch (err) {

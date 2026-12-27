@@ -36,7 +36,7 @@ import { clearLocalCachesInRust } from "../lib/bootstrap";
 import { fetchChatHistory } from "../lib/chat/api";
 import { channelRows } from "../lib/communityTools";
 import { publishForumBadges, subscribeForumBadges } from "../lib/notifications/forumBadges";
-import { fetchUserBadges } from "../lib/topics/api";
+import { fetchUserBadges, readCachedUserBadges } from "../lib/topics/api";
 import { ProfileSettingsView } from "../screens/ProfileScreen";
 import {
   ProfileBadgesTwoRow,
@@ -806,6 +806,9 @@ describe("我的页面", () => {
 
     const badges = await fetchUserBadges("lucas");
     expect(badges.map((b) => b.id)).toEqual([42, 99]);
+    const cachedSnapshot = readCachedUserBadges("@Lucas");
+    expect(cachedSnapshot.map((b) => b.id)).toEqual([42, 99]);
+    expect(cachedSnapshot.every((b) => b.longDescription === undefined)).toBe(true);
 
     const history = await fetchChatHistory("lucas", 8);
     expect(history).toHaveLength(1);
@@ -982,7 +985,7 @@ describe("我的页面", () => {
     expect(openedAll).toBe(2);
   });
 
-  it("ProfileBadgesTwoRow renders a zero-CLS 2-row skeleton while loading and respects Two-Tier Motion", () => {
+  it("ProfileBadgesTwoRow renders a zero-CLS 2-row skeleton with default-on shimmer while loading", async () => {
     let container = mountElement(
       React.createElement(ProfileBadgesTwoRow, {
         badges: [],
@@ -994,10 +997,10 @@ describe("我的页面", () => {
     const skeleton = container.querySelector('[data-testid="profile-badges-skeleton"]');
     expect(skeleton).not.toBeNull();
     expect(skeleton?.getAttribute("aria-busy")).toBe("true");
-    // Two rows reserve exact height before badges arrive, and default motion mode stays static (no shimmer class)
+    // Two rows reserve exact height before badges arrive, and shimmer is ON by default even when enableAnimations is false
     const rows = skeleton?.querySelectorAll(".flex.flex-nowrap.items-center");
     expect(rows?.length).toBe(2);
-    expect(container.querySelector(".lindo-shimmer")).toBeNull();
+    expect(container.querySelector(".lindo-shimmer")).not.toBeNull();
     unmountActive();
 
     container = mountElement(
@@ -1010,5 +1013,20 @@ describe("我的页面", () => {
     );
     expect(container.querySelector('[data-testid="profile-badges-skeleton"]')).not.toBeNull();
     expect(container.querySelector(".lindo-shimmer")).not.toBeNull();
+
+    // Non-persist third-party fetch (`persistToDisk = false`, used by PublicUserCardModal)
+    // must NOT write random third-party users into localStorage!
+    window.localStorage.removeItem("lindo_user_badges_v1:public_visitor");
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "discourse_call") {
+        return {
+          badges: [{ id: 77, name: "访客勋章", description: "desc", tier: "bronze", count: 1 }],
+        };
+      }
+      return null;
+    });
+    const publicBadges = await fetchUserBadges("public_visitor", false, false);
+    expect(publicBadges.map((b) => b.id)).toEqual([77]);
+    expect(readCachedUserBadges("public_visitor")).toEqual([]);
   });
 });

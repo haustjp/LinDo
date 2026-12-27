@@ -107,6 +107,7 @@ TIER0_EXACT = {
     "crates/lindo-core/src/net/verify_coordinator.rs",
     "crates/lindo-core/src/net/challenge_classify.rs",
     "crates/lindo-core/src/net/ech_routing.rs",
+    "crates/lindo-core/src/net/command_dispatch.rs",
     "crates/lindo-core/src/net/message_bus_policy.rs",
     "crates/lindo-core/src/ech_desktop.rs",
     # Desktop (macOS/Windows/Linux) WebView & VPN bypass adapters
@@ -134,6 +135,7 @@ TIER0_EXACT = {
 
 TIER0_PREFIXES = (
     "crates/lindo-core/src/net_policy/",
+    "crates/lindo-core/native/ios/",
     "native-ech/src/",
     "composeApp/src/commonMain/kotlin/do_/linux/lindo/core/session/",
     "composeApp/src/commonMain/kotlin/do_/linux/lindo/core/cf/",

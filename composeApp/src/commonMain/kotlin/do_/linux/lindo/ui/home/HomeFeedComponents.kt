@@ -1465,13 +1465,11 @@ internal fun CommunityHomeFeedPane(
                                     LinDoMascotState.NetworkError,
                                     detail = errorMessage,
                                     onRetry = when {
-                                        needsSiteVerify -> ({ onOpenWebUrl("https://linux.do/") })
                                         needsLogin -> onRequestLogin
                                         lacksTrustLevel -> null
                                         else -> onRefresh
                                     },
                                     actionLabel = when {
-                                        needsSiteVerify -> LinDoCommonCopy.OPEN_WEB_VERIFY.text
                                         needsLogin -> LinDoCommonCopy.GO_LOGIN.text
                                         else -> LinDoCommonCopy.RETRY.text
                                     },

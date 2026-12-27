@@ -315,6 +315,16 @@ fn looks_like_transport_failure_text(lower: &str, raw: &str) -> bool {
         || lower.contains("504")
 }
 
+fn looks_like_proxy_multi_exit_challenge_text(lower: &str, raw: &str) -> bool {
+    raw.contains("多出口")
+        || raw.contains("出口跳变")
+        || raw.contains("出口频繁变化")
+        || raw.contains("反复触发验证")
+        || raw.contains("验证刚通过")
+        || lower.contains("ineffective_clearance")
+        || lower.contains("multi_exit")
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn decide_in_place_network_switch(
     is_background: bool,
@@ -374,39 +384,57 @@ pub fn decide_in_place_network_switch(
         || (http_status == 0 && looks_like_burst_rate_limit_text(&lower, raw));
     let is_gateway_or_transport = matches!(http_status, 502 | 503 | 504)
         || (http_status == 0 && !raw.is_empty() && looks_like_transport_failure_text(&lower, raw));
+    let is_proxy_multi_exit_challenge = is_cf_challenge
+        && current_mode != "ech_force_direct"
+        && ech_supported
+        && !vpn_yielded
+        && looks_like_proxy_multi_exit_challenge_text(&lower, raw);
 
-    if is_cf_challenge && !is_offline && !is_burst_429 && !is_gateway_or_transport {
+    if is_cf_challenge
+        && !is_offline
+        && !is_burst_429
+        && !is_gateway_or_transport
+        && !is_proxy_multi_exit_challenge
+    {
         return suppress("cf_verify_primary");
     }
 
-    if !is_offline && !is_burst_429 && !is_gateway_or_transport {
+    if !is_offline
+        && !is_burst_429
+        && !is_gateway_or_transport
+        && !is_proxy_multi_exit_challenge
+    {
         return suppress("not_network_error");
     }
 
-    let recommended_mode = match current_mode.as_str() {
-        "ech_force_direct" => {
-            if proxy_or_vpn_active || vpn_yielded {
-                "smart_auto"
-            } else {
-                "system_default"
+    let recommended_mode = if is_proxy_multi_exit_challenge {
+        "ech_force_direct"
+    } else {
+        match current_mode.as_str() {
+            "ech_force_direct" => {
+                if proxy_or_vpn_active || vpn_yielded {
+                    "smart_auto"
+                } else {
+                    "system_default"
+                }
             }
-        }
-        "smart_auto" => {
-            if ech_supported && !vpn_yielded {
-                "ech_force_direct"
-            } else {
-                "system_default"
+            "smart_auto" => {
+                if ech_supported && !vpn_yielded {
+                    "ech_force_direct"
+                } else {
+                    "system_default"
+                }
             }
-        }
-        _ => {
-            if ech_supported && !vpn_yielded && !proxy_or_vpn_active {
-                "ech_force_direct"
-            } else if proxy_or_vpn_active || vpn_yielded {
-                "smart_auto"
-            } else if ech_supported {
-                "ech_force_direct"
-            } else {
-                "smart_auto"
+            _ => {
+                if ech_supported && !vpn_yielded && !proxy_or_vpn_active {
+                    "ech_force_direct"
+                } else if proxy_or_vpn_active || vpn_yielded {
+                    "smart_auto"
+                } else if ech_supported {
+                    "ech_force_direct"
+                } else {
+                    "smart_auto"
+                }
             }
         }
     };
@@ -416,6 +444,12 @@ pub fn decide_in_place_network_switch(
             "offline",
             "当前网络已断开",
             "检查网络连接后重试，或切换接入方式重新连接",
+        )
+    } else if is_proxy_multi_exit_challenge {
+        (
+            "proxy_multi_exit",
+            "当前代理线路出口变化导致验证失效",
+            "切换到内置直连固定同一出口后即可稳定访问",
         )
     } else if current_mode == "ech_force_direct" && (proxy_or_vpn_active || vpn_yielded) {
         (
@@ -794,5 +828,162 @@ impl VerifySessionStateMachine {
         };
         let pre = pre_verify_cf.map(str::trim).filter(|s| !s.is_empty());
         pre != Some(post)
+    }
+}
+
+/// Canonical presentation mode for `SiteWindow::Verification` across manual user clicks,
+/// foreground headless-first auto-verify (Pop-On-Demand), and strictly silent background refresh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoVerifyWindowMode {
+    /// Explicit user click ("去验证") or Login / OTP window.
+    ManualOrInteractive,
+    /// Foreground idempotent read auto-verify: executes invisibly in the persistent background
+    /// WebView (`shown = false`, zero focus theft) while non-interactive JS/Managed Challenge runs;
+    /// pops up on demand (`0ms`) ONLY when Cloudflare mounts an interactive Turnstile checkbox,
+    /// tunnel rescue is needed, or after 12s when the user is not actively typing in IME.
+    HeadlessPopOnDemand,
+    /// Background interactive search / tag picker (`Discourse-Background: true`): strictly silent
+    /// (`shown` NEVER becomes `true`, zero focus theft, zero global attention banner).
+    SilentOnly,
+}
+
+/// Pure single-track rule deciding whether `SiteWindow` should reveal its UI overlay now.
+pub fn should_reveal_verify_window(
+    window_mode: AutoVerifyWindowMode,
+    needs_user: bool,
+    interactive: bool,
+    challenge: bool,
+    force_refresh: bool,
+    typing_guard_active: bool,
+    elapsed_ms: u64,
+) -> bool {
+    if needs_user {
+        return true;
+    }
+    match window_mode {
+        AutoVerifyWindowMode::ManualOrInteractive => {
+            (force_refresh && challenge)
+                || interactive
+                || elapsed_ms >= if challenge { 1_200 } else { 6_000 }
+        }
+        AutoVerifyWindowMode::HeadlessPopOnDemand => {
+            if typing_guard_active {
+                // Never steal IME/keyboard focus while the user is actively typing (e.g. LaTeX in Composer).
+                return false;
+            }
+            interactive || (challenge && elapsed_ms >= 12_000)
+        }
+        AutoVerifyWindowMode::SilentOnly => false,
+    }
+}
+
+/// Pure single-track predicate preventing false-positive `"当前代理或 VPN 可能影响了内置直连"` nagging.
+///
+/// Key invariant:
+/// - When `ech_active && !vpn_yielded`, `native-ech` has ALREADY bound directly to the physical NIC
+///   (`rmnet_data0` / `wlan0` / `en0` / Win32 `IP_UNICAST_IF` / Linux `SO_BINDTODEVICE`), completely
+///   bypassing the user's VPN/TUN. A progressing Turnstile handshake (`None` / `"connecting"` /
+///   `"established"` / `"exchanged"`) MUST NEVER blame the bypassed VPN or recommend switching to
+///   a potentially multi-exit proxy (`smart_auto`). Genuine direct-tunnel errors (`connect_failed`,
+///   `connect_timeout`, `closed_before_reply`, `connect_rejected`, `io_error`) are handled separately
+///   in 3.2s by `broken_tunnel_fast`.
+#[allow(clippy::too_many_arguments)]
+pub fn should_flag_slow_direct_under_vpn_stall(
+    is_force_direct: bool,
+    proxy_or_vpn_active: bool,
+    ech_active: bool,
+    vpn_yielded: bool,
+    interactive_seen: bool,
+    cancelled_or_reloading: bool,
+    tunnel_stage: Option<&str>,
+    age_ms: u64,
+    saw_challenge: bool,
+) -> bool {
+    if !is_force_direct
+        || !proxy_or_vpn_active
+        || (ech_active && !vpn_yielded)
+        || interactive_seen
+        || cancelled_or_reloading
+        || !saw_challenge
+    {
+        return false;
+    }
+    if matches!(tunnel_stage, Some("exchanged")) {
+        return false;
+    }
+    let min_age_ms = if matches!(tunnel_stage, Some("established")) {
+        14_000
+    } else {
+        8_000
+    };
+    age_ms >= min_age_ms
+}
+
+/// Pure single-track detector for multi-exit / QUIC-vs-TCP split proxies (`smart_auto` / `system_default`):
+/// when `!ech_active && proxy_or_vpn_active` re-enters a Cloudflare challenge within `60s` of an
+/// already-verified pass (`last_pass_age_secs <= 60`), Cloudflare rejected a freshly minted
+/// `cf_clearance` due to proxy exit-IP / protocol drift. Offer `0ms` immediate one-click switch to
+/// `ech_force_direct` (single physical exit IP + 100% TCP) instead of waiting 29s through 3 loops.
+pub fn should_offer_immediate_proxy_exit_lock_rescue(
+    ech_supported: bool,
+    ech_active: bool,
+    vpn_yielded: bool,
+    proxy_or_vpn_active: bool,
+    saw_challenge: bool,
+    last_pass_age_secs: Option<u64>,
+) -> bool {
+    ech_supported
+        && !ech_active
+        && !vpn_yielded
+        && proxy_or_vpn_active
+        && saw_challenge
+        && last_pass_age_secs.is_some_and(|age| age <= 60)
+}
+
+/// Pure single-track rule deciding when `SiteWindow::Verification` MUST navigate directly to
+/// `https://linux.do/challenge` instead of a `GET` forum HTML URL (`/` or `/t/:id`):
+/// 1. Explicit manual/ReadingSync `effective_force_refresh`.
+/// 2. Active unresolved `POST`/`PUT`/`DELETE` write challenge (`POST /posts.json`, `/drafts.json`, etc.):
+///    `GET /t/:id` and `GET /session/csrf.json` often return HTTP 200 without Turnstile while
+///    Cloudflare's write WAF rule still blocks `POST` (and `POST` cannot be replayed by `reprobe_challenged_path`).
+/// 3. Re-entering verification within `45s` of an already-completed verification pass.
+pub fn should_route_verification_directly_to_challenge(
+    effective_force_refresh: bool,
+    has_unresolved_write_challenge: bool,
+    last_pass_age_secs: Option<u64>,
+) -> bool {
+    effective_force_refresh
+        || has_unresolved_write_challenge
+        || last_pass_age_secs.is_some_and(|age| age <= 45)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LiveClearanceProbeFailureDisposition {
+    /// Origin / Cloudflare explicitly rejected this `cf_clearance` (`challenged` or HTTP 403/429/503).
+    BlacklistImmediately,
+    /// Settled origin returned a non-OK HTTP response (`status >= 200`); blacklist after 2 real responses.
+    CountFailureAttempt,
+    /// `evaluate` or `fetch('/session/csrf.json')` aborted mid-navigation (`status == 0` or `loading == true`):
+    /// NEVER blacklist a freshly minted `cf_clearance` simply because Turnstile started reloading the page!
+    TransientNavigationIgnore,
+}
+
+pub fn classify_live_clearance_probe_failure(
+    eval_succeeded: bool,
+    on_origin: bool,
+    probe_status: u64,
+    probe_challenged: bool,
+    loading: bool,
+) -> LiveClearanceProbeFailureDisposition {
+    if eval_succeeded
+        && on_origin
+        && (probe_challenged || matches!(probe_status, 403 | 429 | 503))
+    {
+        LiveClearanceProbeFailureDisposition::BlacklistImmediately
+    } else if eval_succeeded && on_origin && probe_status >= 200 && !loading {
+        LiveClearanceProbeFailureDisposition::CountFailureAttempt
+    } else {
+        LiveClearanceProbeFailureDisposition::TransientNavigationIgnore
     }
 }

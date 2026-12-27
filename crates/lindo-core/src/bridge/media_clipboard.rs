@@ -267,16 +267,24 @@ impl BridgeEngine {
                 }
             }
         }
-        // Yield politely while foreground JSON API calls are active so subresource image `fetch()` never spikes Cloudflare burst counters
+        let lower_url = clean_url.to_ascii_lowercase();
+        let is_emoji = lower_url.contains("/images/emoji/") || lower_url.contains("/svg-sprite/");
+        let is_avatar = lower_url.contains("/user_avatar/") || lower_url.contains("/letter_avatar");
+        // Yield politely while foreground JSON API calls are active so subresource image `fetch()` never spikes Cloudflare burst counters.
+        // Extend yield budget during post-verify recovery so the primary foreground JSON page load completes solo first.
+        let post_verify_quiet = self
+            .inner
+            .lock()
+            .unwrap()
+            .post_verify_bg_quiet_until
+            .is_some_and(|u| Instant::now() < u);
+        let max_fg_yield_ms = if !is_emoji && post_verify_quiet { 1_200u64 } else { 560u64 };
         let mut waited_ms = 0u64;
-        while waited_ms < 560 && self.active_fg_requests.load(Ordering::Relaxed) > 0 {
+        while waited_ms < max_fg_yield_ms && self.active_fg_requests.load(Ordering::Relaxed) > 0 {
             tokio::time::sleep(Duration::from_millis(80)).await;
             waited_ms += 80;
         }
         // 3-lane image concurrency gate + smooth media pacer (emojis also pace uncached network fetches while still using force-cache)
-        let lower_url = clean_url.to_ascii_lowercase();
-        let is_emoji = lower_url.contains("/images/emoji/") || lower_url.contains("/svg-sprite/");
-        let is_avatar = lower_url.contains("/user_avatar/") || lower_url.contains("/letter_avatar");
         let sem = if is_emoji {
             &self.emoji_sem
         } else if is_avatar {
@@ -357,8 +365,9 @@ impl BridgeEngine {
                 const ct = r.headers.get('content-type') || 'image/png';
                 if (!r.ok || cf === 'challenge' || ct.toLowerCase().includes('text/html')) {{
                     const ra = r.headers.get('retry-after') || '';
+                    const rlr = r.headers.get('x-ratelimit-reset') || '';
                     try {{ await r.body?.cancel(); }} catch (_) {{}}
-                    return {{ status: r.status || 502, contentType: ct, dataBase64: '', challenge: cf, retryAfter: ra }};
+                    return {{ status: r.status || 502, contentType: ct, dataBase64: '', challenge: cf, retryAfter: ra, rateLimitReset: rlr }};
                 }}
                 const clRaw = r.headers.get('content-length');
                 const clNum = clRaw ? Number(clRaw) : 0;
@@ -399,15 +408,20 @@ impl BridgeEngine {
         let cf_hdr = res.get("challenge").and_then(|v| v.as_str()).unwrap_or("");
         if status == 429 || cf_hdr == "challenge" {
             // Isolate image throttling to `media_cooldown_until` so subresource fetches never lock out foreground API calls,
-            // while still honoring server Retry-After hints (clamped to [4s, 60s]).
+            // while honoring server Retry-After (integer seconds, RFC 7231 HTTP-date, or X-RateLimit-Reset, clamped to [4s, 300s]).
             let now = Instant::now();
             self.media_pacer.lock().unwrap().on_rate_limit(now);
             let default_secs = if cf_hdr == "challenge" { 8u64 } else { 4u64 };
-            let retry_after_secs = res
-                .get("retryAfter")
-                .and_then(|v| v.as_str())
-                .and_then(|s| s.trim().parse::<u64>().ok())
-                .map(|s| s.clamp(4, 60));
+            let retry_hdr = res.get("retryAfter").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+            let reset_hdr = res.get("rateLimitReset").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+            let retry_after_secs = crate::unified_net_guard::server_retry_after_ms(
+                retry_hdr,
+                reset_hdr,
+                None,
+                now_epoch_ms() as i64,
+            )
+            .filter(|ms| *ms > 0)
+            .map(|ms| ((ms as u64).div_ceil(1000)).clamp(4, 300));
             let cooldown = retry_after_secs.unwrap_or(default_secs).max(default_secs);
             let until = now + Duration::from_secs(cooldown);
             let mut rt = self.inner.lock().unwrap();

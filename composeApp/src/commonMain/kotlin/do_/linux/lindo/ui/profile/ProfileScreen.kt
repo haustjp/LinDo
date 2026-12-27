@@ -57,6 +57,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.foundation.lazy.LazyColumn
@@ -158,7 +159,9 @@ internal fun CommunityProfileScreen(
     isAuthorized: Boolean,
     currentUser: AuthenticatedUserProfile?,
     fullProfile: UserFullProfileSummary?,
+    earnedBadges: List<GrantedBadge> = emptyList(),
     isLoadingProfile: Boolean = false,
+    isLoadingBadges: Boolean = false,
     onAutoRefreshProfile: () -> Unit,
     onSelectThemeOption: (BrandThemeOption) -> Unit = {},
     onSelectThemeStyle: (LinDoVisualStyle) -> Unit = {},
@@ -203,8 +206,15 @@ internal fun CommunityProfileScreen(
         if (onSelectSettingsGroup != null) onSelectSettingsGroup(next) else localSettingsGroup = next
     }
 
-    // 进入个人中心按冷却节流拉取个人资料，避免频繁切换底栏反复请求
-    LaunchedEffect(isAuthorized, currentUser?.username) {
+    val networkRestoreVersion = do_.linux.lindo.ui.components.LocalLinDoNetworkRestoreVersion.current
+    val siteVerificationRestoreVersion = do_.linux.lindo.ui.components.LocalSiteVerificationRestoreVersion.current
+    // 进入个人中心按冷却节流拉取个人资料与徽章；若此前受网络波动或过盾拦截为空，在网络恢复或验证通过后自动重试
+    LaunchedEffect(
+        isAuthorized,
+        currentUser?.username,
+        networkRestoreVersion,
+        siteVerificationRestoreVersion
+    ) {
         if (isAuthorized) {
             onAutoRefreshProfile()
         }
@@ -592,13 +602,24 @@ internal fun CommunityProfileScreen(
 
                     if (isAuthorized) {
                         Spacer(modifier = Modifier.height(16.dp))
-                        if (isLoadingProfile && fullProfile == null) {
+                        val cachedBadges = remember(displayUsername, earnedBadges, fullProfile?.badges) {
+                            earnedBadges
+                                .ifEmpty {
+                                    if (displayUsername.isNotBlank()) {
+                                        LinuxDoRepository.getCachedUserBadges(displayUsername).orEmpty()
+                                    } else {
+                                        emptyList()
+                                    }
+                                }
+                                .ifEmpty { fullProfile?.badges.orEmpty() }
+                        }
+                        if ((isLoadingProfile || isLoadingBadges) && cachedBadges.isEmpty()) {
                             ProfileBadgesTwoRowSkeleton(enableAnimations = enableAnimations)
                         } else {
-                            val badges = fullProfile?.badges.orEmpty()
-                            val totalBadges = (fullProfile?.badgeCount ?: 0).coerceAtLeast(badges.distinctBy { it.id }.size)
+                            val totalBadges = (fullProfile?.badgeCount ?: 0)
+                                .coerceAtLeast(cachedBadges.distinctBy { it.id }.size)
                             ProfileBadgesTwoRowWall(
-                                badges = badges,
+                                badges = cachedBadges,
                                 totalCount = totalBadges,
                                 onInspectBadge = onInspectBadge,
                                 onOpenBadgesCenter = onOpenBadgesCenter
@@ -945,18 +966,20 @@ private val PROFILE_BADGE_SKELETON_ROW1_DP = listOf(42, 36, 56, 66, 48)
 
 @Composable
 internal fun ProfileBadgesTwoRowSkeleton(
-    enableAnimations: Boolean
+    @Suppress("UNUSED_PARAMETER") enableAnimations: Boolean = false
 ) {
     val palette = LocalPalette.current
     val pillShape = if (palette.isLightweight) androidx.compose.ui.graphics.RectangleShape else RoundedCornerShape(6.dp)
-    val animateShimmer = enableAnimations && !palette.isLightweight
-    val shimmerAlpha = if (animateShimmer) {
-        val transition = rememberInfiniteTransition(label = "profileBadgeSkeleton")
+    // Two-Tier Motion: skeletons are functional loading animations and MUST animate by default
+    // whenever system motion is allowed and theme is not lightweight (independent of `enableAnimations`).
+    val animateShimmer = do_.linux.lindo.ui.LocalLinDoAnimations.current && !palette.isLightweight
+    val transition = if (animateShimmer) rememberInfiniteTransition(label = "profileBadgeSkeleton") else null
+    val shimmerAlpha = if (transition != null) {
         val alpha by transition.animateFloat(
-            initialValue = 0.08f,
-            targetValue = 0.17f,
+            initialValue = 0.09f,
+            targetValue = 0.19f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 950),
+                animation = tween(durationMillis = 850),
                 repeatMode = RepeatMode.Reverse
             ),
             label = "profileBadgeSkeletonAlpha"
@@ -965,8 +988,22 @@ internal fun ProfileBadgesTwoRowSkeleton(
     } else {
         0.11f
     }
+    val sweepProgress = if (transition != null) {
+        val sweep by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1350, easing = androidx.compose.animation.core.LinearEasing)
+            ),
+            label = "profileBadgeSkeletonSweep"
+        )
+        sweep
+    } else {
+        -1f
+    }
     val barTint = palette.inkPrimary.copy(alpha = shimmerAlpha)
-    val dotTint = palette.inkPrimary.copy(alpha = (shimmerAlpha + 0.02f).coerceAtMost(0.22f))
+    val dotTint = palette.inkPrimary.copy(alpha = (shimmerAlpha + 0.03f).coerceAtMost(0.24f))
+    val sweepPeak = if (palette.isDark) Color.White.copy(alpha = 0.09f) else Color.White.copy(alpha = 0.55f)
 
     @Composable
     fun SkeletonPill(barWidth: Dp) {
@@ -1011,7 +1048,26 @@ internal fun ProfileBadgesTwoRowSkeleton(
             .semantics { contentDescription = "正在加载徽章" }
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (animateShimmer && sweepProgress >= 0f) {
+                        Modifier.drawWithContent {
+                            drawContent()
+                            val bandW = (size.width * 0.45f).coerceAtLeast(1f)
+                            val left = (size.width + bandW) * sweepProgress - bandW
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(Color.Transparent, sweepPeak, Color.Transparent),
+                                    startX = left,
+                                    endX = left + bandW
+                                )
+                            )
+                        }
+                    } else {
+                        Modifier
+                    }
+                ),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(

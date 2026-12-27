@@ -1044,6 +1044,29 @@ where
         .map_err(|_| "WebView2 Cookie 回调通道已关闭".to_string())?
 }
 
+unsafe fn add_forum_clearance_cookie_win32(
+    cm: &ICoreWebView2CookieManager,
+    value: &str,
+    host_only: bool,
+) -> Result<(), String> {
+    let domain = if host_only { "linux.do" } else { ".linux.do" };
+    let ck = cm
+        .CreateCookie(
+            &HSTRING::from("cf_clearance"),
+            &HSTRING::from(value),
+            &HSTRING::from(domain),
+            &HSTRING::from("/"),
+        )
+        .map_err(|e| format!("创建 WebView2 cf_clearance 失败: {e}"))?;
+    let _ = ck.SetIsHttpOnly(true);
+    let _ = ck.SetIsSecure(true);
+    let _ = ck.SetSameSite(COREWEBVIEW2_COOKIE_SAME_SITE_KIND_NONE);
+    let expires = (chrono::Utc::now().timestamp() + 39_600) as f64;
+    let _ = ck.SetExpires(expires);
+    cm.AddOrUpdateCookie(&ck)
+        .map_err(|e| format!("写入 WebView2 cf_clearance 失败: {e}"))
+}
+
 unsafe fn add_host_only_forum_cookie_win32(
     cm: &ICoreWebView2CookieManager,
     name: &str,
@@ -1228,6 +1251,9 @@ pub async fn native_call(
                         let parsed_ua: String = serde_json::from_str::<String>(trimmed)
                             .unwrap_or_else(|_| trimmed.trim_matches('"').to_string());
                         if !parsed_ua.is_empty() {
+                            if let Some(major) = lindo_core::net_policy::parse_chromium_major_from_ua(&parsed_ua) {
+                                lindo_ech::set_browser_major_version(major);
+                            }
                             if let Ok(mut g) = cached_bridge_ua().lock() {
                                 *g = parsed_ua.clone();
                             }
@@ -1387,28 +1413,28 @@ pub async fn native_call(
                 .cloned()
                 .unwrap_or_default();
 
-            // Site-owned Cloudflare cookies remain 100% managed by WebView2's native store; never delete or synthesize them.
-            let target_pairs: Vec<(String, String)> = incoming
+            let target_entries: Vec<(String, String, bool)> = incoming
                 .iter()
                 .filter_map(|i| {
                     let name = i.get("name")?.as_str()?;
                     let val = i.get("value")?.as_str()?;
-                    if val.is_empty() || !matches!(name, "_t" | "_forum_session") {
+                    let host_only = i.get("hostOnly").and_then(|v| v.as_bool()).unwrap_or(false);
+                    if val.is_empty() || !matches!(name, "_t" | "_forum_session" | "cf_clearance") {
                         None
                     } else {
-                        Some((name.to_string(), val.to_string()))
+                        Some((name.to_string(), val.to_string(), host_only))
                     }
                 })
                 .collect();
 
             let target_names: std::collections::HashSet<String> =
-                target_pairs.iter().map(|(n, _)| n.clone()).collect();
+                target_entries.iter().map(|(n, _, _)| n.clone()).collect();
             if target_names.is_empty() {
                 return Ok(json!({}));
             }
 
             // Enumerate all profile cookies (`None`) so both host-only `linux.do` and dot-prefixed
-            // `.linux.do` variants across any path are cleanly deleted before writing fresh host-only cookies.
+            // `.linux.do` variants across any path are cleanly deleted before writing fresh cookies.
             with_cookie_manager_cookies(&wv, None, move |cm, items| {
                 for (meta, raw) in items {
                     if meta.clean_domain().eq_ignore_ascii_case("linux.do")
@@ -1419,10 +1445,15 @@ pub async fn native_call(
                         }
                     }
                 }
-                for (name, val) in target_pairs {
-                    let persistent = name == "_t";
+                for (name, val, host_only) in target_entries {
                     unsafe {
-                        if let Err(err) = add_host_only_forum_cookie_win32(cm, &name, &val, persistent) {
+                        let res = if name == "cf_clearance" {
+                            add_forum_clearance_cookie_win32(cm, &val, host_only)
+                        } else {
+                            let persistent = name == "_t";
+                            add_host_only_forum_cookie_win32(cm, &name, &val, persistent)
+                        };
+                        if let Err(err) = res {
                             log::warn!("[win_webview_bridge] setCookies failed for {name}: {err}");
                             return Err(err);
                         }
@@ -1568,6 +1599,12 @@ pub async fn native_call(
             let wv = ensure_bridge_window(&app).await?;
             let is_clear_all = method == "clearCookies";
             let clearance_only = method == "clearForumClearance";
+            let keep_cf_value = params
+                .get("keepValue")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
             let target_name = params
                 .get("name")
                 .and_then(|v| v.as_str())
@@ -1577,10 +1614,21 @@ pub async fn native_call(
             // Enumerate all profile cookies (`None`) and filter by `is_forum_host` so dot-prefixed
             // `.linux.do`, `.connect.linux.do`, `connect.linux.do`, and non-root paths are all deleted cleanly.
             with_cookie_manager_cookies(&wv, None, move |cm, items| {
+                let has_domain_winner = !keep_cf_value.is_empty()
+                    && items.iter().any(|(m, _)| {
+                        crate::platform_bridge::is_forum_clearance(&m.name, &m.domain)
+                            && m.value.trim() == keep_cf_value
+                            && m.domain.starts_with('.')
+                    });
                 for (meta, raw) in items {
                     if clearance_only {
                         if crate::platform_bridge::is_forum_clearance(&meta.name, &meta.domain) {
-                            unsafe { cm.DeleteCookie(&raw).map_err(|e| format!("清理旧版验证 Cookie 失败: {e}"))?; }
+                            let should_keep = !keep_cf_value.is_empty()
+                                && meta.value.trim() == keep_cf_value
+                                && (!has_domain_winner || meta.domain.starts_with('.'));
+                            if !should_keep {
+                                unsafe { cm.DeleteCookie(&raw).map_err(|e| format!("清理旧版验证 Cookie 失败: {e}"))?; }
+                            }
                         }
                     } else if is_forum_host(Some(meta.clean_domain()))
                         && (is_clear_all || meta.name == target_name)

@@ -1656,6 +1656,10 @@ class MainActivity : ComponentActivity() {
         RecentSearches.onPersist = { encoded -> prefs.edit().putString("search_history", encoded).apply() }
         do_.linux.lindo.core.connect.ConnectReportCache.restore(prefs.getString("connect_report_cache", null))
         do_.linux.lindo.core.connect.ConnectReportCache.onPersist = { encoded -> prefs.edit().putString("connect_report_cache", encoded).apply() }
+        do_.linux.lindo.core.discourse.UserBadgeDiskCache.restore(startup.getString("user_badges_v1", null))
+        do_.linux.lindo.core.discourse.UserBadgeDiskCache.onPersist = { encoded ->
+            startup.edit().putString("user_badges_v1", encoded).apply()
+        }
 
         // Initialize BoringSSL ECH + DoH + physical-socket gateway before booting the shared WebView.
         do_.linux.lindo.ech.EchGatewayManager.initialize(applicationContext) {
@@ -2889,14 +2893,17 @@ class MainActivity : ComponentActivity() {
             fun confirmCommittedLinuxDoOrigin(
                 target: WebView?,
                 neutralizeChallengeDom: Boolean,
-                onOriginVerified: (() -> Unit)? = null
+                onOriginVerified: ((Long) -> Unit)? = null
             ) {
                 val live = target ?: return
                 if (live !== apiWebView) return
+                val capturedNavEpoch = androidLindoWebViewHost.currentNavEpoch()
                 live.evaluateJavascript(
                     "(function(){return (window.location && window.location.origin === 'https://linux.do' && window.location.protocol === 'https:') ? 'ok' : 'bad';})();"
                 ) { raw ->
-                    if (live !== apiWebView) return@evaluateJavascript
+                    if (live !== apiWebView || androidLindoWebViewHost.currentNavEpoch() != capturedNavEpoch) {
+                        return@evaluateJavascript
+                    }
                     if (decodeJsStringResult(raw) != "ok") return@evaluateJavascript
                     val becameCommitted = !apiMainDocumentCommitted || !apiWebViewOriginHealthy
                     apiMainDocumentCommitted = true
@@ -2909,10 +2916,74 @@ class MainActivity : ComponentActivity() {
                     } else {
                         live.evaluateJavascript(installBinaryBridgeHelperJs, null)
                     }
-                    onOriginVerified?.invoke()
+                    onOriginVerified?.invoke(capturedNavEpoch)
                     if (restoreNavigationStarted) apiWebViewCommitSignal?.complete(true)
                     if (!apiWebViewReady.isCompleted) {
                         apiWebViewReady.complete(true)
+                    }
+                }
+            }
+            fun probeBridgeManagedChallengeOrForum(
+                target: WebView?,
+                pageUrl: String?,
+                expectedNavEpoch: Long,
+                retryIndex: Int = 0
+            ) {
+                val live = target ?: return
+                if (isDestroyed || live !== apiWebView || androidLindoWebViewHost.currentNavEpoch() != expectedNavEpoch) {
+                    return
+                }
+                live.evaluateJavascript(
+                    """
+                    (function() {
+                        try {
+                            if (!window.location || window.location.origin !== 'https://linux.do') return 'bad_origin';
+                            var hasForumShell = !!document.querySelector('#data-preloaded, header.d-header');
+                            if (hasForumShell) return 'ok';
+                            var turnstileEl = document.querySelector('.cf-turnstile,iframe[src*="challenges.cloudflare.com"]');
+                            var hasVisibleTurnstile = false;
+                            if (turnstileEl) {
+                                var rect = turnstileEl.getBoundingClientRect ? turnstileEl.getBoundingClientRect() : null;
+                                var cs = window.getComputedStyle ? window.getComputedStyle(turnstileEl) : null;
+                                var visible = !cs || (cs.display !== 'none' && cs.visibility !== 'hidden' && cs.opacity !== '0');
+                                hasVisibleTurnstile = visible && (!rect || (rect.width > 2 && rect.height > 2));
+                            }
+                            var isChl = hasVisibleTurnstile || !!document.querySelector('#challenge-running,#challenge-stage,#challenge-form') ||
+                                /^(Just a moment|请稍候|Attention Required|Security Check)/i.test((document.title || '').trim());
+                            if (isChl) return hasVisibleTurnstile ? 'interactive' : 'challenge';
+                        } catch (_) {
+                            return 'bad_origin';
+                        }
+                        return 'ok';
+                    })();
+                    """.trimIndent()
+                ) { probeRaw ->
+                    if (isDestroyed || live !== apiWebView || androidLindoWebViewHost.currentNavEpoch() != expectedNavEpoch) {
+                        return@evaluateJavascript
+                    }
+                    when (decodeJsStringResult(probeRaw)) {
+                        "interactive" -> androidLindoWebViewHost.noteModalChallengeDetected(interactive = true)
+                        "challenge" -> {
+                            androidLindoWebViewHost.noteModalChallengeDetected(interactive = false)
+                            if (retryIndex < 3) {
+                                val delayMs = when (retryIndex) {
+                                    0 -> 1_100L
+                                    1 -> 1_500L
+                                    else -> 1_900L
+                                }
+                                live.postDelayed({
+                                    if (!isDestroyed &&
+                                        live === apiWebView &&
+                                        androidLindoWebViewHost.currentNavEpoch() == expectedNavEpoch &&
+                                        androidLindoWebViewHost.mainFrameChallenge &&
+                                        !androidLindoWebViewHost.interactiveRequired
+                                    ) {
+                                        probeBridgeManagedChallengeOrForum(live, pageUrl, expectedNavEpoch, retryIndex + 1)
+                                    }
+                                }, delayMs)
+                            }
+                        }
+                        "ok" -> androidLindoWebViewHost.noteOriginProbeClean(live.url ?: pageUrl)
                     }
                 }
             }
@@ -2984,6 +3055,7 @@ class MainActivity : ComponentActivity() {
                     apiMainDocumentFailed = false
                     apiMainDocumentCommitted = false
                     apiWebViewOriginHealthy = false
+                    apiWebViewBootstrapChallenged = false
                     val nextEpoch = apiWebViewDocEpoch.incrementAndGet()
                     // 捕获非预期主文档跳转，立即结算旧 docEpoch 挂起请求，杜绝 V8 上下文销毁后盲等 19s/28.5s
                     if (pendingHttpMeta.isNotEmpty()) {
@@ -3160,37 +3232,9 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     val bridgeManaged = androidLindoWebViewHost.isRegistered()
-                    confirmCommittedLinuxDoOrigin(view, neutralizeChallengeDom = !bridgeManaged) {
+                    confirmCommittedLinuxDoOrigin(view, neutralizeChallengeDom = !bridgeManaged) { verifiedNavEpoch ->
                         if (bridgeManaged) {
-                            view?.evaluateJavascript(
-                                """
-                                (function() {
-                                    try {
-                                        var hasForumShell = !!document.querySelector('#data-preloaded, header.d-header');
-                                        if (hasForumShell) return 'ok';
-                                        var turnstileEl = document.querySelector('.cf-turnstile,iframe[src*="challenges.cloudflare.com"]');
-                                        var hasVisibleTurnstile = false;
-                                        if (turnstileEl) {
-                                            var rect = turnstileEl.getBoundingClientRect ? turnstileEl.getBoundingClientRect() : null;
-                                            var cs = window.getComputedStyle ? window.getComputedStyle(turnstileEl) : null;
-                                            var visible = !cs || (cs.display !== 'none' && cs.visibility !== 'hidden' && cs.opacity !== '0');
-                                            hasVisibleTurnstile = visible && (!rect || (rect.width > 2 && rect.height > 2));
-                                        }
-                                        var isChl = hasVisibleTurnstile || !!document.querySelector('#challenge-running,#challenge-stage,#challenge-form') ||
-                                            /^(Just a moment|请稍候)/i.test(document.title || '');
-                                        if (isChl) return hasVisibleTurnstile ? 'interactive' : 'challenge';
-                                    } catch (_) {}
-                                    return 'ok';
-                                })();
-                                """.trimIndent()
-                            ) { probeRaw ->
-                                val res = decodeJsStringResult(probeRaw)
-                                if (res == "interactive") {
-                                    androidLindoWebViewHost.noteModalChallengeDetected(interactive = true)
-                                } else if (res == "challenge") {
-                                    androidLindoWebViewHost.noteModalChallengeDetected(interactive = false)
-                                }
-                            }
+                            probeBridgeManagedChallengeOrForum(view, url, verifiedNavEpoch, retryIndex = 0)
                             return@confirmCommittedLinuxDoOrigin
                         }
                         if (apiWebViewBootstrapChallenged) {
@@ -4216,6 +4260,7 @@ class MainActivity : ComponentActivity() {
             AppAppearance.onApplyIconAppearance = null
             do_.linux.lindo.core.compose.LocalComposerDrafts.onPersist = null
             do_.linux.lindo.core.connect.ConnectReportCache.onPersist = null
+            do_.linux.lindo.core.discourse.UserBadgeDiskCache.onPersist = null
             UserApiKeyAuthManager.onPersistPendingKey = null
             UserApiKeyAuthManager.openExternalUrlLauncher = null
             UserApiKeyAuthManager.openAuthTabLauncher = null

@@ -220,10 +220,10 @@ impl VerificationTransport {
             && (status["mainFrameChallenge"] == true || saw_challenge)
     }
 
-    /// Detects slow Turnstile stalls (>= 8s without tunnel data exchange or interactive widget)
-    /// when running `ech_force_direct` while an active proxy/VPN is present (e.g. corporate
-    /// multi-WAN NAT causing slow cross-continent Turnstile handshakes), allowing Core's single-track
-    /// bidirectional rescue arbiter to offer a one-click switch to `smart_auto`.
+    /// Delegates to Core's pure single-track `should_flag_slow_direct_under_vpn_stall` predicate:
+    /// when `ech_active && !vpn_yielded` (physical NIC bypass already isolated ECH + Turnstile
+    /// completely outside the user's VPN/TUN), NEVER falsely blame VPN or prompt switching to proxy.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn slow_direct_under_vpn_stall(
         &mut self,
         status: &Value,
@@ -232,29 +232,21 @@ impl VerificationTransport {
         saw_challenge: bool,
         is_force_direct: bool,
         proxy_or_vpn_active: bool,
+        ech_active: bool,
+        vpn_yielded: bool,
     ) -> bool {
         self.interaction |= status["interactiveRequired"] == true;
-        if !is_force_direct
-            || !proxy_or_vpn_active
-            || self.interaction
-            || status["cancelled"] == true
-            || status["userReloading"] == true
-        {
-            return false;
-        }
-        if tunnel.is_some_and(|(_, stage)| stage == "exchanged") {
-            return false;
-        }
-        // When `stage == "established"`, the TCP+TLS tunnel to `challenges.cloudflare.com`
-        // SUCCEEDED and Turnstile is actively loading/verifying; give it 14s before warning
-        // so normal 8-12s cellular Turnstile handshakes don't false-alarm a mode switch.
-        let min_age = if tunnel.is_some_and(|(_, stage)| stage == "established") {
-            Duration::from_secs(14)
-        } else {
-            Duration::from_secs(8)
-        };
-        age >= min_age
-            && (status["mainFrameChallenge"] == true || saw_challenge)
+        crate::domains::verify_routing::should_flag_slow_direct_under_vpn_stall(
+            is_force_direct,
+            proxy_or_vpn_active,
+            ech_active,
+            vpn_yielded,
+            self.interaction,
+            status["cancelled"] == true || status["userReloading"] == true,
+            tunnel.map(|(_, stage)| stage),
+            age.as_millis() as u64,
+            status["mainFrameChallenge"] == true || saw_challenge,
+        )
     }
 }
 pub(super) struct SiteWindowRescueGuard<'a> {
@@ -798,6 +790,41 @@ impl BridgeEngine {
                 let _ = app.emit("lindo://auth-notice", format!("请求过于频繁，请在 {} 秒后重试。", ms.div_ceil(1000)));
                 return Ok(false);
             }
+            if manual {
+                // If a headless auto-verify flight is ALREADY running on the persistent WebView,
+                // upgrade its presentation to `Manual` in-place (revealing the existing sheet in
+                // 0ms without double-navigating) and join its result instead of failing `try_lock`.
+                let upgraded_rx = {
+                    let net_sig = self.canonical_route_signature();
+                    let mut coord = self.verify_coord.lock().unwrap();
+                    coord.clear_user_dismiss();
+                    if coord.is_active() {
+                        match coord.join_or_start_with_context(
+                            VerifyPresentation::Manual,
+                            Instant::now(),
+                            false,
+                            true,
+                            &net_sig,
+                        ) {
+                            VerifyJoin::Follower { rx, .. } => Some(rx),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    }
+                };
+                if let Some(mut rx) = upgraded_rx {
+                    loop {
+                        if let Some(out) = *rx.borrow() {
+                            return Ok(out.passed);
+                        }
+                        if rx.changed().await.is_err() {
+                            let final_out = *rx.borrow();
+                            return Ok(final_out.is_some_and(|o| o.passed));
+                        }
+                    }
+                }
+            }
         }
         let window = if login { SiteWindow::Login } else { SiteWindow::Verification };
         self.verify_internal(app, window, is_dark, effective_force_refresh, preferred_url).await
@@ -821,14 +848,31 @@ impl BridgeEngine {
         effective_force_refresh: bool,
         preferred_url: Option<&str>,
     ) -> Result<bool, String> {
-        let result = self.complete_site_window(app, window, is_dark, effective_force_refresh, preferred_url).await;
-        if !matches!(window, SiteWindow::Verification) && matches!(result, Ok(true)) {
-            // The home screen can issue requests as soon as it receives this event.
-            self.emit_state_updated(app, false);
+        let result = self
+            .complete_site_window_with_mode(
+                app,
+                window,
+                is_dark,
+                effective_force_refresh,
+                preferred_url,
+                crate::domains::verify_routing::AutoVerifyWindowMode::ManualOrInteractive,
+                None,
+                None,
+            )
+            .await;
+        if matches!(result, Ok(true)) {
+            if !matches!(window, SiteWindow::Verification) {
+                // The home screen can issue requests as soon as it receives this event.
+                self.emit_state_updated(app, false);
+            } else {
+                let round = self.verify_coord.lock().unwrap().current_round().max(1);
+                Self::announce_ready_connection(app, round, true);
+            }
         }
         result
     }
 
+    #[cfg(test)]
     pub(super) async fn complete_site_window(
         &self,
         app: &CoreHostHandle,
@@ -837,12 +881,38 @@ impl BridgeEngine {
         effective_force_refresh: bool,
         preferred_url: Option<&str>,
     ) -> Result<bool, String> {
+        self.complete_site_window_with_mode(
+            app,
+            window,
+            is_dark,
+            effective_force_refresh,
+            preferred_url,
+            crate::domains::verify_routing::AutoVerifyWindowMode::ManualOrInteractive,
+            None,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn complete_site_window_with_mode(
+        &self,
+        app: &CoreHostHandle,
+        window: SiteWindow<'_>,
+        is_dark: bool,
+        effective_force_refresh: bool,
+        preferred_url: Option<&str>,
+        window_mode: crate::domains::verify_routing::AutoVerifyWindowMode,
+        live_presentation: Option<&std::sync::atomic::AtomicU8>,
+        escalate_notify: Option<&tokio::sync::Notify>,
+    ) -> Result<bool, String> {
         let Ok(_guard) = self.verify_lock.try_lock() else {
             return Ok(false);
         };
         let _active_verify_op = self.enter_active_bridge_op();
         let changes_account = !matches!(window, SiteWindow::Verification);
         let _flag = VerifyingFlagGuard::enter(&self.inner, changes_account);
+        self.cancel_active_message_bus_poll();
         let _account = if changes_account { Some(self.account_lock.write().await) } else { None };
         let _navigation = self.nav_lock.write().await;
         // A pending background sync must see either the old account or the committed new identity.
@@ -858,15 +928,28 @@ impl BridgeEngine {
             std::collections::HashSet::new();
         let started = Instant::now();
         let outcome = self
-            .run_verify_loop(
+            .run_verify_loop_with_mode(
                 app,
                 window,
                 is_dark,
                 effective_force_refresh,
                 preferred_url,
                 &mut initial_jar_clearances,
+                window_mode,
+                live_presentation,
+                escalate_notify,
             )
             .await;
+        let live_pres_final = live_presentation
+            .map(|p| VerifyPresentation::from_u8(p.load(Ordering::Acquire)));
+        let is_silent_only = window_mode
+            == crate::domains::verify_routing::AutoVerifyWindowMode::SilentOnly
+            && live_pres_final.is_none_or(|pres| {
+                matches!(pres, VerifyPresentation::Silent | VerifyPresentation::Proactive)
+            });
+        let was_manual_window = window_mode
+            == crate::domains::verify_routing::AutoVerifyWindowMode::ManualOrInteractive
+            || live_pres_final == Some(VerifyPresentation::Manual);
         let outcome_was_closed = matches!(outcome, Ok(SiteWindowResult::Closed));
         let reason = match &outcome {
             Ok(SiteWindowResult::Completed) => "completed",
@@ -886,7 +969,12 @@ impl BridgeEngine {
                 if !changes_account {
                     self.note_reading_sync_verify_finished_without_pass(Some(app));
                 }
-                let _ = app.emit("lindo://auth-notice", format!("站点限制了请求频率，请在 {} 秒后重试。", ms.div_ceil(1000)));
+                if !is_silent_only {
+                    let _ = app.emit(
+                        "lindo://auth-notice",
+                        format!("站点限制了请求频率，请在 {} 秒后重试。", ms.div_ceil(1000)),
+                    );
+                }
                 return Ok(false);
             }
             Ok(SiteWindowResult::TransportStalled) => {
@@ -896,15 +984,19 @@ impl BridgeEngine {
                 {
                     let mut rt = self.inner.lock().unwrap();
                     rt.origin_ready = false;
-                    rt.bootstrap_challenged = true;
-                    rt.cf_attention_notified = true;
+                    if !is_silent_only {
+                        rt.bootstrap_challenged = true;
+                        rt.cf_attention_notified = true;
+                    }
                     rt.pause_background(Instant::now() + Duration::from_secs(30));
                 }
                 if !changes_account {
                     self.note_reading_sync_verify_finished_without_pass(Some(app));
                 }
-                let _ = app.emit("lindo://cf-attention-needed", true);
-                let _ = app.emit("lindo://auth-notice", "验证连接超时，请稍后重试");
+                if !is_silent_only {
+                    let _ = app.emit("lindo://cf-attention-needed", true);
+                    let _ = app.emit("lindo://auth-notice", "验证连接超时，请稍后重试");
+                }
                 return Ok(false);
             }
             Ok(SiteWindowResult::OriginReachedWithoutChallenge) => {
@@ -917,17 +1009,23 @@ impl BridgeEngine {
                 )
                 .await;
                 let _ = native_call("hide", json!({}), 5).await;
-                self.reset_challenge_429_state();
-                self.clear_reading_sync_challenge_state(Some(app));
-                {
-                    let mut rt = self.inner.lock().unwrap();
-                    rt.cf_attention_notified = false;
-                    rt.bootstrap_challenged = false;
-                    rt.origin_ready = false;
-                    rt.last_challenge_url = None;
+                if !is_silent_only {
+                    self.reset_challenge_429_state();
+                    self.clear_reading_sync_challenge_state(Some(app));
+                    {
+                        let mut rt = self.inner.lock().unwrap();
+                        rt.cf_attention_notified = false;
+                        rt.bootstrap_challenged = false;
+                        rt.origin_ready = false;
+                        rt.last_challenge_url = None;
+                    }
+                    let _ = app.emit("lindo://cf-attention-needed", false);
+                    if was_manual_window {
+                        let _ = app.emit("lindo://cf-origin-without-challenge", ());
+                    }
+                } else {
+                    self.inner.lock().unwrap().origin_ready = false;
                 }
-                let _ = app.emit("lindo://cf-attention-needed", false);
-                let _ = app.emit("lindo://cf-origin-without-challenge", ());
                 emit_diag(app, "INFO", "AUTH", "SiteWindow", "已到达站点，本轮没有可完成的挑战", None);
                 return Ok(false);
             }
@@ -1032,8 +1130,12 @@ impl BridgeEngine {
                     self.restore_about_origin_context().await
                 };
                 if recovery == OriginRecovery::Challenged {
-                    self.inner.lock().unwrap().cf_attention_notified = true;
-                    let _ = app.emit("lindo://cf-attention-needed", true);
+                    if !is_silent_only {
+                        self.inner.lock().unwrap().cf_attention_notified = true;
+                        let _ = app.emit("lindo://cf-attention-needed", true);
+                    } else {
+                        self.inner.lock().unwrap().bootstrap_challenged = false;
+                    }
                 } else if outcome_was_closed && recovery == OriginRecovery::Ready {
                     // Defense-in-depth: if the user manually closed the sheet after Turnstile had already
                     // minted a fresh unchallenged `cf_clearance` in WebKit (and `/session/csrf.json` or `/about`
@@ -1153,6 +1255,16 @@ impl BridgeEngine {
                 }
                 if !matches!(result, Ok(true)) {
                     self.note_reading_sync_verify_finished_without_pass(Some(app));
+                    if outcome_was_closed
+                        && window_mode
+                            == crate::domains::verify_routing::AutoVerifyWindowMode::HeadlessPopOnDemand
+                    {
+                        let net_sig = self.canonical_route_signature();
+                        self.verify_coord
+                            .lock()
+                            .unwrap()
+                            .record_user_dismiss(&net_sig, Instant::now());
+                    }
                 }
             }
         }
@@ -1235,26 +1347,6 @@ impl BridgeEngine {
             return closed.then_some(false);
         }
         Self::verification_result(page, closed)
-    }
-
-    // Only used for a page the user has already asked to open. Login, OTP and
-    // interactive controls are immediate. Never navigate a second time to show it.
-    pub(super) fn present_site_window(needs_user: bool, interactive: bool, challenge: bool, age: Duration) -> bool {
-        needs_user || interactive || age >= Duration::from_millis(if challenge { 1200 } else { 6000 })
-    }
-
-    /// Shows an explicit `force_refresh` (`/challenge`) verification sheet immediately once the
-    /// main-frame Cloudflare challenge arrives (0ms extra wait instead of 1.2s–1.55s dead wait),
-    /// while preserving the 1.2s silent-pass grace window for reactive/passive checks so clean
-    /// forum checks never flash a modal.
-    pub(super) fn present_site_window_with_force(
-        needs_user: bool,
-        interactive: bool,
-        challenge: bool,
-        force_refresh: bool,
-        age: Duration,
-    ) -> bool {
-        (force_refresh && challenge) || Self::present_site_window(needs_user, interactive, challenge, age)
     }
 
     pub(super) fn verify_poll_interval(loading: bool, origin_committed: bool, needs_user: bool) -> Duration {
@@ -1552,6 +1644,7 @@ impl BridgeEngine {
         .await;
     }
 
+    #[allow(dead_code)]
     pub(super) async fn run_verify_loop(
         &self,
         app: &CoreHostHandle,
@@ -1560,6 +1653,33 @@ impl BridgeEngine {
         effective_force_refresh: bool,
         preferred_url: Option<&str>,
         initial_jar_clearances: &mut std::collections::HashSet<String>,
+    ) -> Result<SiteWindowResult, String> {
+        self.run_verify_loop_with_mode(
+            app,
+            window,
+            is_dark,
+            effective_force_refresh,
+            preferred_url,
+            initial_jar_clearances,
+            crate::domains::verify_routing::AutoVerifyWindowMode::ManualOrInteractive,
+            None,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn run_verify_loop_with_mode(
+        &self,
+        app: &CoreHostHandle,
+        window: SiteWindow<'_>,
+        is_dark: bool,
+        effective_force_refresh: bool,
+        preferred_url: Option<&str>,
+        initial_jar_clearances: &mut std::collections::HashSet<String>,
+        window_mode: crate::domains::verify_routing::AutoVerifyWindowMode,
+        live_presentation: Option<&std::sync::atomic::AtomicU8>,
+        escalate_notify: Option<&tokio::sync::Notify>,
     ) -> Result<SiteWindowResult, String> {
         let started = Instant::now();
         // Pre-warm `challenges.cloudflare.com` asynchronously in EchDirect mode while `/challenge`
@@ -1588,6 +1708,32 @@ impl BridgeEngine {
         let pre_verify_cf_for_sm = {
             let raw = self.state.lock().unwrap().raw_cookies.clone();
             Self::parse_cookie_map(&raw).remove("cf_clearance")
+        };
+        let mut deferred_stage2_purge_on_origin404 = false;
+        let mut effective_window_mode = window_mode;
+        let route_directly_to_challenge = if matches!(window, SiteWindow::Verification) {
+            let has_unresolved_write = self
+                .verify_coord
+                .lock()
+                .unwrap()
+                .has_unresolved_write_challenge()
+                || self
+                    .bg_challenge_tracker
+                    .lock()
+                    .unwrap()
+                    .has_unresolved_write_challenges();
+            let last_pass_age = self
+                .challenge_loop_detector
+                .lock()
+                .unwrap()
+                .last_pass_age_secs(now_epoch_ms());
+            crate::domains::verify_routing::should_route_verification_directly_to_challenge(
+                effective_force_refresh,
+                has_unresolved_write,
+                last_pass_age,
+            )
+        } else {
+            false
         };
         let mut target = match window {
             SiteWindow::Login | SiteWindow::Otp(_) => {
@@ -1620,13 +1766,36 @@ impl BridgeEngine {
                 {
                     let _ = self.seed_session_verified(true).await;
                 }
-                if effective_force_refresh {
+                if route_directly_to_challenge {
                     // Hide the UI pill while `/challenge` is open, but KEEP unresolved/in-flight
                     // reading-sync state intact so closing/stalling without passing still arms the
                     // 15-minute `READING_SYNC_UNRESOLVED_VERIFY_SNOOZE_MS` cooldown.
                     self.hide_reading_sync_pill_for_verify_in_flight(Some(app));
-                    self.purge_challenged_clearance_before_challenge_nav(initial_jar_clearances)
+                    // Protect healthy / freshly-minted (<25s) forum `cf_clearance` from up-front
+                    // deletion when opening `/challenge`: only purge up front if the ticket is
+                    // already challenged; otherwise defer Stage-2 purge strictly to when `/challenge`
+                    // reaches `origin404` unrotated.
+                    let (has_healthy_incumbent, sticky_unconfirmed) = {
+                        let auth = self.cf_authority.lock().unwrap();
+                        (
+                            auth.has_healthy_incumbent(),
+                            auth.is_sticky_ip_rotation_unconfirmed(),
+                        )
+                    };
+                    let recent_pass = self
+                        .challenge_loop_detector
+                        .lock()
+                        .unwrap()
+                        .last_pass_age_secs(now_epoch_ms())
+                        .is_some_and(|age| (0..=25).contains(&age));
+                    if (!has_healthy_incumbent && !recent_pass) || sticky_unconfirmed {
+                        self.purge_challenged_clearance_before_challenge_nav(
+                            initial_jar_clearances,
+                        )
                         .await;
+                    } else {
+                        deferred_stage2_purge_on_origin404 = true;
+                    }
                     "https://linux.do/challenge".to_string()
                 } else if let Some(pref) = preferred_url
                     .map(str::trim)
@@ -1684,7 +1853,16 @@ impl BridgeEngine {
         }
         native_call("navigate", json!({ "url": target }), 10).await?;
         let show = || native_call("show", json!({ "dark": is_dark, "login": needs_user, "forumConnection": !needs_user }), 8);
-        let mut shown = Self::present_site_window(needs_user, false, false, Duration::ZERO);
+        let (_, initial_typing_guard) = self.ui_typing_guard_state(now_epoch_ms());
+        let mut shown = crate::domains::verify_routing::should_reveal_verify_window(
+            effective_window_mode,
+            needs_user,
+            false,
+            false,
+            effective_force_refresh,
+            initial_typing_guard,
+            0,
+        );
         if shown { show().await?; }
         let is_otp_window = matches!(window, SiteWindow::Otp(_));
         let make_login_check = |nonce: &str| -> String {
@@ -1704,7 +1882,7 @@ impl BridgeEngine {
         let mut verify_sm = crate::domains::verify_routing::VerifySessionStateMachine::new(
             &target,
             needs_user,
-            effective_force_refresh && matches!(window, SiteWindow::Verification),
+            route_directly_to_challenge && matches!(window, SiteWindow::Verification),
             pre_verify_cf_for_sm,
         );
         let mut login_fallback_to_login_attempted = false;
@@ -1778,15 +1956,53 @@ impl BridgeEngine {
         };
         emit_diag(app, "INFO", "AUTH", "SiteWindow", "已开始加载站点页面",
             Some(&format!("mode={kind} window={window_id} openMs={}", opened_instant().duration_since(started).as_millis())));
-        let deadline = Instant::now() + Duration::from_secs(300);
+        let mut mode_switch_reload_grace: Option<(Instant, bool)> = None;
+        let mut deadline = Instant::now()
+            + if effective_window_mode
+                == crate::domains::verify_routing::AutoVerifyWindowMode::SilentOnly
+            {
+                Duration::from_secs(9)
+            } else {
+                Duration::from_secs(300)
+            };
         while Instant::now() < deadline {
-            tokio::select! {
-                _ = self.verify_event_notify.notified() => {}
-                _ = tokio::time::sleep(next_poll_delay) => {}
+            if let Some(esc) = escalate_notify {
+                tokio::select! {
+                    _ = self.verify_event_notify.notified() => {}
+                    _ = esc.notified() => {}
+                    _ = tokio::time::sleep(next_poll_delay) => {}
+                }
+            } else {
+                tokio::select! {
+                    _ = self.verify_event_notify.notified() => {}
+                    _ = tokio::time::sleep(next_poll_delay) => {}
+                }
+            }
+            let mut just_escalated_to_manual = false;
+            if let Some(pres_atom) = live_presentation {
+                let live_pres = VerifyPresentation::from_u8(pres_atom.load(Ordering::Acquire));
+                if effective_window_mode
+                    != crate::domains::verify_routing::AutoVerifyWindowMode::ManualOrInteractive
+                    && live_pres == VerifyPresentation::Manual
+                {
+                    effective_window_mode =
+                        crate::domains::verify_routing::AutoVerifyWindowMode::ManualOrInteractive;
+                    just_escalated_to_manual = true;
+                    deadline = started + Duration::from_secs(300);
+                } else if effective_window_mode
+                    == crate::domains::verify_routing::AutoVerifyWindowMode::SilentOnly
+                    && live_pres == VerifyPresentation::Blocking
+                {
+                    effective_window_mode =
+                        crate::domains::verify_routing::AutoVerifyWindowMode::HeadlessPopOnDemand;
+                    deadline = started + Duration::from_secs(300);
+                }
             }
             let cur_reload_seq = self.site_window_force_direct_reload.load(Ordering::Acquire);
             if cur_reload_seq != seen_reload_seq {
                 seen_reload_seq = cur_reload_seq;
+                mode_switch_reload_grace =
+                    Some((Instant::now() + Duration::from_millis(3_500), false));
                 initial_route.store(self.bootstrap_route_generation.load(Ordering::Acquire), Ordering::Release);
                 opened_offset_ms.store(started.elapsed().as_millis() as u64, Ordering::Release);
                 challenge_stall_start_ms.store(0, Ordering::Release);
@@ -1965,6 +2181,30 @@ impl BridgeEngine {
             }
             if !loading && status["error"].as_str().is_some_and(|error| !error.is_empty()) {
                 if closed { return Ok(SiteWindowResult::Closed); }
+                // Switching ECH <-> proxy route live closes the previous 127.0.0.1 gateway socket,
+                // which can deliver a transient `net::ERR_CONNECTION_CLOSED` on the aborted load
+                // within ~350ms of `switch_site_window_network_mode`. Reload `target` once in-place
+                // instead of aborting `SiteWindow` with `outcome=error`.
+                if let Some((grace_until, false)) = mode_switch_reload_grace {
+                    if Instant::now() < grace_until {
+                        mode_switch_reload_grace = Some((grace_until, true));
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                        leaving = self.next_nav_nonce();
+                        self.stamp_leaving_nonce(&leaving).await;
+                        check = make_login_check(&leaving);
+                        emit_diag(
+                            app,
+                            "INFO",
+                            "AUTH",
+                            "SiteWindow",
+                            "模式切换引发旧连接关闭，已自动重新发起新通道验证加载",
+                            Some(&format!("mode={kind} err={}", status["error"].as_str().unwrap_or(""))),
+                        );
+                        native_call("navigate", json!({ "url": target }), 10).await?;
+                        next_poll_delay = Self::verify_poll_interval(true, false, needs_user);
+                        continue;
+                    }
+                }
                 #[cfg(windows)]
                 if let Some(code @ (0 | 9)) = status["navigationErrorCode"].as_i64() {
                     return Err(windows_navigation_notice(code as i32, lindo_ech::proxy::recent_forum_proxy_stage()));
@@ -1993,6 +2233,20 @@ impl BridgeEngine {
                     return Ok(SiteWindowResult::OriginReachedWithoutChallenge);
                 }
                 crate::domains::verify_routing::VerifyMainFrameAction::OriginReachedWithoutChallenge => {
+                    if deferred_stage2_purge_on_origin404 && !closed {
+                        deferred_stage2_purge_on_origin404 = false;
+                        self.purge_challenged_clearance_before_challenge_nav(
+                            initial_jar_clearances,
+                        )
+                        .await;
+                        leaving = self.next_nav_nonce();
+                        self.stamp_leaving_nonce(&leaving).await;
+                        check = make_login_check(&leaving);
+                        native_call("navigate", json!({ "url": "https://linux.do/challenge" }), 10)
+                            .await?;
+                        next_poll_delay = Self::verify_poll_interval(true, false, needs_user);
+                        continue;
+                    }
                     return Ok(SiteWindowResult::OriginReachedWithoutChallenge);
                 }
                 crate::domains::verify_routing::VerifyMainFrameAction::HoldMaskAndSettleClearanceInPlace => {
@@ -2036,6 +2290,28 @@ impl BridgeEngine {
                 }
                 crate::domains::verify_routing::VerifyMainFrameAction::RedirectDeletedSubpathToRoot => {
                     if closed { return Ok(SiteWindowResult::Closed); }
+                    if deferred_stage2_purge_on_origin404
+                        && !verify_sm.saw_challenge
+                        && crate::domains::verify_routing::is_challenge_route_url(&target)
+                    {
+                        // Windows WebView2 & Linux WebKitGTK report `mainFrameStatus = 404` on
+                        // `/challenge` before DOM `origin404` is evaluated: run Stage-2 clearance
+                        // purge and reload `/challenge` instead of bouncing to `/` unrotated.
+                        deferred_stage2_purge_on_origin404 = false;
+                        verify_sm.fallback_to_root_attempted = false;
+                        verify_sm.target_url = "https://linux.do/challenge".to_string();
+                        target = verify_sm.target_url.clone();
+                        self.purge_challenged_clearance_before_challenge_nav(
+                            initial_jar_clearances,
+                        )
+                        .await;
+                        leaving = self.next_nav_nonce();
+                        self.stamp_leaving_nonce(&leaving).await;
+                        check = make_login_check(&leaving);
+                        native_call("navigate", json!({ "url": target }), 10).await?;
+                        next_poll_delay = Self::verify_poll_interval(true, false, needs_user);
+                        continue;
+                    }
                     target = verify_sm.target_url.clone();
                     self.inner.lock().unwrap().last_challenge_url = None;
                     leaving = self.next_nav_nonce();
@@ -2067,7 +2343,22 @@ impl BridgeEngine {
             let ech_snap_for_rescue = crate::ech_desktop::current_snapshot();
             let is_force_direct_mode = ech_snap_for_rescue.mode.eq_ignore_ascii_case("ech_force_direct")
                 || ech_snap_for_rescue.mode.eq_ignore_ascii_case("FORCE_DIRECT");
+            let is_silent_only_mode = effective_window_mode
+                == crate::domains::verify_routing::AutoVerifyWindowMode::SilentOnly;
+            let (_, typing_guard_now) = self.ui_typing_guard_state(now_epoch_ms());
+            if is_silent_only_mode && status["interactiveRequired"] == true {
+                return Ok(SiteWindowResult::Closed);
+            }
+            let last_pass_age_secs = if !ech_snap_for_rescue.active {
+                self.challenge_loop_detector
+                    .lock()
+                    .unwrap()
+                    .last_pass_age_secs(now_epoch_ms())
+            } else {
+                None
+            };
             let rescue_trigger = if !closed
+                && !is_silent_only_mode
                 && !rescue_emitted
                 && !widget_blocked_handled
                 && route_stable
@@ -2079,14 +2370,25 @@ impl BridgeEngine {
                         verify_sm.saw_challenge,
                         is_force_direct_mode,
                         ech_snap_for_rescue.proxy_or_vpn_active,
+                        ech_snap_for_rescue.active,
+                        ech_snap_for_rescue.vpn_yielded,
                     ))
             {
                 Some(crate::domains::verify_routing::RescueReason::WidgetBlocked)
             } else if !closed
+                && !is_silent_only_mode
                 && !rescue_emitted
                 && !loop_rescue_emitted
                 && route_stable
-                && transport.challenge_looping(&status, opened_at.elapsed())
+                && (transport.challenge_looping(&status, opened_at.elapsed())
+                    || crate::domains::verify_routing::should_offer_immediate_proxy_exit_lock_rescue(
+                        ech_snap_for_rescue.supported,
+                        ech_snap_for_rescue.active,
+                        ech_snap_for_rescue.vpn_yielded,
+                        ech_snap_for_rescue.proxy_or_vpn_active,
+                        verify_sm.saw_challenge || status["mainFrameChallenge"] == true,
+                        last_pass_age_secs,
+                    ))
             {
                 Some(crate::domains::verify_routing::RescueReason::ChallengeLoop)
             } else {
@@ -2133,7 +2435,7 @@ impl BridgeEngine {
                         show_native_button,
                         ..
                     } => {
-                        if !shown {
+                        if !shown && !is_silent_only_mode && !typing_guard_now {
                             show().await?;
                             shown = true;
                         }
@@ -2211,19 +2513,39 @@ impl BridgeEngine {
                     }
                 }
             }
+            if rescue_emitted
+                && !loop_rescue_emitted
+                && (status["interactiveRequired"] == true || transport.interaction)
+            {
+                // Auto-dismiss an earlier slow-widget rescue banner once the real interactive
+                // Turnstile checkbox renders on screen so it never sits above a working widget.
+                rescue_emitted = false;
+                widget_blocked_handled = true;
+                let _ = app.emit(
+                    "lindo://site-window-rescue",
+                    json!({ "visible": false, "mode": kind }),
+                );
+                let _ = native_call("setRescueButton", json!({ "visible": false }), 2).await;
+            }
             if !needs_user && route_stable
                 && transport.stalled(&status, cur_tunnel, opened_at.elapsed())
             {
                 report_observation("transport_stalled", &status, &Value::Null);
                 return Ok(SiteWindowResult::TransportStalled);
             }
-            if !closed && !shown && Self::present_site_window_with_force(
-                false,
-                status["interactiveRequired"] == true,
-                status["mainFrameChallenge"] == true || verify_sm.challenge_active,
-                effective_force_refresh,
-                opened_at.elapsed(),
-            ) {
+            if !closed
+                && !shown
+                && (just_escalated_to_manual
+                    || crate::domains::verify_routing::should_reveal_verify_window(
+                        effective_window_mode,
+                        false,
+                        status["interactiveRequired"] == true,
+                        status["mainFrameChallenge"] == true || verify_sm.challenge_active,
+                        effective_force_refresh,
+                        typing_guard_now,
+                        opened_at.elapsed().as_millis() as u64,
+                    ))
+            {
                 show().await?;
                 shown = true;
                 emit_diag(app, "INFO", "AUTH", "SiteWindow", "已展开站点确认窗口",
@@ -2404,26 +2726,28 @@ impl BridgeEngine {
                                 return Ok(settled);
                             }
                             probed_failed_clearances.insert(fresh_cf);
-                        } else if on_origin
-                            && (probe_challenged || matches!(probe_status, 403 | 429 | 503))
-                        {
-                            probed_failed_clearances.insert(fresh_cf);
-                        } else if on_origin {
-                            let attempts = probed_clearance_attempts
-                                .entry(fresh_cf.clone())
-                                .or_insert(0);
-                            *attempts = attempts.saturating_add(1);
-                            if *attempts >= 2 {
-                                probed_failed_clearances.insert(fresh_cf);
+                        } else {
+                            match crate::domains::verify_routing::classify_live_clearance_probe_failure(
+                                true,
+                                on_origin,
+                                probe_status,
+                                probe_challenged,
+                                loading,
+                            ) {
+                                crate::domains::verify_routing::LiveClearanceProbeFailureDisposition::BlacklistImmediately => {
+                                    probed_failed_clearances.insert(fresh_cf);
+                                }
+                                crate::domains::verify_routing::LiveClearanceProbeFailureDisposition::CountFailureAttempt => {
+                                    let attempts = probed_clearance_attempts
+                                        .entry(fresh_cf.clone())
+                                        .or_insert(0);
+                                    *attempts = attempts.saturating_add(1);
+                                    if *attempts >= 2 {
+                                        probed_failed_clearances.insert(fresh_cf);
+                                    }
+                                }
+                                crate::domains::verify_routing::LiveClearanceProbeFailureDisposition::TransientNavigationIgnore => {}
                             }
-                        }
-                    } else {
-                        let attempts = probed_clearance_attempts
-                            .entry(fresh_cf.clone())
-                            .or_insert(0);
-                        *attempts = attempts.saturating_add(1);
-                        if *attempts >= 2 {
-                            probed_failed_clearances.insert(fresh_cf);
                         }
                     }
                 }
@@ -2555,6 +2879,26 @@ impl BridgeEngine {
                 let mut connection_result = poll_step.connection_result;
                 verify_sm.saw_challenge = poll_step.saw_challenge;
                 if !verify_sm.saw_challenge && (connection_result == Some(true) || page["origin404"] == true) {
+                    if deferred_stage2_purge_on_origin404
+                        && !closed
+                        && crate::domains::verify_routing::is_challenge_route_url(&target)
+                    {
+                        // Windows WebView2 can expose DOM `origin404` during `ContentLoading` before
+                        // `NavigationCompleted` populates `mainFrameStatus == 404`: enforce Stage-2
+                        // clearance purge + `/challenge` reload instead of false-passing via GET csrf!
+                        deferred_stage2_purge_on_origin404 = false;
+                        self.purge_challenged_clearance_before_challenge_nav(
+                            initial_jar_clearances,
+                        )
+                        .await;
+                        leaving = self.next_nav_nonce();
+                        self.stamp_leaving_nonce(&leaving).await;
+                        check = make_login_check(&leaving);
+                        native_call("navigate", json!({ "url": "https://linux.do/challenge" }), 10)
+                            .await?;
+                        next_poll_delay = Self::verify_poll_interval(true, false, needs_user);
+                        continue;
+                    }
                     // JSON API may have hit HTTP 429/403 `cf-mitigated: challenge` while the HTML page loaded
                     // HTTP 200 without Turnstile. Probe same-origin `/session/csrf.json` before giving up:
                     // - If JSON API is already healthy (200 JSON with csrf), complete cleanly so blocked feeds recover!
@@ -2708,7 +3052,22 @@ impl BridgeEngine {
                 };
                 report_observation(observation, &status, &Value::Null);
                 transport.interaction |= observation == "widget";
-                if !closed && !shown && observation == "widget" {
+                if is_silent_only_mode && observation == "widget" {
+                    return Ok(SiteWindowResult::Closed);
+                }
+                if !closed
+                    && !shown
+                    && observation == "widget"
+                    && crate::domains::verify_routing::should_reveal_verify_window(
+                        effective_window_mode,
+                        false,
+                        true,
+                        true,
+                        effective_force_refresh,
+                        typing_guard_now,
+                        opened_instant().elapsed().as_millis() as u64,
+                    )
+                {
                     show().await?;
                     shown = true;
                     emit_diag(app, "INFO", "AUTH", "SiteWindow", "已展开站点确认窗口",
@@ -2833,6 +3192,26 @@ impl BridgeEngine {
                             }
                         }
                         crate::domains::verify_routing::VerifyMainFrameAction::RedirectDeletedSubpathToRoot => {
+                            if deferred_stage2_purge_on_origin404
+                                && !closed
+                                && !verify_sm.saw_challenge
+                                && crate::domains::verify_routing::is_challenge_route_url(&target)
+                            {
+                                deferred_stage2_purge_on_origin404 = false;
+                                verify_sm.fallback_to_root_attempted = false;
+                                verify_sm.target_url = "https://linux.do/challenge".to_string();
+                                target = verify_sm.target_url.clone();
+                                self.purge_challenged_clearance_before_challenge_nav(
+                                    initial_jar_clearances,
+                                )
+                                .await;
+                                leaving = self.next_nav_nonce();
+                                self.stamp_leaving_nonce(&leaving).await;
+                                check = make_login_check(&leaving);
+                                native_call("navigate", json!({ "url": target }), 10).await?;
+                                next_poll_delay = Self::verify_poll_interval(true, false, needs_user);
+                                continue;
+                            }
                             target = verify_sm.target_url.clone();
                             self.inner.lock().unwrap().last_challenge_url = None;
                             leaving = self.next_nav_nonce();
@@ -3379,15 +3758,17 @@ impl BridgeEngine {
                 }
             }
         }
+        if reprobe_rate_limited_ms.is_none() {
+            // Arm `post_verify_bg_quiet_until` and clear local fg challenge cooldown BEFORE
+            // flipping `rt.verifying = false` so no background poll can slip through the gap.
+            self.apply_verified_site_window_cooldown_reset(false, true);
+        }
         if !reprobe_auth_denied {
             // Only release `rt.verifying` early before `/about` restore on the healthy path;
             // on `reprobe_auth_denied`, keep `rt.verifying = true` (reset by outer `VerifyingFlagGuard`
             // after `expire_confirmed_session` completes) to preserve mutual exclusion.
             let mut rt = self.inner.lock().unwrap();
             rt.verifying = false;
-        }
-        if reprobe_rate_limited_ms.is_none() {
-            self.apply_verified_site_window_cooldown_reset(false, true);
         }
 
         // 4. Silently restore hidden bridge WebView to `/about` in the background (window is already hidden!).

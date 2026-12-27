@@ -145,10 +145,124 @@ internal val badgeCacheLock = Any()
 @Volatile
 internal var cachedUserBadgesByUsername: Map<String, List<GrantedBadge>> = emptyMap()
 
+/**
+ * 个人主页徽章双行墙紧凑磁盘快照缓存（最多保留最近 8 个账号，剥离大段 HTML `longDescription`，单账号仅 ~2KB）：
+ * - 冷启动 0ms 同步还原已登录账号的已获徽章，彻底消除每次打开「我的」页面的骨架屏等待与失败塌缩。
+ */
+object UserBadgeDiskCache {
+    private const val MAX_PERSISTED_ACCOUNTS = 8
+    private val jsonCodec = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = false
+    }
+    private val diskMap = LinkedHashMap<String, List<GrantedBadge>>()
+    var onPersist: ((String) -> Unit)? = null
+
+    fun restore(rawJson: String?) {
+        val text = rawJson?.trim().orEmpty()
+        if (text.isEmpty()) return
+        val restored = runCatching {
+            val root = jsonCodec.parseToJsonElement(text) as? JsonObject ?: return
+            val map = LinkedHashMap<String, List<GrantedBadge>>()
+            for ((k, v) in root) {
+                val cleanKey = k.trim().removePrefix("@").lowercase()
+                if (cleanKey.isEmpty()) continue
+                val arr = v as? JsonArray ?: continue
+                val list = arr.mapNotNull { elem ->
+                    runCatching { jsonCodec.decodeFromJsonElement(GrantedBadge.serializer(), elem) }.getOrNull()
+                }
+                if (list.isNotEmpty()) {
+                    map[cleanKey] = list
+                }
+            }
+            map
+        }.getOrNull() ?: return
+        if (restored.isEmpty()) return
+        synchronized(badgeCacheLock) {
+            for ((k, list) in restored) {
+                diskMap.remove(k)
+                diskMap[k] = list
+            }
+            while (diskMap.size > MAX_PERSISTED_ACCOUNTS) {
+                val eldest = diskMap.keys.firstOrNull() ?: break
+                diskMap.remove(eldest)
+            }
+            val merged = LinkedHashMap<String, List<GrantedBadge>>(diskMap.size + cachedUserBadgesByUsername.size)
+            merged.putAll(diskMap)
+            merged.putAll(cachedUserBadgesByUsername)
+            cachedUserBadgesByUsername = merged
+        }
+    }
+
+    fun get(username: String): List<GrantedBadge>? {
+        val cleanKey = username.trim().removePrefix("@").lowercase()
+        if (cleanKey.isEmpty()) return null
+        return synchronized(badgeCacheLock) { diskMap[cleanKey] }
+    }
+
+    private fun encodeDiskMapLocked(): String = buildJsonObject {
+        for ((k, list) in diskMap) {
+            if (list.isEmpty()) continue
+            put(
+                k,
+                JsonArray(
+                    list.map { b ->
+                        jsonCodec.encodeToJsonElement(
+                            GrantedBadge.serializer(),
+                            b.copy(longDescription = "")
+                        )
+                    }
+                )
+            )
+        }
+    }.toString()
+
+    internal fun recordAndPersist(username: String, badges: List<GrantedBadge>) {
+        val cleanKey = username.trim().removePrefix("@").lowercase()
+        if (cleanKey.isEmpty() || badges.isEmpty()) return
+        val encoded = synchronized(badgeCacheLock) {
+            val compactList = badges.map { it.copy(longDescription = "") }
+            diskMap.remove(cleanKey)
+            diskMap[cleanKey] = compactList
+            while (diskMap.size > MAX_PERSISTED_ACCOUNTS) {
+                val eldest = diskMap.keys.firstOrNull() ?: break
+                diskMap.remove(eldest)
+            }
+            encodeDiskMapLocked()
+        }
+        val persistCb = onPersist ?: return
+        runCatching { persistCb(encoded) }
+    }
+
+    fun remove(username: String) {
+        val cleanKey = username.trim().removePrefix("@").lowercase()
+        if (cleanKey.isEmpty()) return
+        var encoded: String? = null
+        synchronized(badgeCacheLock) {
+            if (diskMap.remove(cleanKey) != null) {
+                encoded = encodeDiskMapLocked()
+            }
+            if (cachedUserBadgesByUsername.containsKey(cleanKey)) {
+                cachedUserBadgesByUsername = LinkedHashMap(cachedUserBadgesByUsername).apply { remove(cleanKey) }
+            }
+        }
+        val jsonOut = encoded ?: return
+        runCatching { onPersist?.invoke(jsonOut) }
+    }
+
+    internal fun resetForTest() {
+        onPersist = null
+        synchronized(badgeCacheLock) {
+            diskMap.clear()
+            cachedUserBadgesByUsername = emptyMap()
+        }
+    }
+}
+
 fun LinuxDoRepository.getCachedUserBadgesImpl(username: String): List<GrantedBadge>? {
     val clean = username.trim().removePrefix("@").lowercase()
     if (clean.isBlank()) return null
-    return cachedUserBadgesByUsername[clean]
+    return cachedUserBadgesByUsername[clean] ?: UserBadgeDiskCache.get(clean)
 }
 
 /**
@@ -187,6 +301,11 @@ suspend fun LinuxDoRepository.fetchUserBadgesImpl(
                     updated.remove(eldestKey)
                 }
                 cachedUserBadgesByUsername = updated
+            }
+            if (UserApiKeyAuthManager.currentUser?.username?.equals(clean, ignoreCase = true) == true ||
+                UserApiKeyAuthManager.fullProfileCache?.username?.equals(clean, ignoreCase = true) == true
+            ) {
+                UserBadgeDiskCache.recordAndPersist(clean, parsed)
             }
             if (UserApiKeyAuthManager.fullProfileCache?.username?.equals(clean, ignoreCase = true) == true) {
                 UserApiKeyAuthManager.fullProfileCache = UserApiKeyAuthManager.fullProfileCache?.copy(

@@ -83,6 +83,10 @@ export function resumeTimingsAfterVerify(): void {
   desktopScreenTrack.resumeAfterVerify();
 }
 
+export function resumeTimingsAfterSilentRecovery(): void {
+  desktopScreenTrack.resumeAfterSilentRecovery();
+}
+
 export async function flushTopicTimingsNow(): Promise<void> {
   await desktopScreenTrack.flushNow();
 }

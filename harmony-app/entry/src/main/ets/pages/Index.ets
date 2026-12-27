@@ -27,6 +27,8 @@ import { DiagnosticLogger } from '../core/diagnostics/DiagnosticLogger';
 import { HarmonyDeepLinkPolicy, MiniAppLibrary } from '../core/links/DeepLinkPolicy';
 import { FeatureLinks, NativeFeature } from '../core/links/FeatureLinks';
 import {
+  asArray,
+  asRecord,
   CategoryMeta,
   countEffectivePendingTopics,
   CurrentUserProfile,
@@ -42,6 +44,9 @@ import {
   PendingFeedSnapshot,
   PostItem,
   PrivateMessageBoxKey,
+  readBool,
+  readNum,
+  readStr,
   resolvePendingFeedApply,
   STALE_PENDING_SNAPSHOT_MS,
   TopicDetail,
@@ -296,6 +301,7 @@ struct Index {
   @State private userBadges: GrantedBadgeItem[] = [];
   @State private userBadgesLoading: boolean = false;
   @State private userBadgesLoaded: boolean = false;
+  @State private userBadgesAttempted: boolean = false;
   @State private showAccountSwitcher: boolean = false;
 
   // 首页 Feed 态
@@ -537,6 +543,7 @@ struct Index {
       },
       onReadingSyncRecovered: () => {
         this.readingSyncVerifyNeeded = false;
+        ArkWebApiBridge.shared().clearBackgroundChallengeCooldown(false);
         TopicTimingsQueue.resumeAfterSilentRecovery();
       },
       onMessageBusRecovered: () => {
@@ -1129,6 +1136,10 @@ struct Index {
           this.loadPrivateMessages(true);
         }
       }
+      return;
+    }
+    if (this.activeTab === 'profile' && this.currentUser !== null && !this.userBadgesLoaded) {
+      this.ensureUserBadgesLoaded();
     }
   }
 
@@ -1168,7 +1179,8 @@ struct Index {
       this.feedChallenge ||
       this.hotError.length > 0 ||
       this.hotChallenge ||
-      (this.activeTopicId > 0 && (this.topicError.length > 0 || this.topicChallenge));
+      (this.activeTopicId > 0 && (this.topicError.length > 0 || this.topicChallenge)) ||
+      (this.activeTab === 'profile' && this.currentUser !== null && !this.userBadgesLoaded);
     if (needsRecovery) {
       DiscourseClient.prepareForManualRecovery(false);
       this.recoverSingleVisibleSurface(true);
@@ -2137,6 +2149,7 @@ struct Index {
         this.restoreOrClearFloorsForUsername(userRes.data.username);
       }
       this.currentUser = userRes.data;
+      this.hydrateCachedUserBadges(userRes.data.username);
       this.sessionExpiredBannerUser = '';
       HarmonyLindoWebViewHost.shared().syncHostSessionAuth(
         true,
@@ -2715,17 +2728,102 @@ struct Index {
     this.updateInfo = betaInfo;
   }
 
+  private hydrateCachedUserBadges(username: string): void {
+    const clean: string = username.trim().replace(/^@/, '');
+    if (clean.length === 0 || this.userBadges.length > 0) {
+      return;
+    }
+    const raw: string = SessionStore.loadUserBadgesRaw(clean);
+    if (raw.length === 0) {
+      return;
+    }
+    try {
+      const arr: Object[] = asArray(JSON.parse(raw) as Object);
+      const restored: GrantedBadgeItem[] = [];
+      for (let i = 0; i < arr.length; i++) {
+        const rec: Record<string, Object> | null = asRecord(arr[i]);
+        if (rec === null) {
+          continue;
+        }
+        const id: number = readNum(rec, 'id', 0);
+        const name: string = readStr(rec, 'name', '').trim();
+        if (id <= 0 || name.length === 0) {
+          continue;
+        }
+        const item: GrantedBadgeItem = new GrantedBadgeItem();
+        item.id = id;
+        item.userBadgeId = readNum(rec, 'userBadgeId', 0);
+        item.name = name;
+        item.description = readStr(rec, 'description', '');
+        item.badgeTypeId = readNum(rec, 'badgeTypeId', 3);
+        item.badgeGroupingId = readNum(rec, 'badgeGroupingId', 0);
+        item.badgeGroupingName = readStr(rec, 'badgeGroupingName', '');
+        item.earnedCount = Math.max(1, readNum(rec, 'earnedCount', 1));
+        item.grantCount = Math.max(0, readNum(rec, 'grantCount', 0));
+        item.grantedAtIso = readStr(rec, 'grantedAtIso', '');
+        item.iconName = readStr(rec, 'iconName', '');
+        item.imageUrl = readStr(rec, 'imageUrl', '');
+        item.allowTitle = readBool(rec, 'allowTitle', false);
+        item.granted = true;
+        restored.push(item);
+      }
+      if (restored.length > 0) {
+        this.userBadges = restored;
+      }
+    } catch (_err) {
+      // Ignore malformed cache
+    }
+  }
+
+  private persistCompactUserBadges(username: string, badges: GrantedBadgeItem[]): void {
+    const clean: string = username.trim().replace(/^@/, '');
+    if (clean.length === 0 || badges.length === 0) {
+      return;
+    }
+    try {
+      const compact: GrantedBadgeItem[] = [];
+      for (let i = 0; i < badges.length; i++) {
+        const b: GrantedBadgeItem = badges[i];
+        const copy: GrantedBadgeItem = new GrantedBadgeItem();
+        copy.id = b.id;
+        copy.userBadgeId = b.userBadgeId;
+        copy.name = b.name;
+        copy.description = b.description;
+        copy.longDescription = '';
+        copy.badgeTypeId = b.badgeTypeId;
+        copy.badgeGroupingId = b.badgeGroupingId;
+        copy.badgeGroupingName = b.badgeGroupingName;
+        copy.earnedCount = b.earnedCount;
+        copy.grantCount = b.grantCount;
+        copy.grantedAtIso = b.grantedAtIso;
+        copy.iconName = b.iconName;
+        copy.imageUrl = b.imageUrl;
+        copy.allowTitle = b.allowTitle;
+        copy.granted = true;
+        compact.push(copy);
+      }
+      SessionStore.saveUserBadgesRaw(clean, JSON.stringify(compact));
+    } catch (_err) {
+      // Ignore storage failure
+    }
+  }
+
   private ensureUserBadgesLoaded(): void {
     if (this.currentUser !== null && !this.userBadgesLoaded && !this.userBadgesLoading) {
-      this.loadUserBadges(this.currentUser.username, true);
+      this.hydrateCachedUserBadges(this.currentUser.username);
+      // Visible PROFILE tab without cached badges MUST run as foreground (`isBackground = false`)
+      // so it preempts background ReadingSync `/challenge` locks instead of starving for 22s.
+      this.loadUserBadges(this.currentUser.username, this.userBadges.length > 0);
     }
   }
 
   private async loadUserBadges(username: string, isBackground: boolean = false): Promise<void> {
     const sessSeq: number = this.accountSessionSeq;
+    this.hydrateCachedUserBadges(username);
     if (this.userBadges.length === 0) {
       this.userBadgesLoading = true;
     }
+    let succeeded: boolean = false;
     try {
       const res: ApiResult<GrantedBadgeItem[]> = await DiscourseClient.fetchUserBadges(username, isBackground);
       if (
@@ -2736,11 +2834,16 @@ struct Index {
         res.data !== null
       ) {
         this.userBadges = res.data;
+        this.persistCompactUserBadges(username, res.data);
+        succeeded = true;
       }
     } finally {
       if (sessSeq === this.accountSessionSeq) {
         this.userBadgesLoading = false;
-        this.userBadgesLoaded = true;
+        this.userBadgesAttempted = true;
+        if (succeeded) {
+          this.userBadgesLoaded = true;
+        }
       }
     }
   }
@@ -4676,10 +4779,15 @@ struct Index {
     ArkWebApiBridge.shared().clearPostVerifyCooldowns();
     ArkWebApiBridge.shared().noteVerifyPassed(true).catch(() => {});
     DiscourseClient.prepareForManualRecovery(false);
-    HarmonyMessageBusClient.shared().onVerifiedOrRecovered();
-    TopicTimingsQueue.resumeAfterSilentRecovery();
     this.bumpMediaRecoveryEpoch();
     this.showToast('安全确认已通过');
+    const wakeVerifySessionSeq: number = this.accountSessionSeq;
+    setTimeout(() => {
+      if (wakeVerifySessionSeq === this.accountSessionSeq) {
+        HarmonyMessageBusClient.shared().onVerifiedOrRecovered();
+        TopicTimingsQueue.resumeAfterSilentRecovery();
+      }
+    }, 1500);
     const pendingOAuthUri: string = this.pendingBrowserOAuthUriAfterVerify;
     this.pendingBrowserOAuthUriAfterVerify = '';
     if (pendingOAuthUri.length > 0) {
@@ -4709,6 +4817,9 @@ struct Index {
         this.hotError = '需要完成站点安全验证';
       }
       this.recoverSingleVisibleSurface(true);
+      if (this.activeTab === 'profile' && this.currentUser !== null && !this.userBadgesLoaded) {
+        this.ensureUserBadgesLoaded();
+      }
       this.schedulePostVerifyUnreadSync();
     }
   }
@@ -4885,6 +4996,7 @@ struct Index {
       this.savedAccounts = await SessionStore.loadSavedAccounts();
       this.restoreOrClearFloorsForUsername(res.data.username);
       this.currentUser = res.data;
+      this.hydrateCachedUserBadges(res.data.username);
       this.showWelcome = false;
       this.showGuestGuide = false;
       this.showAccountSwitcher = false;
@@ -5501,6 +5613,7 @@ struct Index {
     this.userBadges = [];
     this.userBadgesLoading = false;
     this.userBadgesLoaded = false;
+    this.userBadgesAttempted = false;
     this.chatUnreadCount = 0;
     HarmonyLocalNotificationBridge.reset();
     HarmonyMessageBusClient.shared().resetForSession();
@@ -5652,6 +5765,7 @@ struct Index {
       // 按新账号恢复或清空阅读楼层记忆，避免把上一个账号的楼层写入新账号
       this.restoreOrClearFloorsForUsername(res.data.username);
       this.currentUser = res.data;
+      this.hydrateCachedUserBadges(res.data.username);
       this.feedLoading = true;
       this.feedInitialized = false;
       SessionStore.saveLastUsername(res.data.username);
@@ -5807,6 +5921,7 @@ struct Index {
       this.showToast('移除账号失败，请稍后重试');
       return;
     }
+    SessionStore.saveUserBadgesRaw(username, '');
     this.savedAccounts = await SessionStore.loadSavedAccounts();
     this.showToast('已移除 @' + username);
   }
@@ -6392,7 +6507,7 @@ struct Index {
           userBadges: this.userBadges,
           userBadgesLoading: this.currentUser !== null &&
             this.userBadges.length === 0 &&
-            (this.userBadgesLoading || !this.userBadgesLoaded),
+            (this.userBadgesLoading || !this.userBadgesAttempted),
           historyCount: this.historyCount,
           draftCount: this.draftCount,
           openBadgesSignal: this.openBadgesSignal,
@@ -8105,7 +8220,7 @@ struct Index {
               bottomOffsetVp: this.keyboardHeightVp > 0
                 ? 14
                 : (this.mobileShowingDetail && !this.isWideSplitLayout()
-                  ? this.bottomAvoidVp + 14
+                  ? this.bottomAvoidVp + 68
                   : floatingDockClearanceVp(this.bottomAvoidVp, this.palette.isLightweight) + 8),
               onVerify: () => {
                 this.verifyAttentionNeeded = false;
@@ -8132,7 +8247,7 @@ struct Index {
               bottomOffsetVp: this.keyboardHeightVp > 0
                 ? 14
                 : (this.mobileShowingDetail && !this.isWideSplitLayout()
-                  ? this.bottomAvoidVp + 14
+                  ? this.bottomAvoidVp + 68
                   : floatingDockClearanceVp(this.bottomAvoidVp, this.palette.isLightweight) + 8),
               onVerify: () => {
                 this.readingSyncVerifyNeeded = false;

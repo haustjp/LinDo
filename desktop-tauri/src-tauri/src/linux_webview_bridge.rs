@@ -1147,6 +1147,28 @@ fn purge_storage_auth_js(wv: &WebviewWindow) {
 
 
 
+fn build_forum_clearance_cookie(value: String, host_only: bool) -> LinuxForumCookie {
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    LinuxForumCookie {
+        name: "cf_clearance".to_string(),
+        value,
+        domain: if host_only {
+            "linux.do".to_string()
+        } else {
+            ".linux.do".to_string()
+        },
+        path: "/".to_string(),
+        http_only: true,
+        secure: true,
+        same_site: SameSite::None,
+        expires_unix: Some(now_secs + 39_600),
+        max_age_secs: 39_600,
+    }
+}
+
 fn build_host_only_forum_cookie(
     name: String,
     value: String,
@@ -1457,21 +1479,22 @@ pub async fn native_call(
                 .cloned()
                 .unwrap_or_default();
 
-            let target_pairs: Vec<(String, String)> = incoming
+            let target_entries: Vec<(String, String, bool)> = incoming
                 .iter()
                 .filter_map(|i| {
                     let name = i.get("name")?.as_str()?;
                     let val = i.get("value")?.as_str()?;
-                    if val.is_empty() || !matches!(name, "_t" | "_forum_session") {
+                    let host_only = i.get("hostOnly").and_then(|v| v.as_bool()).unwrap_or(false);
+                    if val.is_empty() || !matches!(name, "_t" | "_forum_session" | "cf_clearance") {
                         None
                     } else {
-                        Some((name.to_string(), val.to_string()))
+                        Some((name.to_string(), val.to_string(), host_only))
                     }
                 })
                 .collect();
 
             let target_names: std::collections::HashSet<String> =
-                target_pairs.iter().map(|(n, _)| n.clone()).collect();
+                target_entries.iter().map(|(n, _, _)| n.clone()).collect();
             if target_names.is_empty() {
                 return Ok(json!({}));
             }
@@ -1483,9 +1506,13 @@ pub async fn native_call(
                 .collect();
             delete_forum_cookies_best_effort(&wv, "setCookies", to_delete).await?;
 
-            for (name, val) in target_pairs {
-                let persistent = name == "_t";
-                let ck = build_host_only_forum_cookie(name.clone(), val, persistent);
+            for (name, val, host_only) in target_entries {
+                let ck = if name == "cf_clearance" {
+                    build_forum_clearance_cookie(val, host_only)
+                } else {
+                    let persistent = name == "_t";
+                    build_host_only_forum_cookie(name.clone(), val, persistent)
+                };
                 if let Err(err) = set_forum_cookie_async(&wv, ck).await {
                     log::warn!("[linux_webview_bridge] setCookies failed for {name}: {err}");
                     return Err(err);
@@ -1607,8 +1634,28 @@ pub async fn native_call(
         }
         "clearForumClearance" => {
             let wv = ensure_bridge_window(&app)?;
+            let keep_cf_value = params
+                .get("keepValue")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or("");
             let cookies = read_forum_clearances(&wv).await?;
-            delete_forum_cookies_best_effort(&wv, method, cookies).await?;
+            let to_delete: Vec<LinuxForumCookie> = if keep_cf_value.is_empty() {
+                cookies
+            } else {
+                let has_domain_winner = cookies
+                    .iter()
+                    .any(|c| c.value.trim() == keep_cf_value && !c.host_only());
+                cookies
+                    .into_iter()
+                    .filter(|c| {
+                        let should_keep = c.value.trim() == keep_cf_value
+                            && (!has_domain_winner || !c.host_only());
+                        !should_keep
+                    })
+                    .collect()
+            };
+            delete_forum_cookies_best_effort(&wv, method, to_delete).await?;
             Ok(json!({}))
         }
         "clearCookies" | "deleteCookie" => {

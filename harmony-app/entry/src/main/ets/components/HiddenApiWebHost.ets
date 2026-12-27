@@ -150,7 +150,7 @@ export struct HiddenApiWebHost {
     this.bridge.detachController(this.controller);
   }
 
-  private async probeOrigin(url: string): Promise<void> {
+  private async probeOrigin(url: string, retryIndex: number = 0): Promise<void> {
     const epoch: number = this.pageEpoch;
     const bridgeManaged: boolean = HarmonyLindoWebViewHost.shared().isRegistered();
     if (bridgeManaged) {
@@ -180,6 +180,16 @@ export struct HiddenApiWebHost {
         } else if (res.includes('challenge')) {
           this.bridge.markOriginLeftValidHost(url);
           HarmonyLindoWebViewHost.shared().noteModalChallengeDetected(false);
+          if (retryIndex < 3) {
+            const delayMs: number = retryIndex === 0 ? 1100 : (retryIndex === 1 ? 1500 : 1900);
+            setTimeout(() => {
+              if (epoch === this.pageEpoch &&
+                HarmonyLindoWebViewHost.shared().isMainFrameChallenged() &&
+                !HarmonyLindoWebViewHost.shared().isInteractiveRequired()) {
+                this.probeOrigin(url, retryIndex + 1);
+              }
+            }, delayMs);
+          }
         } else if (res.includes('ok')) {
           HarmonyLindoWebViewHost.shared().noteOriginProbeClean(url);
           if (!HarmonyLindoWebViewHost.isChallengeOrAuthPathUrl(url) &&
