@@ -158,6 +158,7 @@ internal fun CommunityProfileScreen(
     isAuthorized: Boolean,
     currentUser: AuthenticatedUserProfile?,
     fullProfile: UserFullProfileSummary?,
+    isLoadingProfile: Boolean = false,
     onAutoRefreshProfile: () -> Unit,
     onSelectThemeOption: (BrandThemeOption) -> Unit = {},
     onSelectThemeStyle: (LinDoVisualStyle) -> Unit = {},
@@ -591,12 +592,13 @@ internal fun CommunityProfileScreen(
 
                     if (isAuthorized) {
                         Spacer(modifier = Modifier.height(16.dp))
-                        if (fullProfile == null) {
+                        if (isLoadingProfile && fullProfile == null) {
                             ProfileBadgesTwoRowSkeleton(enableAnimations = enableAnimations)
                         } else {
-                            val totalBadges = fullProfile.badgeCount.coerceAtLeast(fullProfile.badges.distinctBy { it.id }.size)
+                            val badges = fullProfile?.badges.orEmpty()
+                            val totalBadges = (fullProfile?.badgeCount ?: 0).coerceAtLeast(badges.distinctBy { it.id }.size)
                             ProfileBadgesTwoRowWall(
-                                badges = fullProfile.badges,
+                                badges = badges,
                                 totalCount = totalBadges,
                                 onInspectBadge = onInspectBadge,
                                 onOpenBadgesCenter = onOpenBadgesCenter

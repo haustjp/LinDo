@@ -48,6 +48,11 @@ declare module '@kit.AbilityKit' {
   }
   export namespace AbilityConstant {
     export type LaunchParam = any;
+    export enum MemoryLevel {
+      MEMORY_LEVEL_MODERATE = 0,
+      MEMORY_LEVEL_LOW = 1,
+      MEMORY_LEVEL_CRITICAL = 2
+    }
   }
   export class UIAbility {
     context: common.UIAbilityContext;
@@ -59,6 +64,7 @@ declare module '@kit.AbilityKit' {
     onBackground(): void;
     onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void;
     onConfigurationUpdate(newConfig: Configuration): void;
+    onMemoryLevel(level: AbilityConstant.MemoryLevel): void;
   }
   export type Want = any;
   export type WantAgent = any;
@@ -146,6 +152,7 @@ declare module '@kit.ArkTS' {
     export class Base64Helper {
       encodeToStringSync(src: Uint8Array, options?: any): string;
       decodeSync(src: string | Uint8Array, options?: any): Uint8Array;
+      decode(src: string | Uint8Array, options?: any): Promise<Uint8Array>;
     }
     export class TextDecoder {
       static create(encoding?: string, options?: any): TextDecoder;

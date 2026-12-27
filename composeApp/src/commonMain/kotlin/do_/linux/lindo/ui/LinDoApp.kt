@@ -397,7 +397,7 @@ internal fun LinDoApp(
             colorSchemePreset = colorSchemePreset
         )
     }
-    val effectiveHideMascot = CommunityCustomization.preferences.hideMascot || palette.isLightweight
+    val effectiveHideMascot = palette.isLightweight
 
     fun updateThemePref(dark: Boolean) {
         AppAppearance.selectAppearance(if (dark) "dark" else "light")
@@ -508,6 +508,7 @@ internal fun LinDoApp(
     val loginPageOpen = remember(overlays.activeWebLoginUrl) { overlays.activeWebLoginUrl?.let(::webPagePurpose) == WebPagePurpose.LOGIN }
     val authCompleting = otpExchangeInProgress || loginPageOpen
     var fullUserProfile by remember { mutableStateOf<UserFullProfileSummary?>(UserApiKeyAuthManager.fullProfileCache) }
+    var isSyncingUserProfile by remember { mutableStateOf(false) }
     var liveUnreadNotificationCount by remember {
         mutableIntStateOf(UserApiKeyAuthManager.cachedUnreadNotificationCount)
     }
@@ -1149,19 +1150,29 @@ internal fun LinDoApp(
         if (!force && background && fullUserProfile != null && now - lastProfileSyncedAtMs in 0 until 90_000L) return
         profileSyncJob?.cancel()
         val session = UserApiKeyAuthManager.sessionGeneration
-        profileSyncJob = scope.launch {
-            val profile = LinuxDoRepository.fetchCurrentUserProfile(background = background)
-            if (profile != null && session == UserApiKeyAuthManager.sessionGeneration) {
-                val prevUnread = liveUnreadNotificationCount
-                val adjustedUnread = profile.unreadNotifications
-                fullUserProfile = profile
-                liveUnreadNotificationCount = adjustedUnread
-                lastUnreadSyncedAtMs = System.currentTimeMillis()
-                lastProfileSyncedAtMs = System.currentTimeMillis()
-                if (adjustedUnread > prevUnread) community.nudgePoll()
+        isSyncingUserProfile = true
+        var currentJob: kotlinx.coroutines.Job? = null
+        currentJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            try {
+                val profile = LinuxDoRepository.fetchCurrentUserProfile(background = background)
+                if (profile != null && session == UserApiKeyAuthManager.sessionGeneration) {
+                    val prevUnread = liveUnreadNotificationCount
+                    val adjustedUnread = profile.unreadNotifications
+                    fullUserProfile = profile
+                    liveUnreadNotificationCount = adjustedUnread
+                    lastUnreadSyncedAtMs = System.currentTimeMillis()
+                    lastProfileSyncedAtMs = System.currentTimeMillis()
+                    if (adjustedUnread > prevUnread) community.nudgePoll()
+                }
+            } finally {
+                if (profileSyncJob === currentJob) {
+                    isSyncingUserProfile = false
+                }
             }
             // 不在启动/资料同步时预拉取全站 /badges.json 或 /emojis.json（避免触发 Cloudflare 429 突发挑战），改为打开徽章页或表情面板时按需懒加载
         }
+        profileSyncJob = currentJob
+        currentJob.start()
     }
 
     fun loadTopics(
@@ -3545,7 +3556,8 @@ internal fun LinDoApp(
                                 isAuthorized = isAuthorized,
                                 currentUser = currentUser,
                                 fullProfile = fullUserProfile,
-                                onAutoRefreshProfile = { syncUserProfile(background = true) },
+                                isLoadingProfile = isSyncingUserProfile,
+                                onAutoRefreshProfile = { syncUserProfile(background = fullUserProfile != null) },
                                 onToggleDark = { updateThemePref(!isDarkTheme) },
                                 onChangeFontScale = { updateFontScalePref(it) },
                                 onToggleAnimations = { updateAnimationsPref(!enableAnimations) },

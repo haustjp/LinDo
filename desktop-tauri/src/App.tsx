@@ -915,11 +915,11 @@ export const App: React.FC = () => {
     () =>
       resolveUiVisualMode(
         preferences.themeStyle,
-        preferences.hideMascot,
+        false,
         preferences.enableAnimations,
         isDark
       ),
-    [preferences.themeStyle, preferences.hideMascot, preferences.enableAnimations, isDark]
+    [preferences.themeStyle, preferences.enableAnimations, isDark]
   );
   const effectiveAnimations = uiVisualMode.enableAnimations;
   enableAnimationsRef.current = effectiveAnimations;
@@ -4011,7 +4011,7 @@ export const App: React.FC = () => {
           applyPaletteToDocument(nextDark, next.themeOption, next.fontScale, nextStyle, nextPreset);
           document.documentElement.classList.toggle(
             "lindo-hide-mascot",
-            Boolean(next.hideMascot) || nextStyle === "lightweight"
+            nextStyle === "lightweight"
           );
           document.documentElement.classList.toggle(
             "lindo-reduce-motion",

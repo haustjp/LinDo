@@ -319,7 +319,7 @@ class FullAppWorkflowUiE2ETest {
         waitForText("Lindo 预发版全功能自动化巡检主贴")
         onNodeWithText("我的").edtClick()
         waitForText("@lucas")
-        onAllNodes(hasScrollToIndexAction()).onFirst().edtScrollToIndex(1)
+        onNodeWithText("账号与社区").edtScrollClick()
         waitForText("账号管理")
         onNodeWithText("账号管理").edtScrollClick()
         waitForContentDescription("当前账号")
@@ -465,7 +465,7 @@ class FullAppWorkflowUiE2ETest {
             waitForIdle()
             assertCenteredNav(checkReply = true)
             onNodeWithText("我的").edtClick()
-            waitForText("外观")
+            waitForText("外观与主题")
             assertCenteredNav(checkReply = false)
         } finally {
             UserApiKeyAuthManager.uiWideSplitEnabled = previousSplit
@@ -810,7 +810,10 @@ class FullAppWorkflowUiE2ETest {
         runOnIdle { assertTrue(BackNavigationBridge.dispatchBack()) }
         waitForTextGone("阅读历史")
 
-        // Badges sub-sheet (opened from the two-row badge summary pill)
+        // Badges sub-sheet (opened from the two-row badge summary pill once profile sync settles)
+        waitUntil(timeoutMillis = 5_000L) {
+            onAllNodesWithTag("profile_badges_all_btn").edtCount() > 0
+        }
         onNodeWithTag("profile_badges_all_btn").edtScrollClick()
         waitForText("搜索徽章")
         runOnIdle { assertTrue(BackNavigationBridge.dispatchBack()) }
@@ -823,8 +826,9 @@ class FullAppWorkflowUiE2ETest {
             openedExternalUrls.any { it.startsWith("https://connect.linux.do") }
         }
 
-        // Scroll Profile LazyColumn down to Settings / Cache Clear / Version v0.2.32
-        onAllNodes(hasScrollToIndexAction()).onFirst().edtScrollToIndex(3)
+        // Open L2 "网络与系统" -> About Lindo & Cache Clear
+        onNodeWithText("网络与系统").edtScrollClick()
+        waitForText("关于 Lindo")
         onNodeWithText("关于 Lindo").edtScrollClick()
         waitForText(do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger.APP_VERSION_DISPLAY.removePrefix("Lindo "))
         assertEquals(0, onAllNodesWithText("Linux DO 社区客户端").edtCount())
@@ -838,8 +842,10 @@ class FullAppWorkflowUiE2ETest {
 
         savePreviewSnapshotIfConfigured("e2e_4_profile_v0_2_31.png")
 
-        // Scroll back to Account & Session Management ("账号管理") -> Logout
-        onAllNodes(hasScrollToIndexAction()).onFirst().edtScrollToIndex(1)
+        // Back from "网络与系统" to Profile L1 -> Open L2 "账号与社区" -> Account & Session Management ("账号管理") -> Logout
+        runOnIdle { assertTrue(BackNavigationBridge.dispatchBack()) }
+        waitForText("账号与社区")
+        onNodeWithText("账号与社区").edtScrollClick()
         waitForText("账号管理")
         onNodeWithText("账号管理").edtScrollClick()
 
@@ -1065,9 +1071,10 @@ class FullAppWorkflowUiE2ETest {
         assertEquals(0, onAllNodesWithContentDescription("收起搜索").edtCount())
         assertEquals(0, onAllNodesWithContentDescription("展开搜索").edtCount())
         onNodeWithText("我的").edtClick()
+        waitForText("外观与主题")
+        pickSetting("外观与主题")
         waitForText("外观")
         onEdt { onNodeWithText("深色").assertDoesNotExist() }
-        // The section label and setting share this title; the clickable row is unique.
         onNode(hasText("外观") and hasClickAction()).edtScrollToVisible()
         onNode(hasText("外观") and hasClickAction()).edtClick()
         onNodeWithText("深色").edtScrollToVisible()
@@ -1085,6 +1092,10 @@ class FullAppWorkflowUiE2ETest {
         waitUntil { !AppAppearance.dark }
         savePreviewSnapshotIfConfigured(snapshot)
         onEdt { onNodeWithText("图标底色").assertDoesNotExist() }
+        runOnIdle { assertTrue(BackNavigationBridge.dispatchBack()) }
+        waitForText("阅读与排版")
+        pickSetting("阅读与排版")
+        waitForText("首页列表视图")
         pickSetting("首页列表视图")
         pickSetting("紧凑")
         onEdt { onNodeWithText("紧凑").assertIsSelected() }
@@ -1100,6 +1111,10 @@ class FullAppWorkflowUiE2ETest {
                 UserApiKeyAuthManager.uiFontScale)
         }
         savePreviewSnapshotIfConfigured(snapshot.replace(".png", "_reading.png"))
+        runOnIdle { assertTrue(BackNavigationBridge.dispatchBack()) }
+        waitForText("网络与系统")
+        pickSetting("网络与系统")
+        waitForText("关于 Lindo")
         onNodeWithText("关于 Lindo").edtScrollToVisible()
         assertEquals(0, onAllNodesWithText(do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger.APP_VERSION_DISPLAY).edtCount())
         pickSetting("关于 Lindo")

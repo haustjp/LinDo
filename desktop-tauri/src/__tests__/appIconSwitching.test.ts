@@ -247,21 +247,17 @@ describe("Desktop app icon switching & office remix icons", () => {
     expect(iconCalls.at(-1)?.key).toBe("chat_green");
     expect(el.querySelector('img[src="/brand/icons/chat.svg"]')).not.toBeNull();
 
-    // Select 飞羽 & 代码, then turn on 隐藏看板娘形象 -> office icon stays intact!
+    // Select 代码; retired standalone 隐藏看板娘形象 switch is gone and icon stays intact
     const codeBtn = el.querySelector<HTMLButtonElement>('button[role="radio"][aria-label="代码"]');
     await act(async () => {
       codeBtn!.click();
     });
     expect(iconCalls.at(-1)?.key).toBe("code_white");
 
-    const hideMascotSwitch = el.querySelector<HTMLButtonElement>(
-      'button[role="switch"][aria-label="隐藏看板娘形象"]'
-    );
-    await act(async () => {
-      hideMascotSwitch!.click();
-    });
+    expect(
+      el.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="隐藏看板娘形象"]')
+    ).toBeNull();
     expect(el.querySelector('img[src="/brand/icons/code.svg"]')).not.toBeNull();
-    // Picker remains populated with real artworks even under hideMascot=true
     expect(el.querySelector('img[src="/brand/icons/feather.svg"]')).not.toBeNull();
     expect(document.documentElement.dataset.appIcon).toBe("code_white");
     expect(resolveAvatarUrl("")).toBe("/brand/icons/code.svg");

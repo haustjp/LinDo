@@ -1140,7 +1140,10 @@ class TopicReaderAndFeedFeaturesUiTest {
                 var dark by mutableStateOf(false)
                 setContent {
                     val palette = buildLinDoPalette(dark)
-                    CompositionLocalProvider(LocalLinDoAnimations provides animate) {
+                    CompositionLocalProvider(
+                        LocalLinDoAnimations provides true,
+                        LocalLinDoHeavyEffects provides animate
+                    ) {
                         Box(Modifier.background(palette.cardSurface)) {
                             PostRichContent(listOf(gallery), palette, onOpenLink = {})
                         }
@@ -1234,10 +1237,21 @@ class TopicReaderAndFeedFeaturesUiTest {
                 onNodeWithTag("profile_asset_connect").performClick()
                 assertEquals("https://connect.linux.do/", actions.last())
                 onNodeWithText("Connect 保级与成长").assertDoesNotExist()
-                list.performScrollToNode(hasText("账号管理"))
+                list.performScrollToNode(hasText("账号与社区"))
                 onNodeWithText("账号与偏好设置").assertDoesNotExist()
-                val support = listOf("问题与建议反馈", "导出诊断日志", "检查更新", "Beta 版本", "关于 Lindo")
-                list.performScrollToNode(hasText(support.last()))
+                onNodeWithText("账号与社区").performClick()
+            }
+            waitForText("账号管理")
+            edt {
+                onNodeWithTag("settings_subpage_back").performClick()
+            }
+            waitForText("网络与系统")
+            edt {
+                onNodeWithText("网络与系统").performClick()
+            }
+            val support = listOf("问题与建议反馈", "导出诊断日志", "检查更新", "Beta 版本", "关于 Lindo")
+            waitForText(support.last())
+            edt {
                 val positions = support.map { onNodeWithText(it).fetchSemanticsNode().boundsInRoot.top }
                 assertTrue(positions.zipWithNext().all { (a, b) -> a < b })
                 onNodeWithText(support[1]).performClick()
@@ -1379,9 +1393,12 @@ class TopicReaderAndFeedFeaturesUiTest {
                 }
             }
 
+            waitForText("网络与系统")
             edt {
-                onAllNodes(hasScrollToNodeAction()).onFirst()
-                    .performScrollToNode(hasText("清理本地缓存"))
+                onNodeWithText("网络与系统").performClick()
+            }
+            waitForText("清理本地缓存")
+            edt {
                 assertTrue(
                     onAllNodesWithTag("settings_site_verify_row").fetchSemanticsNodes().isEmpty(),
                     "Proactive settings_site_verify_row must be removed from CommunityProfileScreen"
@@ -1407,8 +1424,6 @@ class TopicReaderAndFeedFeaturesUiTest {
                 do_.linux.lindo.core.network.EchRuntimeSnapshot(supported = true)
             )
             edt {
-                onAllNodes(hasScrollToNodeAction()).onFirst()
-                    .performScrollToNode(hasText("清理本地缓存"))
                 onNodeWithText("网络").assertDoesNotExist()
                 onNodeWithText("网络加速 (ECH)").assertDoesNotExist()
                 onNodeWithTag("settings_site_verify_row").assertDoesNotExist()
@@ -1429,14 +1444,18 @@ class TopicReaderAndFeedFeaturesUiTest {
             stage = 1
             waitForText("我的")
             edt { onNodeWithText("我的").performClick() }
-            waitForText("外观")
+            waitForText("网络与系统")
+            edt { onNodeWithText("网络与系统").performClick() }
+            waitForText("清理本地缓存")
             edt {
-                onAllNodes(hasScrollToNodeAction()).onLast()
-                    .performScrollToNode(hasText("清理本地缓存"))
                 assertTrue(
                     onAllNodesWithTag("settings_site_verify_row").fetchSemanticsNodes().isEmpty(),
                     "LinDoApp Settings must not render proactive settings_site_verify_row"
                 )
+                onNodeWithTag("settings_subpage_back").performClick()
+            }
+            waitForText("外观与主题")
+            edt {
                 NetworkPolicyEngine.updateVerifyAttentionNeeded(true)
                 PlatformSessionRecovery.verifyPillVisible = true
             }

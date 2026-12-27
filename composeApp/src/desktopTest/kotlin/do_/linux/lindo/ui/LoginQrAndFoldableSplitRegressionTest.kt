@@ -1202,18 +1202,18 @@ class LoginQrAndFoldableSplitRegressionTest {
         assertFalse(detailStale)
         assertTrue(lists.notifications.canResumeNotifications(globalUnreadCount = 0, fromCrossTab = detailCross, crossTabStale = detailStale))
 
-        // Quick cross-tab peek (<30s) with no new unread preserves position
+        // Quick cross-tab peek (<10s, matching UNREAD_RESUME_SYNC_MIN_AGE_MS) with no new unread preserves position
         lists.notifications.loaded = true
         lists.markLeftMessagesTab()
-        clock += kotlin.time.Duration.parse("12s")
+        clock += kotlin.time.Duration.parse("5s")
         val (quickCross, quickStale) = lists.consumeCrossTabEntry(isPrivateMessages = false)
         assertTrue(quickCross)
         assertFalse(quickStale)
         assertTrue(lists.notifications.canResumeNotifications(globalUnreadCount = 0, fromCrossTab = quickCross, crossTabStale = quickStale))
 
-        // Cross-tab return after >=30s triggers fresh reload + scroll reset
+        // Cross-tab return after >=10s triggers fresh reload + scroll reset
         lists.markLeftMessagesTab()
-        clock += kotlin.time.Duration.parse("35s")
+        clock += kotlin.time.Duration.parse("15s")
         val (staleCross, staleFlag) = lists.consumeCrossTabEntry(isPrivateMessages = false)
         assertTrue(staleCross)
         assertTrue(staleFlag)

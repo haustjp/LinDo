@@ -111,7 +111,7 @@ lib.image={createImageSource:()=>({
   release:async()=>{}
 })}
 lib.fileUri={getUriFromPath:p=>{op('uri');return 'file://'+p}}
-lib.util.Base64Helper=class{decodeSync(s){return Buffer.from(s,'base64')}}
+lib.util.Base64Helper=class{decodeSync(s){return Buffer.from(s,'base64')} async decode(s){return Buffer.from(s,'base64')}}
 lib.EchGatewayBridge={__proto__:defaultMocks,setBusyChecker:noop,extractHostFromUrl:s=>new URL(s).hostname,isGatewayActive:()=>false}
 const {DiagnosticLogger:logger}=load('core/diagnostics/DiagnosticLogger')
 logger.recordMediaObservation=(status,ms,via)=>hook.push({status,ms,via})
@@ -226,7 +226,7 @@ async function mixed(){
   reset()
   const ready=[],thumbs=urls('avatar',6),animated=urls('motion',6)
   for(let i=0;i<6;i++){
-    const row=Object.assign(new Avatar(),{visible:true,motionEnabled:true,foreground:true,animatedAvatar:animated[i],
+    const row=Object.assign(new Avatar(),{visible:true,motionEnabled:true,heavyEffectsEnabled:true,foreground:true,animatedAvatar:animated[i],
       avatarTemplate:thumbs[i],sizeVp:38,palette:{isLightweight:false},decodedStatic:'',failedStatic:''})
     let started=false
     const animate=()=>{if(!started&&row.motionUrl()){started=true;get(row.motionUrl(),noop)}}
@@ -245,7 +245,7 @@ async function checkInline() {
   const {PostRichContent:Post}=load('components/PostRichContent')
   const [a,b,c]=urls('emoji',3)
   const chatRow=Object.assign(new Chat(),{emojiRequests:new Set(),spans:[a,a,b].map(emojiUrl=>({emojiUrl})),images:new Map()})
-  const block=url=>({spans:[{kind:'emoji',url}],listItems:[],tableHeaderRich:[],tableRowsRich:[],innerBlocks:[]})
+  const block=url=>({spans:[{kind:'emoji',url}],listItems:[],tableHeaderRich:[],tableRowsRich:[],tableHeaderBlocks:[],tableRowsBlocks:[],innerBlocks:[]})
   const postRow=Object.assign(new Post(),{cachedEmojiUris:new Map(),failedEmojiUrls:new Set(),loadingEmojiUrls:new Map(),emojiRefreshTick:0,
     computeRichBlocks:()=>[block(a),block(b)],expandedQuoteBlocks:new Map([['quote',[block(c)]]])})
   reset()
@@ -434,11 +434,14 @@ async function checks(){
   await drain()
   assert.equal(log.length,1)
   assert.equal((await before.result).uri,(await again.result).uri)
-  const testRow=Object.assign(new Avatar(),{visible:true,motionEnabled:true,foreground:true,animatedAvatar:'https://linux.do/uploads/test.gif',
+  const testRow=Object.assign(new Avatar(),{visible:true,motionEnabled:true,heavyEffectsEnabled:true,foreground:true,animatedAvatar:'https://linux.do/uploads/test.gif',
     avatarTemplate:url,sizeVp:38,palette:{isLightweight:false},decodedStatic:'',failedStatic:''})
   assert.equal(testRow.motionUrl(),'')
   testRow.failedStatic=url
   assert.equal(testRow.motionUrl(),testRow.animatedAvatar)
+  testRow.heavyEffectsEnabled=false
+  assert.equal(testRow.motionUrl(),'')
+  testRow.heavyEffectsEnabled=true
   testRow.foreground=false
   assert.equal(testRow.motionUrl(),'')
   testRow.foreground=true

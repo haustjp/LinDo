@@ -298,10 +298,12 @@ internal fun CommunityMessagesScreen(
         }
         if (!manualRecoveryRequested && reloadToken == 0 && canResume) {
             loadError = null
-            if (subTab == MessagesSubTab.NOTIFICATIONS && !notifListState.isAtStart()) {
-                notifListState.scrollToItem(0)
-            } else if (subTab == MessagesSubTab.PRIVATE_MESSAGES && !pmListState.isAtStart()) {
-                pmListState.scrollToItem(0)
+            if (fromCrossTab) {
+                if (subTab == MessagesSubTab.NOTIFICATIONS && !notifListState.isAtStart()) {
+                    notifListState.scrollToItem(0)
+                } else if (subTab == MessagesSubTab.PRIVATE_MESSAGES && !pmListState.isAtStart()) {
+                    pmListState.scrollToItem(0)
+                }
             }
             return@LaunchedEffect
         }

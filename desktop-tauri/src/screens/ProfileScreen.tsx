@@ -1203,7 +1203,7 @@ export const ProfileSettingsView: React.FC<{
               icon={<LinDoIcons.Layers size={19} />}
               title="界面主题"
               value={isLightweight ? "轻量" : "标准"}
-              info="标准主题保留毛玻璃层次、品牌主题色与社区视觉细节；轻量主题保留主题色，同时自动关闭装饰动效并隐藏看板娘形象。"
+              info="标准主题保留毛玻璃层次、品牌主题色与社区视觉细节；轻量主题保留主题色，同时自动关闭高耗能装饰动效并切换为极简图标与空白态。"
               expanded={expandedRow === "themeStyle"}
               onToggle={() =>
                 setExpandedRow(expandedRow === "themeStyle" ? null : "themeStyle")
@@ -1304,7 +1304,7 @@ export const ProfileSettingsView: React.FC<{
               const parsedIcon = parseDesktopAppIcon(currentIconKey);
               const visualMode = resolveUiVisualMode(
                 preferences.themeStyle,
-                preferences.hideMascot,
+                false,
                 preferences.enableAnimations
               );
               const displayedArtwork = resolveDisplayedDesktopArtwork(
@@ -1346,34 +1346,15 @@ export const ProfileSettingsView: React.FC<{
               );
             })()}
 
-            {(() => {
-              const visualMode = resolveUiVisualMode(
-                preferences.themeStyle,
-                preferences.hideMascot,
-                preferences.enableAnimations
-              );
-              return (
-                <>
-                  <ToggleSettingRow
-                    icon={<LinDoIcons.Sparkles size={19} />}
-                    title="动态头像与高耗能特效"
-                    statusNote={isLightweight ? "轻量主题下已关闭" : undefined}
-                    info="开启悬停动态头像（GIF/WebP）、等级光环与图片加载扫光等高耗能特效（默认关闭以省电降耗）；基础界面过渡与加载动画默认保持开启。"
-                    checked={isLightweight ? false : preferences.enableAnimations}
-                    disabled={isLightweight}
-                    onChange={(v) => onUpdatePreferences({ ...preferences, enableAnimations: v })}
-                  />
-                  <ToggleSettingRow
-                    icon={<LinDoIcons.User size={19} />}
-                    title="隐藏看板娘形象"
-                    statusNote={visualMode.lightweight ? "轻量主题已自动联动" : undefined}
-                    checked={visualMode.hideMascot}
-                    disabled={visualMode.lightweight}
-                    onChange={(hideMascot) => onUpdatePreferences({ ...preferences, hideMascot })}
-                  />
-                </>
-              );
-            })()}
+            <ToggleSettingRow
+              icon={<LinDoIcons.Sparkles size={19} />}
+              title="动态头像与高耗能特效"
+              statusNote={isLightweight ? "轻量主题下已关闭" : undefined}
+              info="开启悬停动态头像（GIF/WebP）、等级光环与图片加载扫光等高耗能特效（默认关闭以省电降耗）；基础界面过渡与加载动画默认保持开启。"
+              checked={isLightweight ? false : preferences.enableAnimations}
+              disabled={isLightweight}
+              onChange={(v) => onUpdatePreferences({ ...preferences, enableAnimations: v })}
+            />
 
             <ToggleSettingRow
               icon={<LinDoIcons.Quote size={19} />}

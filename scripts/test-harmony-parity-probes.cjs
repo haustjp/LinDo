@@ -64,6 +64,7 @@ function createTsLoader() {
       Base64Helper: class {
         encodeToStringSync(u8) { return Buffer.from(u8).toString('base64'); }
         decodeSync(b64) { return new Uint8Array(Buffer.from(b64, 'base64')); }
+        async decode(b64) { return new Uint8Array(Buffer.from(b64, 'base64')); }
       },
       TextEncoder: TextEncoder,
       TextDecoder: TextDecoder,

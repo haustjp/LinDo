@@ -336,16 +336,6 @@ internal fun AppearanceMotionSwitchesSection(
     }
 
     SettingsToggleRow(
-        icon = LinDoIcons.User,
-        title = "隐藏看板娘形象",
-        checked = prefs.hideMascot || palette.isLightweight,
-        statusNote = if (palette.isLightweight) "轻量主题已联动" else null,
-        enabled = !palette.isLightweight
-    ) {
-        CommunityCustomization.update(prefs.copy(hideMascot = it))
-    }
-
-    SettingsToggleRow(
         icon = LinDoIcons.Quote,
         title = "首页顶部标语",
         checked = prefs.showHomeMotto,

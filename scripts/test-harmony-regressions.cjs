@@ -168,6 +168,7 @@ async function verifyProtectedStorage() {
     Base64Helper: class {
       encodeToStringSync(raw) { return Buffer.from(raw).toString('base64') }
       decodeSync(s) { return Buffer.from(s, 'base64') }
+      async decode(s) { return Buffer.from(s, 'base64') }
     },
     TextEncoder: class { encodeInto(s) { return Buffer.from(s) } },
     TextDecoder: { create: () => ({ decodeToString: raw => Buffer.from(raw).toString() }) }
@@ -2206,8 +2207,8 @@ async function repro(){
   Report('diagnostic_redaction',{session:cleaned.includes('fakeSession'),rotation:cleaned.includes('fakeRotation'),auth:cleaned.includes('fakeAuth'),forum:cleaned.includes('fakeForum')})
   lib.SessionStore={loadLastPromptedRelease:()=>''}
   const {AppUpdateManager:U}=load('core/update/AppUpdateManager')
-  const assets=['Lindo-1.2.0-arm64-unsigned.hap','Lindo-1.2.0-arm64-signed.hap'].map(name=>({name,browser_download_url:'https://github.com/lucaslus/LinDo/releases/download/v1.2.0/'+name}))
-  const update=U.parseReleaseObject({tag_name:'v1.2.0',draft:false,prerelease:false,assets},false)
+  const assets=['Lindo-9.9.0-arm64-unsigned.hap','Lindo-9.9.0-arm64-signed.hap'].map(name=>({name,browser_download_url:'https://github.com/lucaslus/LinDo/releases/download/v9.9.0/'+name}))
+  const update=U.parseReleaseObject({tag_name:'v9.9.0',draft:false,prerelease:false,assets},false)
   Report('simulated_release_assets',{selected:update.releaseUrl.split('/').pop(),prompt:update.shouldAutoPrompt})
   assert.deepEqual(outcomes.switch_order,['start A','end A','start B','end B'])
   assert.deepEqual(outcomes.post_queued_by_A,[])

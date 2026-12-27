@@ -229,7 +229,6 @@ struct Index {
   private lightweight: boolean = false;
   @State private enableAnimations: boolean = true;
   @State private heavyEffectsEnabled: boolean = false;
-  @State private hideMascot: boolean = false;
   @State private showHomeMotto: boolean = false;
   @State private defaultFeedSort: string = 'latest';
   @State private autoOpenFirstTopic: boolean = false;
@@ -1864,7 +1863,6 @@ struct Index {
     this.splitFraction = snap.splitFraction;
     this.animationPreference = snap.enableAnimations;
     this.lightweight = snap.lightweight;
-    this.hideMascot = snap.hideMascot;
     this.showHomeMotto = snap.showHomeMotto;
     this.defaultFeedSort = snap.defaultFeedSort;
     this.autoOpenFirstTopic = snap.autoOpenFirstTopic;
@@ -5875,7 +5873,7 @@ struct Index {
         selectedParentCategory: this.selectedParentCategory,
         selectedTag: this.selectedTag,
         showHomeMotto: this.showHomeMotto,
-        hideMascot: this.hideMascot,
+        hideMascot: this.lightweight,
         appIconArtwork: this.appIconArtwork,
         keepOpenTopics: this.keepOpenTopics,
         openTopics: this.openTopics,
@@ -6336,7 +6334,7 @@ struct Index {
           wideSplitEnabled: this.wideSplitEnabled,
           enableAnimations: this.enableAnimations,
           heavyEffectsEnabled: this.heavyEffectsEnabled,
-          hideMascot: this.hideMascot,
+          hideMascot: this.lightweight,
           showHomeMotto: this.showHomeMotto,
           defaultFeedSort: this.defaultFeedSort,
           autoOpenFirstTopic: this.autoOpenFirstTopic,
@@ -6501,13 +6499,6 @@ struct Index {
             this.heavyEffectsEnabled = val && !this.lightweight;
             AppStorage.setOrCreate<boolean>(HEAVY_EFFECTS_ENABLED_KEY, this.heavyEffectsEnabled);
             SessionStore.saveEnableAnimations(val);
-          },
-          onToggleHideMascot: (val: boolean) => {
-            if (this.lightweight) {
-              return;
-            }
-            this.hideMascot = val;
-            SessionStore.saveHideMascot(val);
           },
           onSelectDefaultFeedSort: (sort: string) => {
             this.defaultFeedSort = sort;
@@ -6757,7 +6748,7 @@ struct Index {
       hasUpdate: this.hasAppUpdate,
       navOrder: this.parsedNavOrder,
       appIconArtwork: this.appIconArtwork,
-      hideMascot: this.hideMascot,
+      hideMascot: this.lightweight,
       isWideSplit: this.isWideSplitLayout(),
       trailingActionsWidthVp: this.effectiveDockTrailingWidthVp(),
       availableWidthVp: this.usableContentWidthVp(),
@@ -6859,7 +6850,7 @@ struct Index {
       openTopics: this.openTopics,
       enableAnimations: this.enableAnimations,
       appIconArtwork: this.appIconArtwork,
-      hideMascot: this.hideMascot,
+      hideMascot: this.lightweight,
       showExactPostTime: this.showExactPostTime,
       compactAdjacentReplyQuote: this.compactAdjacentReplyQuote,
       quickImmersiveReader: this.quickImmersiveReader,

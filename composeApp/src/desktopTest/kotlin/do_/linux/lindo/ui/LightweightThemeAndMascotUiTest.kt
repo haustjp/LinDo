@@ -65,11 +65,8 @@ class LightweightThemeAndMascotUiTest {
         }
 
     @Test
-    fun customizationToggleAndLightweightLinkageWorkEndToEnd() =
+    fun retiredHideMascotToggleIsAbsentFromCustomizationSetting() =
         runDesktopComposeUiTest(width = 520, height = 1100) {
-            val savedPrefs = mutableListOf<CustomizationPreferences>()
-            CommunityCustomization.onPersist = { savedPrefs.add(it) }
-
             setContent {
                 val stdPalette = buildLinDoPalette(isDark = false, visualStyle = LinDoVisualStyle.STANDARD)
                 CompositionLocalProvider(LocalPalette provides stdPalette) {
@@ -78,17 +75,12 @@ class LightweightThemeAndMascotUiTest {
             }
 
             waitForIdle()
-            onNodeWithText("隐藏看板娘形象").assertIsDisplayed()
-            assertFalse(CommunityCustomization.preferences.hideMascot)
-
-            onNodeWithText("隐藏看板娘形象").performClick()
-            waitForIdle()
-            assertTrue(CommunityCustomization.preferences.hideMascot)
-            assertTrue(savedPrefs.last().hideMascot)
+            onAllNodesWithText("隐藏看板娘形象").assertCountEquals(0)
+            onNodeWithText("首页顶部标语").assertIsDisplayed()
         }
 
     @Test
-    fun lightweightPaletteLinksHideMascotHintInCustomizationSetting() =
+    fun lightweightPaletteKeepsRetiredHideMascotToggleAbsentInCustomizationSetting() =
         runDesktopComposeUiTest(width = 520, height = 1100) {
             setContent {
                 val litePalette = buildLinDoPalette(isDark = true, visualStyle = LinDoVisualStyle.LIGHTWEIGHT)
@@ -101,15 +93,8 @@ class LightweightThemeAndMascotUiTest {
             }
 
             waitForIdle()
-            onNodeWithText("隐藏看板娘形象").assertIsDisplayed()
-            onAllNodesWithText("轻量主题已联动", substring = true).assertCountEquals(0)
-            onNodeWithContentDescription("查看「隐藏看板娘形象」说明").performClick()
-            waitForIdle()
-            onNodeWithText("轻量主题已联动", substring = true).assertIsDisplayed()
-            // Clicking locked toggle under lightweight does not mutate user's independent standard preference
-            onNodeWithText("隐藏看板娘形象").performClick()
-            waitForIdle()
-            assertFalse(CommunityCustomization.preferences.hideMascot)
+            onAllNodesWithText("隐藏看板娘形象").assertCountEquals(0)
+            onNodeWithText("动态头像与高耗能特效").assertIsDisplayed()
         }
 
     @Test

@@ -330,31 +330,17 @@ describe("Hide Mascot (隐藏零度娘元素) & Lightweight Theme (轻量主题)
       profileBtn!.click();
     });
 
-    // Expand 外观与主题 accordion group, then toggle 隐藏看板娘形象
+    // Expand 外观与主题 accordion group: retired standalone 隐藏看板娘形象 switch is gone;
+    // switching 界面主题 -> 轻量 automatically activates lindo-hide-mascot & zero-motion!
     const appearanceGroupBtn = el.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-appearance"]');
     expect(appearanceGroupBtn).toBeTruthy();
     await act(async () => {
       appearanceGroupBtn!.click();
     });
 
-    const hideMascotSwitch = el.querySelector<HTMLButtonElement>(
-      'button[role="switch"][aria-label="隐藏看板娘形象"]'
-    );
-    expect(hideMascotSwitch).toBeTruthy();
-    expect(hideMascotSwitch!.getAttribute("aria-checked")).toBe("false");
-
-    await act(async () => {
-      hideMascotSwitch!.click();
-    });
-    expect(savedPrefsRef.current?.hideMascot).toBe(true);
-    expect(document.documentElement.classList.contains("lindo-hide-mascot")).toBe(true);
-    expect(el.querySelector('img[src="/brand/lindo-mark.svg"]')).toBeNull();
-
-    // Turn 隐藏看板娘形象 back OFF, then switch 界面主题 -> 轻量 and verify auto-linkage!
-    await act(async () => {
-      hideMascotSwitch!.click();
-    });
-    expect(savedPrefsRef.current?.hideMascot).toBe(false);
+    expect(
+      el.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="隐藏看板娘形象"]')
+    ).toBeNull();
     expect(document.documentElement.classList.contains("lindo-hide-mascot")).toBe(false);
 
     const styleBtn = Array.from(el.querySelectorAll("button")).find((b) =>

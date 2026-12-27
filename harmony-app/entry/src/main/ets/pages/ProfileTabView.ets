@@ -389,7 +389,6 @@ export struct ProfileTabView {
   onToggleWideSplit: (val: boolean) => void = () => {};
   onToggleLightweight: (val: boolean) => void = () => {};
   onToggleAnimations: (val: boolean) => void = () => {};
-  onToggleHideMascot: (val: boolean) => void = () => {};
   onSelectDefaultFeedSort: (sort: string) => void = () => {};
   onEchRoutingModeChange: (mode: string) => void = () => {};
   onTestConnection: () => void = () => {};
@@ -2131,7 +2130,7 @@ export struct ProfileTabView {
       iconName: 'Layers',
       title: '界面主题',
       valueText: this.palette.isLightweight ? '轻量' : '标准',
-      info: '标准主题保留毛玻璃层次、品牌主题色与社区视觉细节；轻量主题保留主题色，同时自动关闭装饰动效并隐藏看板娘形象。',
+      info: '标准主题保留毛玻璃层次、品牌主题色与社区视觉细节；轻量主题保留主题色，同时自动关闭高耗能装饰动效并切换为极简图标与空白态。',
       palette: this.palette,
       enableAnimations: this.enableAnimations,
       contentBuilder: () => {
@@ -2176,7 +2175,7 @@ export struct ProfileTabView {
         sizeVp: 26,
         systemDark: this.palette.isDark,
         isLightweight: this.palette.isLightweight,
-        hideMascot: this.hideMascot || this.palette.isLightweight
+        hideMascot: this.palette.isLightweight
       })
       Text(this.currentAppIconLabel())
         .fontSize(13)
@@ -2211,20 +2210,6 @@ export struct ProfileTabView {
       palette: this.palette,
       onChange: (val: boolean) => {
         this.onToggleAnimations(val);
-      }
-    })
-
-    SettingsToggleRow({
-      iconName: 'EyeOff',
-      title: '隐藏看板娘形象',
-      info: this.palette.isLightweight
-        ? '轻量主题下已自动隐藏看板娘形象。'
-        : '开启后在首页、阅读器空态与状态页中隐藏看板娘形象，替换为简洁图标。',
-      enabledRow: !this.palette.isLightweight,
-      checked: this.palette.isLightweight ? true : this.hideMascot,
-      palette: this.palette,
-      onChange: (val: boolean) => {
-        this.onToggleHideMascot(val);
       }
     })
 

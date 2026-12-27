@@ -216,7 +216,7 @@ private fun AppearanceSettingsGroupContent(
         icon = LinDoIcons.Layers,
         title = "界面主题",
         value = themeStyle.label,
-        info = "标准主题保留毛玻璃层次、品牌主题色与社区视觉细节；轻量主题保留主题色，同时自动关闭装饰动效并隐藏看板娘形象。",
+        info = "标准主题保留毛玻璃层次、品牌主题色与社区视觉细节；轻量主题保留主题色，同时自动关闭高耗能装饰动效并切换为极简图标与空白态。",
         share = NativeFeature.APPEARANCE
     ) {
         SettingsChoices(

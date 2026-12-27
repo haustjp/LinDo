@@ -1271,11 +1271,12 @@ class PostReplyJumpUiTest {
                     }
                 }
 
-                // In non-flat mode, #3 is deduplicated into #2's inline thread and exposes its own more button
+                // LD-215 + LD-226 invariant: in non-flat classic nested mode, #3 stays visible in the main post stream
+                // while also appearing in #2's inline child thread with its own more/edit/delete menu
                 waitUntil(timeoutMillis = 5_000L) {
                     edt { onAllNodesWithTag("child_reply_more_btn_1003").fetchSemanticsNodes().isNotEmpty() }
                 }
-                assertEquals(0, edt { onAllNodesWithTag("post_floor_card_3").fetchSemanticsNodes().size })
+                assertEquals(1, edt { onAllNodesWithTag("post_floor_card_3").fetchSemanticsNodes().size })
 
                 edt { onNodeWithTag("child_reply_more_btn_1003").performClick() }
                 waitUntil(timeoutMillis = 5_000L) {
