@@ -341,3 +341,51 @@ fn bdd_screentrack_silent_refresh_enforces_route_scoped_15m_cooldown_and_single_
     assert!(sm.try_claim_silent_refresh("wifi_office", t_later + 10_000, true));
     sm.finish_silent_refresh(false);
 }
+
+#[test]
+fn bdd_screentrack_pending_silent_refresh_arms_when_busy_and_runs_once_idle_even_after_hit3() {
+    use lindo_core::domains::screentrack::ScreenTrackStateMachine;
+
+    let mut sm = ScreenTrackStateMachine::default();
+    let t0: i64 = 1_770_200_000_000;
+
+    // Given: foreground is busy (`can_run_now = false`) while Hits 1..3 of POST /topics/timings hit CF 403
+    assert!(!sm.note_timings_hard_challenge(None, "cell_5g", t0));
+    assert!(!sm.try_claim_silent_refresh("cell_5g", t0, false));
+    assert!(
+        sm.pending_silent_refresh,
+        "Busy foreground during timings challenge must arm deferred silent refresh instead of dropping it"
+    );
+    assert_eq!(sm.last_silent_refresh_at_ms, 0);
+
+    assert!(!sm.note_timings_hard_challenge(None, "cell_5g", t0 + 1_000));
+    assert!(!sm.try_claim_silent_refresh("cell_5g", t0 + 1_000, false));
+
+    // Hit #3 lights the pill, yet route cooldown hasn't been spent so pending silent refresh stays armed
+    assert!(sm.note_timings_hard_challenge(None, "cell_5g", t0 + 2_000));
+    assert!(sm.reading_sync_verify_needed);
+    assert!(!sm.try_claim_silent_refresh("cell_5g", t0 + 2_000, false));
+    assert!(sm.pending_silent_refresh);
+
+    // When: foreground finishes (`can_run_now = true`)
+    // Then: deferred silent refresh claims the slot even though Hit 3 lit the pill
+    assert!(
+        sm.try_claim_silent_refresh("cell_5g", t0 + 2_500, true),
+        "Deferred silent refresh must execute once foreground drains even if Hit 3 already lit the pill"
+    );
+    assert!(!sm.pending_silent_refresh);
+    assert!(sm.silent_refresh_in_flight);
+
+    // When: silent /challenge succeeds -> pill and consecutive counters clear atomically
+    sm.finish_silent_refresh(true);
+    assert!(!sm.silent_refresh_in_flight);
+    assert!(!sm.reading_sync_verify_needed);
+    assert_eq!(sm.consecutive_timings_hard_challenges, 0);
+
+    // Contrast: user dismiss clears any armed pending_silent_refresh
+    assert!(!sm.note_timings_hard_challenge(None, "wifi_work", t0 + 50_000));
+    assert!(!sm.try_claim_silent_refresh("wifi_work", t0 + 50_000, false));
+    assert!(sm.pending_silent_refresh);
+    sm.dismiss_verify_hint(None, "wifi_work", t0 + 51_000);
+    assert!(!sm.pending_silent_refresh);
+}

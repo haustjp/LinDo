@@ -2765,8 +2765,8 @@ export const App: React.FC = () => {
       setWindowFocusedState,
       dispatchVerification,
       launchOrAppendComposer,
-      onOpenMessagesFromNotification: (routeTab) => {
-        if (!isAuthorizedRef.current) return;
+      onOpenMessagesFromNotification: (routeTab, options) => {
+        if (!options?.trustedAuth && !isAuthorizedRef.current) return;
         const mapped: "NOTIFICATIONS" | "PM" | "CHAT" =
           routeTab === "pm" ? "PM" : routeTab === "chat" ? "CHAT" : "NOTIFICATIONS";
         setShowGlobalSearch(false);

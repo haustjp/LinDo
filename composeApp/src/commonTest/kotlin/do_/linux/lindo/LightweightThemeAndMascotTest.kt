@@ -86,9 +86,9 @@ class LightweightThemeAndMascotTest {
     }
 
     @Test
-    fun hideMascotDefaultsOffAndRestoresCleanly() {
+    fun hideMascotDefaultsOffAndRetiredLegacyFlagNormalizesToFalseOnRestore() {
         assertFalse(CommunityCustomization.preferences.hideMascot)
         CommunityCustomization.restore(false, false, null, false, true, null, hideMascot = true)
-        assertTrue(CommunityCustomization.preferences.hideMascot)
+        assertFalse(CommunityCustomization.preferences.hideMascot)
     }
 }

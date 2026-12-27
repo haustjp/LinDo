@@ -8,6 +8,7 @@
 import React, { useMemo, useRef, useState } from "react";
 import type { CategoryMeta, TagChoiceOption, TagChoiceResult } from "../../lib/types";
 import { formatCompactCount, resolveCategoryVisual } from "../../lib/palette";
+import { isImeComposingEvent } from "../../lib/imeGuard";
 import { forumRecoveryAction } from "../../lib/verificationStatus";
 import {
   LinDoIcons,
@@ -435,7 +436,7 @@ export const ComposerTagPickerPanel = React.memo<{
           {...tagInputProps}
           onKeyDown={(e) => {
             tagInputProps.onKeyDown?.(e);
-            if (e.key === "Escape") {
+            if (e.key === "Escape" && !isImeComposingEvent(e)) {
               e.stopPropagation();
               onDone();
             }

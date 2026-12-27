@@ -40,12 +40,13 @@ export function generateMessageBusClientId(): string {
 }
 
 export class DiscourseMessageBusClient {
-  private readonly clientId: string;
+  private clientId: string;
   private readonly handlers = new Map<string, Set<ChannelHandler>>();
   private readonly cursors = new Map<string, number>();
   private running = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private inFlight = false;
+  private sessionGen = 0;
   private consecutiveFailures = 0;
   private endpointUnsupported: boolean;
   private suspended = false;
@@ -107,10 +108,14 @@ export class DiscourseMessageBusClient {
   }
 
   /**
-   * Resets per-session MessageBus state on login/account switch so the new session can re-discover cleanly.
+   * Resets per-session MessageBus state on login/account switch so the new session can re-discover cleanly
+   * with a fresh clientId and generation guard (stale in-flight polls from the previous account are ignored).
    */
   public resetForSession(): void {
     this.stop();
+    this.sessionGen += 1;
+    this.inFlight = false;
+    this.clientId = generateMessageBusClientId();
     this.endpointUnsupported = false;
     this.suspended = false;
     this.liveConfirmed = false;
@@ -157,6 +162,7 @@ export class DiscourseMessageBusClient {
 
   public stop(): void {
     this.running = false;
+    this.sessionGen += 1;
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
@@ -184,6 +190,7 @@ export class DiscourseMessageBusClient {
       return;
     }
 
+    const gen = this.sessionGen;
     this.inFlight = true;
     try {
       const form: Record<string, string> = {};
@@ -196,13 +203,18 @@ export class DiscourseMessageBusClient {
         foreground: !isHidden,
       });
 
+      // Discard stale responses after stop()/resetForSession() so previous accounts never pollute new state.
+      if (gen !== this.sessionGen) {
+        return;
+      }
+
       if (res?.unsupported) {
         this.liveConfirmed = false;
         this.endpointUnsupported = true;
         this.stop();
         return;
       }
-      if (res?.suspended) {
+      if (res?.suspended && res?.disabledReason !== "logged_out") {
         this.liveConfirmed = false;
         this.suspended = true;
         this.stop();
@@ -262,6 +274,9 @@ export class DiscourseMessageBusClient {
       this.transientFailures += 1;
       this.scheduleNext(Math.min(90_000, 18_000 * this.consecutiveFailures));
     } catch (err) {
+      if (gen !== this.sessionGen) {
+        return;
+      }
       this.liveConfirmed = false;
       if (err instanceof DiscourseClientError) {
         const challengeSignature = /just a moment|cf-challenge|cf_chl_opt|challenge-platform|turnstile|attention required/i.test(
@@ -285,7 +300,9 @@ export class DiscourseMessageBusClient {
         this.scheduleNext(Math.min(120_000, 22_000 * this.consecutiveFailures));
       }
     } finally {
-      this.inFlight = false;
+      if (gen === this.sessionGen) {
+        this.inFlight = false;
+      }
     }
   }
 }

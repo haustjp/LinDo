@@ -382,6 +382,65 @@ describe("Hide Mascot (隐藏零度娘元素) & Lightweight Theme (轻量主题)
     expect(el.textContent).toContain("轻量主题下已关闭");
   });
 
+  it("ignores legacy persisted hideMascot=true in standard theme after upgrade so users are never trapped", async () => {
+    mockWindows("main");
+    const legacyPrefs: UserPreferences = {
+      ...DEFAULT_PREFS,
+      themeStyle: "standard",
+      hideMascot: true,
+      enableAnimations: false,
+      appIcon: "emblem_amber_auto",
+      appearance: "dark",
+    };
+    mockIPC(
+      (cmd, args) => {
+        const payload = (args ?? {}) as Record<string, unknown>;
+        if (cmd === "bootstrap_state") {
+          return {
+            platform: "macos",
+            isAuthorized: true,
+            state: {
+              currentUser: {
+                userId: 1,
+                username: "lucas",
+                displayName: "Lucas",
+                avatarTemplate: "",
+                trustLevel: 3,
+              },
+              savedAccounts: [],
+              preferences: legacyPrefs,
+              readFloors: {},
+              drafts: {},
+              unreadNotifications: 0,
+            },
+          };
+        }
+        if (cmd === "site_request") {
+          const path = String(payload.path ?? "");
+          if (path.includes("categories.json")) {
+            return { status: 200, body: JSON.stringify({ category_list: { categories: [] } }) };
+          }
+          if (path.includes("/u/lucas.json")) {
+            return { status: 200, body: JSON.stringify({ user: { id: 1, username: "lucas", name: "Lucas", trust_level: 3 } }) };
+          }
+          return { status: 200, body: JSON.stringify({ topic_list: { topics: [] }, users: [] }) };
+        }
+        if (cmd === "get_ech_status") {
+          return { mode: "smart_auto", active: false, summary: "系统默认" };
+        }
+        return {};
+      },
+      { shouldMockEvents: true }
+    );
+    const el = mount(React.createElement(App));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 40));
+    });
+    expect(document.documentElement.classList.contains("lindo-theme-lightweight")).toBe(false);
+    expect(document.documentElement.classList.contains("lindo-hide-mascot")).toBe(false);
+    expect(el.querySelector('img[src="/brand/emblem-amber.svg"]')).not.toBeNull();
+  });
+
   it("applies forward/back sub-page transition classes when navigating L1 <-> L2 settings groups", async () => {
     const el = mount(
       React.createElement(ProfileSettingsView, {

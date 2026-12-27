@@ -236,3 +236,68 @@ fn bdd_message_bus_subdomain_urls_stay_strictly_classified_as_isolated_telemetry
     assert!(!is_telemetry_poll_url("https://evil.com/message-bus/cid123/poll"));
     assert!(!is_telemetry_poll_url("https://linux.do/posts.json?q=/message-bus/"));
 }
+
+#[test]
+fn bdd_message_bus_cross_origin_auth_rejected_re_enables_discovery_and_network_recovery_reports_suspension() {
+    let mut policy = MessageBusPolicyState::default();
+    let t0: i64 = 1_770_100_000_000;
+
+    // Given: cross-origin MessageBus with an initially valid shared_session_key
+    policy.mark_discovery_attempted(t0);
+    policy.apply_discovered_config(
+        Some("https://ping.linux.do"),
+        Some("sk_initial"),
+        "jedilus",
+        t0,
+    );
+    assert!(
+        !policy.can_attempt_discovery(t0 + 1_000),
+        "Discovery must stay idle while endpoint + cross-origin key are both present"
+    );
+
+    // When: upstream rejects the cross-origin key (AuthRejected #1, recoverable)
+    let auth1 = policy.record_poll_outcome(MessageBusPollOutcome::AuthRejected, t0 + 5_000);
+    assert!(!auth1.suspended);
+    assert!(
+        policy.shared_session_key.is_none(),
+        "AuthRejected must evict the stale shared_session_key"
+    );
+    assert!(
+        policy.can_attempt_discovery(t0 + 6_000),
+        "Clearing shared_session_key + resetting discovery throttle must immediately allow key re-discovery"
+    );
+
+    // When: re-discovery supplies a fresh shared_session_key -> polling resumes cleanly
+    policy.apply_discovered_config(
+        Some("https://ping.linux.do"),
+        Some("sk_refreshed"),
+        "jedilus",
+        t0 + 70_000,
+    );
+    assert_eq!(
+        policy.can_poll_now("jedilus", t0 + 70_000),
+        MessageBusDispatchDecision::Allowed {
+            base_url: "https://ping.linux.do".to_string(),
+            cross_origin: true,
+            shared_session_key: Some("sk_refreshed".to_string()),
+        }
+    );
+
+    // When: 3 consecutive CF challenges suspend MessageBus, then the network route changes
+    for i in 0..3 {
+        policy.record_poll_outcome(
+            MessageBusPollOutcome::ChallengeOrRateLimit { retry_after_ms: None },
+            t0 + 80_000 + i * 1_000,
+        );
+    }
+    assert!(policy.challenge_suspended);
+    assert!(
+        policy.on_network_changed(),
+        "on_network_changed() must report true when clearing an active suspension so Core notifies clients"
+    );
+    assert!(!policy.challenge_suspended);
+    assert!(
+        !policy.on_network_changed(),
+        "Repeated on_network_changed() when not suspended must report false"
+    );
+}

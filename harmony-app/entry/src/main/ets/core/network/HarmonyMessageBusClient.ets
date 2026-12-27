@@ -213,7 +213,10 @@ export class HarmonyMessageBusClient {
         this.pauseLoop();
         return;
       }
-      if (dataRec['suspended'] === true) {
+      const disabledReason: string = typeof dataRec['disabledReason'] === 'string'
+        ? (dataRec['disabledReason'] as string)
+        : '';
+      if (dataRec['suspended'] === true && disabledReason !== 'logged_out') {
         this.liveConfirmed = false;
         this.suspended = true;
         this.pauseLoop();

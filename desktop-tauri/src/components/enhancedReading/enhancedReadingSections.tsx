@@ -33,6 +33,7 @@ type EnhancedTopicMeta
 import { observeCookedForumImages } from "../../lib/forumMedia";
 import type { GuestTarget } from "../../lib/guestAndLinks";
 import { observeCookedRichContent } from "../../lib/richDecorators";
+import { collectLightboxGalleryForTarget } from "../reader/readerMediaHelpers";
 import type {
 CategoryMeta,
 PostItemModel,
@@ -775,59 +776,19 @@ export const EnhancedCookedBody = React.memo(function EnhancedCookedBody({
       if (e.altKey || (!isWebpageImageLink && !isOneboxThumbnail)) {
         e.preventDefault();
         e.stopPropagation();
-        const fullSrc =
-          target.getAttribute("data-full-src") ||
-          target.getAttribute("data-canonical-src") ||
-          target.currentSrc ||
-          target.getAttribute("src") ||
-          "";
-        if (!fullSrc) return;
-        // 收集同一楼层（不足时扩展到整帖）的可浏览图片，组成灯箱画廊。
-        const collectFrom = (scope: HTMLElement | null): string[] => {
-          if (!scope) return [];
-          const list: string[] = [];
-          scope
-            .querySelectorAll<HTMLImageElement>(
-              ".lindo-cooked img:not(.emoji):not(.avatar):not(.site-icon)"
-            )
-            .forEach((image) => {
-              if (image !== target && image.closest('a[data-image-link="1"], aside.onebox')) {
-                return;
-              }
-              if (image !== target && !e.altKey) {
-                const anchor = image.closest<HTMLAnchorElement>("a[href]");
-                const href = (anchor?.getAttribute("href") || "").trim();
-                if (
-                  anchor &&
-                  !anchor.classList.contains("lightbox") &&
-                  !anchor.closest(".lightbox-wrapper") &&
-                  href &&
-                  !isDirectImageAssetHref(href)
-                ) {
-                  return;
-                }
-              }
-              const src =
-                image.getAttribute("data-full-src") ||
-                image.getAttribute("data-canonical-src") ||
-                image.currentSrc ||
-                image.getAttribute("src") ||
-                "";
-              if (src && !list.includes(src)) list.push(src);
-            });
-          return list;
-        };
         const postScope = target.closest<HTMLElement>("[data-enhanced-floor]");
-        let gallery = collectFrom(postScope);
-        if (gallery.length <= 1 && scrollRootRef.current) {
-          const topicGallery = collectFrom(scrollRootRef.current);
-          if (topicGallery.length > gallery.length) gallery = topicGallery;
-        }
-        if (!gallery.includes(fullSrc)) gallery = [fullSrc, ...gallery];
-        const index = Math.max(0, gallery.indexOf(fullSrc));
+        const selection = collectLightboxGalleryForTarget(
+          target,
+          postScope,
+          scrollRootRef.current,
+          e.altKey
+        );
+        if (!selection) return;
         onOpenImageLightbox(
-          fullSrc,
-          gallery.length > 1 ? { images: gallery, index } : undefined
+          selection.src,
+          selection.images.length > 1
+            ? { images: selection.images, index: selection.index }
+            : undefined
         );
         return;
       }
@@ -840,12 +801,31 @@ export const EnhancedCookedBody = React.memo(function EnhancedCookedBody({
       if (!rawHref) return;
       e.preventDefault();
       if (anchor.classList.contains("lightbox") || anchor.closest(".lightbox-wrapper")) {
-        const innerImage = anchor.querySelector<HTMLImageElement>("img");
-        const src =
-          anchor.getAttribute("href") ||
-          innerImage?.getAttribute("data-full-src") ||
-          innerImage?.getAttribute("src") ||
-          "";
+        const innerImage =
+          anchor.querySelector<HTMLImageElement>("img:not(.emoji):not(.avatar):not(.site-icon)") ||
+          anchor
+            .closest(".lightbox-wrapper")
+            ?.querySelector<HTMLImageElement>("img:not(.emoji):not(.avatar):not(.site-icon)") ||
+          null;
+        if (innerImage) {
+          const postScope = innerImage.closest<HTMLElement>("[data-enhanced-floor]");
+          const selection = collectLightboxGalleryForTarget(
+            innerImage,
+            postScope,
+            scrollRootRef.current,
+            e.altKey
+          );
+          if (selection) {
+            onOpenImageLightbox(
+              selection.src,
+              selection.images.length > 1
+                ? { images: selection.images, index: selection.index }
+                : undefined
+            );
+            return;
+          }
+        }
+        const src = anchor.getAttribute("href") || "";
         if (src) onOpenImageLightbox(src);
         return;
       }

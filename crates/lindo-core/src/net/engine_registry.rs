@@ -578,6 +578,25 @@ pub fn reset_reading_sync_for_session_change(scope_hint: Option<&str>, clear_dis
     st.timing_backoff.reset();
 }
 
+/// Clears reading-sync challenge state and `timing_backoff` across canonical and registered
+/// host scopes (Android / HarmonyOS / Desktop) after a silent `/challenge` renewal succeeds,
+/// while preserving per-route cooldown stamps so an immediate edge rejection cannot loop.
+pub fn reset_all_reading_sync_on_silent_recovery() {
+    {
+        let st_arc = canonical_screentrack();
+        let mut st = st_arc.lock().unwrap();
+        st.note_timings_healthy();
+        st.timing_backoff.reset();
+    }
+    let scopes: Vec<Arc<ScopeEngines>> = registry().scopes.lock().unwrap().values().cloned().collect();
+    for scope in scopes {
+        let st_arc = Arc::clone(&scope.net.lock().unwrap().screentrack);
+        let mut st = st_arc.lock().unwrap();
+        st.note_timings_healthy();
+        st.timing_backoff.reset();
+    }
+}
+
 pub(super) fn arg_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str)
 }

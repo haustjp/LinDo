@@ -523,6 +523,11 @@ export struct ImageLightboxOverlay {
                 }
               }
               this.panAxisMode = 0;
+            })
+            .onActionCancel(() => {
+              this.swipeDragX = 0;
+              this.dismissDragY = 0;
+              this.panAxisMode = 0;
             }),
           GestureGroup(
             GestureMode.Exclusive,

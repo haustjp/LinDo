@@ -13,10 +13,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -63,6 +68,7 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -1257,6 +1263,7 @@ private fun PostRichContentBody(
             }
             is PostBlockNode.ImageGallery -> {
                 val postWideGallery = LocalPostWideImageGallery.current
+                val topicGalleryProvider = LocalTopicImageGalleryProvider.current
                 var lightboxIndex by remember(node) { mutableStateOf<Int?>(null) }
                 node.urls.forEachIndexed { index, url ->
                     var attempt by remember(url) { mutableIntStateOf(0) }
@@ -1471,20 +1478,25 @@ private fun PostRichContentBody(
                     }
                 }
                 lightboxIndex?.let { startIndex ->
-                    val effectiveGallery = postWideGallery ?: node
                     val targetFullUrl = node.fullUrls.getOrElse(startIndex) { node.urls.getOrElse(startIndex) { "" } }
-                    val resolvedStartIndex = if (postWideGallery != null) {
-                        postWideGallery.fullUrls.indexOfFirst { it == targetFullUrl }
+                    val targetUrl = node.urls.getOrNull(startIndex).orEmpty()
+                    val resolvedPair = remember(postWideGallery, topicGalleryProvider, node, startIndex) {
+                        val candidate = postWideGallery
+                            ?: topicGalleryProvider?.invoke()?.takeIf { it.urls.size > 1 }
+                            ?: node
+                        val found = candidate.fullUrls.indexOfFirst { it == targetFullUrl }
                             .takeIf { it >= 0 }
-                            ?: postWideGallery.urls.indexOfFirst { it == node.urls.getOrNull(startIndex) }
+                            ?: candidate.urls.indexOfFirst { it == targetUrl }
                                 .takeIf { it >= 0 }
-                            ?: startIndex
-                    } else {
-                        startIndex
+                        if (found != null) {
+                            candidate to found
+                        } else {
+                            node to startIndex.coerceIn(0, (node.urls.size - 1).coerceAtLeast(0))
+                        }
                     }
                     PostImageLightboxDialog(
-                        gallery = effectiveGallery,
-                        initialIndex = resolvedStartIndex,
+                        gallery = resolvedPair.first,
+                        initialIndex = resolvedPair.second,
                         onOpenLink = onOpenLink,
                         onDismiss = { lightboxIndex = null }
                     )
@@ -2275,7 +2287,7 @@ private fun wasImageInterrupted(failure: Throwable): Boolean {
     } else failure is java.io.IOException
 }
 
-private fun isPostImageAssetUrl(rawUrl: String): Boolean {
+internal fun isPostImageAssetUrl(rawUrl: String): Boolean {
     val cleanPath = rawUrl.substringBefore('#').substringBefore('?').lowercase()
     return cleanPath.endsWith(".png") ||
         cleanPath.endsWith(".jpg") ||
@@ -2290,46 +2302,32 @@ private fun isPostImageAssetUrl(rawUrl: String): Boolean {
 }
 
 @Composable
-internal fun PostImageLightboxDialog(
-    gallery: PostBlockNode.ImageGallery,
-    initialIndex: Int,
-    onOpenLink: (String) -> Unit,
+private fun LightboxSlidePage(
+    previewUrl: String,
+    fullUrl: String,
+    rawCaption: String,
+    isCurrentPage: Boolean,
+    scale: Float,
+    offset: Offset,
+    dismissDragY: Float,
+    onViewportSized: (IntSize) -> Unit,
+    onTransformChange: (Float, Offset) -> Unit,
+    onDismissDragChange: (Float) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val totalCount = gallery.urls.size
-    if (totalCount == 0) {
-        LaunchedEffect(Unit) { onDismiss() }
-        return
-    }
-    var currentIndex by remember(gallery, initialIndex) {
-        mutableIntStateOf(initialIndex.coerceIn(0, totalCount - 1))
-    }
-    var scale by remember(currentIndex) { mutableFloatStateOf(1f) }
-    var offset by remember(currentIndex) { mutableStateOf(Offset.Zero) }
-    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
-    var copiedLink by remember(currentIndex) { mutableStateOf(false) }
-    var retry by remember(gallery, currentIndex) { mutableIntStateOf(0) }
-    var previewFailed by remember(gallery, currentIndex, retry) { mutableStateOf(false) }
-    var loadOriginalFailed by remember(gallery, currentIndex, retry) { mutableStateOf(false) }
-    var fullLoaded by remember(gallery, currentIndex, retry) { mutableStateOf(false) }
-    val clipboard = LocalClipboardManager.current
-    val focusRequester = remember { FocusRequester() }
     val platformContext = LocalPlatformContext.current
-
-    LaunchedEffect(copiedLink) {
-        if (copiedLink) {
-            delay(1800)
-            copiedLink = false
-        }
-    }
-    LaunchedEffect(Unit) {
-        runCatching { focusRequester.requestFocus() }
-    }
-
-    val previewUrl = gallery.urls.getOrElse(currentIndex) { "" }
-    val fullUrl = gallery.fullUrls.getOrElse(currentIndex) { previewUrl }.ifBlank { previewUrl }
+    var retry by remember(fullUrl) { mutableIntStateOf(0) }
+    var previewFailed by remember(fullUrl, retry) { mutableStateOf(false) }
+    var loadOriginalFailed by remember(fullUrl, retry) { mutableStateOf(false) }
+    var fullLoaded by remember(fullUrl, retry) { mutableStateOf(false) }
+    var localViewport by remember { mutableStateOf(IntSize.Zero) }
     val displayUrl = if (loadOriginalFailed) previewUrl else fullUrl
-    val rawCaption = gallery.captions.getOrNull(currentIndex).orEmpty().trim()
+    val currentScale by rememberUpdatedState(if (isCurrentPage) scale else 1f)
+    val currentOffset by rememberUpdatedState(if (isCurrentPage) offset else Offset.Zero)
+    val currentOnTransformChange by rememberUpdatedState(onTransformChange)
+    val currentOnDismissDragChange by rememberUpdatedState(onDismissDragChange)
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
+
     val fullImageRequest = remember(platformContext, displayUrl, retry) {
         ImageRequest.Builder(platformContext)
             .data(do_.linux.lindo.core.site.LinuxDoSiteRules.withImageRetryParam(displayUrl, retry))
@@ -2346,15 +2344,206 @@ internal fun PostImageLightboxDialog(
             .build()
     }
 
-    fun clampOffset(candidate: Offset, targetScale: Float): Offset {
+    fun clampLocalOffset(candidate: Offset, targetScale: Float): Offset {
         if (targetScale <= 1.01f) return Offset.Zero
-        val maxX = (viewportSize.width * (targetScale - 1f) / 2f).coerceAtLeast(0f)
-        val maxY = (viewportSize.height * (targetScale - 1f) / 2f).coerceAtLeast(0f)
+        val maxX = (localViewport.width * (targetScale - 1f) / 2f).coerceAtLeast(0f)
+        val maxY = (localViewport.height * (targetScale - 1f) / 2f).coerceAtLeast(0f)
         return Offset(
             x = candidate.x.coerceIn(-maxX, maxX),
             y = candidate.y.coerceIn(-maxY, maxY)
         )
     }
+
+    val appliedScale = if (isCurrentPage) scale else 1f
+    val appliedOffsetX = if (isCurrentPage && scale > 1.02f) offset.x else 0f
+    val appliedOffsetY = if (isCurrentPage) {
+        if (scale > 1.02f) offset.y else dismissDragY
+    } else 0f
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onSizeChanged {
+                localViewport = it
+                if (isCurrentPage) onViewportSized(it)
+            }
+            .pointerInput(fullUrl) {
+                detectTapGestures(
+                    onDoubleTap = {
+                        if (currentScale > 1.05f) {
+                            currentOnTransformChange(1f, Offset.Zero)
+                        } else {
+                            currentOnTransformChange(2.5f, Offset.Zero)
+                        }
+                    },
+                    onTap = {
+                        if (currentScale <= 1.05f) {
+                            currentOnDismiss()
+                        }
+                    }
+                )
+            }
+            .pointerInput(fullUrl) {
+                val dismissThresholdPx = 110.dp.toPx()
+                awaitEachGesture {
+                    var gestureDismissY = 0f
+                    var verticalDismissActive = false
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        val pressed = event.changes.filter { it.pressed }
+                        if (pressed.size >= 2) {
+                            val zoomChange = event.calculateZoom()
+                            val panChange = event.calculatePan()
+                            if (zoomChange != 1f || panChange != Offset.Zero) {
+                                val nextScale = (currentScale * zoomChange).coerceIn(1f, 6f)
+                                val nextOffset = if (nextScale > 1.01f) {
+                                    clampLocalOffset(currentOffset + panChange, nextScale)
+                                } else {
+                                    Offset.Zero
+                                }
+                                currentOnTransformChange(nextScale, nextOffset)
+                                pressed.forEach { it.consume() }
+                            }
+                        } else if (pressed.size == 1) {
+                            val change = pressed[0]
+                            val delta = change.positionChange()
+                            if (currentScale > 1.02f) {
+                                if (delta != Offset.Zero) {
+                                    val nextOffset = clampLocalOffset(currentOffset + delta, currentScale)
+                                    currentOnTransformChange(currentScale, nextOffset)
+                                    change.consume()
+                                }
+                            } else {
+                                // At 1x zoom: leave horizontal drags UNCONSUMED so HorizontalPager swipes smoothly!
+                                // Only capture downward vertical drags for pull-down-to-dismiss.
+                                if (!verticalDismissActive &&
+                                    delta.y > 4f &&
+                                    kotlin.math.abs(delta.y) > kotlin.math.abs(delta.x) * 1.4f
+                                ) {
+                                    verticalDismissActive = true
+                                }
+                                if (verticalDismissActive) {
+                                    gestureDismissY = (gestureDismissY + delta.y).coerceAtLeast(0f)
+                                    currentOnDismissDragChange(gestureDismissY)
+                                    change.consume()
+                                }
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
+                    if (verticalDismissActive) {
+                        if (gestureDismissY > dismissThresholdPx) {
+                            currentOnDismiss()
+                        } else {
+                            currentOnDismissDragChange(0f)
+                        }
+                    }
+                }
+            }
+            .pointerInput(fullUrl) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        if (event.type == PointerEventType.Scroll) {
+                            val scrollY = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                            if (scrollY != 0f) {
+                                val factor = if (scrollY < 0f) 1.18f else (1f / 1.18f)
+                                val nextScale = (currentScale * factor).coerceIn(1f, 6f)
+                                currentOnTransformChange(nextScale, clampLocalOffset(currentOffset, nextScale))
+                                event.changes.forEach { it.consume() }
+                            }
+                        }
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        if (!fullLoaded && previewUrl.isNotBlank() && previewUrl != displayUrl) {
+            AsyncImage(
+                model = previewUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 8.dp, vertical = 52.dp)
+                    .graphicsLayer {
+                        scaleX = appliedScale
+                        scaleY = appliedScale
+                        translationX = appliedOffsetX
+                        translationY = appliedOffsetY
+                    }
+            )
+        }
+        androidx.compose.runtime.key(displayUrl, retry) {
+            AsyncImage(
+                model = fullImageRequest,
+                contentDescription = rawCaption.ifBlank { LinDoReaderCopy.IMAGE_PREVIEW_DESC.text },
+                contentScale = ContentScale.Fit,
+                filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
+                onSuccess = {
+                    fullLoaded = true
+                },
+                onError = {
+                    if (!loadOriginalFailed && previewUrl != fullUrl && previewUrl.isNotBlank()) {
+                        loadOriginalFailed = true
+                    } else previewFailed = true
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 8.dp, vertical = 52.dp)
+                    .graphicsLayer {
+                        scaleX = appliedScale
+                        scaleY = appliedScale
+                        translationX = appliedOffsetX
+                        translationY = appliedOffsetY
+                    }
+            )
+        }
+        if (previewFailed) {
+            TextButton(onClick = { retry++ }) { Text("重试图片", color = Color.White) }
+        }
+    }
+}
+
+@Composable
+internal fun PostImageLightboxDialog(
+    gallery: PostBlockNode.ImageGallery,
+    initialIndex: Int,
+    onOpenLink: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val totalCount = gallery.urls.size
+    if (totalCount == 0) {
+        LaunchedEffect(Unit) { onDismiss() }
+        return
+    }
+    val safeInitial = initialIndex.coerceIn(0, totalCount - 1)
+    val pagerState = rememberPagerState(initialPage = safeInitial, pageCount = { totalCount })
+    val pagerScope = rememberCoroutineScope()
+    val currentIndex = pagerState.currentPage.coerceIn(0, totalCount - 1)
+    var scale by remember(currentIndex) { mutableFloatStateOf(1f) }
+    var offset by remember(currentIndex) { mutableStateOf(Offset.Zero) }
+    var dismissDragY by remember(currentIndex) { mutableFloatStateOf(0f) }
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+    var copiedLink by remember(currentIndex) { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
+    val focusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(copiedLink) {
+        if (copiedLink) {
+            delay(1800)
+            copiedLink = false
+        }
+    }
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
+
+    val previewUrl = gallery.urls.getOrElse(currentIndex) { "" }
+    val fullUrl = gallery.fullUrls.getOrElse(currentIndex) { previewUrl }.ifBlank { previewUrl }
+    val rawCaption = gallery.captions.getOrNull(currentIndex).orEmpty().trim()
+    val backdropAlpha = (0.92f * (1f - (dismissDragY / 720f).coerceIn(0f, 0.7f))).coerceIn(0.28f, 0.92f)
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -2367,7 +2556,7 @@ internal fun PostImageLightboxDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.92f))
+                .background(Color.Black.copy(alpha = backdropAlpha))
                 .windowInsetsPadding(WindowInsets.safeDrawing)
                 .focusRequester(focusRequester)
                 .focusable()
@@ -2380,13 +2569,13 @@ internal fun PostImageLightboxDialog(
                             }
                             Key.DirectionLeft -> {
                                 if (totalCount > 1 && currentIndex > 0) {
-                                    currentIndex -= 1
+                                    pagerScope.launch { pagerState.animateScrollToPage(currentIndex - 1) }
                                     true
                                 } else false
                             }
                             Key.DirectionRight -> {
                                 if (totalCount > 1 && currentIndex < totalCount - 1) {
-                                    currentIndex += 1
+                                    pagerScope.launch { pagerState.animateScrollToPage(currentIndex + 1) }
                                     true
                                 } else false
                             }
@@ -2395,104 +2584,33 @@ internal fun PostImageLightboxDialog(
                     } else false
                 }
         ) {
-            Box(
+            HorizontalPager(
+                state = pagerState,
+                beyondViewportPageCount = 1,
+                userScrollEnabled = scale <= 1.02f && totalCount > 1,
                 modifier = Modifier
                     .fillMaxSize()
-                    .onSizeChanged { viewportSize = it }
-                    .pointerInput(currentIndex) {
-                        detectTapGestures(
-                            onDoubleTap = {
-                                if (scale > 1.05f) {
-                                    scale = 1f
-                                    offset = Offset.Zero
-                                } else {
-                                    scale = 2.5f
-                                    offset = Offset.Zero
-                                }
-                            },
-                            onTap = {
-                                if (scale <= 1.05f) {
-                                    onDismiss()
-                                }
-                            }
-                        )
-                    }
-                    .pointerInput(currentIndex) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            val nextScale = (scale * zoom).coerceIn(1f, 6f)
-                            val nextOffset = if (nextScale > 1.01f) {
-                                clampOffset(offset + pan, nextScale)
-                            } else {
-                                Offset.Zero
-                            }
-                            scale = nextScale
-                            offset = nextOffset
-                        }
-                    }
-                    .pointerInput(currentIndex) {
-                        awaitPointerEventScope {
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                if (event.type == PointerEventType.Scroll) {
-                                    val scrollY = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
-                                    if (scrollY != 0f) {
-                                        val factor = if (scrollY < 0f) 1.18f else (1f / 1.18f)
-                                        val nextScale = (scale * factor).coerceIn(1f, 6f)
-                                        scale = nextScale
-                                        offset = clampOffset(offset, nextScale)
-                                        event.changes.forEach { it.consume() }
-                                    }
-                                }
-                            }
-                        }
+                    .testTag("lightbox_horizontal_pager")
+            ) { page ->
+                val pagePreview = gallery.urls.getOrElse(page) { "" }
+                val pageFull = gallery.fullUrls.getOrElse(page) { pagePreview }.ifBlank { pagePreview }
+                val pageCaption = gallery.captions.getOrNull(page).orEmpty().trim()
+                LightboxSlidePage(
+                    previewUrl = pagePreview,
+                    fullUrl = pageFull,
+                    rawCaption = pageCaption,
+                    isCurrentPage = page == currentIndex,
+                    scale = scale,
+                    offset = offset,
+                    dismissDragY = dismissDragY,
+                    onViewportSized = { viewportSize = it },
+                    onTransformChange = { nextScale, nextOffset ->
+                        scale = nextScale
+                        offset = nextOffset
                     },
-                contentAlignment = Alignment.Center
-            ) {
-                if (!fullLoaded && previewUrl.isNotBlank() && previewUrl != displayUrl) {
-                    AsyncImage(
-                        model = previewUrl,
-                        contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 8.dp, vertical = 52.dp)
-                            .graphicsLayer {
-                                scaleX = scale
-                                scaleY = scale
-                                translationX = offset.x
-                                translationY = offset.y
-                            }
-                    )
-                }
-                androidx.compose.runtime.key(displayUrl, retry) {
-                    AsyncImage(
-                        model = fullImageRequest,
-                        contentDescription = rawCaption.ifBlank { LinDoReaderCopy.IMAGE_PREVIEW_DESC.text },
-                        contentScale = ContentScale.Fit,
-                        filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
-                        onSuccess = {
-                            fullLoaded = true
-                        },
-                        onError = {
-                            if (!loadOriginalFailed && previewUrl != fullUrl && previewUrl.isNotBlank()) {
-                                loadOriginalFailed = true
-                            } else previewFailed = true
-                        },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 8.dp, vertical = 52.dp)
-                            .graphicsLayer {
-                                scaleX = scale
-                                scaleY = scale
-                                translationX = offset.x
-                                translationY = offset.y
-                            }
-                    )
-                }
-                if (previewFailed) {
-                    TextButton(onClick = { retry++ }) { Text("重试图片", color = Color.White) }
-                }
+                    onDismissDragChange = { dismissDragY = it },
+                    onDismiss = onDismiss
+                )
             }
 
             // Top bar: gallery index / caption, zoom reset chip, Close button
@@ -2507,6 +2625,7 @@ internal fun PostImageLightboxDialog(
                 if (totalCount > 1) {
                     Box(
                         modifier = Modifier
+                            .testTag("lightbox_page_indicator")
                             .clip(RoundedCornerShape(14.dp))
                             .background(Color.White.copy(alpha = 0.14f))
                             .padding(horizontal = 10.dp, vertical = 5.dp)
@@ -2575,9 +2694,12 @@ internal fun PostImageLightboxDialog(
                             .align(Alignment.CenterStart)
                             .padding(start = 14.dp)
                             .size(42.dp)
+                            .testTag("lightbox_prev_btn")
                             .clip(CircleShape)
                             .background(Color.White.copy(alpha = 0.16f))
-                            .clickable { currentIndex -= 1 },
+                            .clickable {
+                                pagerScope.launch { pagerState.animateScrollToPage(currentIndex - 1) }
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -2594,9 +2716,12 @@ internal fun PostImageLightboxDialog(
                             .align(Alignment.CenterEnd)
                             .padding(end = 14.dp)
                             .size(42.dp)
+                            .testTag("lightbox_next_btn")
                             .clip(CircleShape)
                             .background(Color.White.copy(alpha = 0.16f))
-                            .clickable { currentIndex += 1 },
+                            .clickable {
+                                pagerScope.launch { pagerState.animateScrollToPage(currentIndex + 1) }
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(

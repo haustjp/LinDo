@@ -46,7 +46,7 @@
     ],
     "macOS": {
       "minimumSystemVersion": "11.0",
-      "bundleVersion": "1165.0.1",
+      "bundleVersion": "1200.247.0",
       "signingIdentity": "-"
     },
     "windows": {

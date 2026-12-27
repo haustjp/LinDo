@@ -3757,3 +3757,163 @@
             "authenticated session check MUST NEVER emit a false session-login-hint needed=true"
         );
     }
+
+    #[test]
+    fn message_bus_isolated_poll_handles_transient_logged_out_session_switch_and_404_circuit_breaker() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        struct NoopMbHost;
+        impl crate::host::CoreHostBackend for NoopMbHost {
+            fn emit_json(&self, _event: &str, _payload: Value) {}
+            fn open_external_url(&self, _url: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn bridge_engine(&self) -> Option<Arc<BridgeEngine>> {
+                None
+            }
+        }
+        let host = CoreHostHandle::from_arc(Arc::new(NoopMbHost));
+
+        // 1. Cold-start transient logged_out (before session hydration) must defer, NEVER permanently suspend
+        let engine = BridgeEngine::new(PersistedState::default());
+        {
+            let mut inner = engine.inner.lock().unwrap();
+            inner.initialized = true;
+            inner.origin_ready = true;
+        }
+        let logged_out_res = rt
+            .block_on(engine.poll_message_bus_isolated(&host, json!({
+                "clientId": "cid_cold",
+                "channels": { "/notification/1": -1 }
+            })))
+            .unwrap();
+        assert_eq!(logged_out_res["deferred"], true);
+        assert_eq!(logged_out_res["suspended"], false);
+        assert_eq!(logged_out_res["disabledReason"], "logged_out");
+
+        // 2. Session generation bump mid-discovery must discard stale config and abort poll cleanly
+        let mut st_user = PersistedState::default();
+        st_user.current_user = Some(serde_json::from_value(json!({
+            "userId": 42,
+            "username": "jedilus",
+            "displayName": "Jedilus",
+            "avatarTemplate": ""
+        })).unwrap());
+        let engine_switch = Arc::new(BridgeEngine::new(st_user));
+        {
+            let mut inner = engine_switch.inner.lock().unwrap();
+            inner.initialized = true;
+            inner.origin_ready = true;
+        }
+        let eng_for_hook = engine_switch.clone();
+        let hook_switch: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
+            Arc::new(move |method, params| match method {
+                "evaluate" => {
+                    let script = params["script"].as_str().unwrap_or("");
+                    if script.contains("https://linux.do/about") {
+                        // Simulate account switch completing while /about discovery HTML is in flight
+                        eng_for_hook.session_generation.fetch_add(1, Ordering::AcqRel);
+                        return Ok(json!({
+                            "status": 200,
+                            "challenge": "",
+                            "html": r#"<meta name="shared_session_key" content="sk_stale_user"><div id="data-discourse-setup" data-long-polling-base-url="https://ping.linux.do"></div>"#
+                        }));
+                    }
+                    Ok(json!(null))
+                }
+                _ => Ok(json!(true)),
+            });
+        let switch_res = rt
+            .block_on(TEST_NATIVE_CALL_HOOK.scope(hook_switch, async {
+                engine_switch
+                    .poll_message_bus_isolated(&host, json!({
+                        "clientId": "cid_switch",
+                        "channels": { "/notification/42": -1 }
+                    }))
+                    .await
+            }))
+            .unwrap();
+        assert_eq!(switch_res["deferred"], true);
+        assert_eq!(switch_res["suspended"], false);
+        assert_eq!(switch_res["disabledReason"], "session_changed");
+        assert!(
+            engine_switch.inner.lock().unwrap().message_bus.shared_session_key.is_none(),
+            "Stale discovery from pre-switch session MUST NOT pollute the new session's MessageBus state"
+        );
+
+        // 3. Non-challenge 404 trips the session circuit breaker immediately; subsequent polls make 0 JS calls
+        let mut st_404 = PersistedState::default();
+        st_404.current_user = Some(serde_json::from_value(json!({
+            "userId": 42,
+            "username": "jedilus",
+            "displayName": "Jedilus",
+            "avatarTemplate": ""
+        })).unwrap());
+        let engine_404 = BridgeEngine::new(st_404);
+        {
+            let mut inner = engine_404.inner.lock().unwrap();
+            inner.initialized = true;
+            inner.origin_ready = true;
+        }
+        let poll_eval_count = Arc::new(AtomicUsize::new(0));
+        let poll_eval_count_hook = poll_eval_count.clone();
+        let hook_404: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
+            Arc::new(move |method, params| match method {
+                "evaluate" => {
+                    let script = params["script"].as_str().unwrap_or("");
+                    if script.contains("https://linux.do/about") {
+                        return Ok(json!({
+                            "status": 200,
+                            "challenge": "",
+                            "html": r#"<div id="data-discourse-setup" data-long-polling-base-url="/"></div>"#
+                        }));
+                    }
+                    if script.contains("/message-bus/") {
+                        poll_eval_count_hook.fetch_add(1, Ordering::SeqCst);
+                        return Ok(json!({
+                            "status": 404,
+                            "body": "Not Found",
+                            "challenge": "",
+                            "retryAfter": "",
+                            "contentType": "text/plain"
+                        }));
+                    }
+                    Ok(json!(null))
+                }
+                _ => Ok(json!(true)),
+            });
+        let first_404 = rt
+            .block_on(TEST_NATIVE_CALL_HOOK.scope(hook_404.clone(), async {
+                engine_404
+                    .poll_message_bus_isolated(&host, json!({
+                        "clientId": "cid_404",
+                        "channels": { "/notification/42": -1 }
+                    }))
+                    .await
+            }))
+            .unwrap();
+        assert_eq!(first_404["unsupported"], true);
+        assert_eq!(first_404["suspended"], true);
+        assert_eq!(poll_eval_count.load(Ordering::SeqCst), 1);
+
+        let second_404 = rt
+            .block_on(TEST_NATIVE_CALL_HOOK.scope(hook_404, async {
+                engine_404
+                    .poll_message_bus_isolated(&host, json!({
+                        "clientId": "cid_404",
+                        "channels": { "/notification/42": -1 }
+                    }))
+                    .await
+            }))
+            .unwrap();
+        assert_eq!(second_404["unsupported"], true);
+        assert_eq!(second_404["suspended"], true);
+        assert_eq!(second_404["disabledReason"], "endpoint_unsupported");
+        assert_eq!(
+            poll_eval_count.load(Ordering::SeqCst),
+            1,
+            "404 circuit breaker must block any 2nd MessageBus network dispatch"
+        );
+    }

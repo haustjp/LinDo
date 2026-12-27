@@ -244,4 +244,36 @@ class LightweightThemeAndMascotUiTest {
             assertTrue(CommunityCustomization.preferences.flatPostStreamLayout)
             assertFalse(CommunityCustomization.preferences.expandFloorRepliesByDefault)
         }
+
+    @Test
+    fun legacyPersistedHideMascotIsNormalizedOffUnderStandardTheme() =
+        runDesktopComposeUiTest(width = 520, height = 420) {
+            // Simulate upgrading from an older version where the retired `hideMascot` flag was saved as `true`
+            CommunityCustomization.restore(
+                showMotto = false,
+                keepTopics = true,
+                order = null,
+                hideMascot = true
+            )
+            assertFalse(
+                CommunityCustomization.preferences.hideMascot,
+                "Retired hideMascot preference must be normalized to false on restore so standard theme is never trapped"
+            )
+            assertFalse(CommunityCustomization.preferences.keepOpenTopics)
+
+            val stdPalette = buildLinDoPalette(isDark = false, visualStyle = LinDoVisualStyle.STANDARD)
+            val litePalette = buildLinDoPalette(isDark = false, visualStyle = LinDoVisualStyle.LIGHTWEIGHT)
+            assertFalse(stdPalette.isLightweight)
+            assertTrue(litePalette.isLightweight)
+
+            setContent {
+                CompositionLocalProvider(
+                    LocalPalette provides stdPalette,
+                    LocalLinDoHideMascot provides stdPalette.isLightweight
+                ) {
+                    ReaderEmptyState()
+                }
+            }
+            onAllNodesWithTag("standard_reader_empty").assertCountEquals(0)
+        }
 }

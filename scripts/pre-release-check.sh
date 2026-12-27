@@ -754,13 +754,7 @@ run_gate "Cross-platform manifest version consistency (incl. Cargo.lock)" check_
 run_gate "Desktop TypeScript typecheck (tsc --noEmit)" check_desktop_ts_typecheck
 run_gate "Compose Kotlin compile + Android 64KB/DEX D8 bytecode check" check_compose_compile_and_bytecode
 run_gate "WebView bridge & verification probe JS contract tests" check_linux_webkit_scripts
-if [[ "$DESKTOP_RUST_CHANGED" != "true" ]]; then
-  run_gate "Tier-0 Core Boundary Protection Guard" "$ROOT_DIR/scripts/verify-core-boundary-guard.sh" --base "$DETECTED_BASE_REF"
-else
-  # When Rust already changed, Phase 2 `check_desktop_rust` runs the entire `--lib --tests` suite;
-  # still enforce the manifest + touched Tier-0 audit right after Phase 1 compile checks.
-  run_gate "Tier-0 Core Boundary Protection Guard" "$ROOT_DIR/scripts/verify-core-boundary-guard.sh" --base "$DETECTED_BASE_REF"
-fi
+run_gate "Tier-0 Core Boundary Protection Guard" "$ROOT_DIR/scripts/verify-core-boundary-guard.sh" --base "$DETECTED_BASE_REF"
 
 # ---- Phase 2: Diff-Scoped Test Suites (CI release.yml runs full 4-OS regression before publish) -
 if [[ "$DESKTOP_TS_CHANGED" == "true" ]]; then

@@ -250,7 +250,19 @@ impl MessageBusPolicyState {
     }
 
     pub fn can_attempt_discovery(&self, now_ms: i64) -> bool {
-        if self.endpoint.is_some() || self.endpoint_unsupported {
+        if self.endpoint_unsupported
+            || self.challenge_suspended
+            || self.transport_suspended
+            || self.auth_suspended
+        {
+            return false;
+        }
+        let needs_cross_origin_key = self
+            .endpoint
+            .as_ref()
+            .is_some_and(|e| e.cross_origin)
+            && self.shared_session_key.is_none();
+        if self.endpoint.is_some() && !needs_cross_origin_key {
             return false;
         }
         self.last_discovery_attempt_ms == 0
@@ -394,6 +406,7 @@ impl MessageBusPolicyState {
                         >= MESSAGE_BUS_AUTH_REFRESH_COOLDOWN_MS;
                 if can_refresh {
                     self.last_auth_refresh_ms = now_ms;
+                    self.last_discovery_attempt_ms = 0;
                     self.backoff_until_ms = now_ms.saturating_add(60_000);
                     MessageBusNextStep {
                         next_delay_ms: 60_000,
@@ -455,13 +468,15 @@ impl MessageBusPolicyState {
         self.backoff_until_ms = 0;
     }
 
-    pub fn on_network_changed(&mut self) {
+    pub fn on_network_changed(&mut self) -> bool {
+        let was_suspended = self.challenge_suspended || self.transport_suspended;
         self.challenge_suspended = false;
         self.transport_suspended = false;
         self.consecutive_challenges = 0;
         self.consecutive_transport_errors = 0;
         self.backoff_until_ms = 0;
         self.live_confirmed = false;
+        was_suspended
     }
 
     pub fn on_session_changed(&mut self) {

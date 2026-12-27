@@ -114,6 +114,7 @@ export struct LinDoFloatingRefreshButton {
   private dragStartX: number = 0;
   private dragStartY: number = 0;
   private snapAnimUntilMs: number = 0;
+  private lastDragEndMs: number = 0;
 
   aboutToAppear(): void {
     this.syncResting();
@@ -199,7 +200,7 @@ export struct LinDoFloatingRefreshButton {
       .position({ x: this.posX, y: this.posY })
       .accessibilityText(this.targetLabel)
       .onClick(() => {
-        if (!this.isDragging) {
+        if (!this.isDragging && Date.now() - this.lastDragEndMs >= 180) {
           this.onRefresh();
         }
       })
@@ -243,11 +244,13 @@ export struct LinDoFloatingRefreshButton {
               this.bottomInsetVp
             );
             this.isDragging = false;
+            this.lastDragEndMs = Date.now();
             this.safeAnimateSnap(target.x, target.y);
             this.onPositionChange(snapped.onRight, snapped.yRatio);
           })
           .onActionCancel(() => {
             this.isDragging = false;
+            this.lastDragEndMs = Date.now();
             const rest: FloatingRefreshPositionVp = this.restingPos();
             this.safeAnimateSnap(rest.x, rest.y);
           })

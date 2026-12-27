@@ -115,6 +115,8 @@ pub struct BridgeEngine {
     last_active_bridge_use_ms: AtomicU64,
     session_generation: AtomicU64,
     nav_nonce_seq: AtomicU64,
+    message_bus_req_seq: AtomicU64,
+    pending_silent_reading_sync: AtomicBool,
     warmup_spawned: AtomicBool,
     #[doc(hidden)]
     pub inner: StdMutex<BridgeRuntime>,
@@ -431,6 +433,8 @@ impl BridgeEngine {
             last_active_bridge_use_ms: AtomicU64::new(now_epoch_ms()),
             session_generation: AtomicU64::new(1),
             nav_nonce_seq: AtomicU64::new(1),
+            message_bus_req_seq: AtomicU64::new(1),
+            pending_silent_reading_sync: AtomicBool::new(false),
             warmup_spawned: AtomicBool::new(false),
             inner: StdMutex::new(BridgeRuntime {
                 last_user_window: None,

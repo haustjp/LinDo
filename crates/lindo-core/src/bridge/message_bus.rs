@@ -308,7 +308,15 @@ impl BridgeEngine {
         self.inner.lock().unwrap().message_bus.status_json(&owner, now_ms)
     }
 
-    async fn maybe_discover_message_bus_config(&self, owner: &str, now_ms: i64) {
+    async fn maybe_discover_message_bus_config(
+        &self,
+        owner: &str,
+        session_gen_at_start: u64,
+        now_ms: i64,
+    ) {
+        if owner.is_empty() || self.session_generation.load(Ordering::Acquire) != session_gen_at_start {
+            return;
+        }
         let should_discover = {
             let mut rt = self.inner.lock().unwrap();
             if rt.verifying
@@ -338,6 +346,12 @@ impl BridgeEngine {
         else {
             return;
         };
+        // Reject stale discovery results if session/account changed during the async HTML fetch.
+        if self.session_generation.load(Ordering::Acquire) != session_gen_at_start
+            || self.current_message_bus_owner() != owner
+        {
+            return;
+        }
         let status = res.get("status").and_then(Value::as_u64).unwrap_or(0);
         let challenge = res
             .get("challenge")
@@ -353,6 +367,9 @@ impl BridgeEngine {
         let (base_url, shared_key) = parse_message_bus_config_from_html(html);
         if base_url.is_some() || shared_key.is_some() {
             let mut rt = self.inner.lock().unwrap();
+            if self.session_generation.load(Ordering::Acquire) != session_gen_at_start {
+                return;
+            }
             rt.message_bus.apply_discovered_config(
                 base_url.as_deref(),
                 shared_key.as_deref(),
@@ -409,6 +426,7 @@ impl BridgeEngine {
             }));
         }
 
+        let session_gen_at_start = self.session_generation.load(Ordering::Acquire);
         let owner = self.current_message_bus_owner();
         let is_foreground = params
             .get("foreground")
@@ -439,7 +457,7 @@ impl BridgeEngine {
             let now = Instant::now();
             let rt = self.inner.lock().unwrap();
             let defer_reason: Option<(&str, i64)> = if owner.is_empty() {
-                Some(("logged_out", 0))
+                Some(("logged_out", 12_000))
             } else if rt.verifying || rt.login_window_open {
                 Some(("verifying", 15_000))
             } else if !rt.initialized || !rt.origin_ready || rt.bootstrap_challenged || rt.bridge_evicted_idle {
@@ -459,15 +477,35 @@ impl BridgeEngine {
                     "liveConfirmed": status["liveConfirmed"],
                     "fallbackPollingNeeded": status["fallbackPollingNeeded"],
                     "unsupported": status["endpointUnsupported"],
-                    "suspended": reason == "logged_out",
+                    // Never permanently suspend on transient cold-start/account-switch `logged_out`.
+                    "suspended": false,
                     "disabledReason": reason,
                 }));
             }
         }
 
-        // Zero-surprise lazy discovery if no real Discourse HTML document has been loaded yet.
+        // Zero-surprise lazy discovery if no real Discourse HTML document has been loaded yet,
+        // or if a cross-origin `shared_session_key` needs refresh after AuthRejected.
         let now_ms = now_epoch_ms() as i64;
-        self.maybe_discover_message_bus_config(&owner, now_ms).await;
+        self.maybe_discover_message_bus_config(&owner, session_gen_at_start, now_ms)
+            .await;
+
+        // Re-verify session generation & active owner after discovery await before dispatching poll.
+        if self.session_generation.load(Ordering::Acquire) != session_gen_at_start
+            || self.current_message_bus_owner() != owner
+            || owner.is_empty()
+        {
+            return Ok(json!({
+                "messages": [],
+                "deferred": true,
+                "nextDelayMs": 5_000,
+                "liveConfirmed": false,
+                "fallbackPollingNeeded": true,
+                "unsupported": false,
+                "suspended": false,
+                "disabledReason": "session_changed",
+            }));
+        }
 
         let dispatch = self
             .inner
@@ -496,14 +534,15 @@ impl BridgeEngine {
             }
             MessageBusDispatchDecision::Disabled { reason } => {
                 let status = self.message_bus_status_json();
+                let is_transient = matches!(reason, "logged_out" | "undiscovered" | "missing_shared_session_key");
                 return Ok(json!({
                     "messages": [],
-                    "deferred": false,
-                    "nextDelayMs": 0,
+                    "deferred": is_transient,
+                    "nextDelayMs": if is_transient { 12_000 } else { 0 },
                     "liveConfirmed": false,
                     "fallbackPollingNeeded": true,
                     "unsupported": status["endpointUnsupported"],
-                    "suspended": true,
+                    "suspended": !is_transient,
                     "disabledReason": reason,
                 }));
             }
@@ -535,22 +574,55 @@ impl BridgeEngine {
             headers.insert("X-Requested-With".to_string(), json!("XMLHttpRequest"));
         }
 
-        let session_gen_at_start = self.session_generation.load(Ordering::Acquire);
-        let req_key = format!("mb_{}", now_epoch_ms());
+        let seq = self.message_bus_req_seq.fetch_add(1, Ordering::Relaxed);
+        let req_key = format!("mb_{}_{}", now_epoch_ms(), seq);
         {
             let mut rt = self.inner.lock().unwrap();
             rt.active_message_bus_req_key = Some(req_key.clone());
         }
-        struct ActivePollKeyGuard<'a>(&'a StdMutex<BridgeRuntime>, String);
-        impl Drop for ActivePollKeyGuard<'_> {
-            fn drop(&mut self) {
-                let mut rt = self.0.lock().unwrap();
-                if rt.active_message_bus_req_key.as_deref() == Some(self.1.as_str()) {
+        struct ActivePollKeyGuard<'a> {
+            inner: &'a StdMutex<BridgeRuntime>,
+            req_key: String,
+            disarmed: bool,
+        }
+        impl ActivePollKeyGuard<'_> {
+            fn disarm(&mut self) {
+                self.disarmed = true;
+                let mut rt = self.inner.lock().unwrap();
+                if rt.active_message_bus_req_key.as_deref() == Some(self.req_key.as_str()) {
                     rt.active_message_bus_req_key = None;
                 }
             }
         }
-        let _active_key_guard = ActivePollKeyGuard(&self.inner, req_key.clone());
+        impl Drop for ActivePollKeyGuard<'_> {
+            fn drop(&mut self) {
+                let should_abort_in_webview = {
+                    let mut rt = self.inner.lock().unwrap();
+                    let was_active =
+                        rt.active_message_bus_req_key.as_deref() == Some(self.req_key.as_str());
+                    if was_active {
+                        rt.active_message_bus_req_key = None;
+                    }
+                    !self.disarmed && was_active
+                };
+                // If this async task was aborted externally (e.g. `lindo_core_cancel` on background/switch),
+                // proactively abort the in-flight 28s `fetch()` inside the WebView outside the lock.
+                if should_abort_in_webview {
+                    let cancel_js = format!(
+                        "(() => {{ try {{ if (window.__lindoCoreCancelHttp) window.__lindoCoreCancelHttp({}); }} catch (_) {{}} return true; }})()",
+                        json!(self.req_key)
+                    );
+                    spawn_async(async move {
+                        let _ = native_call("evaluate", json!({ "script": cancel_js }), 2).await;
+                    });
+                }
+            }
+        }
+        let mut active_key_guard = ActivePollKeyGuard {
+            inner: &self.inner,
+            req_key: req_key.clone(),
+            disarmed: false,
+        };
 
         let timeout_ms: u64 = if disable_long_polling { 12_000 } else { 28_000 };
         let ipc_timeout_secs: u64 = if disable_long_polling { 16 } else { 32 };
@@ -568,6 +640,7 @@ impl BridgeEngine {
         );
 
         let eval_res = native_call("evaluate", json!({ "script": script }), ipc_timeout_secs).await;
+        active_key_guard.disarm();
 
         // If session switched while long-poll was open, discard silently without mutating new account state.
         if self.session_generation.load(Ordering::Acquire) != session_gen_at_start {

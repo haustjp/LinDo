@@ -262,4 +262,120 @@ class CommunityPanelUiTest {
         waitUntil(timeoutMillis = 3000) { lists.notifications.list.firstVisibleItemIndex == 0 }
         assertEquals(0, lists.notifications.list.firstVisibleItemIndex)
     }
+
+    @Test fun profileScreenShowsBadgeSkeletonOnlyWhileLoadingAndNeverHangsForever() = runDesktopComposeUiTest(width = 420, height = 820) {
+        var loadingProfile by mutableStateOf(true)
+        val user = do_.linux.lindo.core.session.AuthenticatedUserProfile(
+            userId = 7,
+            username = "reader",
+            displayName = "Reader",
+            trustLevel = 2
+        )
+        setContent {
+            CompositionLocalProvider(
+                LocalPalette provides buildLinDoPalette(false),
+                LocalAllowAvatarLookup provides false,
+                LocalLinDoAnimations provides false
+            ) {
+                do_.linux.lindo.ui.profile.CommunityProfileScreen(
+                    isDarkTheme = false,
+                    fontScale = 1f,
+                    enableAnimations = false,
+                    isAuthorized = true,
+                    currentUser = user,
+                    fullProfile = null,
+                    isLoadingProfile = loadingProfile,
+                    onAutoRefreshProfile = {},
+                    onToggleDark = {},
+                    onChangeFontScale = {},
+                    onToggleAnimations = {},
+                    onOpenNotifications = {},
+                    onOpenActivities = {},
+                    onOpenBookmarks = {},
+                    onOpenPrivateMessages = {},
+                    onInspectBadge = {},
+                    onOpenAuthSheet = {},
+                    onRequestLogin = {},
+                    onLogout = {}
+                )
+            }
+        }
+        waitForIdle()
+        onNodeWithTag("profile_badges_skeleton").assertExists()
+        onAllNodesWithTag("profile_badges_all_btn").assertCountEquals(0)
+
+        runOnIdle { loadingProfile = false }
+        waitForIdle()
+        onAllNodesWithTag("profile_badges_skeleton").assertCountEquals(0)
+        onNodeWithTag("profile_badges_all_btn").assertExists()
+    }
+
+    @Test fun multiImageLightboxSupportsSwipeButtonsAndTopicGalleryFiltering() = runDesktopComposeUiTest(width = 480, height = 800) {
+        // 1. Multi-floor topic gallery collector excludes external webpage-linked images and deduplicates
+        val posts = listOf(
+            do_.linux.lindo.core.model.PostItemModel(
+                id = 101,
+                postNumber = 1,
+                userId = 1,
+                username = "op",
+                displayName = "OP",
+                avatarTemplate = "",
+                createdAtText = "2026-12-27T00:00:00Z",
+                cookedHtml = """<p><img src="https://cdn3.ldstatic.com/uploads/img1.png" alt="第一张"></p><p><a href="https://credit.linux.do/redpacket/123"><img src="https://cdn3.ldstatic.com/uploads/redpacket_cover.png" alt="红包封面"></a></p>"""
+            ),
+            do_.linux.lindo.core.model.PostItemModel(
+                id = 102,
+                postNumber = 2,
+                userId = 2,
+                username = "replier",
+                displayName = "Replier",
+                avatarTemplate = "",
+                createdAtText = "2026-12-27T00:01:00Z",
+                cookedHtml = """<p><img src="https://cdn3.ldstatic.com/uploads/img2.png" alt="第二张"></p><p><img src="https://cdn3.ldstatic.com/uploads/img3.png" alt="第三张"></p>"""
+            )
+        )
+        val topicGallery = collectAllImagesFromTopicPosts(posts)
+        assertNotNull(topicGallery)
+        assertEquals(
+            listOf(
+                "https://cdn3.ldstatic.com/uploads/img1.png",
+                "https://cdn3.ldstatic.com/uploads/img2.png",
+                "https://cdn3.ldstatic.com/uploads/img3.png"
+            ),
+            topicGallery.urls
+        )
+
+        // 2. PostImageLightboxDialog supports continuous left/right swiping via HorizontalPager AND prev/next buttons
+        setContent {
+            CompositionLocalProvider(
+                LocalPalette provides buildLinDoPalette(false),
+                LocalLinDoAnimations provides false
+            ) {
+                PostImageLightboxDialog(
+                    gallery = topicGallery,
+                    initialIndex = 0,
+                    onOpenLink = {},
+                    onDismiss = {}
+                )
+            }
+        }
+        waitForIdle()
+        onNodeWithText("1 / 3").assertExists()
+        onNodeWithTag("lightbox_next_btn").performClick()
+        waitUntil(timeoutMillis = 3000) {
+            onAllNodesWithText("2 / 3").fetchSemanticsNodes().isNotEmpty()
+        }
+        onNodeWithTag("lightbox_horizontal_pager").performTouchInput { swipeLeft() }
+        waitUntil(timeoutMillis = 3000) {
+            onAllNodesWithText("3 / 3").fetchSemanticsNodes().isNotEmpty()
+        }
+        onNodeWithTag("lightbox_horizontal_pager").performTouchInput { swipeRight() }
+        waitUntil(timeoutMillis = 3000) {
+            onAllNodesWithText("2 / 3").fetchSemanticsNodes().isNotEmpty()
+        }
+        onNodeWithTag("lightbox_prev_btn").performClick()
+        waitUntil(timeoutMillis = 3000) {
+            onAllNodesWithText("1 / 3").fetchSemanticsNodes().isNotEmpty()
+        }
+    }
 }

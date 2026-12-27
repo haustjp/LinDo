@@ -90,6 +90,7 @@ pub fn register_macos_notification_click_handler(app: tauri::AppHandle) {
 /// Escapes XML/Pango markup metacharacters and strips XML 1.0 illegal control characters
 /// (`0x00..=0x08`, `0x0B`, `0x0C`, `0x0E..=0x1F`) so both Windows WinRT Toast XML and
 /// Linux `notify-send` Pango markup render safely without injection or silent drops.
+#[allow(dead_code)]
 pub(crate) fn escape_markup_and_strip_ctrl(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
@@ -173,12 +174,19 @@ $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         let _ = route_tab;
+        let safe_title: String = title
+            .chars()
+            .filter(|ch| {
+                let code = *ch as u32;
+                !(code <= 0x08 || code == 0x0B || code == 0x0C || (0x0E..=0x1F).contains(&code) || code == 0x7F)
+            })
+            .collect();
         let safe_body = escape_markup_and_strip_ctrl(&body);
         let _ = std::process::Command::new("notify-send")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .args(["-a", "Lindo", "--", &title, &safe_body])
+            .args(["-a", "Lindo", "--", &safe_title, &safe_body])
             .status();
     }
 }

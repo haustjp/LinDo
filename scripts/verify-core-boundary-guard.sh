@@ -87,6 +87,7 @@ TIER0_EXACT = {
     "crates/lindo-core/tests/verify_bdd.rs",
     "crates/lindo-core/tests/routing_bdd.rs",
     "crates/lindo-core/tests/screentrack_bdd.rs",
+    "crates/lindo-core/tests/message_bus_bdd.rs",
     "crates/lindo-core/tests/core_auth_verify_protection_bdd.rs",
     # Rust Core domains, bridges, probe scripts & ECH routing
     "crates/lindo-core/src/domains/session_auth.rs",
@@ -99,12 +100,14 @@ TIER0_EXACT = {
     "crates/lindo-core/src/bridge/site_transport.rs",
     "crates/lindo-core/src/bridge/route_recycle.rs",
     "crates/lindo-core/src/bridge/js_transport.rs",
+    "crates/lindo-core/src/bridge/message_bus.rs",
     "crates/lindo-core/src/confirm-session-expiry.js",
     "crates/lindo-core/assets/visible-forum-page.js",
     "crates/lindo-core/assets/visible-login-session.js",
     "crates/lindo-core/src/net/verify_coordinator.rs",
     "crates/lindo-core/src/net/challenge_classify.rs",
     "crates/lindo-core/src/net/ech_routing.rs",
+    "crates/lindo-core/src/net/message_bus_policy.rs",
     "crates/lindo-core/src/ech_desktop.rs",
     # Desktop (macOS/Windows/Linux) WebView & VPN bypass adapters
     "desktop-tauri/src/hooks/useTauriEventBridge.ts",
@@ -183,6 +186,7 @@ cargo test \
   --test verify_bdd \
   --test routing_bdd \
   --test screentrack_bdd \
+  --test message_bus_bdd \
   --test core_auth_verify_protection_bdd
 
 cargo test \

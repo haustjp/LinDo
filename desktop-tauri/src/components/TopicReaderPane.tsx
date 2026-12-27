@@ -1,4 +1,5 @@
 import { copyTextSafely } from "../lib/clipboard";
+import { collectLightboxGalleryForTarget } from "./reader/readerMediaHelpers";
 import { cookedHtmlToMarkdown, cookedHtmlToPlainText } from "../lib/topicExporter";
 import { BrandMarkIcon, MascotIllustration } from "./MascotIllustration";
 import { TopicTitleText } from "./TopicTitleText";
@@ -1462,45 +1463,19 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           // Holding Alt/Option still lets power users inspect the raw image in the lightbox.
           if (e.altKey || (!isWebpageImageLink && !isOneboxThumbnail)) {
             e.preventDefault();
-            const fullSrc =
-              target.getAttribute("data-full-src") ||
-              target.getAttribute("data-canonical-src") ||
-              target.src;
-            if (fullSrc) {
-              // Collect all gallery images from the current post (or entire loaded topic if post has only 1 image)
-              const postScope = target.closest<HTMLElement>("[data-floor]") || scrollContainerRef.current;
-              const collectFrom = (scope: HTMLElement | null) => {
-                if (!scope) return [] as string[];
-                const list: string[] = [];
-                scope
-                  .querySelectorAll<HTMLImageElement>(
-                    ".lindo-cooked img:not(.emoji):not(.avatar):not(.site-icon)"
-                  )
-                  .forEach((im) => {
-                    if (im !== target && im.closest('a[data-image-link="1"], aside.onebox')) return;
-                    const s =
-                      im.getAttribute("data-full-src") ||
-                      im.getAttribute("data-canonical-src") ||
-                      im.src;
-                    if (s && !list.includes(s)) list.push(s);
-                  });
-                return list;
-              };
-              let galleryImages = collectFrom(postScope);
-              if (galleryImages.length <= 1 && scrollContainerRef.current) {
-                const topicImages = collectFrom(scrollContainerRef.current);
-                if (topicImages.length > galleryImages.length) {
-                  galleryImages = topicImages;
-                }
-              }
-              const foundIdx = galleryImages.indexOf(fullSrc);
-              if (foundIdx === -1) {
-                galleryImages = [fullSrc];
-              }
-              const idx = foundIdx >= 0 ? foundIdx : 0;
+            const postScope = target.closest<HTMLElement>("[data-floor]") || scrollContainerRef.current;
+            const selection = collectLightboxGalleryForTarget(
+              target,
+              postScope,
+              scrollContainerRef.current,
+              e.altKey
+            );
+            if (selection) {
               openLightbox(
-                fullSrc,
-                galleryImages.length > 1 ? { images: galleryImages, index: idx } : undefined
+                selection.src,
+                selection.images.length > 1
+                  ? { images: selection.images, index: selection.index }
+                  : undefined
               );
             }
             return;
@@ -1548,6 +1523,29 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
       if (anchor && (anchor.getAttribute("href") || anchor.href)) {
         e.preventDefault();
         if (anchor.classList.contains("lightbox") || anchor.closest(".lightbox-wrapper")) {
+          const innerImg =
+            anchor.querySelector<HTMLImageElement>("img:not(.emoji):not(.avatar):not(.site-icon)") ||
+            anchor
+              .closest(".lightbox-wrapper")
+              ?.querySelector<HTMLImageElement>("img:not(.emoji):not(.avatar):not(.site-icon)") ||
+            null;
+          if (innerImg) {
+            const postScope = innerImg.closest<HTMLElement>("[data-floor]") || scrollContainerRef.current;
+            const selection = collectLightboxGalleryForTarget(
+              innerImg,
+              postScope,
+              scrollContainerRef.current,
+              e.altKey
+            );
+            if (selection) {
+              openLightbox(
+                selection.src,
+                selection.images.length > 1
+                  ? { images: selection.images, index: selection.index }
+                  : undefined
+              );
+            }
+          }
           return;
         }
         // Only swallow clicks on blank layout continuation space beside an image-only anchor;

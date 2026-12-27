@@ -88,6 +88,8 @@ pub struct ScreenTrackStateMachine {
     #[serde(default)]
     pub silent_refresh_in_flight: bool,
     #[serde(default)]
+    pub pending_silent_refresh: bool,
+    #[serde(default)]
     pub last_silent_refresh_at_ms: i64,
     #[serde(default)]
     pub last_silent_refresh_net_sig: String,
@@ -108,6 +110,7 @@ impl Default for ScreenTrackStateMachine {
             reading_sync_snoozed_net_sig: String::new(),
             unresolved_verify_snooze_active: false,
             silent_refresh_in_flight: false,
+            pending_silent_refresh: false,
             last_silent_refresh_at_ms: 0,
             last_silent_refresh_net_sig: String::new(),
             timing_backoff: ReadingTimingBackoffDomain::default(),
@@ -187,6 +190,7 @@ impl ScreenTrackStateMachine {
         self.reading_sync_snoozed_until_ms = 0;
         self.reading_sync_snoozed_net_sig.clear();
         self.unresolved_verify_snooze_active = false;
+        self.pending_silent_refresh = false;
         self.reading_sync_verify_needed = false;
     }
 
@@ -200,6 +204,7 @@ impl ScreenTrackStateMachine {
         self.reading_sync_snoozed_until_ms = now_ms.saturating_add(READING_SYNC_DISMISS_SNOOZE_MS);
         self.reading_sync_snoozed_net_sig = cur_net_sig.to_string();
         self.unresolved_verify_snooze_active = false;
+        self.pending_silent_refresh = false;
         self.reading_sync_verify_needed = false;
     }
 
@@ -209,6 +214,7 @@ impl ScreenTrackStateMachine {
         self.reading_sync_snoozed_until_ms = 0;
         self.reading_sync_snoozed_net_sig.clear();
         self.unresolved_verify_snooze_active = false;
+        self.pending_silent_refresh = false;
         self.force_refresh_clearance_on_next_manual_verify = true;
         self.reading_sync_verify_armed_in_flight = true;
         self.reading_sync_verify_needed = false;
@@ -227,6 +233,7 @@ impl ScreenTrackStateMachine {
                 .max(now_ms.saturating_add(READING_SYNC_UNRESOLVED_VERIFY_SNOOZE_MS));
             self.reading_sync_snoozed_net_sig = cur_net_sig.to_string();
             self.unresolved_verify_snooze_active = true;
+            self.pending_silent_refresh = false;
             self.reading_sync_verify_needed = false;
         }
     }
@@ -239,20 +246,22 @@ impl ScreenTrackStateMachine {
 
     /// Claims a strictly single-flight, route-scoped silent clearance refresh slot (at most once
     /// per 15 minutes on the same network signature) when `POST /topics/timings` hits a hard CF
-    /// challenge. Never runs while the user is typing/verifying/rate-limited or when the reading-sync
-    /// notice is already active or snoozed on the current route.
+    /// challenge. When the slot is eligible on this route but foreground activity (`can_run_now ==
+    /// false`) temporarily prevents running immediately, arms `pending_silent_refresh = true` so
+    /// the refresh fires automatically once foreground browsing settles.
     pub fn try_claim_silent_refresh(
         &mut self,
         cur_net_sig: &str,
         now_ms: i64,
         can_run_now: bool,
     ) -> bool {
-        if !can_run_now || self.silent_refresh_in_flight || self.reading_sync_verify_needed {
+        if self.silent_refresh_in_flight {
             return false;
         }
         if self.reading_sync_snoozed_until_ms > now_ms
             && self.reading_sync_snoozed_net_sig == cur_net_sig
         {
+            self.pending_silent_refresh = false;
             return false;
         }
         if self.last_silent_refresh_at_ms > 0
@@ -261,8 +270,16 @@ impl ScreenTrackStateMachine {
             && now_ms.saturating_sub(self.last_silent_refresh_at_ms)
                 < READING_SYNC_SILENT_REFRESH_COOLDOWN_MS
         {
+            self.pending_silent_refresh = false;
             return false;
         }
+        if !can_run_now {
+            if self.has_unresolved_timings_challenge {
+                self.pending_silent_refresh = true;
+            }
+            return false;
+        }
+        self.pending_silent_refresh = false;
         self.silent_refresh_in_flight = true;
         self.last_silent_refresh_at_ms = now_ms;
         self.last_silent_refresh_net_sig = cur_net_sig.to_string();
@@ -274,6 +291,7 @@ impl ScreenTrackStateMachine {
     /// repeating edge rejection can never spin a silent refresh loop.
     pub fn finish_silent_refresh(&mut self, succeeded: bool) {
         self.silent_refresh_in_flight = false;
+        self.pending_silent_refresh = false;
         if succeeded {
             self.note_timings_healthy();
         }
@@ -285,6 +303,7 @@ impl ScreenTrackStateMachine {
         self.has_unresolved_timings_challenge = false;
         self.reading_sync_verify_armed_in_flight = false;
         self.silent_refresh_in_flight = false;
+        self.pending_silent_refresh = false;
         if clear_dismiss {
             self.dismissed_reading_sync_cf_key = None;
             self.last_non_empty_timings_cf_key = None;
@@ -307,6 +326,7 @@ impl ScreenTrackStateMachine {
             "snoozedUntilMs": self.reading_sync_snoozed_until_ms,
             "snoozedNetSig": self.reading_sync_snoozed_net_sig,
             "silentRefreshInFlight": self.silent_refresh_in_flight,
+            "pendingSilentRefresh": self.pending_silent_refresh,
             "lastSilentRefreshAtMs": self.last_silent_refresh_at_ms,
         })
     }

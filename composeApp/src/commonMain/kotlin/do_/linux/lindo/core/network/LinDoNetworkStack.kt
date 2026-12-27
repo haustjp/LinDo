@@ -375,6 +375,18 @@ object LinuxDoRepository {
         }
     }
 
+    internal suspend fun awaitDetachedDraftOpsForTest() {
+        while (true) {
+            val active = detachedDraftScope.coroutineContext[kotlinx.coroutines.Job]
+                ?.children
+                ?.filter { it.isActive }
+                ?.toList()
+                .orEmpty()
+            if (active.isEmpty()) break
+            active.forEach { it.join() }
+        }
+    }
+
     /**
      * 当且仅当服务端真实确认某话题已读楼层推进（如 `POST /topics/timings` 返回 2xx，或 `/t/{id}.json` 返回 `last_read_post_number`）时回调 UI，
      * 绝不提前在客户端本地伪造消除未读小圆点。

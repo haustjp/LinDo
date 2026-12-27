@@ -1152,7 +1152,50 @@ export const PublicUserCardModal: React.FC<{
   );
 };
 
-/* ==================== 9. 增强型多图大图灯箱（支持左右切图 / 滚轮缩放 / 拖拽平移 / 复制图片 / 本地保存） ==================== */
+const LightboxThumbnailItem: React.FC<{
+  src: string;
+  index: number;
+  active: boolean;
+  onSelect: (index: number) => void;
+}> = React.memo(({ src, index, active, onSelect }) => {
+  const thumbSrc = useForumImageSrc(src, "", 0);
+  return (
+    <button
+      type="button"
+      data-testid={`lightbox-thumb-${index}`}
+      onClick={(e) => {
+        e.stopPropagation();
+        onSelect(index);
+      }}
+      title={`第 ${index + 1} 张`}
+      aria-label={`切换到第 ${index + 1} 张图片`}
+      aria-current={active ? "true" : undefined}
+      className="relative h-10 w-10 shrink-0 overflow-hidden rounded-md transition-all cursor-pointer"
+      style={{
+        border: active
+          ? "1.5px solid var(--brand-gold, #F5C451)"
+          : "1px solid rgba(255,255,255,0.18)",
+        opacity: active ? 1 : 0.62,
+        backgroundColor: "rgba(255,255,255,0.06)",
+      }}
+    >
+      {thumbSrc ? (
+        <img
+          src={thumbSrc}
+          alt=""
+          draggable={false}
+          className="h-full w-full object-cover"
+        />
+      ) : (
+        <span className="flex h-full w-full items-center justify-center text-[10px] tabular-nums text-white/60">
+          {index + 1}
+        </span>
+      )}
+    </button>
+  );
+});
+
+/* ==================== 9. 增强型多图大图灯箱（支持左右切图 / 触控板滑动 / 滚轮缩放 / 拖拽平移 / 复制图片 / 本地保存） ==================== */
 export const ImageLightboxModal: React.FC<{
   src: string;
   images?: string[];
@@ -1166,20 +1209,47 @@ export const ImageLightboxModal: React.FC<{
   const [idx, setIdx] = useState(() =>
     Math.max(0, Math.min(gallery.length - 1, initialIndex))
   );
+  useEffect(() => {
+    setIdx(Math.max(0, Math.min(gallery.length - 1, initialIndex)));
+  }, [src, gallery, initialIndex]);
   const currentSrc = gallery[idx] || src;
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [swipeOffsetX, setSwipeOffsetX] = useState(0);
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [copiedMode, setCopiedMode] = useState<"none" | "image" | "link" | "saved">("none");
-  const dragRef = useRef<{ active: boolean; startX: number; startY: number; baseX: number; baseY: number }>({
+  const dragRef = useRef<{
+    active: boolean;
+    mode: "pan" | "swipe";
+    startX: number;
+    startY: number;
+    baseX: number;
+    baseY: number;
+    lastDx: number;
+    didSwipe: boolean;
+  }>({
     active: false,
+    mode: "pan",
     startX: 0,
     startY: 0,
     baseX: 0,
     baseY: 0,
+    lastDx: 0,
+    didSwipe: false,
   });
+  const wheelSwipeRef = useRef<{ accX: number; cooldownUntil: number }>({
+    accX: 0,
+    cooldownUntil: 0,
+  });
+  const stepSlide = useCallback(
+    (delta: number) => {
+      if (gallery.length <= 1) return;
+      setIdx((i) => (i + delta + gallery.length) % gallery.length);
+    },
+    [gallery.length]
+  );
   const [failedImage, setFailedImage] = useState("");
   const [attempt, setAttempt] = useState(0);
   const fail = useCallback(() => setFailedImage(currentSrc), [currentSrc]);
@@ -1189,6 +1259,7 @@ export const ImageLightboxModal: React.FC<{
     setFailedImage("");
     setZoom(1);
     setPan({ x: 0, y: 0 });
+    setSwipeOffsetX(0);
     setNaturalSize({ w: 0, h: 0 });
   }, [currentSrc]);
 
@@ -1344,8 +1415,31 @@ export const ImageLightboxModal: React.FC<{
     <div
       data-lindo-lightbox="true"
       className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/88 p-6 select-none"
-      onClick={onClose}
+      onClick={() => {
+        if (dragRef.current.didSwipe) {
+          dragRef.current.didSwipe = false;
+          return;
+        }
+        onClose();
+      }}
       onWheel={(e) => {
+        if (
+          zoom <= 1.02 &&
+          gallery.length > 1 &&
+          Math.abs(e.deltaX) > Math.max(8, Math.abs(e.deltaY) * 1.25)
+        ) {
+          e.stopPropagation();
+          const now = Date.now();
+          if (now < wheelSwipeRef.current.cooldownUntil) return;
+          wheelSwipeRef.current.accX += e.deltaX;
+          if (Math.abs(wheelSwipeRef.current.accX) >= 48) {
+            const dir = wheelSwipeRef.current.accX > 0 ? 1 : -1;
+            wheelSwipeRef.current.accX = 0;
+            wheelSwipeRef.current.cooldownUntil = now + 340;
+            stepSlide(dir);
+          }
+          return;
+        }
         if (Math.abs(e.deltaY) < 1) return;
         e.stopPropagation();
         const step = e.deltaY < 0 ? 0.18 : -0.18;
@@ -1357,13 +1451,60 @@ export const ImageLightboxModal: React.FC<{
       }}
       onMouseMove={(e) => {
         if (!dragRef.current.active) return;
-        setPan({
-          x: dragRef.current.baseX + (e.clientX - dragRef.current.startX),
-          y: dragRef.current.baseY + (e.clientY - dragRef.current.startY),
-        });
+        const dx = e.clientX - dragRef.current.startX;
+        const dy = e.clientY - dragRef.current.startY;
+        dragRef.current.lastDx = dx;
+        if (dragRef.current.mode === "pan") {
+          setPan({
+            x: dragRef.current.baseX + dx,
+            y: dragRef.current.baseY + dy,
+          });
+        } else {
+          if (Math.abs(dx) > 6) dragRef.current.didSwipe = true;
+          setSwipeOffsetX(dx);
+        }
       }}
       onMouseUp={() => {
+        if (!dragRef.current.active) return;
+        const wasSwipe = dragRef.current.mode === "swipe";
+        const dx = dragRef.current.lastDx;
         dragRef.current.active = false;
+        if (wasSwipe) {
+          setSwipeOffsetX(0);
+          if (Math.abs(dx) >= 56) {
+            stepSlide(dx < 0 ? 1 : -1);
+          }
+        }
+      }}
+      onTouchStart={(e) => {
+        if (e.touches.length !== 1 || zoom > 1.02 || gallery.length <= 1) return;
+        const t = e.touches[0];
+        dragRef.current = {
+          active: true,
+          mode: "swipe",
+          startX: t.clientX,
+          startY: t.clientY,
+          baseX: 0,
+          baseY: 0,
+          lastDx: 0,
+          didSwipe: false,
+        };
+      }}
+      onTouchMove={(e) => {
+        if (!dragRef.current.active || dragRef.current.mode !== "swipe" || e.touches.length !== 1) return;
+        const dx = e.touches[0].clientX - dragRef.current.startX;
+        dragRef.current.lastDx = dx;
+        if (Math.abs(dx) > 6) dragRef.current.didSwipe = true;
+        setSwipeOffsetX(dx);
+      }}
+      onTouchEnd={() => {
+        if (!dragRef.current.active || dragRef.current.mode !== "swipe") return;
+        const dx = dragRef.current.lastDx;
+        dragRef.current.active = false;
+        setSwipeOffsetX(0);
+        if (Math.abs(dx) >= 56) {
+          stepSlide(dx < 0 ? 1 : -1);
+        }
       }}
     >
       {/* 左右切图按钮 */}
@@ -1371,10 +1512,12 @@ export const ImageLightboxModal: React.FC<{
         <>
           <button
             type="button"
+            data-testid="lightbox-prev"
             title="上一张 (←)"
+            aria-label="上一张"
             onClick={(e) => {
               e.stopPropagation();
-              setIdx((i) => (i - 1 + gallery.length) % gallery.length);
+              stepSlide(-1);
             }}
             className="fixed left-5 top-1/2 z-50 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full text-white/85 transition-colors hover:bg-white/15 cursor-pointer"
             style={{ backgroundColor: "rgba(24, 27, 34, 0.72)", border: "0.5px solid rgba(255,255,255,0.14)" }}
@@ -1383,10 +1526,12 @@ export const ImageLightboxModal: React.FC<{
           </button>
           <button
             type="button"
+            data-testid="lightbox-next"
             title="下一张 (→)"
+            aria-label="下一张"
             onClick={(e) => {
               e.stopPropagation();
-              setIdx((i) => (i + 1) % gallery.length);
+              stepSlide(1);
             }}
             className="fixed right-5 top-1/2 z-50 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full text-white/85 transition-colors hover:bg-white/15 cursor-pointer"
             style={{ backgroundColor: "rgba(24, 27, 34, 0.72)", border: "0.5px solid rgba(255,255,255,0.14)" }}
@@ -1427,16 +1572,32 @@ export const ImageLightboxModal: React.FC<{
             }
           }}
           onMouseDown={(e) => {
-            if (zoom <= 1) return;
             e.stopPropagation();
-            e.preventDefault();
-            dragRef.current = {
-              active: true,
-              startX: e.clientX,
-              startY: e.clientY,
-              baseX: pan.x,
-              baseY: pan.y,
-            };
+            if (zoom > 1.02) {
+              e.preventDefault();
+              dragRef.current = {
+                active: true,
+                mode: "pan",
+                startX: e.clientX,
+                startY: e.clientY,
+                baseX: pan.x,
+                baseY: pan.y,
+                lastDx: 0,
+                didSwipe: false,
+              };
+            } else if (gallery.length > 1) {
+              e.preventDefault();
+              dragRef.current = {
+                active: true,
+                mode: "swipe",
+                startX: e.clientX,
+                startY: e.clientY,
+                baseX: 0,
+                baseY: 0,
+                lastDx: 0,
+                didSwipe: false,
+              };
+            }
           }}
           style={
             fittedBaseSize
@@ -1446,13 +1607,13 @@ export const ImageLightboxModal: React.FC<{
                   maxWidth: "none",
                   maxHeight: "none",
                   flexShrink: 0,
-                  transform: `translate3d(${Math.round(pan.x)}px, ${Math.round(pan.y)}px, 0)`,
+                  transform: `translate3d(${Math.round(zoom > 1.02 ? pan.x : swipeOffsetX)}px, ${Math.round(zoom > 1.02 ? pan.y : 0)}px, 0)`,
                   transition: dragRef.current.active
                     ? "none"
                     : "width 120ms ease, height 120ms ease, transform 120ms ease",
                 }
               : {
-                  transform: `translate3d(${Math.round(pan.x)}px, ${Math.round(pan.y)}px, 0)`,
+                  transform: `translate3d(${Math.round(zoom > 1.02 ? pan.x : swipeOffsetX)}px, ${Math.round(zoom > 1.02 ? pan.y : 0)}px, 0)`,
                 }
           }
           className={
@@ -1463,8 +1624,29 @@ export const ImageLightboxModal: React.FC<{
         />
       </div>
 
+      {gallery.length > 1 && (
+        <div
+          className="mt-3 flex max-w-[min(86vw,560px)] items-center gap-1.5 overflow-x-auto no-scrollbar rounded-xl px-2 py-1.5"
+          style={{
+            backgroundColor: "rgba(24, 27, 34, 0.78)",
+            border: "0.5px solid rgba(255,255,255,0.12)",
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {gallery.map((imgUrl, thumbIdx) => (
+            <LightboxThumbnailItem
+              key={`${imgUrl}:${thumbIdx}`}
+              src={imgUrl}
+              index={thumbIdx}
+              active={thumbIdx === idx}
+              onSelect={setIdx}
+            />
+          ))}
+        </div>
+      )}
+
       <div
-        className="mt-4 flex flex-wrap items-center justify-center gap-1.5 rounded-full px-4 py-1.5 shadow-2xl"
+        className="mt-3 flex flex-wrap items-center justify-center gap-1.5 rounded-full px-4 py-1.5 shadow-2xl"
         style={{
           backgroundColor: "rgba(24, 27, 34, 0.92)",
           border: "0.5px solid rgba(255,255,255,0.14)",
@@ -1474,7 +1656,10 @@ export const ImageLightboxModal: React.FC<{
       >
         {gallery.length > 1 && (
           <>
-            <span className="px-1.5 text-[12px] tabular-nums text-white/75">
+            <span
+              data-testid="lightbox-counter"
+              className="px-1.5 text-[12px] tabular-nums text-white/75"
+            >
               {idx + 1} / {gallery.length}
             </span>
             <span className="h-3.5 w-[0.5px] bg-white/20" />

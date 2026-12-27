@@ -64,7 +64,10 @@ export interface UseTauriEventBridgeDeps {
   setWindowFocusedState: (focused: boolean) => void;
   dispatchVerification: Dispatch<any>;
   launchOrAppendComposer: (req: ComposerLaunchRequest) => void;
-  onOpenMessagesFromNotification?: (routeTab: "notifications" | "pm" | "chat") => void;
+  onOpenMessagesFromNotification?: (
+    routeTab: "notifications" | "pm" | "chat",
+    options?: { trustedAuth?: boolean }
+  ) => void;
 }
 
 export function useTauriEventBridge(deps: UseTauriEventBridgeDeps, composerReq: ComposerLaunchRequest | null) {
@@ -215,6 +218,9 @@ export function useTauriEventBridge(deps: UseTauriEventBridgeDeps, composerReq: 
             d.setReadingSyncDismissed(false);
             resumeTimingsAfterVerify();
           }),
+          listen<boolean>("lindo://message-bus-recovered", () => {
+            discourseMessageBus.onVerifiedOrRecovered();
+          }),
           listen("lindo://cf-origin-without-challenge", () => {
             depsRef.current.setGlobalNotice("已连接到站点");
           }),
@@ -331,7 +337,7 @@ export function useTauriEventBridge(deps: UseTauriEventBridgeDeps, composerReq: 
             if (boot.isAuthorized) {
               const pendingTab = await takePendingOpenMessagesTab();
               if (!cancelled && pendingTab) {
-                depsRef.current.onOpenMessagesFromNotification?.(pendingTab);
+                depsRef.current.onOpenMessagesFromNotification?.(pendingTab, { trustedAuth: true });
               }
             }
           }

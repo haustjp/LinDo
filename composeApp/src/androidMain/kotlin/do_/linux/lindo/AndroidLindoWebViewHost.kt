@@ -430,7 +430,12 @@ internal class AndroidLindoWebViewHost(
             }
             "lindo://reading-sync-recovered" -> {
                 NetworkPolicyEngine.syncReadingSyncVerifyFromCore(false)
+                NetworkPolicyEngine.resetReadingSyncChallengeState(clearDismiss = false)
                 LinuxDoRepository.clearReadingTimingsBackoff()
+                ScreenTrackEngine.clearSendBlock()
+            }
+            "lindo://message-bus-recovered" -> {
+                do_.linux.lindo.core.network.discourseMessageBus.onVerifiedOrRecovered()
             }
             "lindo://site-window-rescue" -> {
                 val obj = runCatching { json.parseToJsonElement(payloadJson).jsonObject }.getOrNull()

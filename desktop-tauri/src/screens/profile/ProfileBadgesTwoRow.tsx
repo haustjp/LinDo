@@ -284,7 +284,7 @@ export const ProfileBadgesTwoRow: React.FC<{
       <div
         ref={scrollerRef}
         onScroll={syncScrollFades}
-        className="overflow-x-auto lindo-no-scrollbar"
+        className="overflow-x-auto no-scrollbar"
       >
         <div className="flex w-max min-w-full flex-col gap-2">
           <div className="flex flex-nowrap items-center gap-1.5">

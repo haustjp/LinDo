@@ -649,10 +649,10 @@ export class NetworkPolicyEngine {
     );
   }
 
-  static resetReadingSyncChallengeState(): void {
+  static resetReadingSyncChallengeState(clearDismiss: boolean = true): void {
     HarmonyRustSync.callBool(
       'ug_net_reset_reading_sync_challenge',
-      HarmonyRustSync.scopedPrefix() + ',"clearDismiss":true}'
+      HarmonyRustSync.scopedPrefix() + ',"clearDismiss":' + (clearDismiss ? 'true' : 'false') + '}'
     );
     HarmonyRustSync.callBool(
       'ug_net_reset_reading_timings',

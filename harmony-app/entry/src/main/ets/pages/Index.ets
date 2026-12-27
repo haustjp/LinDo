@@ -539,6 +539,9 @@ struct Index {
         this.readingSyncVerifyNeeded = false;
         TopicTimingsQueue.resumeAfterSilentRecovery();
       },
+      onMessageBusRecovered: () => {
+        HarmonyMessageBusClient.shared().onVerifiedOrRecovered();
+      },
       onCoreVerified: () => {
         this.handleCoreSiteVerifyPassed();
       },
@@ -1146,6 +1149,7 @@ struct Index {
     this.activeTab = 'profile';
     this.profileFeatureTarget = feature.slug;
     this.profileFeatureSeq += 1;
+    this.ensureUserBadgesLoaded();
   }
 
   private handleEchRouteChanged(reason: string): void {
@@ -2709,6 +2713,12 @@ struct Index {
     this.betaUpdateChecking = false;
     this.updateChecking = false;
     this.updateInfo = betaInfo;
+  }
+
+  private ensureUserBadgesLoaded(): void {
+    if (this.currentUser !== null && !this.userBadgesLoaded && !this.userBadgesLoading) {
+      this.loadUserBadges(this.currentUser.username, true);
+    }
   }
 
   private async loadUserBadges(username: string, isBackground: boolean = false): Promise<void> {
@@ -5124,6 +5134,7 @@ struct Index {
       this.visitedProfileTab = true;
       this.activeTab = 'profile';
       this.openBadgesSignal += 1;
+      this.ensureUserBadgesLoaded();
     }
   }
 
@@ -6074,6 +6085,7 @@ struct Index {
         },
         onOpenProfile: () => {
           this.activeTab = 'profile';
+          this.ensureUserBadgesLoaded();
         },
         onRequireLogin: () => {
           this.promptGuestLogin('登录后查看个人关注与未读消息');
@@ -6263,6 +6275,7 @@ struct Index {
           onOpenBadgeNotification: (_item: NotificationItem) => {
             this.activeTab = 'profile';
             this.openBadgesSignal += 1;
+            this.ensureUserBadgesLoaded();
           },
           onOpenChatChannel: (channelId: number, messageId: number) => {
             this.openChatChannel(channelId, messageId);
@@ -6712,6 +6725,7 @@ struct Index {
     if (tab === 'profile') {
       this.profileFeatureTarget = 'root';
       this.profileFeatureSeq += 1;
+      this.ensureUserBadgesLoaded();
     }
     if (tab !== this.activeTab) {
       this.userCardPausedForTopic = false;

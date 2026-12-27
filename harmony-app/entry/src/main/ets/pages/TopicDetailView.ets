@@ -28,7 +28,11 @@ import { DiagnosticLogger } from '../core/diagnostics/DiagnosticLogger';
 import { ArkWebApiBridge } from '../core/network/ArkWebApiBridge';
 import { ApiResult, DiscourseClient, TimingsSendResult } from '../core/network/DiscourseClient';
 import { NetworkPolicyEngine } from '../core/network/NetworkPolicyEngine';
-import { RichImageItem } from '../core/render/DiscourseRichParser';
+import {
+  extractAllGalleryImages,
+  parseDiscourseCooked,
+  RichImageItem
+} from '../core/render/DiscourseRichParser';
 import { postPreviewText } from '../core/render/PostPreviewText';
 import { LinuxDoEmojiCatalog } from '../core/site/LinuxDoEmojiCatalog';
 import {
@@ -822,6 +826,49 @@ export struct TopicDetailView {
     }
     this.expectingFilterPropEcho = true;
     this.onDetailUpdated(updated, true);
+  }
+
+  private resolveTopicExpandedImages(imgs: RichImageItem[], imgIdx: number): void {
+    if (imgs.length !== 1 || this.detail === null || this.detail.posts.length <= 1) {
+      this.onOpenImages(imgs, imgIdx);
+      return;
+    }
+    const clicked: RichImageItem = imgs[0];
+    const clickedFull: string = clicked.resolvedFullUrl();
+    const collected: RichImageItem[] = [];
+    const seen: Set<string> = new Set<string>();
+    const posts: PostItem[] = this.detail.posts;
+    for (let i = 0; i < posts.length; i++) {
+      const html: string = posts[i].cookedHtml;
+      if (html.length === 0 || html.toLowerCase().indexOf('<img') < 0) {
+        continue;
+      }
+      const postImgs: RichImageItem[] = extractAllGalleryImages(parseDiscourseCooked(html));
+      for (let j = 0; j < postImgs.length; j++) {
+        const item: RichImageItem = postImgs[j];
+        const key: string = item.resolvedFullUrl();
+        if (key.length > 0 && !seen.has(key)) {
+          seen.add(key);
+          collected.push(item);
+        }
+      }
+    }
+    if (collected.length <= 1) {
+      this.onOpenImages(imgs, imgIdx);
+      return;
+    }
+    let foundIdx: number = -1;
+    for (let k = 0; k < collected.length; k++) {
+      if (collected[k].resolvedFullUrl() === clickedFull || collected[k].url === clicked.url) {
+        foundIdx = k;
+        break;
+      }
+    }
+    if (foundIdx < 0) {
+      this.onOpenImages(imgs, imgIdx);
+      return;
+    }
+    this.onOpenImages(collected, foundIdx);
   }
 
   private openExternalOrSpecialUrl(url: string): void {
@@ -4254,7 +4301,7 @@ export struct TopicDetailView {
                           this.openExternalOrSpecialUrl(url);
                         },
                         onOpenImages: (imgs: RichImageItem[], imgIdx: number) => {
-                          this.onOpenImages(imgs, imgIdx);
+                          this.resolveTopicExpandedImages(imgs, imgIdx);
                         },
                         onChallengeRequired: () => {
                           this.onTriggerVerify();

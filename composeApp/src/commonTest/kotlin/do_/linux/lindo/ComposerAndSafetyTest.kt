@@ -28,6 +28,11 @@ class ComposerAndSafetyTest {
             NetworkPolicyEngine.resetForTesting()
             UserApiKeyAuthManager.webViewHttpExecutor = { url, method, form, _ -> handler(url, method, form) }
             block()
+            // Drain detached background draft coroutines (e.g. post-DELETE verification GETs)
+            // before restoring webViewHttpExecutor so they never escape to live OkHttp.
+            withContext(Dispatchers.Default) {
+                withTimeout(5_000L) { LinuxDoRepository.awaitDetachedDraftOpsForTest() }
+            }
         } finally {
             UserApiKeyAuthManager.webViewHttpExecutor = previous
             UserApiKeyAuthManager.requireBrowserTransportOnly = prevRequireBrowserOnly

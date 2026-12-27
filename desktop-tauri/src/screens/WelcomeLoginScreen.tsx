@@ -43,7 +43,15 @@ export const DualEgressOAuthBanner: React.FC<{
       .catch(() => {});
     return () => {
       active = false;
-      void unlisten.then((fn) => fn?.());
+      void unlisten
+        .then((fn) => {
+          try {
+            fn?.();
+          } catch {
+            // ignore teardown in non-Tauri / jsdom environments
+          }
+        })
+        .catch(() => {});
     };
   }, [isForceDirect, onSwitchToSmartAutoAndContinue]);
 

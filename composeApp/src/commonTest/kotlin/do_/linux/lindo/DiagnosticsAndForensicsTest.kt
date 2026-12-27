@@ -539,7 +539,16 @@ class DiagnosticsAndForensicsTest {
         }
 
         val liveRefreshed = LinuxDoRepository.refreshUnreadNotifications(background = true)
-        assertEquals(3, liveRefreshed)
+        assertEquals(
+            3,
+            liveRefreshed,
+            "refreshUnreadNotifications(background=true) failed: auth=${UserApiKeyAuthManager.isAuthorized()} " +
+                "fg=${UserPresenceService.isForeground} bgCd=${LinuxDoRepository.isBackgroundChallengeCooldownActive()} " +
+                "authCd=${LinuxDoRepository.isAuthFailureCooldownActive()} mismatch=${LinuxDoRepository.hasAccountMismatch()} " +
+                "signingIn=${NetworkRecoveryPolicy.androidSigningIn} enabled=${NetworkRecoveryPolicy.enabled} " +
+                "verifying=${NetworkRecoveryPolicy.verifying} platHandles=${UserApiKeyAuthManager.platformHandlesChallengeAndRateLimit} " +
+                "cached=${UserApiKeyAuthManager.cachedUnreadNotificationCount} diag=${LinDoDiagnosticLogger.buildExportReport().takeLast(600)}"
+        )
         assertEquals(3, UserApiKeyAuthManager.cachedUnreadNotificationCount)
         assertEquals(3, observedCallbacks.last())
     }

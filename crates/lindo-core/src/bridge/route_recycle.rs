@@ -221,16 +221,27 @@ impl ChallengeLoopHintPayload {
 }
 
 
-pub(super) struct FgRequestGuard<'a>(&'a AtomicUsize);
+pub(super) struct FgRequestGuard<'a>(&'a AtomicUsize, &'a AtomicBool);
 impl<'a> FgRequestGuard<'a> {
-    pub(super) fn enter(counter: &'a AtomicUsize) -> Self {
+    pub(super) fn enter(counter: &'a AtomicUsize, pending_silent_sync: &'a AtomicBool) -> Self {
         counter.fetch_add(1, Ordering::Relaxed);
-        Self(counter)
+        Self(counter, pending_silent_sync)
     }
 }
 impl Drop for FgRequestGuard<'_> {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+        let prev = self.0.fetch_sub(1, Ordering::AcqRel);
+        if prev == 1 && self.1.load(Ordering::Acquire) {
+            spawn_async(async move {
+                // Coalesce rapid tab switches before attempting non-destructive silent `/challenge` renewal.
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                if let Some(app) = global_core_host() {
+                    if let Some(eng) = app.bridge_engine() {
+                        eng.maybe_spawn_silent_reading_sync_refresh(app);
+                    }
+                }
+            });
+        }
     }
 }
 
@@ -340,6 +351,7 @@ impl BridgeEngine {
                 return false;
             }
         }
+        self.cancel_active_message_bus_poll();
         #[cfg(target_os = "windows")]
         {
             let parked = native_call("parkIdle", json!({}), 6)
@@ -493,7 +505,7 @@ impl BridgeEngine {
     }
 
     pub(super) fn reset_network_route_state(&self, reset_cf_incumbent: bool) {
-        {
+        let mb_recovered = {
             let mut rt = self.inner.lock().unwrap();
             rt.fetch_recovery = FetchRecovery::default();
             rt.bg_challenge_until = None;
@@ -502,9 +514,15 @@ impl BridgeEngine {
             rt.last_near_expiry_refresh_at = None;
             rt.pending_interactive_challenge = false;
             rt.screentrack.lock().unwrap().reset(true);
-            rt.message_bus.on_network_changed();
-        }
+            rt.message_bus.on_network_changed()
+        };
+        self.pending_silent_reading_sync.store(false, Ordering::Release);
         self.cancel_active_message_bus_poll();
+        if mb_recovered {
+            if let Some(app) = global_core_host() {
+                let _ = app.emit("lindo://message-bus-recovered", true);
+            }
+        }
         self.ech_micro_pacer.lock().unwrap().reset();
         self.verify_coord.lock().unwrap().reset_on_network_change();
         self.bg_challenge_tracker.lock().unwrap().reset();
@@ -951,15 +969,25 @@ impl BridgeEngine {
         }
     }
 
-    /// Attempts a strictly non-destructive, single-flight, route-scoped silent clearance refresh
-    /// in the hidden bridge WebView when `POST /topics/timings` hits a hard CF 403 challenge.
+    /// Attempts a strictly non-destructive, single-flight, route-scoped silent `/challenge` clearance
+    /// refresh in the hidden bridge WebView when `POST /topics/timings` hits a hard CF 403 challenge.
+    ///
+    /// Why `/challenge` (not `/about`):
+    /// - On `linux.do`, normal `GET` pages (`/about`, `/latest.json`) often succeed HTTP 200 with
+    ///   `cfCount=0`, never prompting Cloudflare to mint `cf_clearance`, while `POST /topics/timings`
+    ///   is WAF-gated on a valid `cf_clearance`. Navigating `/challenge` lets Cloudflare's non-interactive
+    ///   JS managed challenge complete automatically (~8–12s on cellular + ECH) and mint a fresh cookie.
     ///
     /// Hard safety invariants:
     /// - At most once per 15 minutes per network signature (`ScreenTrackStateMachine::try_claim_silent_refresh`).
+    /// - If foreground browsing is active (`active_fg > 0`), arms `pending_silent_reading_sync` so it
+    ///   runs automatically once `active_fg` drops to 0 (after a 250ms coalesce window).
     /// - NEVER sets `rt.bootstrap_challenged = true`, NEVER emits `lindo://cf-attention-needed`,
     ///   NEVER opens a visible verify modal, and NEVER poisons `cf_authority` or `stickyIp`.
-    /// - Immediately aborts and restores the quiet bridge frame if a foreground read, verify modal,
-    ///   login window, or interactive Turnstile widget appears, so active browsing is never disrupted.
+    /// - Immediately aborts and restores the quiet `/__lindo_bridge__` frame if a foreground read,
+    ///   verify modal, login window, or interactive Turnstile checkbox appears.
+    /// - Only declares success when a genuinely new/rotated `cf_clearance` is observed in the cookie
+    ///   jar AND `/session/csrf.json` returns HTTP 200 JSON under the same session/route generation.
     pub(super) fn maybe_spawn_silent_reading_sync_refresh(&self, app: &CoreHostHandle) {
         let Some(engine) = app.bridge_engine() else {
             return;
@@ -970,7 +998,7 @@ impl BridgeEngine {
         let active_fg = self.active_fg_requests.load(Ordering::Acquire);
         let (composer_open, typing_guard) = self.ui_typing_guard_state(now_ms as u64);
         let pending_conn = self.verify_coord.lock().unwrap().pending_connection().is_some();
-        let claimed = {
+        let (claimed, pending_after) = {
             let now = Instant::now();
             let rt = self.inner.lock().unwrap();
             let can_run_now = has_authenticated_user
@@ -988,13 +1016,12 @@ impl BridgeEngine {
                 && rt.bg_challenge_until.is_none_or(|until| until <= now)
                 && rt.post_verify_bg_quiet_until.is_none_or(|until| until <= now);
             let net_sig = rt.last_built_route_signature.clone();
-            let claimed_slot = rt
-                .screentrack
-                .lock()
-                .unwrap()
-                .try_claim_silent_refresh(&net_sig, now_ms, can_run_now);
-            claimed_slot
+            let mut st = rt.screentrack.lock().unwrap();
+            let claimed_slot = st.try_claim_silent_refresh(&net_sig, now_ms, can_run_now);
+            (claimed_slot, st.pending_silent_refresh)
         };
+        self.pending_silent_reading_sync
+            .store(pending_after, Ordering::Release);
         if !claimed {
             return;
         }
@@ -1007,6 +1034,7 @@ impl BridgeEngine {
     async fn run_silent_reading_sync_refresh(self: &Arc<Self>, app: &CoreHostHandle) {
         struct SilentRefreshGuard<'a> {
             inner: &'a StdMutex<BridgeRuntime>,
+            pending_flag: &'a AtomicBool,
             succeeded: bool,
         }
         impl Drop for SilentRefreshGuard<'_> {
@@ -1016,10 +1044,12 @@ impl BridgeEngine {
                     .lock()
                     .unwrap()
                     .finish_silent_refresh(self.succeeded);
+                self.pending_flag.store(false, Ordering::Release);
             }
         }
         let mut guard = SilentRefreshGuard {
             inner: &self.inner,
+            pending_flag: &self.pending_silent_reading_sync,
             succeeded: false,
         };
 
@@ -1047,13 +1077,18 @@ impl BridgeEngine {
             return;
         }
 
+        let _ = self
+            .sync_cookies_from_webkit_verified_with_snapshot(false, false)
+            .await;
+        let pre_cf = self.current_cf_clearance();
+
         emit_diag(
             app,
             "INFO",
             "NETWORK",
             "ReadingSync",
-            "阅读计数遇到站点质询，尝试后台静默续期 cf_clearance",
-            None,
+            "阅读计数遇到站点质询，尝试后台静默访问 /challenge 续期 cf_clearance",
+            Some(&format!("hadCf={}", pre_cf.is_some())),
         );
 
         let nav_nonce = self.next_nav_nonce();
@@ -1061,7 +1096,7 @@ impl BridgeEngine {
         if native_call(
             "navigate",
             json!({
-                "url": "https://linux.do/about",
+                "url": "https://linux.do/challenge",
                 "backgroundBootstrap": true,
                 "allowSyntheticBootstrap": false
             }),
@@ -1074,7 +1109,7 @@ impl BridgeEngine {
             return;
         }
 
-        tokio::time::sleep(Duration::from_millis(80)).await;
+        tokio::time::sleep(Duration::from_millis(120)).await;
         let probe_script = format!(
             r#"(() => {{
                 if (location.origin !== 'https://linux.do') return {{ state: 'waiting' }};
@@ -1086,6 +1121,9 @@ impl BridgeEngine {
                         Boolean(document.querySelector('.cf-turnstile, iframe[src^="https://challenges.cloudflare.com/"]'));
                     return {{ state: 'challenge', widget: hasTurnstileWidget }};
                 }}
+                if (page.origin404) {{
+                    return {{ state: 'origin404' }};
+                }}
                 if (document.readyState !== 'loading' && (page.forum || page.csrf ||
                     document.querySelector('header.d-header, #main-outlet, #d-splash'))) {{
                     return {{ state: 'ready', csrf: page.csrf, guest: page.guest, mbConfig: ({extract_mb}) }};
@@ -1096,9 +1134,11 @@ impl BridgeEngine {
             nonce_json = json!(nav_nonce),
         );
 
-        let deadline = Instant::now() + Duration::from_millis(5_500);
+        let deadline = Instant::now() + Duration::from_millis(15_000);
         let mut widget_seen_since: Option<Instant> = None;
-        let mut ready_obj: Option<Value> = None;
+        let mut origin_reached_since: Option<Instant> = None;
+        let mut abort_reason = "timeout";
+        let mut verified_new_cf = false;
 
         while Instant::now() < deadline {
             let aborted = {
@@ -1110,6 +1150,7 @@ impl BridgeEngine {
                     || self.session_generation.load(Ordering::Acquire) != start_session_gen
             };
             if aborted {
+                abort_reason = "preempted";
                 break;
             }
             let st_obj = native_call("status", json!({}), 3).await.ok();
@@ -1118,72 +1159,146 @@ impl BridgeEngine {
                 .and_then(|s| s.get("interactiveRequired")?.as_bool())
                 .unwrap_or(false);
             if is_interactive {
+                abort_reason = "interactive_required";
                 break;
             }
-            if let Ok(obj) = native_call(
+            let eval_state = native_call(
                 "evaluate",
                 json!({ "isolated": true, "script": probe_script }),
                 3,
             )
             .await
-            {
-                match obj.get("state").and_then(Value::as_str) {
-                    Some("ready") => {
-                        ready_obj = Some(obj);
+            .ok();
+            let state_str = eval_state
+                .as_ref()
+                .and_then(|o| o.get("state").and_then(Value::as_str))
+                .unwrap_or("waiting");
+            if state_str == "challenge" {
+                if eval_state
+                    .as_ref()
+                    .and_then(|o| o.get("widget").and_then(Value::as_bool))
+                    == Some(true)
+                {
+                    let first = *widget_seen_since.get_or_insert_with(Instant::now);
+                    if first.elapsed() >= Duration::from_millis(700) {
+                        abort_reason = "turnstile_widget";
                         break;
                     }
-                    Some("challenge") => {
-                        if obj.get("widget").and_then(Value::as_bool) == Some(true) {
-                            let first = *widget_seen_since.get_or_insert_with(Instant::now);
-                            if first.elapsed() >= Duration::from_millis(700) {
-                                break;
+                }
+            } else if matches!(state_str, "origin404" | "ready") {
+                let first_origin = *origin_reached_since.get_or_insert_with(Instant::now);
+                let _ = self
+                    .sync_cookies_from_webkit_verified_with_snapshot(false, false)
+                    .await;
+                let post_cf = self.current_cf_clearance();
+                let cf_rotated = post_cf
+                    .as_deref()
+                    .is_some_and(|c| !c.is_empty() && pre_cf.as_deref() != Some(c));
+                if cf_rotated {
+                    // Confirm `/session/csrf.json` returns HTTP 200 JSON (non-challenge) before declaring victory.
+                    let csrf_owner = self.current_csrf_owner();
+                    let csrf_probe_js = format!(
+                        r#"(async () => {{
+                            const ctrl = new AbortController();
+                            const t = setTimeout(() => ctrl.abort(), 3000);
+                            try {{
+                                const r = await fetch('https://linux.do/session/csrf.json', {{
+                                    method: 'GET',
+                                    credentials: 'include',
+                                    cache: 'no-store',
+                                    headers: {{ 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'Discourse-Background': 'true' }},
+                                    signal: ctrl.signal
+                                }});
+                                const cf = (r.headers.get('cf-mitigated') || '').toLowerCase();
+                                const txt = await r.text();
+                                let csrf = '';
+                                if (txt && txt.trim().startsWith('{{')) {{
+                                    try {{ csrf = String((JSON.parse(txt) || {{}}).csrf || ''); }} catch (_) {{}}
+                                }}
+                                if (!cf.includes('challenge') && r.status >= 200 && r.status < 300 && csrf.length > 0) {{
+                                    window.__lindoCsrfOwner = {owner};
+                                    window.__lindoCsrf = csrf;
+                                    window.__lindoIgnoreDomCsrf = false;
+                                    window.__lindoCsrfCooldownUntil = 0;
+                                    return {{ ok: true, csrf }};
+                                }}
+                                return {{ ok: false, status: r.status }};
+                            }} catch (_) {{
+                                return {{ ok: false, status: 0 }};
+                            }} finally {{
+                                clearTimeout(t);
+                            }}
+                        }})()"#,
+                        owner = json!(csrf_owner)
+                    );
+                    let csrf_ok = native_call("evaluate", json!({ "script": csrf_probe_js }), 4)
+                        .await
+                        .ok()
+                        .and_then(|v| v.get("ok")?.as_bool())
+                        .unwrap_or(false);
+                    if csrf_ok {
+                        if state_str == "ready" {
+                            if let Some(obj) = eval_state.as_ref() {
+                                self.adopt_ready_bootstrap_document(obj).await;
                             }
                         }
+                        verified_new_cf = true;
+                        break;
                     }
-                    _ => {}
+                    abort_reason = "csrf_probe_failed";
+                    break;
+                }
+                if first_origin.elapsed() >= Duration::from_millis(1_500) {
+                    abort_reason = "no_new_cf_clearance";
+                    break;
                 }
             }
-            tokio::time::sleep(Duration::from_millis(120)).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
         }
 
-        let preempted_by_modal = {
+        let preempted_by_modal_or_change = {
             let rt = self.inner.lock().unwrap();
-            rt.verifying || rt.login_window_open
+            rt.verifying
+                || rt.login_window_open
+                || self.bootstrap_route_generation.load(Ordering::Acquire) != start_route_gen
+                || self.session_generation.load(Ordering::Acquire) != start_session_gen
         };
-        if preempted_by_modal {
+        if preempted_by_modal_or_change {
             return;
         }
 
-        if let Some(obj) = ready_obj {
-            self.adopt_ready_bootstrap_document(&obj).await;
+        // Always restore the quiet `/__lindo_bridge__` frame (especially after `/challenge` 404).
+        self.restore_quiet_bridge_after_silent_reading_sync().await;
+
+        if verified_new_cf {
             let _ = self
-                .sync_cookies_from_webkit_verified_with_snapshot(false, false)
+                .sync_cookies_from_webkit_verified_with_snapshot(false, true)
                 .await;
             guard.succeeded = true;
             self.clear_reading_sync_challenge_state(Some(app));
             self.reset_reading_timings_backoff();
+            crate::net::engine_registry::reset_all_reading_sync_on_silent_recovery();
             let _ = app.emit("lindo://reading-sync-recovered", true);
             emit_diag(
                 app,
                 "INFO",
                 "NETWORK",
                 "ReadingSync",
-                "后台静默续期成功，已无感恢复阅读计数同步",
-                None,
+                "后台静默过盾成功，已获取新 cf_clearance 并无感恢复阅读计数同步",
+                Some(&format!("hadPrevCf={}", pre_cf.is_some())),
             );
             return;
         }
 
-        // Interactive Turnstile required or timed out: restore quiet bridge frame cleanly WITHOUT
-        // touching `bootstrap_challenged`, `cf_authority`, or `stickyIp` so normal GET browsing keeps working.
-        self.restore_quiet_bridge_after_silent_reading_sync().await;
+        // Interactive Turnstile required, no new cf_clearance, or timed out: stay strictly non-destructive
+        // WITHOUT touching `bootstrap_challenged`, `cf_authority`, or `stickyIp`.
         emit_diag(
             app,
             "INFO",
             "NETWORK",
             "ReadingSync",
-            "后台静默续期未能自动过盾（需人工交互或已避让前台），保持当前浏览并冷却 15 分钟",
-            None,
+            "后台静默续期未拿到新票据（需人工交互或已避让前台），保持当前浏览并冷却 15 分钟",
+            Some(&format!("reason={abort_reason} hadPrevCf={}", pre_cf.is_some())),
         );
     }
 

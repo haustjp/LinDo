@@ -1764,7 +1764,8 @@ internal fun CommunityTopicReaderPane(
 
     CompositionLocalProvider(
         LocalPalette provides palette,
-        LocalImmersiveReaderStyle provides immersiveStyle
+        LocalImmersiveReaderStyle provides immersiveStyle,
+        LocalTopicImageGalleryProvider provides { collectAllImagesFromTopicPosts(posts) }
     ) {
     Box(modifier = Modifier.fillMaxSize()) {
     val isReaderComposerOverlayOpen = showReplySheet || editingPost != null

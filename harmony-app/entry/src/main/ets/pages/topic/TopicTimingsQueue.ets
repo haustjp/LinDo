@@ -138,7 +138,8 @@ export class TopicTimingsQueue {
     TopicTimingsQueue.blockUntilMs = 0;
     TopicTimingsQueue.consecutiveVerificationBlocks = 0;
     TopicTimingsQueue.lastPacedDispatchAtMs = 0;
-    NetworkPolicyEngine.noteTimingsHealthy();
+    // Reset both reading-sync challenge state AND scope('harmony') timing_backoff so drain() runs promptly.
+    NetworkPolicyEngine.resetReadingSyncChallengeState(false);
     if (TopicTimingsQueue.queue.size > 0) {
       TopicTimingsQueue.scheduleDeferredDrain(2000);
     }

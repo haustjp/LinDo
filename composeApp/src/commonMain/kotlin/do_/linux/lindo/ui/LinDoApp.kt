@@ -1095,6 +1095,7 @@ internal fun LinDoApp(
         feed.hasMoreTopics = true
         feed.pendingFeedSnapshot = PendingFeedSnapshot()
         fullUserProfile = null
+        isSyncingUserProfile = false
         liveUnreadNotificationCount = 0
         lastProfileSyncedAtMs = 0L
         lastUnreadSyncedAtMs = 0L
@@ -3557,7 +3558,7 @@ internal fun LinDoApp(
                                 currentUser = currentUser,
                                 fullProfile = fullUserProfile,
                                 isLoadingProfile = isSyncingUserProfile,
-                                onAutoRefreshProfile = { syncUserProfile(background = fullUserProfile != null) },
+                                onAutoRefreshProfile = { syncUserProfile(background = true) },
                                 onToggleDark = { updateThemePref(!isDarkTheme) },
                                 onChangeFontScale = { updateFontScalePref(it) },
                                 onToggleAnimations = { updateAnimationsPref(!enableAnimations) },

@@ -6,6 +6,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PostItemModel, TopicDetailModel, TopicSummary } from "../lib/types";
 import { UiVisualModeContext, resolveUiVisualMode } from "../lib/uiVisualMode";
+import { collectLightboxGalleryForTarget } from "../components/reader/readerMediaHelpers";
+import { ImageLightboxModal } from "../screens/UserAndMediaModals";
 
 const invokeMock = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
@@ -857,6 +859,86 @@ describe("Regression Audit Fixes (#153/#154)", () => {
     });
     expect(onSearchTags).toHaveBeenCalledTimes(1);
     expect(onSearchTags).toHaveBeenCalledWith("抽奖");
+  });
+
+  it("collects multi-image galleries cleanly (including lazy data-lindo-src and multi-floor fallback) and supports continuous lightbox navigation", () => {
+    const topicRoot = document.createElement("div");
+    topicRoot.innerHTML = `
+      <article data-floor="1">
+        <div class="lindo-cooked">
+          <p><img id="f1-a" data-full-src="https://cdn3.ldstatic.com/uploads/f1_a.png" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" /></p>
+          <p><a data-image-link="1" href="https://credit.linux.do/redpacket/1"><img id="f1-rp" src="https://cdn3.ldstatic.com/uploads/redpacket.png" /></a></p>
+          <p><img id="f1-b" data-lindo-src="https://cdn3.ldstatic.com/uploads/f1_b.png" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" /></p>
+          <div data-post-signature="1"><img id="f1-sig" src="https://cdn3.ldstatic.com/uploads/sig.png" /></div>
+        </div>
+      </article>
+      <article data-floor="2">
+        <div class="lindo-cooked">
+          <p><img id="f2-a" data-full-src="https://cdn3.ldstatic.com/uploads/f2_a.png" src="https://cdn3.ldstatic.com/uploads/f2_a.png" /></p>
+        </div>
+      </article>
+    `;
+    const f1Scope = topicRoot.querySelector<HTMLElement>('[data-floor="1"]');
+    const f2Scope = topicRoot.querySelector<HTMLElement>('[data-floor="2"]');
+    const f1ImgA = topicRoot.querySelector<HTMLImageElement>("#f1-a")!;
+    const f2ImgA = topicRoot.querySelector<HTMLImageElement>("#f2-a")!;
+
+    // 1. Multi-image post collects all viewable images in that post (incl. lazy data-lindo-src) and skips red-packet link & signature
+    const postSel = collectLightboxGalleryForTarget(f1ImgA, f1Scope, topicRoot, false);
+    expect(postSel).toEqual({
+      src: "https://cdn3.ldstatic.com/uploads/f1_a.png",
+      images: [
+        "https://cdn3.ldstatic.com/uploads/f1_a.png",
+        "https://cdn3.ldstatic.com/uploads/f1_b.png",
+      ],
+      index: 0,
+    });
+
+    // 2. Single-image floor expands to topic-wide loaded gallery starting at the clicked photo
+    const topicSel = collectLightboxGalleryForTarget(f2ImgA, f2Scope, topicRoot, false);
+    expect(topicSel).toEqual({
+      src: "https://cdn3.ldstatic.com/uploads/f2_a.png",
+      images: [
+        "https://cdn3.ldstatic.com/uploads/f1_a.png",
+        "https://cdn3.ldstatic.com/uploads/f1_b.png",
+        "https://cdn3.ldstatic.com/uploads/f2_a.png",
+      ],
+      index: 2,
+    });
+
+    // 3. ImageLightboxModal supports next/prev buttons, keyboard arrows, horizontal trackpad swipe, and thumbnail jump
+    const onClose = vi.fn();
+    const el = mountEl(
+      React.createElement(ImageLightboxModal, {
+        src: topicSel!.src,
+        images: topicSel!.images,
+        initialIndex: 0,
+        onClose,
+      })
+    );
+    expect(el.querySelector('[data-testid="lightbox-counter"]')?.textContent).toBe("1 / 3");
+
+    act(() => {
+      el.querySelector<HTMLButtonElement>('[data-testid="lightbox-next"]')?.click();
+    });
+    expect(el.querySelector('[data-testid="lightbox-counter"]')?.textContent).toBe("2 / 3");
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    expect(el.querySelector('[data-testid="lightbox-counter"]')?.textContent).toBe("3 / 3");
+
+    act(() => {
+      el.querySelector<HTMLButtonElement>('[data-testid="lightbox-thumb-0"]')?.click();
+    });
+    expect(el.querySelector('[data-testid="lightbox-counter"]')?.textContent).toBe("1 / 3");
+
+    const backdrop = el.querySelector<HTMLDivElement>('[data-lindo-lightbox="true"]')!;
+    act(() => {
+      backdrop.dispatchEvent(new WheelEvent("wheel", { deltaX: 80, deltaY: 0, bubbles: true }));
+    });
+    expect(el.querySelector('[data-testid="lightbox-counter"]')?.textContent).toBe("2 / 3");
+    expect(onClose).not.toHaveBeenCalled();
   });
 
 });

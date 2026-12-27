@@ -245,11 +245,21 @@ jobs:
             echo "ERROR: Harmony app.json5 versionName ($HARMONY_APP_VER) != base version ($BASE_VER)" >&2
             exit 1
           fi
-          EXPECTED_HARMONY_CODE=$((1001000 + GRADLE_CODE))
+          IFS='.' read -r MAJ MIN _ <<< "$BASE_VER"
+          EXPECTED_HARMONY_CODE=$((MAJ * 1000000 + MIN * 1000 + GRADLE_CODE))
           if [ "$HARMONY_APP_CODE" != "$EXPECTED_HARMONY_CODE" ]; then
             echo "ERROR: Harmony app.json5 versionCode ($HARMONY_APP_CODE) != expected ($EXPECTED_HARMONY_CODE)" >&2
             exit 1
           fi
+          CORE_LOCK_VER=$(python3 -c "import pathlib, re; txt=pathlib.Path('crates/lindo-core/Cargo.lock').read_text(); m=re.search(r'\[\[package\]\]\s+name\s*=\s*\"lindo-core\"\s+version\s*=\s*\"([^\"]+)\"', txt); print(m.group(1) if m else '')")
+          DESKTOP_LOCK_VER=$(python3 -c "import pathlib, re; txt=pathlib.Path('desktop-tauri/src-tauri/Cargo.lock').read_text(); m=re.search(r'\[\[package\]\]\s+name\s*=\s*\"lindo-desktop\"\s+version\s*=\s*\"([^\"]+)\"', txt); print(m.group(1) if m else '')")
+          DESKTOP_CORE_LOCK_VER=$(python3 -c "import pathlib, re; txt=pathlib.Path('desktop-tauri/src-tauri/Cargo.lock').read_text(); m=re.search(r'\[\[package\]\]\s+name\s*=\s*\"lindo-core\"\s+version\s*=\s*\"([^\"]+)\"', txt); print(m.group(1) if m else '')")
+          for lv in "$CORE_LOCK_VER" "$DESKTOP_LOCK_VER" "$DESKTOP_CORE_LOCK_VER"; do
+            if [ "$lv" != "$PKG_VER" ]; then
+              echo "ERROR: Cargo.lock version mismatch ($lv != $PKG_VER)" >&2
+              exit 1
+            fi
+          done
           if [ "$GRADLE_CODE" != "$KT_CODE" ]; then
             echo "ERROR: Android versionCode ($GRADLE_CODE) != DEFAULT_APP_BUILD ($KT_CODE)" >&2
             exit 1

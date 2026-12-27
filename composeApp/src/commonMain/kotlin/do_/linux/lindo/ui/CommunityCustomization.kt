@@ -263,7 +263,7 @@ internal object CommunityCustomization {
             autoOpenFirstTopic = autoOpenFirstTopic,
             rememberReadingFloor = rememberReadingFloor,
             discoverSectionOrder = DiscoverSection.restore(discoverSectionOrder),
-            hideMascot = hideMascot,
+            hideMascot = false,
             showExactPostTime = showExactPostTime,
             expandFloorRepliesByDefault = expandFloorRepliesByDefault,
             compactAdjacentReplyQuote = compactAdjacentReplyQuote,

@@ -44,6 +44,7 @@ import do_.linux.lindo.core.copy.LinDoCommonCopy
 import do_.linux.lindo.core.copy.LinDoReaderCopy
 import do_.linux.lindo.core.copy.MediaBlockKind
 import do_.linux.lindo.core.copy.TopicNotificationLevel
+import do_.linux.lindo.core.model.PostItemModel
 import do_.linux.lindo.core.render.CodeSyntaxHighlighter
 import do_.linux.lindo.core.render.DiscourseAstParser
 import do_.linux.lindo.core.render.PostBlockNode
@@ -437,26 +438,34 @@ internal fun FootnotePopoverDialog(
     }
 }
 
-// ---------- Post-Wide Multi-Image Gallery Collector ----------
+// ---------- Post-Wide & Topic-Wide Multi-Image Gallery Collectors ----------
 
 internal val LocalPostWideImageGallery = compositionLocalOf<PostBlockNode.ImageGallery?> { null }
+internal val LocalTopicImageGalleryProvider = compositionLocalOf<(() -> PostBlockNode.ImageGallery?)?> { null }
 
-internal fun collectAllImagesFromPostNodes(nodes: List<PostBlockNode>): PostBlockNode.ImageGallery? {
-    val urls = mutableListOf<String>()
-    val fullUrls = mutableListOf<String>()
-    val captions = mutableListOf<String>()
-    val linkUrls = mutableListOf<String?>()
-    val aspectRatios = mutableListOf<Float?>()
-    val widths = mutableListOf<Int?>()
-    val heights = mutableListOf<Int?>()
-    val seen = HashSet<String>()
-
+private fun appendViewableImagesFromNodes(
+    nodes: List<PostBlockNode>,
+    urls: MutableList<String>,
+    fullUrls: MutableList<String>,
+    captions: MutableList<String>,
+    linkUrls: MutableList<String?>,
+    aspectRatios: MutableList<Float?>,
+    widths: MutableList<Int?>,
+    heights: MutableList<Int?>,
+    seen: MutableSet<String>
+) {
     fun walk(list: List<PostBlockNode>) {
         for (n in list) {
             when (n) {
                 is PostBlockNode.ImageGallery -> {
                     n.urls.forEachIndexed { idx, u ->
                         val f = n.fullUrls.getOrElse(idx) { u }
+                        val rawLink = n.linkUrls.getOrNull(idx)?.trim().orEmpty()
+                        val isExternalArticleLink = rawLink.isNotEmpty() &&
+                            !rawLink.equals(f, ignoreCase = true) &&
+                            !rawLink.equals(u, ignoreCase = true) &&
+                            !isPostImageAssetUrl(rawLink)
+                        if (isExternalArticleLink) return@forEachIndexed
                         val key = f.ifBlank { u }
                         if (key.isNotBlank() && seen.add(key)) {
                             urls += u
@@ -480,6 +489,46 @@ internal fun collectAllImagesFromPostNodes(nodes: List<PostBlockNode>): PostBloc
         }
     }
     walk(nodes)
+}
+
+internal fun collectAllImagesFromPostNodes(nodes: List<PostBlockNode>): PostBlockNode.ImageGallery? {
+    val urls = mutableListOf<String>()
+    val fullUrls = mutableListOf<String>()
+    val captions = mutableListOf<String>()
+    val linkUrls = mutableListOf<String?>()
+    val aspectRatios = mutableListOf<Float?>()
+    val widths = mutableListOf<Int?>()
+    val heights = mutableListOf<Int?>()
+    val seen = HashSet<String>()
+    appendViewableImagesFromNodes(nodes, urls, fullUrls, captions, linkUrls, aspectRatios, widths, heights, seen)
+    return if (urls.size > 1) {
+        PostBlockNode.ImageGallery(
+            urls = urls,
+            fullUrls = fullUrls,
+            captions = captions,
+            linkUrls = linkUrls,
+            aspectRatios = aspectRatios,
+            widths = widths,
+            heights = heights
+        )
+    } else null
+}
+
+internal fun collectAllImagesFromTopicPosts(posts: List<PostItemModel>): PostBlockNode.ImageGallery? {
+    if (posts.isEmpty()) return null
+    val urls = mutableListOf<String>()
+    val fullUrls = mutableListOf<String>()
+    val captions = mutableListOf<String>()
+    val linkUrls = mutableListOf<String?>()
+    val aspectRatios = mutableListOf<Float?>()
+    val widths = mutableListOf<Int?>()
+    val heights = mutableListOf<Int?>()
+    val seen = HashSet<String>()
+    for (post in posts) {
+        if (post.cookedHtml.isBlank() || !post.cookedHtml.contains("<img", ignoreCase = true)) continue
+        val nodes = DiscourseAstParser.parseOrGetCached(post.id, post.cookedHtml)
+        appendViewableImagesFromNodes(nodes, urls, fullUrls, captions, linkUrls, aspectRatios, widths, heights, seen)
+    }
     return if (urls.size > 1) {
         PostBlockNode.ImageGallery(
             urls = urls,

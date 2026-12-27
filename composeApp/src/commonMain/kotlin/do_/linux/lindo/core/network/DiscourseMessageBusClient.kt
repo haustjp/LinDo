@@ -269,6 +269,7 @@ class DiscourseMessageBusClient(
                 if (obj != null) {
                     val unsupported = obj["unsupported"]?.jsonPrimitive?.booleanOrNull == true
                     val coreSuspended = obj["suspended"]?.jsonPrimitive?.booleanOrNull == true
+                    val disabledReason = obj["disabledReason"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     val deferred = obj["deferred"]?.jsonPrimitive?.booleanOrNull == true
                     val coreLive = obj["liveConfirmed"]?.jsonPrimitive?.booleanOrNull
                     val coreNextMs = obj["nextDelayMs"]?.jsonPrimitive?.longOrNull
@@ -278,7 +279,7 @@ class DiscourseMessageBusClient(
                         stop()
                         return backgroundSleepMs
                     }
-                    if (coreSuspended) {
+                    if (coreSuspended && disabledReason != "logged_out") {
                         liveConfirmed = false
                         suspended = true
                         stop()

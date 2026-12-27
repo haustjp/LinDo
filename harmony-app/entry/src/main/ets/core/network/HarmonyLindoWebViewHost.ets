@@ -40,6 +40,7 @@ export interface HarmonyCorePushHandlers {
   onCfAttentionChanged?: (needed: boolean) => void;
   onReadingSyncVerifyChanged?: (needed: boolean) => void;
   onReadingSyncRecovered?: () => void;
+  onMessageBusRecovered?: () => void;
   onCoreVerified?: () => void;
   onOriginWithoutChallenge?: () => void;
   onAuthNotice?: (message: string) => void;
@@ -933,6 +934,12 @@ export class HarmonyLindoWebViewHost {
     if (eventName === 'lindo://reading-sync-recovered') {
       if (this.pushHandlers !== null && this.pushHandlers.onReadingSyncRecovered !== undefined) {
         this.pushHandlers.onReadingSyncRecovered();
+      }
+      return;
+    }
+    if (eventName === 'lindo://message-bus-recovered') {
+      if (this.pushHandlers !== null && this.pushHandlers.onMessageBusRecovered !== undefined) {
+        this.pushHandlers.onMessageBusRecovered();
       }
       return;
     }

@@ -1687,6 +1687,18 @@ export function parseDiscourseCooked(cookedHtml: string): RichBlockNode[] {
   return parseDiscourseCookedDepth(cookedHtml, 0);
 }
 
+export function isExternalArticleImageLink(img: RichImageItem): boolean {
+  const rawLink: string = img.linkUrl.trim();
+  if (rawLink.length === 0) {
+    return false;
+  }
+  const lowerLink: string = rawLink.toLowerCase();
+  if (lowerLink === img.url.trim().toLowerCase() || lowerLink === img.resolvedFullUrl().trim().toLowerCase()) {
+    return false;
+  }
+  return !isImageAssetUrl(rawLink);
+}
+
 function collectInlineImageItems(
   spans: RichInlineSpan[],
   seen: Set<string>,
@@ -1705,6 +1717,9 @@ function collectInlineImageItems(
       sp.imageFullUrl.length > 0 ? sp.imageFullUrl : sp.url,
       sp.linkUrl
     );
+    if (isExternalArticleImageLink(item)) {
+      continue;
+    }
     const key: string = item.resolvedFullUrl();
     if (key.length > 0 && !seen.has(key)) {
       seen.add(key);
@@ -1725,6 +1740,9 @@ export function extractAllGalleryImages(blocks: RichBlockNode[]): RichImageItem[
       if (b.kind === 'image_gallery') {
         for (let j = 0; j < b.images.length; j++) {
           const item: RichImageItem = b.images[j];
+          if (isExternalArticleImageLink(item)) {
+            continue;
+          }
           const key: string = item.resolvedFullUrl();
           if (key.length > 0 && !seen.has(key)) {
             seen.add(key);
