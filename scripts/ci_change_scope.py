@@ -193,7 +193,9 @@ def classify_changed_files(
         or flags["lindo_ui"]
         or flags["harmony"]
     )
-    flags["run_desktop_win_mac"] = flags["desktop_ts"] or flags["desktop_rust"]
+    # OS-agnostic frontend TS/Vite/Vitest/Chrome layout runs once on ubuntu-24.04;
+    # Windows & macOS runners are only needed when Rust/native/platform code changes.
+    flags["run_desktop_win_mac"] = flags["desktop_rust"]
     return flags
 
 
