@@ -862,6 +862,7 @@ export const AvatarWithFlair: React.FC<{
   sizePx?: number;
   className?: string;
   allowOriginFallback?: boolean;
+  alwaysAnimate?: boolean;
 }> = React.memo(({
   username,
   avatarTemplate,
@@ -871,6 +872,7 @@ export const AvatarWithFlair: React.FC<{
   sizePx = 36,
   className = "",
   allowOriginFallback = true,
+  alwaysAnimate = false,
 }) => {
   const { lightweight, enableAnimations } = useUiVisualMode();
   const flairVis = !lightweight && sizePx >= 28 ? resolveFlairVisual(flair) : null;
@@ -985,7 +987,7 @@ export const AvatarWithFlair: React.FC<{
   const hasAnimCandidate = Boolean(animatedAvatar && animatedAvatar !== avatarTemplate);
   // CSS frame limits do not throttle GIF/WebP decoders. Preview one avatar
   // on deliberate hover, and stop even when the pointer is parked on it.
-  const previewable = enableAnimations && (hasAnimCandidate || Boolean(haloClass));
+  const previewable = enableAnimations && !alwaysAnimate && (hasAnimCandidate || Boolean(haloClass));
   const [previewing, setPreviewing] = useState(false);
   const previewTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const stopPreview = useCallback(() => {
@@ -1004,7 +1006,7 @@ export const AvatarWithFlair: React.FC<{
     stopPreview();
     return () => clearTimeout(previewTimer.current);
   }, [previewable, username, animatedAvatar, stopPreview]);
-  const needsMotionGate = previewable && previewing;
+  const needsMotionGate = enableAnimations && (alwaysAnimate ? (hasAnimCandidate || Boolean(haloClass)) : (previewable && previewing));
 
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const [inViewport, setInViewport] = useState<boolean>(

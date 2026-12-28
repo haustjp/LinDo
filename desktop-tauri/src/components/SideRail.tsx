@@ -1,7 +1,7 @@
 import { navigationOrder, type NavItem } from "../lib/customization";
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { CategoryMeta, MainTab, PinnedTopicRecord, TopicSummary } from "../lib/types";
+import type { CategoryMeta, MainTab, PinnedTopicRecord, TopicSummary, UserProfile } from "../lib/types";
 import { handleTitlebarMouseDown, MAX_PINNED_TOPICS } from "../lib/api";
 import { isImeComposingEvent } from "../lib/imeGuard";
 import { parseDesktopAppIcon, resolveDisplayedDesktopArtwork } from "../lib/appIcons";
@@ -20,6 +20,7 @@ interface SideRailProps {
   chatUnread?: boolean;
   navOrder?: string[];
   currentTab: MainTab;
+  currentUser?: Pick<UserProfile, "username" | "avatarTemplate" | "animatedAvatar"> | null;
   isDark: boolean;
   unreadCount: number;
   hasUpdate?: boolean;
@@ -49,6 +50,7 @@ export const SideRail: React.FC<SideRailProps> = ({
   navOrder,
   chatUnread,
   currentTab,
+  currentUser,
   isDark,
   unreadCount,
   hasUpdate = false,
@@ -196,7 +198,7 @@ export const SideRail: React.FC<SideRailProps> = ({
     showDot?: boolean
   ) => {
     const selected = currentTab === tab;
-    const isHomeMascot = tab === "HOME" && !hideMascot;
+    const isHomeMascot = tab === "HOME" && (!hideMascot || Boolean(currentUser?.username));
     const badgeText = badge && badge > 0 ? (badge > 99 ? "99+" : String(badge)) : null;
 
     return (
@@ -308,7 +310,15 @@ export const SideRail: React.FC<SideRailProps> = ({
 
   const items: Record<NavItem, React.ReactNode> = {
     HOME: renderTab("HOME", "首页", (selected) =>
-      hideMascot && effectiveHomeArtwork.id === "official" ? (
+      currentUser?.username ? (
+        <AvatarWithFlair
+          username={currentUser.username}
+          avatarTemplate={currentUser.avatarTemplate}
+          animatedAvatar={currentUser.animatedAvatar}
+          sizePx={28}
+          alwaysAnimate
+        />
+      ) : hideMascot && effectiveHomeArtwork.id === "official" ? (
         selected ? <LinDoIcons.HomeSelected size={19.5} /> : <LinDoIcons.Home size={19.5} />
       ) : (
         <AppIconArtworkImg
