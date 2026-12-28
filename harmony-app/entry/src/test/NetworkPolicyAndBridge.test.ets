@@ -373,9 +373,9 @@ export default function networkPolicyAndBridgeTest(): void {
     });
 
     it('appUpdateManager_semverManifestAndSha256SumsSynthesis', 0, () => {
-      expect(AppUpdateManager.CURRENT_VERSION).assertEqual('1.2.0-beta.4');
-      expect(AppUpdateManager.CURRENT_BUILD_NUMBER).assertEqual(251);
-      expect(AppUpdateManager.CURRENT_HARMONY_VERSION_CODE).assertEqual(1002251);
+      expect(AppUpdateManager.CURRENT_VERSION).assertEqual('1.2.0-beta.5');
+      expect(AppUpdateManager.CURRENT_BUILD_NUMBER).assertEqual(252);
+      expect(AppUpdateManager.CURRENT_HARMONY_VERSION_CODE).assertEqual(1002252);
       AppUpdateManager.resetPreviewStateForTest();
       expect(AppUpdateManager.previewCheckDue(1_000_000)).assertTrue();
       expect(AppUpdateManager.hasAvailableUpdate()).assertFalse();

@@ -180,7 +180,7 @@
               postsCount: 1,
             };
           });
-          return { hits, users: [], tags: [], hasMore: page === 1 };
+          return { posts: hits, hits, topics: [], users: [], tags: [], hasMore: page === 1 };
         }
         if (op === "fetch_site_categories") {
           return {
