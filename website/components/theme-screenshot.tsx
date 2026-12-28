@@ -10,29 +10,29 @@ type AppScreenshot = {
 
 export const APP_SCREENSHOTS = {
   desktop: {
-    light: "/shots/v1.1.62/desktop-light.webp",
-    dark: "/shots/v1.1.62/desktop-dark.webp",
+    light: "/shots/v1.1.62/desktop-light.webp?v=20261229-v5",
+    dark: "/shots/v1.1.62/desktop-dark.webp?v=20261229-v5",
     width: 2480,
     height: 1640,
     alt: "macOS 上并排浏览开源推广列表和 LinDo 开源主帖",
   },
   phone: {
-    light: "/shots/v1.1.62/phone-light.webp",
-    dark: "/shots/v1.1.62/phone-dark.webp",
+    light: "/shots/v1.1.62/phone-light.webp?v=20261229-v5",
+    dark: "/shots/v1.1.62/phone-dark.webp?v=20261229-v5",
     width: 1080,
     height: 2340,
     alt: "Android 手机单栏阅读 LinDo 开源主帖",
   },
   fold: {
-    light: "/shots/v1.1.62/fold-light.webp",
-    dark: "/shots/v1.1.62/fold-dark.webp",
+    light: "/shots/v1.1.62/fold-light.webp?v=20261229-v5",
+    dark: "/shots/v1.1.62/fold-dark.webp?v=20261229-v5",
     width: 2076,
     height: 2152,
     alt: "折叠屏展开后，左侧浏览动态，右侧阅读 LinDo 开源主帖",
   },
   tablet: {
-    light: "/shots/v1.1.62/tablet-light.webp",
-    dark: "/shots/v1.1.62/tablet-dark.webp",
+    light: "/shots/v1.1.62/tablet-light.webp?v=20261229-v5",
+    dark: "/shots/v1.1.62/tablet-dark.webp?v=20261229-v5",
     width: 2560,
     height: 1600,
     alt: "Android 平板横屏浏览动态与 LinDo 开源主帖",
