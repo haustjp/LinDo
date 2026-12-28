@@ -471,6 +471,7 @@ fn observe_main_document(wv: &WebviewWindow, app: &AppHandle) -> Result<(), Stri
             }
             Ok(())
         }));
+        let app_for_completed = app.clone();
         let completed = NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
             let Some(args) = args else { return Ok(()) };
             let mut id = 0;
@@ -488,7 +489,7 @@ fn observe_main_document(wv: &WebviewWindow, app: &AppHandle) -> Result<(), Stri
                 if reason != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
                     NAVIGATION_ERROR.store(reason.0, Ordering::Release);
                     let recent = lindo_ech::proxy::recent_forum_proxy_stage().unwrap_or("none");
-                    let host = crate::tauri_host(&app);
+                    let host = crate::tauri_host(&app_for_completed);
                     crate::bridge::emit_diag(
                         &host, "WARN", "NET", "WebView2Navigation", "主文档未收到 HTTP 响应",
                         Some(&format!("code={} recentForumProxy={recent}", reason.0)),
@@ -516,7 +517,7 @@ fn observe_main_document(wv: &WebviewWindow, app: &AppHandle) -> Result<(), Stri
             }
             BRIDGE_RUNTIME_STATE.document_pending.store(false, Ordering::Release);
             BRIDGE_RUNTIME_STATE.bridge_loading.store(false, Ordering::Release);
-            if let Some(engine) = app.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>() {
+            if let Some(engine) = app_for_completed.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>() {
                 engine.notify_verify_event();
             }
             Ok(())

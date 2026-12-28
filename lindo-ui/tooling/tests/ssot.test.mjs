@@ -292,11 +292,12 @@ test("B-4: Web @lindo/ui-react/icons AND main-entry fixed-icon components truly 
     'packages/web-react/package.json must declare "sideEffects": ["*.css"] so stylesheets are preserved while JS tree-shakes'
   );
 
-  // Real bundler tree-shake check using Vite from workspace package
+  // Real bundler tree-shake check using Vite from workspace package (or sibling desktop-tauri on CI)
   const viteEntry = [
     path.join(ROOT, "packages/web-react/node_modules/vite/dist/node/index.js"),
     path.join(ROOT, "playground/node_modules/vite/dist/node/index.js"),
     path.join(ROOT, "node_modules/vite/dist/node/index.js"),
+    path.join(ROOT, "../desktop-tauri/node_modules/vite/dist/node/index.js"),
   ].find((p) => fs.existsSync(p));
   assert.ok(viteEntry, "vite must be installed in workspace to verify tree-shaking");
   const { build } = await import(viteEntry);
