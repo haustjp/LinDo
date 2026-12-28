@@ -91,12 +91,14 @@ export const SideRail: React.FC<SideRailProps> = ({
       if (homeMenuRef.current?.contains(e.target as Node)) return;
       setHomeMenuPos(null);
     };
+    const onBlur = () => setHomeMenuPos(null);
     window.addEventListener("keydown", onKeyDown, true);
     document.addEventListener("mousedown", onMouseDown, true);
-    window.addEventListener("blur", () => setHomeMenuPos(null));
+    window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("keydown", onKeyDown, true);
       document.removeEventListener("mousedown", onMouseDown, true);
+      window.removeEventListener("blur", onBlur);
     };
   }, [homeMenuPos]);
   const [drawerRect, setDrawerRect] = useState<PinnedDrawerAnchorRect>({
