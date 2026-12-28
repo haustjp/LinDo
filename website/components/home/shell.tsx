@@ -3,53 +3,36 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { IconClose, IconDownload, IconGitHub, IconMenu, IconMoon, IconSun } from "@/components/icons";
-import { LingduHead, Wordmark, type Expression } from "@/components/brand";
+import { LindoEmblem, Wordmark } from "@/components/brand";
 import { originFromEvent, useThemeSwitch } from "@/components/theme";
 import { SITE } from "@/lib/site";
 
-/** 顶栏主题按钮：默认由 CSS `.dark` 在首帧决定开心/犯困与日月图标，避免深色水合闪烁 */
-export function MascotThemeToggle() {
+/** 顶栏无框深浅色切换按钮（由 CSS `.dark` 在首帧决定日月图标，避免水合闪烁） */
+export function ThemeToggle() {
   const { isDark, mounted, toggle } = useThemeSwitch();
-  const [surprised, setSurprised] = useState(false);
-  const [hover, setHover] = useState(false);
-  const timerRef = useRef<number | undefined>(undefined);
-
-  useEffect(() => {
-    return () => {
-      if (timerRef.current !== undefined) window.clearTimeout(timerRef.current);
-    };
-  }, []);
-
-  const expression: Expression = surprised ? "surprised" : hover ? "wink" : "theme";
   const label = mounted ? (isDark ? "切换为浅色" : "切换为深色") : "切换深浅主题";
 
   return (
     <button
       type="button"
-      onClick={(e) => {
-        setSurprised(true);
-        if (timerRef.current !== undefined) window.clearTimeout(timerRef.current);
-        timerRef.current = window.setTimeout(() => setSurprised(false), 650);
-        toggle(originFromEvent(e));
-      }}
-      onPointerEnter={() => setHover(true)}
-      onPointerLeave={() => setHover(false)}
-      className="flex h-9 items-center gap-1.5 rounded-full py-1 pr-2.5 pl-1.5 transition-colors hover:bg-[var(--hover)]"
+      onClick={(e) => toggle(originFromEvent(e))}
+      className="grid h-9 w-9 place-items-center rounded-full transition-colors hover:bg-[var(--hover)] hover:text-[var(--ink-1)]"
+      style={{ color: "var(--ink-2)" }}
       aria-label={label}
       title={label}
     >
-      <LingduHead size={24} expression={expression} preloadAll />
-      <span className="inline-flex" style={{ color: "var(--ink-2)" }}>
-        <span className="dark:hidden">
-          <IconSun size={14.5} />
-        </span>
-        <span className="hidden dark:inline-flex">
-          <IconMoon size={14.5} />
-        </span>
+      <span className="dark:hidden">
+        <IconSun size={17} />
+      </span>
+      <span className="hidden dark:inline-flex">
+        <IconMoon size={17} />
       </span>
     </button>
   );
 }
+
+/** 兼容旧导出名 */
+export const MascotThemeToggle = ThemeToggle;
 
 const NAV = [
   { href: "/#screens", label: "界面" },
@@ -83,8 +66,8 @@ export function SiteNav() {
   return (
     <header ref={headerRef} className="site-nav-bar">
       <div className="mx-auto flex h-[58px] max-w-[1120px] items-center gap-6 px-5">
-        <Link href="/" className="flex items-center gap-2" aria-label="LinDo 首页" onClick={() => setMenuOpen(false)}>
-          <LingduHead size={28} />
+        <Link href="/" className="flex items-center gap-2.5" aria-label="LinDo 首页" onClick={() => setMenuOpen(false)}>
+          <LindoEmblem size={26} />
           <Wordmark size={18} />
         </Link>
         <nav className="hidden items-center gap-0.5 md:flex" aria-label="主导航">
@@ -99,7 +82,7 @@ export function SiteNav() {
             </Link>
           ))}
         </nav>
-        <div className="ml-auto flex items-center gap-1.5">
+        <div className="ml-auto flex items-center gap-1">
           <a
             href={SITE.repo}
             target="_blank"
@@ -110,8 +93,8 @@ export function SiteNav() {
           >
             <IconGitHub size={18.5} />
           </a>
-          <MascotThemeToggle />
-          <Link href="/#download" className="btn-primary ml-1 hidden !h-[34px] !px-4 !text-[13.5px] sm:inline-flex">
+          <ThemeToggle />
+          <Link href="/#download" className="btn-primary ml-1.5 hidden !h-[34px] !px-4 !text-[13.5px] sm:inline-flex">
             下载
           </Link>
           <button

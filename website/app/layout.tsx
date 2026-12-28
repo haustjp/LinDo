@@ -7,7 +7,7 @@ import { AccentProvider } from "@/components/theme";
 import { assetPath, SITE } from "@/lib/site";
 import "./globals.css";
 
-const shareImage = `${SITE.url}/og.png?v=20261214-1.1.62`;
+const shareImage = `${SITE.url}/og.png?v=20261228-1.2.0`;
 
 const inter = Inter({ subsets: ["latin"], variable: "--font-inter", display: "swap" });
 

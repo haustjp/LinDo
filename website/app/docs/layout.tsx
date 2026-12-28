@@ -9,7 +9,9 @@ import "nextra-theme-docs/style.css";
 const logo = (
   <span style={{ display: "inline-flex", alignItems: "center", gap: 8, fontWeight: 600, fontSize: 16.5, letterSpacing: "-0.02em" }}>
     {/* eslint-disable-next-line @next/next/no-img-element */}
-    <img src={assetPath("/brand/lindo-mark.svg")} alt="" width={26} height={26} />
+    <img src={assetPath("/brand/emblem-ceramic.svg")} alt="" width={24} height={24} className="dark:hidden" />
+    {/* eslint-disable-next-line @next/next/no-img-element */}
+    <img src={assetPath("/brand/emblem-amber.svg")} alt="" width={24} height={24} className="hidden dark:block" />
     <span>
       Lin<span style={{ color: "var(--logo-do, #e07b08)" }}>Do</span>
     </span>
