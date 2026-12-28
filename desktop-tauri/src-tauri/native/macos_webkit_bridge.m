@@ -2745,7 +2745,10 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
             clearAccountSubdomains(dataStore, ^{ sendReply(callback, request, @{}, nil); });
         } else if ([method isEqualToString:@"openBrowser"]) {
             NSURL *url = [NSURL URLWithString:p[@"url"] ?: @""];
-            BOOL valid = [url.scheme isEqualToString:@"https"] && isForumHost(url.host);
+            BOOL allowExternal = [p[@"allowExternal"] boolValue];
+            BOOL valid = ([url.scheme isEqualToString:@"https"] && isForumHost(url.host)) ||
+                         (allowExternal && url.host.length > 0 &&
+                          ([url.scheme isEqualToString:@"https"] || [url.scheme isEqualToString:@"http"]));
             if (!valid) {
                 sendReply(callback, request, nil, @"Invalid browser URL");
                 return;

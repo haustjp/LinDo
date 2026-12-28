@@ -37,6 +37,31 @@ use windows_core::{Interface, HSTRING, PCWSTR, PWSTR};
 const BRIDGE_WINDOW_LABEL: &str = "lindo-bridge-host";
 const BROWSER_WINDOW_LABEL: &str = "lindo-forum-browser";
 
+/// 当前内置浏览器窗口的真实域名。窗口标题始终带域名前缀，
+/// 防止外站用伪造页面标题冒充 LINUX DO 授权页。
+static BROWSER_CURRENT_HOST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+fn remember_browser_host(url: &Url) {
+    if let Some(host) = url.host_str() {
+        if let Ok(mut current) = BROWSER_CURRENT_HOST.lock() {
+            *current = host.to_ascii_lowercase();
+        }
+    }
+}
+
+fn browser_title_with_host(title: &str) -> String {
+    let host = BROWSER_CURRENT_HOST
+        .lock()
+        .map(|h| h.clone())
+        .unwrap_or_default();
+    if host.is_empty() || title == host || title.starts_with(&format!("{host} ")) {
+        title.to_string()
+    } else {
+        format!("{host} — {title}")
+    }
+}
+
+
 static VERIFY_CANCELLED: AtomicBool = AtomicBool::new(false);
 static MAIN_STATUS: AtomicU64 = AtomicU64::new(0);
 static DOCUMENT_PENDING: AtomicBool = AtomicBool::new(false);
@@ -298,6 +323,9 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
     let load_host = app.clone();
     builder
         .on_navigation(move |url| {
+            if window_label == BROWSER_WINDOW_LABEL {
+                remember_browser_host(url);
+            }
             if !matches!(url.scheme(), "discourse" | "lindo")
                 || !matches!(url.host_str(), Some("auth_redirect" | "qr-login"))
             {
@@ -650,6 +678,7 @@ fn open_or_reuse_browser_window(
         (1120.0, 780.0, 720.0, 520.0)
     };
     let initial_title = target_url.host_str().unwrap_or("linux.do").to_string();
+    remember_browser_host(&target_url);
     if let Some(existing) = app.get_webview_window(BROWSER_WINDOW_LABEL) {
         set_window_memory_low(&existing, false);
         let _ = existing.set_theme(Some(theme));
@@ -679,7 +708,7 @@ fn open_or_reuse_browser_window(
     .on_document_title_changed(|window, title| {
         let clean = title.trim();
         if !clean.is_empty() {
-            let _ = window.set_title(clean);
+            let _ = window.set_title(&browser_title_with_host(clean));
         }
     })
     .on_new_window(move |url, _features| {
@@ -1090,7 +1119,14 @@ pub async fn native_call(
             let parsed: Url = raw_url
                 .parse()
                 .map_err(|_| "无效的社区链接".to_string())?;
-            if parsed.scheme() != "https" || !is_forum_host(parsed.host_str()) {
+            let allow_external = params
+                .get("allowExternal")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let forum_url = parsed.scheme() == "https" && is_forum_host(parsed.host_str());
+            let external_url =
+                allow_external && matches!(parsed.scheme(), "https" | "http") && parsed.host_str().is_some();
+            if !forum_url && !external_url {
                 return Err("仅允许在内置浏览器打开 linux.do 域名".to_string());
             }
             let dark = params.get("dark").and_then(|v| v.as_bool()).unwrap_or(true);
