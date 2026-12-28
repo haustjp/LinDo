@@ -1,16 +1,20 @@
 package do_.linux.lindo.core.site
 
-/**
- * Pure floor-resume plan returned by [resolveTopicOpenFloor].
- */
+import do_.linux.lindo.core.MonotonicPersistGate
+import do_.linux.lindo.core.NativeLindoCoreBridge
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.put
+
 data class TopicOpenFloorPlan(
     val targetFloor: Int?,
     val resumedFromHistory: Boolean
 )
 
-/**
- * Lightweight geometry snapshot of a visible post row inside `TopicDetailScreen`'s `LazyColumn`.
- */
 data class VisibleFloorSlice(
     val floor: Int,
     val offsetPx: Int,
@@ -18,142 +22,129 @@ data class VisibleFloorSlice(
 )
 
 /**
- * Persistent LRU store recording the exact last-viewed floor per topic (`topicId -> postNumber`),
- * so re-entering a long topic on Android (or desktop) resumes right where the reader left off
- * even after closing the topic or restarting the app (GitHub #3).
- *
- * Unlike `LinuxDoRepository.getServerConfirmedReadFloor` (which tracks the monotonic max floor
- * acknowledged by Discourse for unread-dot fading), this store preserves the exact reading anchor:
- * scrolling down from #1 to #42 saves #42, scrolling back up to #18 saves #18, and returning all
- * the way to #1 saves #1 so the reader is never yanked back down unexpectedly.
+ * Thin Kotlin facade over `crates/lindo-core`'s canonical `TopicLastViewedFloorStoreState`.
  */
 object TopicLastViewedFloorStore {
     internal const val MAX_ENTRIES = 500
     private val lock = Any()
-    private val floorsByTopic = LinkedHashMap<Int, Int>(64, 0.75f, true)
-    private var dirty = false
+    private val persistGate = MonotonicPersistGate()
 
     @Volatile
     var onPersist: ((String) -> Unit)? = null
 
-    fun record(topicId: Int, floor: Int): Boolean {
+    private fun persistSafe(epoch: Long, encoded: String) {
+        persistGate.persistIfLatest(epoch, encoded, onPersist)
+    }
+
+    fun record(topicId: Int, floor: Int, explicit: Boolean = true): Boolean {
         if (topicId <= 0 || floor <= 0) return false
-        synchronized(lock) {
-            val prev = floorsByTopic[topicId]
-            if (prev == floor) return false
-            floorsByTopic.remove(topicId)
-            floorsByTopic[topicId] = floor
-            while (floorsByTopic.size > MAX_ENTRIES) {
-                val eldest = floorsByTopic.entries.iterator()
-                if (!eldest.hasNext()) break
-                eldest.next()
-                eldest.remove()
-            }
-            dirty = true
-            return true
+        return synchronized(lock) {
+            // Do NOT bump `persistGate` here: `record()` only marks dirty in memory until
+            // `flushPendingPersist()` runs; bumping without persisting would cause a concurrent
+            // `clear(persist = true)` / `restore(..., persistNow = true)` disk write to be dropped.
+            NativeLindoCoreBridge.callSyncBool(
+                "ug_floor_record",
+                buildJsonObject {
+                    put("topicId", topicId)
+                    put("floor", floor)
+                    // Match v1.1.76 LinkedHashMap(accessOrder = true): promote to MRU on same
+                    // floor without dirtying disk state.
+                    put("touchOnSame", true)
+                    put("explicit", explicit)
+                }
+            )
         }
     }
 
     fun get(topicId: Int): Int? {
         if (topicId <= 0) return null
-        synchronized(lock) {
-            return floorsByTopic[topicId]
-        }
+        return NativeLindoCoreBridge.callSyncNullableInt(
+            "ug_floor_get",
+            buildJsonObject { put("topicId", topicId) }
+        )
     }
 
     fun remove(topicId: Int, persistNow: Boolean = false) {
         if (topicId <= 0) return
-        val removed = synchronized(lock) {
-            if (floorsByTopic.remove(topicId) != null) {
-                dirty = true
-                true
-            } else {
-                false
+        var myEpoch = 0L
+        val persisted = synchronized(lock) {
+            val res = NativeLindoCoreBridge.callSyncObjectOrNull(
+                "ug_floor_remove",
+                buildJsonObject {
+                    put("topicId", topicId)
+                    put("persistNow", persistNow)
+                }
+            ) ?: return@synchronized null
+            val out = (res["persisted"]?.takeUnless { it is JsonNull } as? JsonPrimitive)?.contentOrNull
+            if (out != null) {
+                myEpoch = persistGate.bump()
             }
+            out
         }
-        if (removed && persistNow) {
-            flushPendingPersist()
+        if (persisted != null) {
+            persistSafe(myEpoch, persisted)
         }
     }
 
     fun clear(persist: Boolean = true) {
-        val snapshot = synchronized(lock) {
-            val hadData = floorsByTopic.isNotEmpty() || dirty
-            floorsByTopic.clear()
-            dirty = false
-            if (persist && hadData) "" else null
+        var myEpoch = 0L
+        val persisted = synchronized(lock) {
+            myEpoch = persistGate.bump()
+            val res = NativeLindoCoreBridge.callSyncObjectOrNull(
+                "ug_floor_clear",
+                buildJsonObject { put("persist", persist) }
+            ) ?: return@synchronized null
+            (res["persisted"]?.takeUnless { it is JsonNull } as? JsonPrimitive)?.contentOrNull
         }
-        if (snapshot != null) {
-            onPersist?.invoke(snapshot)
+        if (persisted != null) {
+            persistSafe(myEpoch, persisted)
         }
     }
 
-    fun export(): String = synchronized(lock) {
-        floorsByTopic.entries.joinToString(",") { (tid, floor) -> "$tid:$floor" }
-    }
+    fun export(): String = NativeLindoCoreBridge.callSyncString("ug_floor_export")
 
-    fun restore(encoded: String?) {
+    fun restore(encoded: String?, persistNow: Boolean = false) {
+        var myEpoch = 0L
         synchronized(lock) {
-            floorsByTopic.clear()
-            dirty = false
-            val raw = encoded?.trim().orEmpty()
-            if (raw.isEmpty()) return
-            for (token in raw.split(',')) {
-                val sep = token.indexOf(':')
-                if (sep <= 0) continue
-                val tid = token.substring(0, sep).trim().toIntOrNull() ?: continue
-                val floor = token.substring(sep + 1).trim().toIntOrNull() ?: continue
-                if (tid <= 0 || floor <= 0) continue
-                floorsByTopic.remove(tid)
-                floorsByTopic[tid] = floor
-                while (floorsByTopic.size > MAX_ENTRIES) {
-                    val eldest = floorsByTopic.entries.iterator()
-                    if (!eldest.hasNext()) break
-                    eldest.next()
-                    eldest.remove()
-                }
-            }
+            myEpoch = persistGate.bump()
+            NativeLindoCoreBridge.callSync(
+                "ug_floor_restore",
+                buildJsonObject { put("encoded", encoded?.let(::JsonPrimitive) ?: JsonNull) }
+            )
+        }
+        if (persistNow) {
+            persistSafe(myEpoch, encoded.orEmpty())
         }
     }
 
     fun flushPendingPersist() {
-        val snapshot = synchronized(lock) {
-            if (!dirty) return
-            dirty = false
-            floorsByTopic.entries.joinToString(",") { (tid, floor) -> "$tid:$floor" }
+        var myEpoch = 0L
+        val persisted = synchronized(lock) {
+            val res = NativeLindoCoreBridge.callSyncObjectOrNull("ug_floor_flush_persist")
+                ?: return@synchronized null
+            val out = (res["persisted"]?.takeUnless { it is JsonNull } as? JsonPrimitive)?.contentOrNull
+            if (out != null) {
+                myEpoch = persistGate.bump()
+            }
+            out
         }
-        onPersist?.invoke(snapshot)
+        if (persisted != null) {
+            persistSafe(myEpoch, persisted)
+        }
     }
 
     internal fun resetForTest() {
         synchronized(lock) {
-            floorsByTopic.clear()
-            dirty = false
+            persistGate.bump()
+            onPersist = null
+            NativeLindoCoreBridge.callSync(
+                "ug_floor_clear",
+                buildJsonObject { put("persist", false) }
+            )
         }
-        onPersist = null
     }
 }
 
-private fun clampResumeFloor(floor: Int, topicHighestPostNumber: Int): Int? {
-    val clamped = if (topicHighestPostNumber > 1) {
-        floor.coerceIn(1, topicHighestPostNumber)
-    } else {
-        floor.coerceAtLeast(1)
-    }
-    return clamped.takeIf { it > 1 }
-}
-
-/**
- * Resolves the target floor when opening a topic:
- * 1. Explicit target floor (notifications, quote jumps, deep links, drafts) ALWAYS wins.
- * 2. Manual retry / cache bypass refreshes cleanly without hijacking floor.
- * 3. Active multi-tab in-memory floor (`openTabFloor`) wins when `keepOpenTopics` is active.
- * 4. If `rememberReadingFloor` is enabled:
- *    - Prefer local exact last-viewed floor (`localLastViewedFloor`); note that a recorded `1`
- *      explicitly means the reader scrolled back to OP and must NOT be overridden by a higher
- *      server `last_read_post_number`.
- *    - Otherwise (first open on this device), fall back to `serverLastReadFloor` if `> 1`.
- */
 internal fun resolveTopicOpenFloor(
     explicitTargetFloor: Int?,
     isManualRetry: Boolean,
@@ -164,43 +155,25 @@ internal fun resolveTopicOpenFloor(
     serverLastReadFloor: Int?,
     topicHighestPostNumber: Int
 ): TopicOpenFloorPlan {
-    val explicit = explicitTargetFloor?.takeIf { it > 0 }
-    if (explicit != null) {
-        return TopicOpenFloorPlan(targetFloor = explicit, resumedFromHistory = false)
-    }
-    if (isManualRetry || bypassCache) {
-        return TopicOpenFloorPlan(targetFloor = null, resumedFromHistory = false)
-    }
-    val tabFloor = openTabFloor?.takeIf { it > 1 }
-    if (tabFloor != null) {
-        return TopicOpenFloorPlan(
-            targetFloor = clampResumeFloor(tabFloor, topicHighestPostNumber),
-            resumedFromHistory = false
-        )
-    }
-    if (!rememberReadingFloor) {
-        return TopicOpenFloorPlan(targetFloor = null, resumedFromHistory = false)
-    }
-    if (localLastViewedFloor != null) {
-        if (localLastViewedFloor <= 1) {
-            return TopicOpenFloorPlan(targetFloor = null, resumedFromHistory = false)
+    val res = NativeLindoCoreBridge.callSyncObject(
+        "ug_floor_resolve_open",
+        buildJsonObject {
+            put("explicitTargetFloor", explicitTargetFloor?.let(::JsonPrimitive) ?: JsonNull)
+            put("isManualRetry", isManualRetry)
+            put("bypassCache", bypassCache)
+            put("openTabFloor", openTabFloor?.let(::JsonPrimitive) ?: JsonNull)
+            put("rememberReadingFloor", rememberReadingFloor)
+            put("localLastViewedFloor", localLastViewedFloor?.let(::JsonPrimitive) ?: JsonNull)
+            put("serverLastReadFloor", serverLastReadFloor?.let(::JsonPrimitive) ?: JsonNull)
+            put("topicHighestPostNumber", topicHighestPostNumber)
         }
-        val target = clampResumeFloor(localLastViewedFloor, topicHighestPostNumber)
-        return TopicOpenFloorPlan(targetFloor = target, resumedFromHistory = target != null)
-    }
-    val serverFloor = serverLastReadFloor?.takeIf { it > 1 }
-    if (serverFloor != null) {
-        val target = clampResumeFloor(serverFloor, topicHighestPostNumber)
-        return TopicOpenFloorPlan(targetFloor = target, resumedFromHistory = target != null)
-    }
-    return TopicOpenFloorPlan(targetFloor = null, resumedFromHistory = false)
+    )
+    return TopicOpenFloorPlan(
+        targetFloor = (res["targetFloor"]?.takeUnless { it is JsonNull } as? JsonPrimitive)?.intOrNull,
+        resumedFromHistory = (res["resumedFromHistory"] as? JsonPrimitive)?.booleanOrNull ?: false
+    )
 }
 
-/**
- * Computes the reader's visual anchor floor from the visible `LazyColumn` post rows.
- * Skips a tiny trailing sliver of a previous post peeking at the top edge so re-entering
- * lands directly on the post that actually occupied the viewport.
- */
 internal fun resolveAnchorVisibleFloor(
     firstVisibleItemIndex: Int,
     firstVisibleItemScrollOffset: Int,
@@ -208,24 +181,21 @@ internal fun resolveAnchorVisibleFloor(
     visiblePostSlices: List<VisibleFloorSlice>,
     viewportStartOffset: Int = 0
 ): Int? {
+    // M1: Pure zero-allocation Kotlin math on Compose scroll frame (eliminates 60fps JNI JSON round-trips).
     if (firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset == 0 && firstLoadedFloor == 1) {
         return 1
     }
     if (visiblePostSlices.isEmpty()) {
         return if (firstVisibleItemIndex == 0 && firstLoadedFloor == 1) 1 else null
     }
-    // Skip items that are completely above `viewportStartOffset` (e.g. tucked behind top
-    // `contentPadding` / floating header bar) or only show a tiny trailing sliver at the top edge.
+    val lastIdx = visiblePostSlices.lastIndex
     for (i in visiblePostSlices.indices) {
         val slice = visiblePostSlices[i]
+        if (i == lastIdx) return slice.floor
         val visiblePx = (slice.offsetPx + slice.sizePx) - viewportStartOffset
-        val hasNext = i < visiblePostSlices.lastIndex
-        if (!hasNext) return slice.floor
         if (visiblePx <= 0) continue
-        val sliverThresholdPx = if (slice.sizePx > 0) minOf(slice.sizePx / 3, 48) else 0
-        if (visiblePx >= sliverThresholdPx) {
-            return slice.floor
-        }
+        val threshold = if (slice.sizePx > 0) minOf(slice.sizePx / 3, 48) else 0
+        if (visiblePx >= threshold) return slice.floor
     }
-    return visiblePostSlices.last().floor
+    return visiblePostSlices.lastOrNull()?.floor
 }

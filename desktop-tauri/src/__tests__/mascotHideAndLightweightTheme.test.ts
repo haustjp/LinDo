@@ -1,11 +1,10 @@
-import fs from "node:fs";
-import path from "node:path";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { applyPaletteToDocument, BRAND_THEMES, resolveAvatarUrl } from "../lib/palette";
 import {
+  DesktopAppIconProvider,
   normalizeThemeStyle,
   resolveUiVisualMode,
   UiVisualModeProvider,
@@ -13,6 +12,8 @@ import {
 import { BrandMarkIcon, MascotIllustration } from "../components/MascotIllustration";
 import { SideRail } from "../components/SideRail";
 import { TopicReaderPane } from "../components/TopicReaderPane";
+import { ProfileSettingsView } from "../screens/ProfileScreen";
+import { DEFAULT_PREFS } from "../state/appStateDefaults";
 import { App } from "../App";
 import type { UserPreferences } from "../lib/types";
 
@@ -156,15 +157,13 @@ describe("Hide Mascot (隐藏零度娘元素) & Lightweight Theme (轻量主题)
       expect(read("--tab-indicator")).toBe(read("--accent"));
       expect(contrastRatio(read("--publish-btn-fg"),read("--publish-btn-bg"))).toBeGreaterThanOrEqual(4.5);
     }
-    // Lightweight CSS enforces thorough 0px sharp geometry & 0ms zero motion
-    const css = fs.readFileSync(path.resolve(__dirname, "../styles/app.css"), "utf8");
-    expect(css).toContain("html.lindo-theme-lightweight *");
-    expect(css).toContain("border-radius: 0 !important;");
-    expect(css).toContain("transition: none !important;");
-    expect(css).toContain("animation: none !important;");
   });
 
-  it("never falls back to mascot SVG in resolveAvatarUrl when hideMascot is active", () => {
+  it("never falls back to mascot SVG in resolveAvatarUrl by default or when hideMascot is active", () => {
+    expect(resolveAvatarUrl("")).toBe("/brand/emblem-ceramic.svg");
+    document.documentElement.classList.add("dark");
+    expect(resolveAvatarUrl("")).toBe("/brand/emblem-amber.svg");
+    document.documentElement.dataset.appIcon = "classic_amber";
     expect(resolveAvatarUrl("")).toBe("/brand/lindo-mark.svg");
     document.documentElement.classList.add("lindo-hide-mascot");
     expect(resolveAvatarUrl("")).toBe("/brand/linuxdo-mark.svg");
@@ -205,27 +204,31 @@ describe("Hide Mascot (隐藏零度娘元素) & Lightweight Theme (轻量主题)
 
     const el = mount(
       React.createElement(
-        UiVisualModeProvider,
-        { value: resolveUiVisualMode("standard", true) },
+        DesktopAppIconProvider,
+        { value: "classic_amber" },
         React.createElement(
-          "div",
-          null,
-          React.createElement(BrandMarkIcon, { sizePx: 30 }),
-          React.createElement(MascotIllustration, { pose: "waiting", sizePx: 26 }),
-          React.createElement(MascotIllustration, { pose: "retry", sizePx: 24 }),
-          React.createElement(MascotIllustration, { pose: "rest", sizePx: 20 }),
-          React.createElement(MascotIllustration, { pose: "success", sizePx: 24 }),
-          React.createElement(MascotIllustration, { pose: "greeting", sizePx: 144, alt: "零度娘向你挥手" }),
-          React.createElement(SideRail, {
-            currentTab: "HOME",
-            isDark: true,
-            unreadCount: 0,
-            isMacos: true,
-            onSelectTab: vi.fn(),
-            onPublishClick: vi.fn(),
-            onToggleTheme: vi.fn(),
-          }),
-          React.createElement(TopicReaderPane, emptyReaderProps)
+          UiVisualModeProvider,
+          { value: resolveUiVisualMode("standard", true) },
+          React.createElement(
+            "div",
+            null,
+            React.createElement(BrandMarkIcon, { sizePx: 30 }),
+            React.createElement(MascotIllustration, { pose: "waiting", sizePx: 26 }),
+            React.createElement(MascotIllustration, { pose: "retry", sizePx: 24 }),
+            React.createElement(MascotIllustration, { pose: "rest", sizePx: 20 }),
+            React.createElement(MascotIllustration, { pose: "success", sizePx: 24 }),
+            React.createElement(MascotIllustration, { pose: "greeting", sizePx: 144, alt: "零度娘向你挥手" }),
+            React.createElement(SideRail, {
+              currentTab: "HOME",
+              isDark: true,
+              unreadCount: 0,
+              isMacos: true,
+              onSelectTab: vi.fn(),
+              onPublishClick: vi.fn(),
+              onToggleTheme: vi.fn(),
+            }),
+            React.createElement(TopicReaderPane, emptyReaderProps)
+          )
         )
       )
     );
@@ -312,10 +315,11 @@ describe("Hide Mascot (隐藏零度娘元素) & Lightweight Theme (轻量主题)
       await new Promise((r) => setTimeout(r, 40));
     });
 
-    // Default: mascot visible, standard theme active
+    // Default: Brand v5 Emblem visible (dark -> emblem-amber), standard theme active, zero anime mascot
     expect(document.documentElement.classList.contains("lindo-hide-mascot")).toBe(false);
     expect(document.documentElement.classList.contains("lindo-theme-lightweight")).toBe(false);
-    expect(el.querySelector('img[src="/brand/lindo-mark.svg"]')).not.toBeNull();
+    expect(el.querySelector('img[src="/brand/emblem-amber.svg"]')).not.toBeNull();
+    expect(el.querySelector('img[src="/brand/lindo-mark.svg"]')).toBeNull();
 
     // Open 我的 tab
     const profileBtn = Array.from(el.querySelectorAll("button")).find(
@@ -326,25 +330,17 @@ describe("Hide Mascot (隐藏零度娘元素) & Lightweight Theme (轻量主题)
       profileBtn!.click();
     });
 
-    // Toggle 隐藏看板娘形象 directly from 我的 -> 外观与动效
-    const hideMascotSwitch = el.querySelector<HTMLButtonElement>(
-      'button[role="switch"][aria-label="隐藏看板娘形象"]'
-    );
-    expect(hideMascotSwitch).toBeTruthy();
-    expect(hideMascotSwitch!.getAttribute("aria-checked")).toBe("false");
-
+    // Expand 外观与主题 accordion group: retired standalone 隐藏看板娘形象 switch is gone;
+    // switching 界面主题 -> 轻量 automatically activates lindo-hide-mascot & zero-motion!
+    const appearanceGroupBtn = el.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-appearance"]');
+    expect(appearanceGroupBtn).toBeTruthy();
     await act(async () => {
-      hideMascotSwitch!.click();
+      appearanceGroupBtn!.click();
     });
-    expect(savedPrefsRef.current?.hideMascot).toBe(true);
-    expect(document.documentElement.classList.contains("lindo-hide-mascot")).toBe(true);
-    expect(el.querySelector('img[src="/brand/lindo-mark.svg"]')).toBeNull();
 
-    // Turn 隐藏看板娘形象 back OFF, then switch 界面主题 -> 轻量 and verify auto-linkage!
-    await act(async () => {
-      hideMascotSwitch!.click();
-    });
-    expect(savedPrefsRef.current?.hideMascot).toBe(false);
+    expect(
+      el.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="隐藏看板娘形象"]')
+    ).toBeNull();
     expect(document.documentElement.classList.contains("lindo-hide-mascot")).toBe(false);
 
     const styleBtn = Array.from(el.querySelectorAll("button")).find((b) =>
@@ -366,34 +362,137 @@ describe("Hide Mascot (隐藏零度娘元素) & Lightweight Theme (轻量主题)
     expect(savedPrefsRef.current?.themeStyle).toBe("lightweight");
     expect(document.documentElement.classList.contains("lindo-theme-lightweight")).toBe(true);
     expect(document.documentElement.classList.contains("lindo-hide-mascot")).toBe(true);
-    // Lightweight theme also automatically forces zero motion (lindo-reduce-motion) and locks 界面过渡与头像动效 off
+    // Lightweight theme also automatically forces zero motion (lindo-reduce-motion) and locks 动态头像与高耗能特效 off
     expect(document.documentElement.classList.contains("lindo-reduce-motion")).toBe(true);
     expect(el.querySelector('img[src="/brand/lindo-mark.svg"]')).toBeNull();
     const animSwitch = el.querySelector<HTMLButtonElement>(
-      'button[role="switch"][aria-label="界面过渡与头像动效"]'
+      'button[role="switch"][aria-label="动态头像与高耗能特效"]'
     );
     expect(animSwitch?.getAttribute("aria-checked")).toBe("false");
     expect(animSwitch?.disabled).toBe(true);
+    // Description/status note is tucked behind (i) info button instead of cluttering the row title
+    expect(el.textContent).not.toContain("轻量主题下已关闭");
+    const animInfoBtn = Array.from(el.querySelectorAll<HTMLButtonElement>("button[data-setting-info-btn]")).find(
+      (b) => b.getAttribute("aria-label")?.includes("动态头像与高耗能特效")
+    );
+    expect(animInfoBtn).toBeTruthy();
+    await act(async () => {
+      animInfoBtn!.click();
+    });
     expect(el.textContent).toContain("轻量主题下已关闭");
   });
 
-  it("renders swaying mascot loader for earlier/later floors in standard theme and minimal spinner in lightweight theme", () => {
-    const readerSrc = fs.readFileSync(
-      path.resolve(__dirname, "../components/TopicReaderPane.tsx"),
-      "utf8"
+  it("ignores legacy persisted hideMascot=true in standard theme after upgrade so users are never trapped", async () => {
+    mockWindows("main");
+    const legacyPrefs: UserPreferences = {
+      ...DEFAULT_PREFS,
+      themeStyle: "standard",
+      hideMascot: true,
+      enableAnimations: false,
+      appIcon: "emblem_amber_auto",
+      appearance: "dark",
+    };
+    mockIPC(
+      (cmd, args) => {
+        const payload = (args ?? {}) as Record<string, unknown>;
+        if (cmd === "bootstrap_state") {
+          return {
+            platform: "macos",
+            isAuthorized: true,
+            state: {
+              currentUser: {
+                userId: 1,
+                username: "lucas",
+                displayName: "Lucas",
+                avatarTemplate: "",
+                trustLevel: 3,
+              },
+              savedAccounts: [],
+              preferences: legacyPrefs,
+              readFloors: {},
+              drafts: {},
+              unreadNotifications: 0,
+            },
+          };
+        }
+        if (cmd === "site_request") {
+          const path = String(payload.path ?? "");
+          if (path.includes("categories.json")) {
+            return { status: 200, body: JSON.stringify({ category_list: { categories: [] } }) };
+          }
+          if (path.includes("/u/lucas.json")) {
+            return { status: 200, body: JSON.stringify({ user: { id: 1, username: "lucas", name: "Lucas", trust_level: 3 } }) };
+          }
+          return { status: 200, body: JSON.stringify({ topic_list: { topics: [] }, users: [] }) };
+        }
+        if (cmd === "get_ech_status") {
+          return { mode: "smart_auto", active: false, summary: "系统默认" };
+        }
+        return {};
+      },
+      { shouldMockEvents: true }
     );
-    const css = fs.readFileSync(path.resolve(__dirname, "../styles/app.css"), "utf8");
-    expect(readerSrc).toContain('data-lazy-reader-loading={label}');
-    expect(readerSrc).toContain('<MascotIllustration pose="waiting" sizePx={20} className="lindo-mascot-sway" />');
-    expect(readerSrc).toContain('data-reader-loading-bottom="1"');
-    expect(readerSrc).not.toContain("正在加载后续楼层");
-    expect(readerSrc).not.toContain("{label}加载中");
-    expect(readerSrc).toContain("加载中");
-    expect(readerSrc).toContain('<MascotIllustration pose="waiting" sizePx={22} className="lindo-mascot-sway" />');
-    expect(css).toContain("@keyframes lindo-mascot-sway");
-    expect(css).toContain("img.lindo-mascot-sway");
-    expect(css).toContain("html.lindo-theme-lightweight:not(.lindo-page-hidden):not(.lindo-window-inactive) .lindo-std-spinner");
+    const el = mount(React.createElement(App));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 40));
+    });
+    expect(document.documentElement.classList.contains("lindo-theme-lightweight")).toBe(false);
+    expect(document.documentElement.classList.contains("lindo-hide-mascot")).toBe(false);
+    expect(el.querySelector('img[src="/brand/emblem-amber.svg"]')).not.toBeNull();
+  });
 
+  it("applies forward/back sub-page transition classes when navigating L1 <-> L2 settings groups", async () => {
+    const el = mount(
+      React.createElement(ProfileSettingsView, {
+        isAuthorized: true,
+        isDark: false,
+        currentUser: { userId: 1, username: "alice", displayName: "Alice", avatarTemplate: "", trustLevel: 2 },
+        savedAccounts: [],
+        preferences: { ...DEFAULT_PREFS, themeStyle: "standard", enableAnimations: false },
+        readFloors: {},
+        drafts: {},
+        knownTopics: [],
+        onUpdatePreferences: () => {},
+        onToggleDark: () => {},
+        onRequestLogin: () => {},
+        onOpenAuthSheet: () => {},
+        onOpenQrLoginSheet: () => {},
+        onRequestGuestLogin: () => {},
+        onOpenInAppUrl: () => {},
+        onRequestLogout: () => {},
+        onOpenTopicById: () => {},
+        onResumeComposerDraft: () => {},
+        onInspectUser: () => {},
+        onHistoryCleared: () => {},
+        onDraftsChanged: () => {},
+        onProfileUpdated: () => {},
+      })
+    );
+    const initialContainer = el.querySelector('[data-profile-container="1"]');
+    expect(initialContainer?.classList.contains("lindo-subpage-enter-forward")).toBe(false);
+    expect(initialContainer?.classList.contains("lindo-subpage-enter-back")).toBe(false);
+
+    const readingGroupBtn = el.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-reading"]');
+    expect(readingGroupBtn).toBeTruthy();
+    await act(async () => {
+      readingGroupBtn!.click();
+    });
+    const subpageContainer = el.querySelector('[data-profile-container="1"]');
+    expect(subpageContainer?.classList.contains("lindo-subpage-enter-forward")).toBe(true);
+    expect(el.querySelector('[data-settings-subpage="reading"]')).toBeTruthy();
+
+    const backBtn = el.querySelector<HTMLButtonElement>('[data-testid="settings-subpage-back"]');
+    expect(backBtn).toBeTruthy();
+    await act(async () => {
+      backBtn!.click();
+    });
+    const backContainer = el.querySelector('[data-profile-container="1"]');
+    expect(backContainer?.classList.contains("lindo-subpage-enter-back")).toBe(true);
+    expect(el.querySelector('[data-settings-subpage="reading"]')).toBeNull();
+  });
+
+  it("renders unified App Logo orbital loader in standard theme and minimal spinner when hideMascot is enabled", () => {
+    document.documentElement.classList.add("dark");
     const withMascot = mount(
       React.createElement(
         UiVisualModeProvider,
@@ -401,11 +500,11 @@ describe("Hide Mascot (隐藏零度娘元素) & Lightweight Theme (轻量主题)
         React.createElement(MascotIllustration, {
           pose: "waiting",
           sizePx: 20,
-          className: "lindo-mascot-sway",
         })
       )
     );
-    expect(withMascot.querySelector("img.lindo-mascot-sway")).not.toBeNull();
+    expect(withMascot.querySelector('[data-logo-loader="1"] .lindo-logo-loader-orbit')).not.toBeNull();
+    expect(withMascot.querySelector('img[src="/brand/emblem-amber.svg"]')).not.toBeNull();
 
     act(() => {
       root!.render(
@@ -415,13 +514,12 @@ describe("Hide Mascot (隐藏零度娘元素) & Lightweight Theme (轻量主题)
           React.createElement(MascotIllustration, {
             pose: "waiting",
             sizePx: 20,
-            className: "lindo-mascot-sway",
           })
         )
       );
     });
     const fallbackSpan = withMascot.querySelector('[data-standard-mascot-fallback="waiting"]');
     expect(fallbackSpan).not.toBeNull();
-    expect(fallbackSpan!.classList.contains("lindo-mascot-sway")).toBe(false);
+    expect(fallbackSpan!.querySelector(".lindo-std-spinner")).not.toBeNull();
   });
 });

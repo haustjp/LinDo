@@ -1,13 +1,16 @@
 /**
  * Disciplined Discourse MessageBus live-sync client for real-time notifications,
- * active topic new-reply alerts, and Home feed new-topic indicators.
+ * active topic new-reply alerts, and chat updates.
  *
- * Design guarantees:
- * - Routes through `siteRequest` (shares auth cookies & respects Rust `net_policy` rate limits)
- * - Immediately pauses when window is hidden (`document.hidden`)
- * - Exponential backoff on transient errors / Cloudflare 429 — never hammers linux.do!
+ * Design guarantees (single-track policy owned by `crates/lindo-core` `BridgeEngine::poll_message_bus_isolated`):
+ * - Dynamic discovery of `long_polling_base_url` + `X-Shared-Session-Key` from live Discourse HTML (zero blind probing).
+ * - Dedicated single-flight long-poll lane in Rust Core: never blocks `nav_lock` or starves foreground/background lanes.
+ * - Strictly isolated from `cf_authority`, `api_pacer`, `verify_coord`, and `stickyIp`: never triggers verify modals or 429 storms.
+ * - Instant circuit-breaker on non-challenge 404/405/410 and 3-hit CF suspension, seamlessly falling back to adaptive polling.
+ * - Supports calm hidden-window long-polling on Desktop so OS notifications still fire when minimized/covered.
  */
-import { siteRequest } from "./api";
+import { recordDiagBreadcrumb } from "./diagnostics";
+import { DiscourseClientError, LindoDiscourseClient } from "./LindoDiscourseClient";
 
 export interface MessageBusEvent {
   channel: string;
@@ -18,6 +21,8 @@ export interface MessageBusEvent {
 type ChannelHandler = (data: any, messageId: number) => void;
 
 const MESSAGE_BUS_ID_CHARS = "0123456789abcdefghijklmnopqrstuvwxyz";
+const MIN_LONG_POLL_GAP_MS = 1_500;
+const HIDDEN_LONG_POLL_EXTRA_GAP_MS = 8_000;
 
 export function generateMessageBusClientId(): string {
   const bytes = new Uint8Array(32);
@@ -36,17 +41,32 @@ export function generateMessageBusClientId(): string {
 }
 
 export class DiscourseMessageBusClient {
-  private readonly clientId: string;
+  private clientId: string;
   private readonly handlers = new Map<string, Set<ChannelHandler>>();
   private readonly cursors = new Map<string, number>();
   private running = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private inFlight = false;
+  private sessionGen = 0;
   private consecutiveFailures = 0;
   private endpointUnsupported: boolean;
-  get topicFallbackNeeded(): boolean { return this.endpointUnsupported || this.transientFailures >= 2; }
+  private suspended = false;
+  private liveConfirmed = false;
   private transientFailures = 0;
   private visibilityListenerBound = false;
+
+  get topicFallbackNeeded(): boolean {
+    return (
+      !this.liveConfirmed ||
+      this.endpointUnsupported ||
+      this.suspended ||
+      this.transientFailures >= 2
+    );
+  }
+
+  get isLiveConnected(): boolean {
+    return this.liveConfirmed && !this.endpointUnsupported && !this.suspended;
+  }
 
   constructor(options?: { initialEndpointUnsupported?: boolean }) {
     this.clientId = generateMessageBusClientId();
@@ -60,13 +80,56 @@ export class DiscourseMessageBusClient {
       if (
         !document.hidden &&
         !this.endpointUnsupported &&
+        !this.suspended &&
         this.running &&
         !this.inFlight &&
         this.consecutiveFailures === 0
       ) {
-        this.scheduleNext(1500);
+        this.scheduleNext(1_500);
       }
     });
+  }
+
+  /**
+   * Re-arms a previously CF/transport-suspended MessageBus client after verification passes
+   * or network route recovers (never overrides a confirmed 404 `endpointUnsupported` state).
+   */
+  public onVerifiedOrRecovered(): void {
+    if (this.endpointUnsupported) return;
+    this.suspended = false;
+    this.consecutiveFailures = 0;
+    this.transientFailures = 0;
+    if (this.handlers.size > 0) {
+      if (!this.running) {
+        this.ensureRunning(3_000);
+      } else if (!this.inFlight) {
+        this.scheduleNext(3_000);
+      }
+    }
+  }
+
+  /**
+   * Resets per-session MessageBus state on login/account switch so the new session can re-discover cleanly
+   * with a fresh clientId and generation guard (stale in-flight polls from the previous account are ignored).
+   */
+  public resetForSession(): void {
+    this.stop();
+    this.sessionGen += 1;
+    this.inFlight = false;
+    this.clientId = generateMessageBusClientId();
+    this.endpointUnsupported = false;
+    this.suspended = false;
+    this.liveConfirmed = false;
+    this.consecutiveFailures = 0;
+    this.transientFailures = 0;
+    this.cursors.forEach((_, ch) => this.cursors.set(ch, -1));
+    if (this.handlers.size > 0) {
+      this.ensureRunning(3_500);
+    }
+  }
+
+  public getChannelCursor(channel: string): number | undefined {
+    return this.cursors.get(channel);
   }
 
   public subscribe(channel: string, handler: ChannelHandler, initialCursor = -1): () => void {
@@ -77,7 +140,7 @@ export class DiscourseMessageBusClient {
       this.cursors.set(channel, initialCursor);
     }
     set.add(handler);
-    if (!this.endpointUnsupported) {
+    if (!this.endpointUnsupported && !this.suspended) {
       this.ensureRunning();
     }
     return () => {
@@ -94,16 +157,17 @@ export class DiscourseMessageBusClient {
     };
   }
 
-  private ensureRunning(): void {
+  private ensureRunning(initialDelayMs = 4_500): void {
     this.bindVisibility();
-    if (this.endpointUnsupported || this.running) return;
+    if (this.endpointUnsupported || this.suspended || this.running) return;
     this.running = true;
     this.consecutiveFailures = 0;
-    this.scheduleNext(4500);
+    this.scheduleNext(initialDelayMs);
   }
 
   public stop(): void {
     this.running = false;
+    this.sessionGen += 1;
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
@@ -111,110 +175,142 @@ export class DiscourseMessageBusClient {
   }
 
   private scheduleNext(delayMs: number): void {
-    if (!this.running) return;
+    if (!this.running || this.endpointUnsupported || this.suspended) return;
     if (this.timer) clearTimeout(this.timer);
+    const clamped = Math.max(MIN_LONG_POLL_GAP_MS, Math.round(delayMs));
     this.timer = setTimeout(() => {
       this.timer = null;
       void this.pollOnce();
-    }, delayMs);
+    }, clamped);
   }
 
   private async pollOnce(): Promise<void> {
-    if (!this.running || this.inFlight || this.handlers.size === 0) return;
-    if (typeof document !== "undefined" && document.hidden) {
-      this.scheduleNext(18_000);
+    if (!this.running || this.inFlight || this.handlers.size === 0 || this.endpointUnsupported || this.suspended) {
       return;
     }
+    const isHidden = typeof document !== "undefined" && document.hidden;
 
+    const gen = this.sessionGen;
     this.inFlight = true;
     try {
       const form: Record<string, string> = {};
       for (const [ch, cursor] of this.cursors.entries()) {
         form[ch] = String(cursor);
       }
-      const resp = await siteRequest(
-        `https://linux.do/message-bus/${encodeURIComponent(this.clientId)}/poll?dlp=t`,
-        "POST",
-        form,
-        {
-          "X-Silence-Logger": "true",
-          "Discourse-Background": "true",
-        },
-        { silentDiag: true }
-      );
+      const res = await LindoDiscourseClient.pollMessageBus({
+        clientId: this.clientId,
+        channels: form,
+        foreground: !isHidden,
+      });
 
-      if (resp.status === 200 && resp.body) {
-        let parsed: any = null;
-        try {
-          parsed = JSON.parse(resp.body);
-        } catch {
-          parsed = null;
-        }
-        if (Array.isArray(parsed)) {
-          this.consecutiveFailures = 0;
-          this.transientFailures = 0;
-          for (const msg of parsed) {
-            const ch = String(msg?.channel || "");
-            const mid = Number(msg?.message_id ?? -1);
-            if (!ch) continue;
-            if (ch === "/__status" && msg?.data && typeof msg.data === "object") {
-              for (const [statusCh, statusId] of Object.entries(msg.data)) {
-                const n = Number(statusId);
-                if (this.cursors.has(statusCh) && Number.isFinite(n)) {
-                  this.cursors.set(statusCh, n);
-                }
-              }
-              continue;
-            }
-            if (Number.isFinite(mid) && mid >= 0 && this.cursors.has(ch)) {
-              this.cursors.set(ch, mid);
-            }
-            const subs = this.handlers.get(ch);
-            if (subs) {
-              for (const fn of subs) {
-                try {
-                  fn(msg.data, mid);
-                } catch {
-                  // isolate subscriber exceptions
-                }
-              }
-            }
-          }
-          // Calm 12s cadence keeps updates near-real-time without tripping Cloudflare WAF burst limits
-          this.scheduleNext(12_000);
-          return;
-        }
+      // Discard stale responses after stop()/resetForSession() so previous accounts never pollute new state.
+      if (gen !== this.sessionGen) {
+        return;
       }
 
-      if (
-        resp.status === 404 &&
-        !resp.isChallenge &&
-        !/cf-turnstile|cf_chl_opt|challenge-platform/i.test(resp.body || "")
-      ) {
+      if (res?.unsupported) {
+        this.liveConfirmed = false;
         this.endpointUnsupported = true;
         this.stop();
         return;
       }
+      if (res?.suspended && res?.disabledReason !== "logged_out") {
+        this.liveConfirmed = false;
+        this.suspended = true;
+        this.stop();
+        return;
+      }
 
+      if (typeof res?.liveConfirmed === "boolean") {
+        this.liveConfirmed = res.liveConfirmed;
+      }
+
+      const parsed = res?.messages;
+      if (Array.isArray(parsed)) {
+        if (!res?.deferred) {
+          this.consecutiveFailures = 0;
+          this.transientFailures = 0;
+          if (typeof res?.liveConfirmed !== "boolean") {
+            this.liveConfirmed = true;
+          }
+        }
+        for (const msg of parsed as any[]) {
+          const ch = String(msg?.channel || "");
+          const mid = Number(msg?.message_id ?? -1);
+          if (!ch) continue;
+          if (ch === "/__status" && msg?.data && typeof msg.data === "object") {
+            for (const [statusCh, statusId] of Object.entries(msg.data)) {
+              const n = Number(statusId);
+              if (this.cursors.has(statusCh) && Number.isSafeInteger(n) && n >= 0) {
+                this.cursors.set(statusCh, n);
+              }
+            }
+            continue;
+          }
+          if (Number.isSafeInteger(mid) && mid >= 0 && this.cursors.has(ch)) {
+            this.cursors.set(ch, mid);
+          }
+          if (ch.startsWith("/notification/") && msg?.lindoSuppressedEcho === true) {
+            recordDiagBreadcrumb("MessageBus", `suppressed echo#${mid}`);
+            continue;
+          }
+          const subs = this.handlers.get(ch);
+          if (subs) {
+            for (const fn of subs) {
+              try {
+                fn(msg.data, mid);
+              } catch {
+                // isolate subscriber exceptions
+              }
+            }
+          }
+        }
+        const coreNext = typeof res?.nextDelayMs === "number" && res.nextDelayMs > 0
+          ? res.nextDelayMs
+          : (res?.deferred ? 12_000 : 2_000);
+        const hiddenExtra = isHidden ? HIDDEN_LONG_POLL_EXTRA_GAP_MS : 0;
+        this.scheduleNext(coreNext + hiddenExtra);
+        return;
+      }
+
+      this.liveConfirmed = false;
       this.consecutiveFailures += 1;
-      this.transientFailures = resp.status === 0 || resp.status >= 500 ? this.transientFailures + 1 : 0;
-      const backoff =
-        resp.status === 429 || resp.status === 403
-          ? Math.min(180_000, 45_000 * this.consecutiveFailures)
-          : Math.min(90_000, 18_000 * this.consecutiveFailures);
-      this.scheduleNext(backoff);
-    } catch {
       this.transientFailures += 1;
-      this.consecutiveFailures += 1;
-      this.scheduleNext(Math.min(120_000, 22_000 * this.consecutiveFailures));
+      this.scheduleNext(Math.min(90_000, 18_000 * this.consecutiveFailures));
+    } catch (err) {
+      if (gen !== this.sessionGen) {
+        return;
+      }
+      this.liveConfirmed = false;
+      if (err instanceof DiscourseClientError) {
+        const challengeSignature = /just a moment|cf-challenge|cf_chl_opt|challenge-platform|turnstile|attention required/i.test(
+          `${err.discourseError?.rawError || ""} ${err.message || ""}`
+        );
+        if ((err.status === 404 || err.status === 405 || err.status === 410) && !err.isChallenge && !challengeSignature) {
+          this.endpointUnsupported = true;
+          this.stop();
+          return;
+        }
+        this.consecutiveFailures += 1;
+        this.transientFailures = err.status === 0 || err.status >= 500 ? this.transientFailures + 1 : 0;
+        const backoff =
+          err.status === 429 || err.status === 403 || err.isChallenge
+            ? Math.min(180_000, 60_000 * this.consecutiveFailures)
+            : Math.min(90_000, 20_000 * this.consecutiveFailures);
+        this.scheduleNext(backoff);
+      } else {
+        this.transientFailures += 1;
+        this.consecutiveFailures += 1;
+        this.scheduleNext(Math.min(120_000, 22_000 * this.consecutiveFailures));
+      }
     } finally {
-      this.inFlight = false;
+      if (gen === this.sessionGen) {
+        this.inFlight = false;
+      }
     }
   }
 }
 
-// `linux.do` 将 MessageBus 部署在独立域名 `ping.linux.do`，主域名 `/message-bus/` 恒定返回 404；
-// 与 Android 端（09df02c）对齐，启动即标记不支持，彻底省去冷启动白耗 POST 配额的 404 探测请求。
-export const discourseMessageBus = new DiscourseMessageBusClient({
-  initialEndpointUnsupported: true,
-});
+// Single-track Rust Core dynamically discovers `long_polling_base_url` + `X-Shared-Session-Key`
+// from real Discourse HTML and enforces instant 404 circuit-breaking & 3-hit CF isolation.
+export const discourseMessageBus = new DiscourseMessageBusClient();

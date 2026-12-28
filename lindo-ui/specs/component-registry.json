@@ -1,0 +1,5007 @@
+{
+  "version": "1.0.0",
+  "designLanguage": "../docs/01-visual-language.md",
+  "tokenRoot": "../tokens/",
+  "packages": {
+    "webReact": "@lindo/ui-react",
+    "compose": "do.linux.lindo:lindo-ui-compose",
+    "harmonyArkui": "@lindo/ui-arkui",
+    "iosSwiftui": "LindoUI"
+  },
+  "components": [
+    {
+      "id": "LD-THEME",
+      "name": "ThemeProvider",
+      "tier": "L0-Foundations",
+      "summary": "全端主题根容器：统一分发深/浅色、3 套背景预设、标准/轻量模式、7 套主题色与三层非线性字号缩放。",
+      "tokens": [
+        "canvas",
+        "accent",
+        "radius",
+        "fontScalePresets"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoThemeProvider",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/foundations/LindoThemeProvider.tsx"
+        },
+        "compose": {
+          "symbol": "LindoTheme",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/foundations/LindoTheme.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoThemeProvider",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/foundations/LindoTheme.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoThemeRoot",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Foundations/LindoTheme.swift"
+        }
+      },
+      "antiPatterns": [
+        "在组件内直接硬编码 hex 颜色",
+        "把深色模式简单反相成浅色",
+        "用系统 fontScale 重复二次叠加自定义缩放"
+      ],
+      "props": [
+        "mode?",
+        "preset?",
+        "density?",
+        "brandTheme?",
+        "themePack?",
+        "tokenOverrides?",
+        "icons?",
+        "components?",
+        "transition?",
+        "fontScale?",
+        "reduceMotion?",
+        "syncDocumentRoot?",
+        "children"
+      ]
+    },
+    {
+      "id": "LD-ICON",
+      "name": "Icon",
+      "tier": "L0-Foundations",
+      "summary": "24x24 线性圆头矢量图标（同步主仓 157 枚图标），统一视觉尺寸与语义着色。",
+      "tokens": [
+        "inkPrimary",
+        "inkSecondary",
+        "inkTertiary",
+        "accent"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoIcon",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/foundations/LindoIcon.tsx"
+        },
+        "compose": {
+          "symbol": "LindoIcon",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/foundations/LindoFoundations.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoIcon",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/foundations/LindoFoundations.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoIcon",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Foundations/LindoFoundations.swift"
+        }
+      },
+      "antiPatterns": [
+        "用 Unicode 字符 › ✓ ▶ × 冒充图标",
+        "在同一页面混用不同描边粗细的杂乱图标源"
+      ],
+      "props": [
+        "name?",
+        "spec?",
+        "size?",
+        "label?"
+      ]
+    },
+    {
+      "id": "LD-BRAND",
+      "name": "BrandMark",
+      "tier": "L0-Foundations",
+      "summary": "Brand v4「Lin · 双叶 Pro」图形标与字标（深色朝阳琥珀 / 浅色曦白琉璃），首页仅顶栏单点出现。",
+      "tokens": [
+        "brandIdentityV4",
+        "logoDo"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoBrandMark",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/foundations/LindoBrandMark.tsx"
+        },
+        "compose": {
+          "symbol": "LindoBrandMark",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/foundations/LindoFoundations.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoBrandMark",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/foundations/LindoFoundations.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoBrandMark",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Foundations/LindoFoundations.swift"
+        }
+      },
+      "antiPatterns": [
+        "首页底栏 Tab 与顶栏同时放两个品牌标/零度娘",
+        "将零度娘放进加载按钮或错误提示"
+      ],
+      "props": [
+        "size?",
+        "variant?",
+        "mark?",
+        "showWordmark?"
+      ]
+    },
+    {
+      "id": "LD-DIVIDER",
+      "name": "Divider",
+      "tier": "L0-Foundations",
+      "summary": "0.5px/dp/vp/pt 轻分隔线，替代冗余卡片边框来组织列表与弹窗分区。",
+      "tokens": [
+        "hairline",
+        "hairlineSoft",
+        "spacing.hairline"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoDivider",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/foundations/LindoDivider.tsx"
+        },
+        "compose": {
+          "symbol": "LindoDivider",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/foundations/LindoFoundations.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoDivider",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/foundations/LindoFoundations.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoDivider",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Foundations/LindoFoundations.swift"
+        }
+      },
+      "antiPatterns": [
+        "用 1px 以上深色粗线割裂正文",
+        "每条列表行外包一层圆角边框代替分隔线"
+      ],
+      "props": [
+        "orientation?",
+        "soft?",
+        "insetStart?"
+      ]
+    },
+    {
+      "id": "LD-BTN",
+      "name": "Button",
+      "tier": "L1-Primitives",
+      "summary": "核心动作按钮家族（primary / tonal / ghost / danger），圆角 xs(6)，支持单行保护与纯线性 loading。",
+      "tokens": [
+        "publishBg",
+        "publishFg",
+        "subtleSurface",
+        "danger",
+        "radius.xs"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoButton",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/primitives/LindoButton.tsx"
+        },
+        "compose": {
+          "symbol": "LindoButton",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/primitives/LindoButton.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoButton",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/primitives/LindoButton.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoButton",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Primitives/LindoButton.swift"
+        }
+      },
+      "antiPatterns": [
+        "弹窗底栏用全宽胶囊(pill)大按钮",
+        "按钮文字拆成两行",
+        "按钮 loading 塞入零度娘动画"
+      ],
+      "props": [
+        "variant?",
+        "size?",
+        "leadingIcon?",
+        "trailingIcon?",
+        "loading?",
+        "fullWidth?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-ICON-BTN",
+      "name": "IconButton",
+      "tier": "L1-Primitives",
+      "summary": "纯图标操作按钮：视觉紧凑，移动端强制保留 >=44dp/pt/vp 透明点击热区，桌面 >=30-32px。",
+      "tokens": [
+        "hoverOverlay",
+        "pressOverlay",
+        "radius.xs",
+        "hitTarget"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoIconButton",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/primitives/LindoButton.tsx"
+        },
+        "compose": {
+          "symbol": "LindoIconButton",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/primitives/LindoButton.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoIconButton",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/primitives/LindoButton.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoIconButton",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Primitives/LindoButton.swift"
+        }
+      },
+      "antiPatterns": [
+        "移动端给 20-26dp 极小点击盒",
+        "缺少无障碍 aria-label / contentDescription"
+      ],
+      "props": [
+        "icon",
+        "label",
+        "size?",
+        "tone?",
+        "active?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-BADGE",
+      "name": "Badge",
+      "tier": "L1-Primitives",
+      "summary": "未读圆点、未读数字角标、信任等级(Lv.N)与状态徽标。",
+      "tokens": [
+        "unreadBadgeBg",
+        "unreadBadgeFg",
+        "unreadDot",
+        "successBg",
+        "warningBg",
+        "dangerBg"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoBadge",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/primitives/LindoBadge.tsx"
+        },
+        "compose": {
+          "symbol": "LindoBadge",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/primitives/LindoBadge.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoBadge",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/primitives/LindoBadge.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoBadge",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Primitives/LindoBadge.swift"
+        }
+      },
+      "antiPatterns": [
+        "用硬编码天青色 #0EA5E9 做未读角标",
+        "Lv3 与 Lv.3 混写",
+        "状态圆点无条件 animate-pulse"
+      ],
+      "props": [
+        "kind?",
+        "tone?",
+        "count?",
+        "maxCount?",
+        "level?",
+        "ariaLabel?",
+        "testId?",
+        "children?"
+      ]
+    },
+    {
+      "id": "LD-CHIP",
+      "name": "Chip",
+      "tier": "L1-Primitives",
+      "summary": "话题标签、筛选芯片、快捷预设与可删除历史芯片，统一 xs(6) 圆角。",
+      "tokens": [
+        "subtleSurface",
+        "activeChipBg",
+        "activeChipFg",
+        "radius.xs"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoChip",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/primitives/LindoBadge.tsx"
+        },
+        "compose": {
+          "symbol": "LindoChip",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/primitives/LindoBadge.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoChip",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/primitives/LindoBadge.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoChip",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Primitives/LindoBadge.swift"
+        }
+      },
+      "antiPatterns": [
+        "同一行混用 rounded(6) 与 rounded-full(pill) 芯片",
+        "弹窗内平铺超过 10 个未折叠的芯片墙"
+      ],
+      "props": [
+        "children",
+        "icon?",
+        "dotColor?",
+        "selected?",
+        "showCheckWhenSelected?",
+        "onClick?",
+        "onRemove?",
+        "removeLabel?",
+        "disabled?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-AVATAR",
+      "name": "Avatar",
+      "tier": "L1-Primitives",
+      "summary": "用户头像组件：支持圆形/微方(站点规则)、在线/楼主角标、首字母降级底色。",
+      "tokens": [
+        "subtleSurface",
+        "hairline",
+        "accent",
+        "radius.pill"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoAvatar",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/primitives/LindoAvatar.tsx"
+        },
+        "compose": {
+          "symbol": "LindoAvatar",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/primitives/LindoAvatar.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoAvatar",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/primitives/LindoAvatar.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoAvatar",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Primitives/LindoAvatar.swift"
+        }
+      },
+      "antiPatterns": [
+        "头像加载失败出现破图无降级",
+        "小尺寸头像强加厚阴影"
+      ],
+      "props": [
+        "src?",
+        "animatedSrc?",
+        "name",
+        "username?",
+        "primaryGroupName?",
+        "autoSiteRules?",
+        "size?",
+        "shape?",
+        "glow?",
+        "ring?",
+        "flair?",
+        "statusEmoji?",
+        "online?",
+        "pauseAnimation?",
+        "onClick?"
+      ]
+    },
+    {
+      "id": "LD-SPINNER",
+      "name": "Spinner",
+      "tier": "L1-Primitives",
+      "summary": "克制纯线性加载指示器（14/18/24），响应 reduce-motion 策略。",
+      "tokens": [
+        "accent",
+        "inkTertiary",
+        "motion"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoSpinner",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/primitives/LindoFeedbackPrimitives.tsx"
+        },
+        "compose": {
+          "symbol": "LindoSpinner",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/primitives/LindoFeedbackPrimitives.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoSpinner",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/primitives/LindoFeedbackPrimitives.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoSpinner",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Primitives/LindoFeedbackPrimitives.swift"
+        }
+      },
+      "antiPatterns": [
+        "用上下弹跳的零度娘代替列表/按钮加载指示器"
+      ],
+      "props": [
+        "size?",
+        "label?",
+        "animated?"
+      ]
+    },
+    {
+      "id": "LD-SKELETON",
+      "name": "Skeleton",
+      "tier": "L1-Primitives",
+      "summary": "低对比静态/温和呼吸骨架占位块，用于首屏帖子与正文加载。",
+      "tokens": [
+        "subtleSurface",
+        "radius.xs",
+        "radius.sm"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoSkeleton",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/primitives/LindoFeedbackPrimitives.tsx"
+        },
+        "compose": {
+          "symbol": "LindoSkeleton",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/primitives/LindoFeedbackPrimitives.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoSkeleton",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/primitives/LindoFeedbackPrimitives.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoSkeleton",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Primitives/LindoFeedbackPrimitives.swift"
+        }
+      },
+      "antiPatterns": [
+        "刺眼高频扫光闪烁骨架"
+      ],
+      "props": [
+        "width?",
+        "height?",
+        "rounded?",
+        "animated?"
+      ]
+    },
+    {
+      "id": "LD-KBD",
+      "name": "Kbd",
+      "tier": "L1-Primitives",
+      "summary": "桌面端快捷键键帽提示（如 ⌘K / Esc），等宽字体 + 0.5 描边 + xs 圆角。",
+      "tokens": [
+        "subtleSurface",
+        "hairline",
+        "inkSecondary",
+        "radius.xs"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoKbd",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/primitives/LindoFeedbackPrimitives.tsx"
+        },
+        "compose": {
+          "symbol": "LindoKbd",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/primitives/LindoFeedbackPrimitives.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoKbd",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/primitives/LindoFeedbackPrimitives.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoKbd",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Primitives/LindoFeedbackPrimitives.swift"
+        }
+      },
+      "antiPatterns": [
+        "在纯手机端竖屏展示无意义的桌面快捷键键帽"
+      ],
+      "props": [
+        "children"
+      ]
+    },
+    {
+      "id": "LD-INPUT",
+      "name": "Input",
+      "tier": "L2-Forms",
+      "summary": "单行文本输入框：sm(10) 圆角、subtleSurface 底色、单层 accent 聚焦环、IME 组字态安全、错误 caption。",
+      "tokens": [
+        "subtleSurface",
+        "hairline",
+        "accent",
+        "danger",
+        "radius.sm"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoInput",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/forms/LindoInput.tsx"
+        },
+        "compose": {
+          "symbol": "LindoInput",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/forms/LindoInput.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoInput",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/forms/LindoInput.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoInput",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Forms/LindoInput.swift"
+        }
+      },
+      "antiPatterns": [
+        "裸用未定制配色的 Material OutlinedTextField",
+        "固定死高度导致大字号文字被裁切",
+        "中文 IME 敲回车确认选词时误触发提交"
+      ],
+      "props": [
+        "label?",
+        "helperText?",
+        "errorText?",
+        "leadingIcon?",
+        "trailingSlot?",
+        "clearable?",
+        "onClear?",
+        "onSubmitEnter?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-SEARCH-INPUT",
+      "name": "SearchInput",
+      "tier": "L2-Forms",
+      "summary": "搜索专用输入框：前缀放大镜、尾部一键清空（移动 >=44 热区）、右侧可选 ⌘K 提示与链接粘贴感知。",
+      "tokens": [
+        "subtleSurface",
+        "hairline",
+        "accent",
+        "radius.sm"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoSearchInput",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/forms/LindoInput.tsx"
+        },
+        "compose": {
+          "symbol": "LindoSearchInput",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/forms/LindoInput.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoSearchInput",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/forms/LindoInput.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoSearchInput",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Forms/LindoInput.swift"
+        }
+      },
+      "antiPatterns": [
+        "清空按钮点击热区过小",
+        "输入即触发无防抖高频请求引发 429"
+      ],
+      "props": [
+        "shortcutHint?"
+      ]
+    },
+    {
+      "id": "LD-TEXTAREA",
+      "name": "TextArea",
+      "tier": "L2-Forms",
+      "summary": "多行输入区（发帖/回复/私信）：自适应行高、可选字数统计、草稿状态与快捷提交支持。",
+      "tokens": [
+        "subtleSurface",
+        "hairline",
+        "accent",
+        "radius.sm"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoTextArea",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/forms/LindoInput.tsx"
+        },
+        "compose": {
+          "symbol": "LindoTextArea",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/forms/LindoInput.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoTextArea",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/forms/LindoInput.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoTextArea",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Forms/LindoInput.swift"
+        }
+      },
+      "antiPatterns": [
+        "移动端弹出键盘后输入框被遮挡且不可滚"
+      ],
+      "props": [
+        "label?",
+        "helperText?",
+        "errorText?",
+        "maxLength?",
+        "showCount?",
+        "onQuickSubmit?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-SWITCH",
+      "name": "Switch",
+      "tier": "L2-Forms",
+      "summary": "即时生效布尔开关：pill 轨道、accent 开态、tonalPill 关态，配合 role=switch 语义。",
+      "tokens": [
+        "accent",
+        "tonalPill",
+        "radius.pill"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoSwitch",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/forms/LindoToggle.tsx"
+        },
+        "compose": {
+          "symbol": "LindoSwitch",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/forms/LindoToggle.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoSwitch",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/forms/LindoToggle.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoSwitch",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Forms/LindoToggle.swift"
+        }
+      },
+      "antiPatterns": [
+        "开关打开后还需要用户另点底部保存按钮才生效"
+      ],
+      "props": [
+        "checked",
+        "onChange",
+        "label?",
+        "ariaLabel?",
+        "description?",
+        "showLabel?",
+        "labelPosition?",
+        "size?",
+        "disabled?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-CHECKBOX",
+      "name": "Checkbox",
+      "tier": "L2-Forms",
+      "summary": "多选复选框：xs 圆角自定义勾选框 + LindoIcon Check + 移动端 44 热区。",
+      "tokens": [
+        "accent",
+        "hairline",
+        "radius.xs"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoCheckbox",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/forms/LindoToggle.tsx"
+        },
+        "compose": {
+          "symbol": "LindoCheckbox",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/forms/LindoToggle.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoCheckbox",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/forms/LindoToggle.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoCheckbox",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Forms/LindoToggle.swift"
+        }
+      },
+      "antiPatterns": [
+        "直接暴露浏览器默认丑陋原生 <input type='checkbox'>",
+        "手绘无无障碍语义的 div 勾选框"
+      ],
+      "props": [
+        "checked",
+        "onChange",
+        "label?",
+        "ariaLabel?",
+        "description?",
+        "indeterminate?",
+        "disabled?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-SEGMENT",
+      "name": "SegmentedControl",
+      "tier": "L2-Forms",
+      "summary": "2-4 个互斥模式紧凑分段控制器：全仓唯一实现，外轨 xs(6) + 激活项轻高亮 + 非颜色选中语义。",
+      "tokens": [
+        "subtleSurface",
+        "elevatedSurface",
+        "activeChipBg",
+        "activeChipFg",
+        "radius.xs"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoSegmentedControl",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/forms/LindoChoiceControls.tsx"
+        },
+        "compose": {
+          "symbol": "LindoSegmentedControl",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/forms/LindoChoiceControls.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoSegmentedControl",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/forms/LindoChoiceControls.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoSegmentedControl",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Forms/LindoChoiceControls.swift"
+        }
+      },
+      "antiPatterns": [
+        "胶囊外框里再套胶囊内块",
+        "超过 5 个选项强行塞进单行分段导致挤压折行"
+      ],
+      "props": [
+        "options",
+        "value",
+        "onChange",
+        "ariaLabel?",
+        "size?",
+        "fullWidth?",
+        "wrap?",
+        "layout?",
+        "columns?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-RADIO-GROUP",
+      "name": "RadioGroup",
+      "tier": "L2-Forms",
+      "summary": "平铺轻分隔互斥单选列表组（2-6 项）：彻底取代弹窗内「边框圆角大卡片套娃」。",
+      "tokens": [
+        "selectedRowBg",
+        "accent",
+        "hairline",
+        "inkPrimary",
+        "inkTertiary"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoRadioGroup",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/forms/LindoChoiceControls.tsx"
+        },
+        "compose": {
+          "symbol": "LindoRadioGroup",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/forms/LindoChoiceControls.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoRadioGroup",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/forms/LindoChoiceControls.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoRadioGroup",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Forms/LindoChoiceControls.swift"
+        }
+      },
+      "antiPatterns": [
+        "给弹窗里每个单选项外包一张独立 12-16px 圆角边框卡片"
+      ],
+      "props": [
+        "options",
+        "value",
+        "onChange",
+        "ariaLabel?",
+        "indicator?",
+        "showDividers?",
+        "dense?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-SLIDER",
+      "name": "DiscreteSlider",
+      "tier": "L2-Forms",
+      "summary": "有序离散滑块（如五档阅读字号）：支持拖动局部预览、松手提交全局生效。",
+      "tokens": [
+        "accent",
+        "tonalPill",
+        "inkSecondary"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoDiscreteSlider",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/forms/LindoChoiceControls.tsx"
+        },
+        "compose": {
+          "symbol": "LindoDiscreteSlider",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/forms/LindoChoiceControls.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoDiscreteSlider",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/forms/LindoChoiceControls.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoDiscreteSlider",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Forms/LindoChoiceControls.swift"
+        }
+      },
+      "antiPatterns": [
+        "拖动字号滑块每一像素都全屏重排导致页面剧烈跳动"
+      ],
+      "props": [
+        "steps",
+        "value",
+        "onPreviewChange?",
+        "onCommit",
+        "label?",
+        "showLabels?",
+        "showValueBadge?",
+        "showTicks?",
+        "startLabel?",
+        "endLabel?",
+        "previewContent?",
+        "disabled?",
+        "ariaLabel?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-SELECT",
+      "name": "Select",
+      "tier": "L2-Forms",
+      "summary": "轻量下拉选择器：桌面锚定 PopoverMenu，移动端自适应降级 BottomSheet。",
+      "tokens": [
+        "subtleSurface",
+        "elevatedSurface",
+        "hairline",
+        "radius.sm"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoSelect",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/forms/LindoPickers.tsx"
+        },
+        "compose": {
+          "symbol": "LindoSelect",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/forms/LindoPickers.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoSelect",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/forms/LindoPickers.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoSelect",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Forms/LindoPickers.swift"
+        }
+      },
+      "antiPatterns": [
+        "裸用未主题化的浏览器原生 <select> 在深色模式露出白底"
+      ],
+      "props": [
+        "options",
+        "value",
+        "onChange",
+        "label?",
+        "placeholder?",
+        "disabled?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-DATE",
+      "name": "DatePicker",
+      "tier": "L2-Forms",
+      "summary": "日期与区间选择器：sm(10) 触发块 + <=6 枚快捷预设 + 桌面日历 Popover / 移动主题化原生 Sheet。",
+      "tokens": [
+        "subtleSurface",
+        "elevatedSurface",
+        "accent",
+        "danger",
+        "radius.sm"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoDatePicker",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/forms/LindoPickers.tsx"
+        },
+        "compose": {
+          "symbol": "LindoDatePicker",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/forms/LindoPickers.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoDatePicker",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/forms/LindoPickers.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoDatePicker",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Forms/LindoPickers.swift"
+        }
+      },
+      "antiPatterns": [
+        "手搓 18dp 微小 ± 按钮和 82dp 固宽日期框",
+        "用品牌金替代危险红提示日期校验错误",
+        "裸弹 28dp 无主题系统 DatePickerDialog"
+      ],
+      "props": [
+        "value",
+        "onChange",
+        "mode?",
+        "endValue?",
+        "onRangeChange?",
+        "includeTime?",
+        "timeValue?",
+        "onTimeChange?",
+        "showDayStepper?",
+        "label?",
+        "presets?",
+        "errorText?",
+        "disabled?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-SWATCH",
+      "name": "ThemeSwatchPicker",
+      "tier": "L2-Forms",
+      "summary": "7 套品牌主题色小圆点选环组件（带 44/48 热区与对勾选中语义），不给每个颜色分配大卡片。",
+      "tokens": [
+        "brandThemes",
+        "hitTarget",
+        "accent"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoThemeSwatchPicker",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/forms/LindoChoiceControls.tsx"
+        },
+        "compose": {
+          "symbol": "LindoThemeSwatchPicker",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/forms/LindoChoiceControls.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoThemeSwatchPicker",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/forms/LindoChoiceControls.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoThemeSwatchPicker",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Forms/LindoChoiceControls.swift"
+        }
+      },
+      "antiPatterns": [
+        "把 7 个主题色做成 7 张占满屏幕的大圆角色块卡片",
+        "只靠边框颜色不加对勾图标区分选中态"
+      ],
+      "props": [
+        "value",
+        "onChange",
+        "themes?",
+        "showLabels?",
+        "ariaLabel?"
+      ]
+    },
+    {
+      "id": "LD-ROW",
+      "name": "ListRow",
+      "tier": "L3-Layout",
+      "summary": "Lindo 最核心的平铺交互列表行：零卡片套壳、0.5 细分隔、统一 hover/press、selected 侧边细条、unread 轻底色。",
+      "tokens": [
+        "hoverOverlay",
+        "pressOverlay",
+        "selectedRowBg",
+        "unreadRowTintAlpha",
+        "hairline"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoListRow",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/layout/LindoListRow.tsx"
+        },
+        "compose": {
+          "symbol": "LindoListRow",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/layout/LindoListRow.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoListRow",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/layout/LindoListRow.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoListRow",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Layout/LindoListRow.swift"
+        }
+      },
+      "antiPatterns": [
+        "列表每行各自套独立圆角阴影浮卡",
+        "悬停列表行做 translateY 弹跳",
+        "可点击列表行漏掉 hover/press 反馈"
+      ],
+      "props": [
+        "leading?",
+        "trailing?",
+        "title?",
+        "description?",
+        "align?",
+        "dense?",
+        "selected?",
+        "unread?",
+        "showDivider?",
+        "dividerInsetStart?",
+        "onClick?",
+        "disabled?",
+        "testId?",
+        "children?"
+      ]
+    },
+    {
+      "id": "LD-SECTION",
+      "name": "SectionHeader",
+      "tier": "L3-Layout",
+      "summary": "克制的列表/设置分区标题行，支持尾部轻操作链接。",
+      "tokens": [
+        "inkSecondary",
+        "inkTertiary",
+        "spacing.pageHorizontal"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoSectionHeader",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/layout/LindoListRow.tsx"
+        },
+        "compose": {
+          "symbol": "LindoSectionHeader",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/layout/LindoListRow.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoSectionHeader",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/layout/LindoListRow.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoSectionHeader",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Layout/LindoListRow.swift"
+        }
+      },
+      "antiPatterns": [
+        "给分组标题加花哨彩色竖条或高饱和渐变背景条"
+      ],
+      "props": [
+        "title",
+        "subtitle?",
+        "icon?",
+        "count?",
+        "action?",
+        "size?",
+        "density?",
+        "showDivider?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-SETTING-EXPAND",
+      "name": "ExpandableSettingRow",
+      "tier": "L3-Layout",
+      "summary": "Lindo 标志性设置折叠行：图标 + 标题 + 右侧当前值 + 旋转箭头，展开内容就地缩进呈现、不重复标题。",
+      "tokens": [
+        "inkPrimary",
+        "inkTertiary",
+        "hairline",
+        "spacing.settingRowMinHeight"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoExpandableSettingRow",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/layout/LindoSettingsRows.tsx"
+        },
+        "compose": {
+          "symbol": "LindoExpandableSettingRow",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/layout/LindoSettingsRows.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoExpandableSettingRow",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/layout/LindoSettingsRows.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoExpandableSettingRow",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Layout/LindoSettingsRows.swift"
+        }
+      },
+      "antiPatterns": [
+        "展开区再把标题与长篇解释重复写一遍",
+        "为很小的单项设置单独新建整个二级页面"
+      ],
+      "props": [
+        "icon?",
+        "title",
+        "subtitle?",
+        "value?",
+        "valueVisual?",
+        "headerAction?",
+        "defaultExpanded?",
+        "expanded?",
+        "onExpandedChange?",
+        "fullWidth?",
+        "showDivider?",
+        "testId?",
+        "children"
+      ]
+    },
+    {
+      "id": "LD-SETTING-SWITCH",
+      "name": "SwitchSettingRow",
+      "tier": "L3-Layout",
+      "summary": "整行可点击的开关设置行（min-h 48），支持可选单行精简副说明。",
+      "tokens": [
+        "inkPrimary",
+        "inkTertiary",
+        "accent",
+        "hairline"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoSwitchSettingRow",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/layout/LindoSettingsRows.tsx"
+        },
+        "compose": {
+          "symbol": "LindoSwitchSettingRow",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/layout/LindoSettingsRows.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoSwitchSettingRow",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/layout/LindoSettingsRows.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoSwitchSettingRow",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Layout/LindoSettingsRows.swift"
+        }
+      },
+      "antiPatterns": [
+        "每行都强加 24px 的 (i) 叹号图标制造视觉噪点",
+        "只有开关本体可点而整行点击无响应"
+      ],
+      "props": [
+        "icon?",
+        "title",
+        "description?",
+        "info?",
+        "statusNote?",
+        "inlineStatusNote?",
+        "checked",
+        "onChange",
+        "disabled?",
+        "showDivider?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-TABS",
+      "name": "Tabs",
+      "tier": "L3-Layout",
+      "summary": "轻下划线频道切换栏（如 最新/热门/新帖/未读/关注），支持窄屏横向平滑滚动。",
+      "tokens": [
+        "accent",
+        "inkPrimary",
+        "inkSecondary",
+        "hairline"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoTabs",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/layout/LindoNavigation.tsx"
+        },
+        "compose": {
+          "symbol": "LindoTabs",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/layout/LindoNavigation.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoTabs",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/layout/LindoNavigation.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoTabs",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Layout/LindoNavigation.swift"
+        }
+      },
+      "antiPatterns": [
+        "用厚重胶囊大块按钮充当顶部一级频道栏"
+      ],
+      "props": [
+        "items",
+        "value",
+        "onChange",
+        "ariaLabel?",
+        "leading?",
+        "trailing?",
+        "badgeStyle?",
+        "reserveBadgeWidth?",
+        "showOverflowFade?",
+        "iconOnly?",
+        "tabContent?",
+        "showDivider?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-SPLIT",
+      "name": "SplitPaneLayout",
+      "tier": "L3-Layout",
+      "summary": "桌面端 / 折叠屏 / 平板宽屏分栏布局（侧栏 + 列表 + 详情阅读器），严禁在静止分栏节点残留 transform/contain 破坏 fixed 定位。",
+      "tokens": [
+        "canvas",
+        "feedSurface",
+        "hairline",
+        "layoutWidth"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoSplitPane",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/layout/LindoNavigation.tsx"
+        },
+        "compose": {
+          "symbol": "LindoSplitPane",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/layout/LindoNavigation.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoSplitPane",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/layout/LindoNavigation.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoSplitPane",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Layout/LindoNavigation.swift"
+        }
+      },
+      "antiPatterns": [
+        "在分栏容器长期挂 transform 或 contain:layout|paint 导致内部弹窗被压扁裁切",
+        "宽屏简单把所有表单控件无限拉宽"
+      ],
+      "props": [
+        "rail?",
+        "list",
+        "detail?",
+        "listWidth?",
+        "resizable?",
+        "minListWidth?",
+        "maxListWidth?",
+        "defaultListWidth?",
+        "onListWidthChange?",
+        "railCollapsed?",
+        "onRailCollapsedChange?",
+        "listCollapsed?",
+        "onListCollapsedChange?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-GLASS-BAR",
+      "name": "FloatingGlassBar",
+      "tier": "L3-Layout",
+      "summary": "毛玻璃白名单唯一载体：仅限移动端悬浮底栏、悬浮阅读快导胶囊与悬浮回顶/刷新球。",
+      "tokens": [
+        "navBarSurface",
+        "hairline",
+        "radius.pill",
+        "elevation.glassAllowlist"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoFloatingGlassBar",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/layout/LindoNavigation.tsx"
+        },
+        "compose": {
+          "symbol": "LindoFloatingGlassBar",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/layout/LindoNavigation.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoFloatingGlassBar",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/layout/LindoNavigation.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoFloatingGlassBar",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Layout/LindoNavigation.swift"
+        }
+      },
+      "antiPatterns": [
+        "把毛玻璃/lindo-reader-glass 类名扩散到弹窗、抽屉、状态条、多行面板或普通按钮上"
+      ],
+      "props": [
+        "children",
+        "ariaLabel?",
+        "compactPadding?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-MODAL",
+      "name": "ModalShell",
+      "tier": "L4-Overlays",
+      "summary": "唯一标准居中弹窗骨架：md(14) 圆角、elevatedSurface、Portal 挂 body、Escape/遮罩关闭、弹性 max-h 防黑洞、右对齐 Tonal+Primary 底栏。",
+      "tokens": [
+        "elevatedSurface",
+        "scrimModal",
+        "hairline",
+        "radius.md",
+        "layoutWidth"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoModalShell",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/overlays/LindoModalShell.tsx"
+        },
+        "compose": {
+          "symbol": "LindoModalShell",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/overlays/LindoModalShell.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoModalShell",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/overlays/LindoModalShell.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoModalShell",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Overlays/LindoModalShell.swift"
+        }
+      },
+      "antiPatterns": [
+        "各业务弹窗自造 6 套圆角和 10 种遮罩",
+        "不经 Portal 渲染导致被父容器裁切",
+        "弹窗固定死 620px 高留出大片黑洞",
+        "iPhone 端强弹窄小居中框而非原生 Sheet"
+      ],
+      "props": [
+        "open",
+        "onClose",
+        "title?",
+        "subtitle?",
+        "icon?",
+        "iconColor?",
+        "headerActions?",
+        "size?",
+        "closeOnScrim?",
+        "closeOnEscape?",
+        "hideCloseButton?",
+        "busy?",
+        "dirtyGuardBanner?",
+        "expandable?",
+        "expanded?",
+        "onExpandedChange?",
+        "useNativeDialog?",
+        "showHeaderDivider?",
+        "showFooterDivider?",
+        "padding?",
+        "footerLeading?",
+        "footer?",
+        "ariaLabel?",
+        "testId?",
+        "children"
+      ]
+    },
+    {
+      "id": "LD-SHEET",
+      "name": "BottomSheet",
+      "tier": "L4-Overlays",
+      "summary": "移动端首选底部抽屉：md(14) 顶圆角、顶部轻拖柄、内容自适应高至 85vh、无毛玻璃、内部平铺列表。",
+      "tokens": [
+        "elevatedSurface",
+        "scrimSheet",
+        "hairline",
+        "radius.md"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoBottomSheet",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/overlays/LindoBottomSheet.tsx"
+        },
+        "compose": {
+          "symbol": "LindoBottomSheet",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/overlays/LindoBottomSheet.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoBottomSheet",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/overlays/LindoBottomSheet.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoBottomSheet",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Overlays/LindoBottomSheet.swift"
+        }
+      },
+      "antiPatterns": [
+        "裸用 M3 默认 28dp ModalBottomSheet",
+        "强锁 55vh 固定高度留半屏空白",
+        "抽屉底板叠 blur(20px)"
+      ],
+      "props": [
+        "open",
+        "onClose",
+        "title?",
+        "subtitle?",
+        "headerActions?",
+        "showHandle?",
+        "hideCloseButton?",
+        "closeOnEscape?",
+        "maxWidth?",
+        "footer?",
+        "ariaLabel?",
+        "testId?",
+        "children"
+      ]
+    },
+    {
+      "id": "LD-POPOVER",
+      "name": "PopoverMenu",
+      "tier": "L4-Overlays",
+      "summary": "锚定轻量菜单与弹泡：sm(10) 圆角、Portal 锚定、Esc 与外部点击关闭、危险项用 danger 色。",
+      "tokens": [
+        "elevatedSurface",
+        "hairline",
+        "radius.sm",
+        "danger"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoPopoverMenu",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/overlays/LindoPopoverMenu.tsx"
+        },
+        "compose": {
+          "symbol": "LindoPopoverMenu",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/overlays/LindoPopoverMenu.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoPopoverMenu",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/overlays/LindoPopoverMenu.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoPopoverMenu",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Overlays/LindoPopoverMenu.swift"
+        }
+      },
+      "antiPatterns": [
+        "2 项复制动作弹全屏黑幕模态框",
+        "锚定菜单写死 top-[52px] 盖住顶栏",
+        "Compose DropdownMenu 漏包字号缩放"
+      ],
+      "props": [
+        "trigger?",
+        "items",
+        "open?",
+        "onOpenChange?",
+        "anchorPoint?",
+        "align?",
+        "minWidth?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-TOOLTIP",
+      "name": "Tooltip",
+      "tier": "L4-Overlays",
+      "summary": "桌面端悬停/聚焦轻提示（sm 暗/亮适应表面 + 可选快捷键），移动端自动静默不干扰点击。",
+      "tokens": [
+        "elevatedSurface",
+        "inkPrimary",
+        "hairline",
+        "radius.xs"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoTooltip",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/overlays/LindoPopoverMenu.tsx"
+        },
+        "compose": {
+          "symbol": "LindoTooltip",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/overlays/LindoPopoverMenu.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoTooltip",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/overlays/LindoPopoverMenu.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoTooltip",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Overlays/LindoPopoverMenu.swift"
+        }
+      },
+      "antiPatterns": [
+        "在 Tooltip 里塞入交互按钮或大段说明书"
+      ],
+      "props": [
+        "content",
+        "shortcut?",
+        "children"
+      ]
+    },
+    {
+      "id": "LD-CONFIRM",
+      "name": "ConfirmDialog",
+      "tier": "L4-Overlays",
+      "summary": "基于 ModalShell(compact 420) 封装的标准确认框，明确区分常规确认与破坏性删除。",
+      "tokens": [
+        "elevatedSurface",
+        "danger",
+        "publishBg",
+        "radius.md"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoConfirmDialog",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/overlays/LindoModalShell.tsx"
+        },
+        "compose": {
+          "symbol": "LindoConfirmDialog",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/overlays/LindoModalShell.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoConfirmDialog",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/overlays/LindoModalShell.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoConfirmDialog",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Overlays/LindoModalShell.swift"
+        }
+      },
+      "antiPatterns": [
+        "裸用 window.confirm 或系统未样式化 28dp AlertDialog",
+        "非危险操作把主按钮染红"
+      ],
+      "props": [
+        "open",
+        "onClose",
+        "onConfirm",
+        "title",
+        "description?",
+        "icon?",
+        "titleAction?",
+        "errorText?",
+        "extraContent?",
+        "confirmLabel?",
+        "cancelLabel?",
+        "alternateLabel?",
+        "onAlternate?",
+        "hideCancel?",
+        "destructive?",
+        "loading?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-STATUS-BANNER",
+      "name": "StatusBanner",
+      "tier": "L4-Overlays",
+      "summary": "统一状态横幅（info / verify / warning / error / success）：硬规——verify(安全确认/过盾/冷却) 永不标红，必须走中性底色+主题盾牌。",
+      "tokens": [
+        "verifyTint",
+        "verifyBg",
+        "danger",
+        "dangerBg",
+        "warning",
+        "warningBg",
+        "success",
+        "successBg"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoStatusBanner",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/overlays/LindoStatusFeedback.tsx"
+        },
+        "compose": {
+          "symbol": "LindoStatusBanner",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/overlays/LindoStatusFeedback.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoStatusBanner",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/overlays/LindoStatusFeedback.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoStatusBanner",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Overlays/LindoStatusFeedback.swift"
+        }
+      },
+      "antiPatterns": [
+        "把站点验证或 429 冷却等待渲染成红色报错框",
+        "文案直接暴露 Cookie/Token/429 等内部技术术语",
+        "状态横幅加 backdrop-filter 毛玻璃"
+      ],
+      "props": [
+        "kind",
+        "variant?",
+        "title",
+        "description?",
+        "icon?",
+        "busy?",
+        "actionLabel?",
+        "onAction?",
+        "action?",
+        "onDismiss?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-TOAST",
+      "name": "ToastAndOverlayStack",
+      "tier": "L4-Overlays",
+      "summary": "单行胶囊 Toast + 底部单一垂直优先级槽位队列，彻底杜绝过期提醒、验证条、新帖提示与阅读器胶囊同坐标叠压。",
+      "tokens": [
+        "elevatedSurface",
+        "hairline",
+        "radius.pill",
+        "zIndex.toast"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoToastHost",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/overlays/LindoStatusFeedback.tsx"
+        },
+        "compose": {
+          "symbol": "LindoBottomOverlayStack",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/overlays/LindoStatusFeedback.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoOverlayStack",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/overlays/LindoStatusFeedback.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoOverlayStack",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Overlays/LindoStatusFeedback.swift"
+        }
+      },
+      "antiPatterns": [
+        "6 个业务各自写死 bottom-[24px] 导致多条浮层互相盖住",
+        "Toast 多行换行折断"
+      ],
+      "props": [
+        "toasts",
+        "onDismiss?",
+        "position?",
+        "pauseOnHover?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-EMPTY",
+      "name": "EmptyState",
+      "tier": "L4-Overlays",
+      "summary": "克制空态：默认仅清晰单行文案 + 可选轻按钮，仅宽敞首屏/未选帖允许挂品牌插画。",
+      "tokens": [
+        "inkSecondary",
+        "inkTertiary"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoEmptyState",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/overlays/LindoStatusFeedback.tsx"
+        },
+        "compose": {
+          "symbol": "LindoEmptyState",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/overlays/LindoStatusFeedback.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoEmptyState",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/overlays/LindoStatusFeedback.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoEmptyState",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Overlays/LindoStatusFeedback.swift"
+        }
+      },
+      "antiPatterns": [
+        "每个小弹窗空态都塞吉祥物插画",
+        "空态夹在历史记录与热门标签中间位置错乱"
+      ],
+      "props": [
+        "title",
+        "description?",
+        "icon?",
+        "illustration?",
+        "action?",
+        "secondaryAction?",
+        "compact?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-COMMAND-SEARCH",
+      "name": "CommandSearchPanel",
+      "tier": "L5-Patterns",
+      "summary": "全局命令搜索面板：基于 ModalShell(640) 弹性高度、综合/用户分段、最近搜索默认折叠<=6 条、粘贴链接直达预览。",
+      "tokens": [
+        "elevatedSurface",
+        "subtleSurface",
+        "accent",
+        "layoutWidth.modalSearch"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoCommandSearch",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/patterns/LindoCommandSearch.tsx"
+        },
+        "compose": {
+          "symbol": "LindoCommandSearch",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/patterns/LindoCommandSearch.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoCommandSearch",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/patterns/LindoCommandSearch.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoCommandSearch",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Patterns/LindoCommandSearch.swift"
+        }
+      },
+      "antiPatterns": [
+        "固定死高留出数百像素空洞",
+        "一次展开 28 枚胶囊搜索历史",
+        "清空筛选按钮染成危险红"
+      ],
+      "props": [
+        "open",
+        "onClose",
+        "query",
+        "onQueryChange",
+        "onSubmitSearch",
+        "placeholder?",
+        "showScopeBar?",
+        "showSortBar?",
+        "scopeOptions?",
+        "sortOptions?",
+        "filterExtra?",
+        "recentSearches?",
+        "onRemoveRecent?",
+        "onClearRecent?",
+        "hotKeywords?",
+        "results?",
+        "onSelectResult?",
+        "onOpenDirectUrl?",
+        "maxCollapsedRecent?",
+        "hideCloseButton?",
+        "ariaLabel?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-RANK-LIST",
+      "name": "RankingList",
+      "tier": "L5-Patterns",
+      "summary": "平铺热门/发现榜单：去外层圆角灰卡、限宽 <=840 防标题与统计撕裂、仅第 1 名用 accent（禁危险红）、2-10 名中性色。",
+      "tokens": [
+        "accent",
+        "inkPrimary",
+        "inkSecondary",
+        "hairline",
+        "layoutWidth.discoverAndMessages"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoRankingList",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/patterns/LindoRankingList.tsx"
+        },
+        "compose": {
+          "symbol": "LindoRankingList",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/patterns/LindoRankingList.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoRankingList",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/patterns/LindoRankingList.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoRankingList",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Patterns/LindoRankingList.swift"
+        }
+      },
+      "antiPatterns": [
+        "外包一张 rounded-2xl 大灰卡且全宽拉扯 600px 空白",
+        "用危险红做第 1 名排行数字",
+        "列表行缺少悬停态"
+      ],
+      "props": [
+        "title?",
+        "icon?",
+        "items",
+        "period?",
+        "periodOptions?",
+        "onPeriodChange?",
+        "headerAction?",
+        "onSelectItem?",
+        "selectedId?",
+        "highlightTopCount?",
+        "dense?"
+      ]
+    },
+    {
+      "id": "LD-CONTENT-BLOCK",
+      "name": "ContentBlock",
+      "tier": "L5-Patterns",
+      "summary": "正文内容块家族（引用单竖线 / Callout / 等宽代码块 + 复制 / 中性特型卡），统一遵循 sm(10)/轻量(0) 边界。",
+      "tokens": [
+        "subtleSurface",
+        "codeBg",
+        "hairline",
+        "accent",
+        "radius.sm"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoContentBlock",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/patterns/LindoContentBlock.tsx"
+        },
+        "compose": {
+          "symbol": "LindoContentBlock",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/patterns/LindoContentBlock.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoContentBlock",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/patterns/LindoContentBlock.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoContentBlock",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Patterns/LindoContentBlock.swift"
+        }
+      },
+      "antiPatterns": [
+        "同一应用内存在 3 套不同的引用块样式",
+        "红包/CDK 特型卡做成高饱和彩色渐变广告卡加弹跳阴影"
+      ],
+      "props": [
+        "kind",
+        "title?",
+        "subtitle?",
+        "icon?",
+        "language?",
+        "copyText?",
+        "trailing?",
+        "calloutTone?",
+        "wrapToggle?",
+        "defaultWrapped?",
+        "collapsible?",
+        "defaultCollapsed?",
+        "expanded?",
+        "onExpandedChange?",
+        "revealed?",
+        "onRevealedChange?",
+        "spoilerLabel?",
+        "domain?",
+        "thumbnailUrl?",
+        "onClick?",
+        "testId?",
+        "children"
+      ]
+    },
+    {
+      "id": "LD-SELECTION-BAR",
+      "name": "SelectionQuoteBar",
+      "tier": "L5-Patterns",
+      "summary": "自适应深浅主题的划词引用浮条（Portal 渲染，永不硬编码 #1E222B 黑底）。",
+      "tokens": [
+        "elevatedSurface",
+        "inkPrimary",
+        "accent",
+        "hairline",
+        "radius.sm"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoSelectionQuoteBar",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/patterns/LindoContentBlock.tsx"
+        },
+        "compose": {
+          "symbol": "LindoSelectionQuoteBar",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/patterns/LindoContentBlock.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoSelectionQuoteBar",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/patterns/LindoContentBlock.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoSelectionQuoteBar",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Patterns/LindoContentBlock.swift"
+        }
+      },
+      "antiPatterns": [
+        "硬编码 #1E222B 纯黑黄条导致浅色模式下突兀刺眼",
+        "在多处页面复制粘贴浮条实现"
+      ],
+      "props": [
+        "open",
+        "top",
+        "left",
+        "onQuote",
+        "onCopy?",
+        "quoteLabel?",
+        "copyLabel?",
+        "preserveSelectionOnPress?",
+        "inlinePreview?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-FLOOR-BAR",
+      "name": "FloorActionBar",
+      "tier": "L5-Patterns",
+      "summary": "楼层底部操作与表情表态条：统一 likeFg/success/danger 语义色、窄屏自动聚合表态、移动端 >=44 热区。",
+      "tokens": [
+        "likeFg",
+        "success",
+        "danger",
+        "inkSecondary",
+        "hitTarget"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoFloorActionBar",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/patterns/LindoCommunityReading.tsx"
+        },
+        "compose": {
+          "symbol": "LindoFloorActionBar",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/patterns/LindoCommunityReading.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoFloorActionBar",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/patterns/LindoCommunityReading.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoFloorActionBar",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Patterns/LindoCommunityReading.swift"
+        }
+      },
+      "antiPatterns": [
+        "操作按钮热区缩到 20-26dp 难按",
+        "两处硬编码不同的点赞红",
+        "把非危险的取消表态 × 标红"
+      ],
+      "props": [
+        "likeCount?",
+        "liked?",
+        "onToggleLike?",
+        "replyCount?",
+        "onReply?",
+        "childReplyCount?",
+        "childRepliesExpanded?",
+        "onToggleChildReplies?",
+        "bookmarked?",
+        "onToggleBookmark?",
+        "solved?",
+        "onCopy?",
+        "copyMenuSlot?",
+        "onMore?",
+        "reactions?",
+        "onToggleReaction?",
+        "reactionGlyphContent?",
+        "onOpenReactionPicker?",
+        "extraActions?",
+        "size?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-TOPIC-ROW",
+      "name": "TopicRow",
+      "tier": "L5-Patterns",
+      "summary": "社区主帖列表行（基于 ListRow）：头像 + 稳定层级标题 + 版块/轻量标签 + 尾部对齐统计，支持宽松/紧凑两档密度。",
+      "tokens": [
+        "inkPrimary",
+        "inkSecondary",
+        "inkTertiary",
+        "unreadRowTintAlpha",
+        "hairline"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoTopicRow",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/patterns/LindoCommunityReading.tsx"
+        },
+        "compose": {
+          "symbol": "LindoTopicRow",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/patterns/LindoCommunityReading.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoTopicRow",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/patterns/LindoCommunityReading.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoTopicRow",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Patterns/LindoCommunityReading.swift"
+        }
+      },
+      "antiPatterns": [
+        "缩进圆角大卡片套住每条帖子",
+        "标签过多挤爆单行或压扁浏览数"
+      ],
+      "props": [
+        "title",
+        "authorName?",
+        "authorUsername?",
+        "authorAvatar?",
+        "authorPrimaryGroup?",
+        "authorFlair?",
+        "showAvatar?",
+        "excerpt?",
+        "category?",
+        "categoryColor?",
+        "categoryIconKey?",
+        "categoryRestricted?",
+        "tags?",
+        "likes?",
+        "replies?",
+        "views?",
+        "timeAgo?",
+        "unread?",
+        "readDimmed?",
+        "bookmarked?",
+        "watchingLevel?",
+        "statusSlot?",
+        "pinned?",
+        "solved?",
+        "closed?",
+        "selected?",
+        "compact?",
+        "showDivider?",
+        "onClick?",
+        "onSelectCategory?",
+        "onSelectTag?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-LIGHTBOX",
+      "name": "ImageLightbox",
+      "tier": "L5-Patterns",
+      "summary": "纯净原图灯箱查看器：scrimLightbox 暗幕、缩放平移、最小化顶栏操作、Esc/下滑关闭。",
+      "tokens": [
+        "scrimLightbox",
+        "zIndex.lightbox"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoImageLightbox",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/patterns/LindoCommunityReading.tsx"
+        },
+        "compose": {
+          "symbol": "LindoImageLightbox",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/patterns/LindoCommunityReading.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoImageLightbox",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/patterns/LindoCommunityReading.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoImageLightbox",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Patterns/LindoCommunityReading.swift"
+        }
+      },
+      "antiPatterns": [
+        "在图片周围加粗装饰外框或推销式文件名横幅"
+      ],
+      "props": [
+        "open",
+        "src?",
+        "alt?",
+        "images?",
+        "initialIndex?",
+        "onIndexChange?",
+        "actions?",
+        "failed?",
+        "onRetry?",
+        "onClose",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-CATEGORY-BADGE",
+      "name": "CategoryBadge",
+      "tier": "L1-Primitives",
+      "summary": "官方 LINUX DO 22 大版块分类徽标：内置官方图标与色值解析，受限区自动补锁标，源自现网 LinDoCategoryBadge(18x)/LinDoCategoryLabel(8x)。",
+      "tokens": [
+        "inkSecondary",
+        "inkTertiary",
+        "community.categories"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoCategoryBadge",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/primitives/LindoCommunityPrimitives.tsx"
+        },
+        "compose": {
+          "symbol": "LindoCategoryBadge",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/primitives/LindoCommunityPrimitives.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoCategoryBadge",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/primitives/LindoCommunityPrimitives.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoCategoryBadge",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Primitives/LindoCommunityPrimitives.swift"
+        }
+      },
+      "antiPatterns": [
+        "各页面重复手写版块色值与图标映射",
+        "受限版块遗漏锁标提示"
+      ],
+      "props": [
+        "name",
+        "iconKey?",
+        "iconName?",
+        "color?",
+        "restricted?",
+        "size?",
+        "onClick?"
+      ]
+    },
+    {
+      "id": "LD-TAG-CHIP",
+      "name": "TagChip",
+      "tier": "L1-Primitives",
+      "summary": "官方带图标话题标签芯片：内置 18 组官方标签图标与配色解析，支持紧凑/选中/可删除与图标显隐，源自现网 LinDoTopicTagChip(6x)/LinDoTopicTagBadge(3x)。",
+      "tokens": [
+        "tonalPill",
+        "inkSecondary",
+        "activeChipBg",
+        "radius.xs",
+        "community.tags"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoTagChip",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/primitives/LindoCommunityPrimitives.tsx"
+        },
+        "compose": {
+          "symbol": "LindoTagChip",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/primitives/LindoCommunityPrimitives.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoTagChip",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/primitives/LindoCommunityPrimitives.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoTagChip",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Primitives/LindoCommunityPrimitives.swift"
+        }
+      },
+      "antiPatterns": [
+        "把话题标签降级成无图标裸字胶囊",
+        "在多端重复维护 AI/纯水等标签关键词表"
+      ],
+      "props": [
+        "tag",
+        "compact?",
+        "selected?",
+        "showIcon?",
+        "icon?",
+        "iconColor?",
+        "maxWidth?",
+        "onClick?",
+        "onRemove?",
+        "removeLabel?"
+      ]
+    },
+    {
+      "id": "LD-USER-TITLE",
+      "name": "UserTitleTag",
+      "tier": "L1-Primitives",
+      "summary": "社区用户头衔标签：自动识别全息渐变官方头衔（种子用户/破界者/premium）与商家金头衔，极简轻量模式自动退化为中性文字。",
+      "tokens": [
+        "inkSecondary",
+        "inkTertiary",
+        "community.siteIdentity"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoUserTitleTag",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/primitives/LindoCommunityPrimitives.tsx"
+        },
+        "compose": {
+          "symbol": "LindoUserTitleTag",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/primitives/LindoCommunityPrimitives.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoUserTitleTag",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/primitives/LindoCommunityPrimitives.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoUserTitleTag",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Primitives/LindoCommunityPrimitives.swift"
+        }
+      },
+      "antiPatterns": [
+        "轻量模式下仍强制彩虹渐变干扰阅读"
+      ],
+      "props": [
+        "title",
+        "merchantGroupTitle?",
+        "holographic?"
+      ]
+    },
+    {
+      "id": "LD-GRANTED-BADGE",
+      "name": "GrantedBadge",
+      "tier": "L1-Primitives",
+      "summary": "官方社区勋章展示件：支持楼层行内 icon 态与详情 chip 态（金/银/铜等级色 + ×N 次数），源自 OfficialBadgeIcon(7x)/UniversalBadgeChip(7x)。",
+      "tokens": [
+        "cardSurface",
+        "hairline",
+        "radius.xs",
+        "community.badgeTiers"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoGrantedBadge",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/primitives/LindoCommunityPrimitives.tsx"
+        },
+        "compose": {
+          "symbol": "LindoGrantedBadge",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/primitives/LindoCommunityPrimitives.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoGrantedBadge",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/primitives/LindoCommunityPrimitives.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoGrantedBadge",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Primitives/LindoCommunityPrimitives.swift"
+        }
+      },
+      "antiPatterns": [
+        "硬编码徽章金银铜色值"
+      ],
+      "props": [
+        "name",
+        "tier?",
+        "variant?",
+        "icon?",
+        "imageUrl?",
+        "count?",
+        "compact?",
+        "onClick?"
+      ]
+    },
+    {
+      "id": "LD-REFRESH-BTN",
+      "name": "RefreshButton",
+      "tier": "L1-Primitives",
+      "summary": "动量顺滑刷新按钮：加载中平滑旋转、成功后短暂切换勾选态并遵守 reduceMotion，源自 SmoothRefreshIcon(17x)/LinDoRefreshActionIcon(7x)。",
+      "tokens": [
+        "inkSecondary",
+        "success",
+        "radius.xs"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoRefreshButton",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/primitives/LindoCommunityPrimitives.tsx"
+        },
+        "compose": {
+          "symbol": "LindoRefreshButton",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/primitives/LindoCommunityPrimitives.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoRefreshButton",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/primitives/LindoCommunityPrimitives.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoRefreshButton",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Primitives/LindoCommunityPrimitives.swift"
+        }
+      },
+      "antiPatterns": [
+        "刷新结束动画硬生生瞬移回 0° 或缺少刷新成功回执"
+      ],
+      "props": [
+        "refreshing",
+        "onRefresh",
+        "failed?",
+        "showSuccessCheck?",
+        "doneDurationMs?",
+        "animated?",
+        "keepSpinOnReduceMotion?",
+        "resetKey?",
+        "iconSpec?",
+        "label?",
+        "size?",
+        "disabled?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-COPY-ACTION",
+      "name": "CopyAction",
+      "tier": "L1-Primitives",
+      "summary": "一键复制行为组件：复制后图标平滑切为 Check 并提供 1.6s 已复制反馈，支持图标与按钮双形态，源自 CopyFeature(6x)/CopyFeatureLink(5x)。",
+      "tokens": [
+        "accent",
+        "inkSecondary",
+        "radius.xs"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoCopyAction",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/primitives/LindoCommunityPrimitives.tsx"
+        },
+        "compose": {
+          "symbol": "LindoCopyAction",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/primitives/LindoCommunityPrimitives.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoCopyAction",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/primitives/LindoCommunityPrimitives.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoCopyAction",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Primitives/LindoCommunityPrimitives.swift"
+        }
+      },
+      "antiPatterns": [
+        "复制按钮点击无状态回执或每个页面重复写 setTimeout 计时器"
+      ],
+      "props": [
+        "text",
+        "label?",
+        "copiedLabel?",
+        "secondaryText?",
+        "secondaryLabel?",
+        "variant?",
+        "icon?",
+        "size?",
+        "doneDurationMs?",
+        "onCopied?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-TOP-BAR",
+      "name": "PageTopBar",
+      "tier": "L3-Layout",
+      "summary": "统一页面/分栏顶栏：可选返回按钮、主/副标题、左右动作槽与 0.5 细分隔，源自 LinDoPageTopBar(22x) 与桌面分栏顶栏。",
+      "tokens": [
+        "canvas",
+        "inkPrimary",
+        "inkTertiary",
+        "hairlineSoft"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoPageTopBar",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/layout/LindoPageChrome.tsx"
+        },
+        "compose": {
+          "symbol": "LindoPageTopBar",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/layout/LindoPageChrome.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoPageTopBar",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/layout/LindoPageChrome.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoPageTopBar",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Layout/LindoPageChrome.swift"
+        }
+      },
+      "antiPatterns": [
+        "二级页各自拼装不一致的顶栏高度与返回按钮热区"
+      ],
+      "props": [
+        "title?",
+        "subtitle?",
+        "onBack?",
+        "backLabel?",
+        "leading?",
+        "trailing?",
+        "compact?",
+        "showDivider?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-SETTING-ACTION",
+      "name": "SettingActionRow",
+      "tier": "L3-Layout",
+      "summary": "平铺动作/详情设置行：图标/说明/尾部值/箭头全选填，无说明自动垂直居中，源自 LinDoSettingRow(17x)/AccountDetailRow(17x)/SettingsAction(6x)。",
+      "tokens": [
+        "inkPrimary",
+        "inkTertiary",
+        "danger",
+        "hairlineSoft"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoSettingActionRow",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/layout/LindoPageChrome.tsx"
+        },
+        "compose": {
+          "symbol": "LindoSettingActionRow",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/layout/LindoPageChrome.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoSettingActionRow",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/layout/LindoPageChrome.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoSettingActionRow",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Layout/LindoPageChrome.swift"
+        }
+      },
+      "antiPatterns": [
+        "未传说明时图标与标题未能垂直居中",
+        "把设置行包进圆角浮卡"
+      ],
+      "props": [
+        "icon?",
+        "title",
+        "description?",
+        "value?",
+        "badgeText?",
+        "dot?",
+        "highlightValue?",
+        "valueColor?",
+        "trailing?",
+        "showChevron?",
+        "destructive?",
+        "disabled?",
+        "showDivider?",
+        "onClick?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-METRIC-STRIP",
+      "name": "MetricStrip",
+      "tier": "L3-Layout",
+      "summary": "等宽数字指标条：支持行内点分与网格单元格双布局，源自 InlineMetricPair(8x)/TopicMapStatCell(6x)/LinDoStatItem(4x)。",
+      "tokens": [
+        "subtleSurface",
+        "inkPrimary",
+        "inkTertiary",
+        "radius.sm"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoMetricStrip",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/layout/LindoPageChrome.tsx"
+        },
+        "compose": {
+          "symbol": "LindoMetricStrip",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/layout/LindoPageChrome.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoMetricStrip",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/layout/LindoPageChrome.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoMetricStrip",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Layout/LindoPageChrome.swift"
+        }
+      },
+      "antiPatterns": [
+        "统计数字未启用 tabular-nums 导致刷新跳动"
+      ],
+      "props": [
+        "items",
+        "layout?",
+        "columns?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-REORDER-LIST",
+      "name": "ReorderableList",
+      "tier": "L3-Layout",
+      "summary": "可排序/显隐配置列表：提供无障碍上移/下移、可选隐藏开关与恢复默认操作，源自 ReorderableListEditor(3x) 与桌面导航/发现排序设置。",
+      "tokens": [
+        "hairline",
+        "hairlineSoft",
+        "inkPrimary",
+        "radius.sm"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoReorderableList",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/layout/LindoPageChrome.tsx"
+        },
+        "compose": {
+          "symbol": "LindoReorderableList",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/layout/LindoPageChrome.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoReorderableList",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/layout/LindoPageChrome.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoReorderableList",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Layout/LindoPageChrome.swift"
+        }
+      },
+      "antiPatterns": [
+        "仅靠难发现的长按拖拽而不提供显式上移/下移按钮"
+      ],
+      "props": [
+        "items",
+        "onReorder",
+        "onToggleVisibility?",
+        "onReset?",
+        "resetLabel?",
+        "showDragHandle?",
+        "showResetOnlyWhenDirty?",
+        "isDirty?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-APP-ICON-TILE",
+      "name": "AppIconTile",
+      "tier": "L3-Layout",
+      "summary": "应用图标选择块：支持 Brand v4 变体与自定义图标预览、选中态高亮边框与勾选角标，轻量模式自动收敛直角，源自 AppIconTile/LinDoLauncherIconTile。",
+      "tokens": [
+        "subtleSurface",
+        "accent",
+        "hairline",
+        "radius.sm"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoAppIconTile",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/layout/LindoPageChrome.tsx"
+        },
+        "compose": {
+          "symbol": "LindoAppIconTile",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/layout/LindoPageChrome.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoAppIconTile",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/layout/LindoPageChrome.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoAppIconTile",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Layout/LindoPageChrome.swift"
+        }
+      },
+      "antiPatterns": [
+        "图标切换页用高饱和大卡片抢占图标本身辨识度"
+      ],
+      "props": [
+        "label?",
+        "subtitle?",
+        "badge?",
+        "brandVariant?",
+        "artwork?",
+        "baseImageUrl?",
+        "expressionImageUrl?",
+        "respectHideMascot?",
+        "systemDark?",
+        "sizePx?",
+        "selected?",
+        "onClick?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-LOAD-FOOTER",
+      "name": "LoadStateFooter",
+      "tier": "L4-Overlays",
+      "summary": "列表底部加载状态条：支持 loading(纯线性 Spinner)/end(轻提示)/error(就地重试)/idle 四态，源自 LinearPulseLoadingFooter(13x)。",
+      "tokens": [
+        "inkTertiary",
+        "danger"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoLoadStateFooter",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/overlays/LindoLoadAndSafety.tsx"
+        },
+        "compose": {
+          "symbol": "LindoLoadStateFooter",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/overlays/LindoLoadAndSafety.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoLoadStateFooter",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/overlays/LindoLoadAndSafety.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoLoadStateFooter",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Overlays/LindoLoadAndSafety.swift"
+        }
+      },
+      "antiPatterns": [
+        "分页底栏放弹跳吉祥物动画"
+      ],
+      "props": [
+        "state",
+        "loadingLabel?",
+        "endLabel?",
+        "errorLabel?",
+        "retryLabel?",
+        "animated?",
+        "onRetry?"
+      ]
+    },
+    {
+      "id": "LD-PAGE-LOADER",
+      "name": "PageLoader",
+      "tier": "L4-Overlays",
+      "summary": "主题与品牌联动的整页/区块加载态：克制线性光弧环绕 Brand v4 标（严守红线 #6 零弹跳），自动联动 ThemePack.extensions[\"loadingVariant\"|\"loadingIcon\"]、全局默认配置与 reduceMotion，并支持单实例/主题级自定义指示器插槽。",
+      "tokens": [
+        "accent",
+        "inkSecondary",
+        "inkTertiary",
+        "motion.refreshSpinMs",
+        "motion.brandPulseMs"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoPageLoader",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/overlays/LindoLoadAndSafety.tsx"
+        },
+        "compose": {
+          "symbol": "LindoPageLoader",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/overlays/LindoLoadAndSafety.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoPageLoader",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/overlays/LindoLoadAndSafety.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoPageLoader",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Overlays/LindoLoadAndSafety.swift"
+        }
+      },
+      "antiPatterns": [
+        "整页加载使用弹跳吉祥物动画违反红线 #6",
+        "忽略 reduceMotion 或绕过 LindoSharedMotionTicker 逐实例创建 setInterval",
+        "在 Web 主入口里静态导入全量 LINDO_ICONS 破坏 tree-shake"
+      ],
+      "props": [
+        "label?",
+        "description?",
+        "variant?",
+        "loadingStyle?",
+        "brandVariant?",
+        "animated?",
+        "compact?",
+        "indicator?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-LOAD-FAILURE",
+      "name": "LoadFailure",
+      "tier": "L4-Overlays",
+      "summary": "统一加载失败态面板：清晰错误文案 + 主重试按钮 + 可选辅助逃生操作，源自 LinDoLoadFailure(21x)/LinDoFeedbackRow(17x)。",
+      "tokens": [
+        "inkPrimary",
+        "inkTertiary"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoLoadFailure",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/overlays/LindoLoadAndSafety.tsx"
+        },
+        "compose": {
+          "symbol": "LindoLoadFailure",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/overlays/LindoLoadAndSafety.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoLoadFailure",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/overlays/LindoLoadAndSafety.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoLoadFailure",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Overlays/LindoLoadAndSafety.swift"
+        }
+      },
+      "antiPatterns": [
+        "把站点过盾等待误渲染为红色加载失败页"
+      ],
+      "props": [
+        "title?",
+        "description?",
+        "variant?",
+        "retryLabel?",
+        "onRetry?",
+        "secondaryActionLabel?",
+        "onSecondaryAction?",
+        "secondaryAction?",
+        "compact?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-EXTERNAL-LINK",
+      "name": "ExternalLinkDialog",
+      "tier": "L4-Overlays",
+      "summary": "外链安全分级确认弹窗（基于 ModalShell）：目标域名强调、风险提示条、可复制原链与「信任该域名」复选框，源自 ExternalLinkSafetyModal。",
+      "tokens": [
+        "elevatedSurface",
+        "subtleSurface",
+        "warning",
+        "hairline"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoExternalLinkDialog",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/overlays/LindoLoadAndSafety.tsx"
+        },
+        "compose": {
+          "symbol": "LindoExternalLinkDialog",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/overlays/LindoLoadAndSafety.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoExternalLinkDialog",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/overlays/LindoLoadAndSafety.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoExternalLinkDialog",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Overlays/LindoLoadAndSafety.swift"
+        }
+      },
+      "antiPatterns": [
+        "不经 ModalShell 另起一套暗幕弹窗",
+        "使用原生未美化 checkbox 勾选信任域名"
+      ],
+      "props": [
+        "open",
+        "url",
+        "hostname?",
+        "tier?",
+        "risky?",
+        "riskReason?",
+        "allowRememberHost?",
+        "onConfirm",
+        "onCancel",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-BOOST-PILL",
+      "name": "BoostPill",
+      "tier": "L5-Patterns",
+      "summary": "楼层短评（Boost）展示胶囊与条带：16px 头像 + 短评文案，点击就地展开 @作者与语义红删除入口，源自现网全端楼层 Boosts。",
+      "tokens": [
+        "subtleSurface",
+        "hairline",
+        "danger",
+        "radius.pill"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoBoostPill",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/patterns/LindoBoost.tsx"
+        },
+        "compose": {
+          "symbol": "LindoBoostPill",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/patterns/LindoBoost.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoBoostPill",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/patterns/LindoBoost.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoBoostPill",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Patterns/LindoBoost.swift"
+        }
+      },
+      "antiPatterns": [
+        "硬编码 #EF4444 渲染删除图标",
+        "沉浸阅读模式不隐藏短评干扰阅读"
+      ],
+      "props": [
+        "item",
+        "avatarSlot?",
+        "expanded?",
+        "onToggleExpand?",
+        "onInspectUser?",
+        "onDelete?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-BOOST-COMPOSER",
+      "name": "BoostComposer",
+      "tier": "L5-Patterns",
+      "summary": "单行「小火箭 Boost」短评输入条：16 字 / 5 表情实时校验、IME 组字态回车保护与快捷短语/表情抽屉，源自 BoostInlineComposer。",
+      "tokens": [
+        "subtleSurface",
+        "elevatedSurface",
+        "danger",
+        "dangerBorder",
+        "community.boost"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoBoostComposer",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/patterns/LindoBoost.tsx"
+        },
+        "compose": {
+          "symbol": "LindoBoostComposer",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/patterns/LindoBoost.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoBoostComposer",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/patterns/LindoBoost.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoBoostComposer",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Patterns/LindoBoost.swift"
+        }
+      },
+      "antiPatterns": [
+        "中文输入法选词回车直接发空/半截短评",
+        "超字数硬编码红色 hex"
+      ],
+      "props": [
+        "value?",
+        "onChange?",
+        "onSubmit",
+        "onClose?",
+        "submitting?",
+        "placeholder?",
+        "quickEmojis?",
+        "quickPhrases?"
+      ]
+    },
+    {
+      "id": "LD-PROGRESS",
+      "name": "ProgressBar",
+      "tier": "L1-Primitives",
+      "summary": "确定性与不确定性线性进度条：支持 5 套语义 tone、tabular-nums 百分比与 reduceMotion 静默回退。",
+      "tokens": [
+        "subtleSurface",
+        "accent",
+        "success",
+        "warning",
+        "danger",
+        "radius.pill"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoProgressBar",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/primitives/LindoProgressBar.tsx"
+        },
+        "compose": {
+          "symbol": "LindoProgressBar",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/primitives/LindoProgressBar.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoProgressBar",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/primitives/LindoProgressBar.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoProgressBar",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Primitives/LindoProgressBar.swift"
+        }
+      },
+      "antiPatterns": [
+        "进度百分比未使用 tabular-nums 导致数字跳动",
+        "不确定性进度条在鸿蒙端每实例新建 setInterval 而未复用 LindoSharedMotionTicker"
+      ],
+      "props": [
+        "progress?",
+        "height?",
+        "tone?",
+        "label?",
+        "showPercent?",
+        "animated?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-FORMAT-TOOLBAR",
+      "name": "FormatToolbar",
+      "tier": "L2-Forms",
+      "summary": "纯配置式编辑器格式工具条（scroll-row / two-row + activeIds + Undo/Redo + trailing 槽），零业务/BBCode 耦合。",
+      "tokens": [
+        "subtleSurface",
+        "activeChipBg",
+        "activeChipFg",
+        "hairline",
+        "hitTarget"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoFormatToolbar",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/forms/LindoFormatToolbar.tsx"
+        },
+        "compose": {
+          "symbol": "LindoFormatToolbar",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/forms/LindoFormatToolbar.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoFormatToolbar",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/forms/LindoFormatToolbar.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoFormatToolbar",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Forms/LindoFormatToolbar.swift"
+        }
+      },
+      "antiPatterns": [
+        "把 Discourse BBCode 或发帖模板业务逻辑塞进公用工具条",
+        "移动端工具按钮热区小于 44 或用负 x responseRegion 侵占邻键"
+      ],
+      "props": [
+        "items",
+        "onAction",
+        "layout?",
+        "activeIds?",
+        "canUndo?",
+        "onUndo?",
+        "canRedo?",
+        "onRedo?",
+        "trailing?",
+        "ariaLabel?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-UPLOAD-STATUS",
+      "name": "UploadStatusBar",
+      "tier": "L4-Overlays",
+      "summary": "发帖/聊天上传反馈条（pending / uploading / failed / needsVerify），根治 LD-212 上传无反馈与失败手删痛点。",
+      "tokens": [
+        "subtleSurface",
+        "dangerBg",
+        "dangerBorder",
+        "danger",
+        "verifyBg",
+        "verifyTint"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoUploadStatusBar",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/overlays/LindoUploadStatusBar.tsx"
+        },
+        "compose": {
+          "symbol": "LindoUploadStatusBar",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/overlays/LindoUploadStatusBar.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoUploadStatusBar",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/overlays/LindoUploadStatusBar.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoUploadStatusBar",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Overlays/LindoUploadStatusBar.swift"
+        }
+      },
+      "antiPatterns": [
+        "把 needsVerify 态渲染成红色 danger 或使用品牌主色 primary 按钮",
+        "上传失败无明确提示与就地重试导致用户手动删 Markdown 标签"
+      ],
+      "props": [
+        "status",
+        "fileName",
+        "progress?",
+        "errorText?",
+        "thumbnailUrl?",
+        "thumbnailSlot?",
+        "count?",
+        "retryLabel?",
+        "onRetry?",
+        "onCancel?",
+        "onDismiss?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-FULLSCREEN-PAGE",
+      "name": "FullScreenPage",
+      "tier": "L3-Layout",
+      "summary": "统一全屏子页壳：内置 LindoPageTopBar / 自定义 topBar、安全区、键盘避让（imePadding）与可选固定底栏。",
+      "tokens": [
+        "canvas",
+        "groupedCanvas",
+        "hairlineSoft"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoFullScreenPage",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/layout/LindoFullScreenPage.tsx"
+        },
+        "compose": {
+          "symbol": "LindoFullScreenPage",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/layout/LindoFullScreenPage.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoFullScreenPage",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/layout/LindoFullScreenPage.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoFullScreenPage",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Layout/LindoFullScreenPage.swift"
+        }
+      },
+      "antiPatterns": [
+        "各全屏子页重复手写 statusBars/navigationBars/imePadding",
+        "Web 容器挂载永久 transform 或 contain:layout|paint 裁切内部 fixed 弹层"
+      ],
+      "props": [
+        "title?",
+        "subtitle?",
+        "onBack?",
+        "backLabel?",
+        "topBar?",
+        "topBarTrailing?",
+        "footer?",
+        "containerColor?",
+        "imePadding?",
+        "showTopBarDivider?",
+        "testId?",
+        "children"
+      ]
+    },
+    {
+      "id": "LD-BOTTOM-NAV",
+      "name": "BottomNavBar",
+      "tier": "L3-Layout",
+      "summary": "移动端主导航底栏（最多 5 槽 + 可选 centerAction + 角标/红点），组合 LindoFloatingGlassBar 并支持轻量平铺退化。",
+      "tokens": [
+        "navBarSurface",
+        "accent",
+        "hairline",
+        "radius.pill",
+        "hitTarget"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoBottomNavBar",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/layout/LindoBottomNavBar.tsx"
+        },
+        "compose": {
+          "symbol": "LindoBottomNavBar",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/layout/LindoBottomNavBar.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoBottomNavBar",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/layout/LindoBottomNavBar.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoBottomNavBar",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Layout/LindoBottomNavBar.swift"
+        }
+      },
+      "antiPatterns": [
+        "绕过 LindoFloatingGlassBar 在底栏组件内直接调用 backdrop-blur / BlurStyle / Material",
+        "超过 5 个导航项导致底栏标签挤压裁切"
+      ],
+      "props": [
+        "items",
+        "activeKey",
+        "onSelect",
+        "centerAction?",
+        "lightweightFlat?",
+        "ariaLabel?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-USER-LOCKUP",
+      "name": "UserIdentityLockup",
+      "tier": "L5-Patterns",
+      "summary": "统一用户抬头锁（hero / compact / inline），内置窄屏 @handle 优先自动换行防裁切策略（根治 LD-222）与可复制用户名。",
+      "tokens": [
+        "inkPrimary",
+        "inkSecondary",
+        "inkTertiary",
+        "accent",
+        "subtleSurface"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoUserIdentityLockup",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/patterns/LindoUserIdentityLockup.tsx"
+        },
+        "compose": {
+          "symbol": "LindoUserIdentityLockup",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/patterns/LindoUserIdentityLockup.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoUserIdentityLockup",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/patterns/LindoUserIdentityLockup.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoUserIdentityLockup",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Patterns/LindoUserIdentityLockup.swift"
+        }
+      },
+      "antiPatterns": [
+        "把 @username 与 Lv.N 等级胶囊硬塞在单行导致窄屏截断成 @Cornfield6...",
+        "在外层可点容器内再嵌套可点复制按钮造成嵌套 interactive 控件"
+      ],
+      "props": [
+        "displayName",
+        "username",
+        "avatarSrc?",
+        "avatarSlot?",
+        "avatarFlair?",
+        "primaryGroupName?",
+        "trustLevel?",
+        "titleTag?",
+        "merchantGroupTitle?",
+        "variant?",
+        "copyableHandle?",
+        "onCopyHandle?",
+        "onClick?",
+        "actions?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-FLOOR-SCRUBBER",
+      "name": "FloorScrubberRail",
+      "tier": "L5-Patterns",
+      "summary": "垂直楼层拖拽滑轨 + 浮动 #X/Y 气泡 + X/Y 楼跳转胶囊 + 起止时间轴（胶囊组合 LindoFloatingGlassBar，零直接 blur）。",
+      "tokens": [
+        "elevatedSurface",
+        "accent",
+        "hairline",
+        "radius.pill"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoFloorScrubberRail",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/patterns/LindoFloorScrubberRail.tsx"
+        },
+        "compose": {
+          "symbol": "LindoFloorScrubberRail",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/patterns/LindoFloorScrubberRail.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoFloorScrubberRail",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/patterns/LindoFloorScrubberRail.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoFloorScrubberRail",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Patterns/LindoFloorScrubberRail.swift"
+        }
+      },
+      "antiPatterns": [
+        "把滑轨、气泡、跳转胶囊拆成 3 个碎片组件重复维护",
+        "绕过 LindoFloatingGlassBar 直接给胶囊加 backdrop-blur / Material"
+      ],
+      "props": [
+        "currentFloor",
+        "totalFloors",
+        "onJumpToFloor",
+        "onScrubPreview?",
+        "variant?",
+        "currentDateLabel?",
+        "startDateLabel?",
+        "endDateLabel?",
+        "floorUnitLabel?",
+        "onPillClick?",
+        "showJumpEnds?",
+        "lightweightFlat?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-OPEN-TABS",
+      "name": "OpenTabsBar",
+      "tier": "L3-Layout",
+      "summary": "已打开多标签条：横向滚轮与溢出箭头、单关/全关、受保护的 Cmd/Ctrl+W 与可选标题栏拖拽区。",
+      "tokens": [
+        "navBarSurface",
+        "selectedRowBg",
+        "accent",
+        "hairline"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoOpenTabsBar",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/layout/LindoOpenTabsBar.tsx"
+        },
+        "compose": {
+          "symbol": "LindoOpenTabsBar",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/layout/LindoOpenTabsBar.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoOpenTabsBar",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/layout/LindoOpenTabsBar.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoOpenTabsBar",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Layout/LindoOpenTabsBar.swift"
+        }
+      },
+      "antiPatterns": [
+        "把关闭按钮嵌套在标签选择按钮内部造成非法嵌套交互控件",
+        "在输入框聚焦时拦截 Cmd/Ctrl+W 误关标签"
+      ],
+      "props": [
+        "items",
+        "activeId",
+        "onSelect",
+        "onClose?",
+        "onCloseAll?",
+        "closeAllLabel?",
+        "enableShortcutClose?",
+        "draggableRegion?",
+        "trailing?",
+        "ariaLabel?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-POLL-CARD",
+      "name": "PollCard",
+      "tier": "L5-Patterns",
+      "summary": "纯数据驱动投票卡：单/多选、min-max 区间校验、复用 LindoProgressBar 渲染结果条与投票/撤销/关闭/错误态。",
+      "tokens": [
+        "subtleSurface",
+        "accent",
+        "danger",
+        "hairline",
+        "radius.sm"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoPollCard",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/patterns/LindoPollCard.tsx"
+        },
+        "compose": {
+          "symbol": "LindoPollCard",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/patterns/LindoPollCard.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoPollCard",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/patterns/LindoPollCard.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoPollCard",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Patterns/LindoPollCard.swift"
+        }
+      },
+      "antiPatterns": [
+        "在组件内硬编码 Discourse 投票接口请求",
+        "票数与百分比未使用 tabular-nums 导致刷新抖动"
+      ],
+      "props": [
+        "title?",
+        "options",
+        "multiple?",
+        "minSelections?",
+        "maxSelections?",
+        "selectedIds",
+        "onToggleOption",
+        "totalVotes?",
+        "hasVoted?",
+        "showResults?",
+        "closed?",
+        "submitting?",
+        "errorText?",
+        "onSubmitVote?",
+        "onRevokeVote?",
+        "onToggleResults?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-EMOJI-PICKER",
+      "name": "EmojiPicker",
+      "tier": "L2-Forms",
+      "summary": "IME 安全防抖搜索表情选择器：分组图标 Tab、自适应网格、最近使用与自定义站点图素插槽。",
+      "tokens": [
+        "elevatedSurface",
+        "subtleSurface",
+        "accent",
+        "hitTarget"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoEmojiPicker",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/forms/LindoEmojiPicker.tsx"
+        },
+        "compose": {
+          "symbol": "LindoEmojiPicker",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/forms/LindoEmojiPicker.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoEmojiPicker",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/forms/LindoEmojiPicker.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoEmojiPicker",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Forms/LindoEmojiPicker.swift"
+        }
+      },
+      "antiPatterns": [
+        "中文 IME 组字期间高频过滤导致输入卡顿或丢字",
+        "移动端表情单元格热区小于 44×44"
+      ],
+      "props": [
+        "groups",
+        "onSelect",
+        "recentItems?",
+        "searchPlaceholder?",
+        "showSearch?",
+        "searchDebounceMs?",
+        "columns?",
+        "renderEmoji?",
+        "emptyLabel?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-INLINE-QUOTE",
+      "name": "InlineQuoteCard",
+      "tier": "L5-Patterns",
+      "summary": "可展开父楼层/回复引用卡（头像、OP 标、#楼层、跳转原楼与折叠展开），严格兄弟按钮避免嵌套。",
+      "tokens": [
+        "subtleSurface",
+        "accent",
+        "inkTertiary",
+        "radius.sm"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoInlineQuoteCard",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/patterns/LindoInlineQuoteCard.tsx"
+        },
+        "compose": {
+          "symbol": "LindoInlineQuoteCard",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/patterns/LindoInlineQuoteCard.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoInlineQuoteCard",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/patterns/LindoInlineQuoteCard.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoInlineQuoteCard",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Patterns/LindoInlineQuoteCard.swift"
+        }
+      },
+      "antiPatterns": [
+        "把跳转原楼按钮嵌套在展开按钮内部",
+        "用高饱和粗框卡片替代单侧竖线引用卡"
+      ],
+      "props": [
+        "authorName",
+        "authorUsername?",
+        "authorAvatar?",
+        "isOp?",
+        "floorNumber?",
+        "excerpt",
+        "fullContent?",
+        "expandedContent?",
+        "expandable?",
+        "expanded?",
+        "defaultExpanded?",
+        "onExpandedChange?",
+        "onJumpToSource?",
+        "jumpLabel?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-CHAT-BUBBLE",
+      "name": "ChatBubble",
+      "tier": "L5-Patterns",
+      "summary": "聊天消息气泡：连续消息分组、居中日期分割条、轻量尾角、引用跳转块、失败重试与左滑/悬停回复。",
+      "tokens": [
+        "subtleSurface",
+        "activeChipBg",
+        "danger",
+        "hairline",
+        "radius.md"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoChatBubble",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/patterns/LindoChatBubble.tsx"
+        },
+        "compose": {
+          "symbol": "LindoChatBubble",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/patterns/LindoChatBubble.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoChatBubble",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/patterns/LindoChatBubble.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoChatBubble",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Patterns/LindoChatBubble.swift"
+        }
+      },
+      "antiPatterns": [
+        "纵向滚动聊天列表时左滑回复手势误触发",
+        "轻量模式仍保留大圆角与装饰阴影"
+      ],
+      "props": [
+        "isOwn?",
+        "senderName?",
+        "senderAvatar?",
+        "timestamp?",
+        "groupedWithPrevious?",
+        "dateSeparator?",
+        "replyPreview?",
+        "status?",
+        "onRetry?",
+        "onReply?",
+        "actions?",
+        "children",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-CHAT-COMPOSER",
+      "name": "ChatComposerBar",
+      "tier": "L2-Forms",
+      "summary": "聊天输入条：+ 工具槽、引用回复头、LindoUploadStatusBar 槽、自适应多行输入与圆形发送/线性 Spinner 按钮。",
+      "tokens": [
+        "subtleSurface",
+        "publishBg",
+        "publishFg",
+        "hairline",
+        "radius.sm"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoChatComposerBar",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/forms/LindoChatComposerBar.tsx"
+        },
+        "compose": {
+          "symbol": "LindoChatComposerBar",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/forms/LindoChatComposerBar.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoChatComposerBar",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/forms/LindoChatComposerBar.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoChatComposerBar",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Forms/LindoChatComposerBar.swift"
+        }
+      },
+      "antiPatterns": [
+        "中文输入法回车选词时误发送消息",
+        "写死输入框固定高度导致大字号被裁切"
+      ],
+      "props": [
+        "value",
+        "onChange",
+        "onSend",
+        "placeholder?",
+        "sending?",
+        "disabled?",
+        "canSend?",
+        "submitOnEnter?",
+        "replyPreview?",
+        "onCancelReply?",
+        "uploadStatusSlot?",
+        "toolsSlot?",
+        "onToggleTools?",
+        "toolsOpen?",
+        "leadingSlot?",
+        "maxLines?",
+        "sendLabel?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-NEW-ITEMS-PILL",
+      "name": "NewItemsPill",
+      "tier": "L4-Overlays",
+      "summary": "「有新消息 / N 条新话题 / 回到最新 / 回顶」单行悬浮胶囊，支持 bottomClearance 与 OverlayStack 避让（根治 LD-224）。",
+      "tokens": [
+        "elevatedSurface",
+        "accent",
+        "hairline",
+        "radius.pill"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoNewItemsPill",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/overlays/LindoNewItemsPill.tsx"
+        },
+        "compose": {
+          "symbol": "LindoNewItemsPill",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/overlays/LindoNewItemsPill.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoNewItemsPill",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/overlays/LindoNewItemsPill.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoNewItemsPill",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Overlays/LindoNewItemsPill.swift"
+        }
+      },
+      "antiPatterns": [
+        "未留 bottomClearance 或绕过 OverlayStack 导致遮挡聊天末行文字",
+        "胶囊文字折行或违规添加毛玻璃模糊"
+      ],
+      "props": [
+        "visible?",
+        "label",
+        "count?",
+        "direction?",
+        "tone?",
+        "bottomClearance?",
+        "onClick",
+        "onDismiss?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-TAG-MULTI-INPUT",
+      "name": "TagMultiInput",
+      "tier": "L2-Forms",
+      "summary": "多标签输入器：复用 LindoTagChip，支持 IME 安全 Enter/逗号/Tab 建芯、Backspace 删末项、maxTags 限制与建议行。",
+      "tokens": [
+        "subtleSurface",
+        "hairline",
+        "accent",
+        "danger",
+        "radius.sm"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoTagMultiInput",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/forms/LindoTagMultiInput.tsx"
+        },
+        "compose": {
+          "symbol": "LindoTagMultiInput",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/forms/LindoTagMultiInput.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoTagMultiInput",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/forms/LindoTagMultiInput.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoTagMultiInput",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Forms/LindoTagMultiInput.swift"
+        }
+      },
+      "antiPatterns": [
+        "在输入法组字期间按下回车提前生成半截标签",
+        "未对已选标签去重或忽略 maxTags 上限"
+      ],
+      "props": [
+        "tags",
+        "onChange",
+        "suggestions?",
+        "maxTags?",
+        "label?",
+        "placeholder?",
+        "helperText?",
+        "errorText?",
+        "allowCustom?",
+        "disabled?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-TYPOGRAPHY-PANEL",
+      "name": "TypographyPanel",
+      "tier": "L5-Patterns",
+      "summary": "阅读排版控制面板：字体族分段、A-/step/A+ 步进、阅读宽度与 4 套 SSOT 纸色主题（零硬编码色值）。",
+      "tokens": [
+        "canvas",
+        "subtleSurface",
+        "accent",
+        "fontScalePresets"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoTypographyPanel",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/patterns/LindoTypographyPanel.tsx"
+        },
+        "compose": {
+          "symbol": "LindoTypographyPanel",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/patterns/LindoTypographyPanel.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoTypographyPanel",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/patterns/LindoTypographyPanel.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoTypographyPanel",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Patterns/LindoTypographyPanel.swift"
+        }
+      },
+      "antiPatterns": [
+        "在组件内硬编码护眼纸色 hex 而不复用 SSOT warm_paper 主题包",
+        "A-/A+ 步进按钮在移动端小于 44×44 热区"
+      ],
+      "props": [
+        "fontFamily",
+        "onFontFamilyChange",
+        "fontStep",
+        "fontSteps?",
+        "onFontStepChange",
+        "readingWidth",
+        "onReadingWidthChange",
+        "paperTheme",
+        "onPaperThemeChange",
+        "showWidthControl?",
+        "onReset?",
+        "resetLabel?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-TOC-PANEL",
+      "name": "TocPanel",
+      "tier": "L5-Patterns",
+      "summary": "帖子 H1–H4 缩进目录大纲面板：激活指示条、楼层号与复用 LindoEmptyState 的清晰空态。",
+      "tokens": [
+        "elevatedSurface",
+        "selectedRowBg",
+        "accent",
+        "hairline"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoTocPanel",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/patterns/LindoTocPanel.tsx"
+        },
+        "compose": {
+          "symbol": "LindoTocPanel",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/patterns/LindoTocPanel.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoTocPanel",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/patterns/LindoTocPanel.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoTocPanel",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Patterns/LindoTocPanel.swift"
+        }
+      },
+      "antiPatterns": [
+        "超出 H1-H4 层级时未限幅导致缩进溢出窄屏"
+      ],
+      "props": [
+        "headings",
+        "activeId?",
+        "onSelect",
+        "title?",
+        "emptyTitle?",
+        "onClose?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-REVISION-DIFF",
+      "name": "RevisionDiffView",
+      "tier": "L5-Patterns",
+      "summary": "编辑历史版本对比视图：第 X/Y 版切换、作者与原因条、深浅语义结构化 added/removed/unchanged Diff。",
+      "tokens": [
+        "subtleSurface",
+        "success",
+        "successBg",
+        "danger",
+        "dangerBg"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoRevisionDiffView",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/patterns/LindoRevisionDiffView.tsx"
+        },
+        "compose": {
+          "symbol": "LindoRevisionDiffView",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/patterns/LindoRevisionDiffView.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoRevisionDiffView",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/patterns/LindoRevisionDiffView.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoRevisionDiffView",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Patterns/LindoRevisionDiffView.swift"
+        }
+      },
+      "antiPatterns": [
+        "直接用 dangerouslySetInnerHTML 渲染未净化 HTML 引发 XSS 风险",
+        "硬编码红绿色值替代语义 success/danger Token"
+      ],
+      "props": [
+        "currentVersion",
+        "totalVersions",
+        "onVersionChange",
+        "authorName?",
+        "authorAvatar?",
+        "timestamp?",
+        "editReason?",
+        "titleDiff?",
+        "bodyDiff",
+        "loading?",
+        "errorText?",
+        "onRetry?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-SUGGESTION-STRIP",
+      "name": "SuggestionStrip",
+      "tier": "L2-Forms",
+      "summary": "编辑器候选建议组件（桌面光标锚定 listbox + 移动键盘上方横滑芯片条），统一承接 @mention / :emoji: / 斜杠命令。",
+      "tokens": [
+        "elevatedSurface",
+        "selectedRowBg",
+        "hairline",
+        "radius.sm"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoSuggestionStrip",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/forms/LindoSuggestionStrip.tsx"
+        },
+        "compose": {
+          "symbol": "LindoSuggestionStrip",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/forms/LindoSuggestionStrip.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoSuggestionStrip",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/forms/LindoSuggestionStrip.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoSuggestionStrip",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Forms/LindoSuggestionStrip.swift"
+        }
+      },
+      "antiPatterns": [
+        "点击候选项时抢走编辑器焦点导致光标位置丢失",
+        "锚定浮层靠近视口底部不自动上翻被裁切"
+      ],
+      "props": [
+        "open?",
+        "items",
+        "activeIndex?",
+        "onSelect",
+        "onActiveIndexChange?",
+        "onDismiss?",
+        "presentation?",
+        "anchorPoint?",
+        "loading?",
+        "ariaLabel?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-DATA-TABLE",
+      "name": "DataTable",
+      "tier": "L3-Layout",
+      "summary": "可横滑等高细线数据表：subtleSurface 表头、0.5 细网格、列 minWidth 保底与右对齐数值 tabular-nums。",
+      "tokens": [
+        "subtleSurface",
+        "hairline",
+        "inkPrimary",
+        "inkBody",
+        "radius.sm"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoDataTable",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/layout/LindoDataTable.tsx"
+        },
+        "compose": {
+          "symbol": "LindoDataTable",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/layout/LindoDataTable.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoDataTable",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/layout/LindoDataTable.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoDataTable",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Layout/LindoDataTable.swift"
+        }
+      },
+      "antiPatterns": [
+        "窄屏强行压缩所有列宽导致每列仅剩单字竖排塌陷"
+      ],
+      "props": [
+        "columns",
+        "rows",
+        "caption?",
+        "dense?",
+        "striped?",
+        "emptyLabel?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-ACCORDION",
+      "name": "Accordion",
+      "tier": "L3-Layout",
+      "summary": "平铺细线多项可折叠组（支持受控/非受控 expandedKeys、allowMultiple、reduceMotion 与自定义内容槽，支撑 LD-193）。",
+      "tokens": [
+        "inkPrimary",
+        "inkSecondary",
+        "hairline",
+        "spacing.settingRowMinHeight"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoAccordion",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/layout/LindoAccordion.tsx"
+        },
+        "compose": {
+          "symbol": "LindoAccordion",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/layout/LindoAccordion.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoAccordion",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/layout/LindoAccordion.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoAccordion",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Layout/LindoAccordion.swift"
+        }
+      },
+      "antiPatterns": [
+        "为每个折叠项套独立圆角边框浮卡造成卡片套娃",
+        "省略副标题后图标与标题未自动垂直居中"
+      ],
+      "props": [
+        "items",
+        "expandedKeys?",
+        "defaultExpandedKeys?",
+        "onExpandedKeysChange?",
+        "allowMultiple?",
+        "showDividers?",
+        "itemContent?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-POST-HEADER",
+      "name": "PostHeaderLine",
+      "tier": "L5-Patterns",
+      "summary": "自适应 1 行/2 行楼层抬头：剩余宽度不足 ~108 时元信息自动折行防挤压，交互按钮严格兄弟平铺。",
+      "tokens": [
+        "inkPrimary",
+        "inkSecondary",
+        "inkTertiary",
+        "accent"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoPostHeaderLine",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/patterns/LindoPostHeaderLine.tsx"
+        },
+        "compose": {
+          "symbol": "LindoPostHeaderLine",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/patterns/LindoPostHeaderLine.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoPostHeaderLine",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/patterns/LindoPostHeaderLine.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoPostHeaderLine",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Patterns/LindoPostHeaderLine.swift"
+        }
+      },
+      "antiPatterns": [
+        "作者名与楼层时间挤在死单行里被截断成 1-2 个字符",
+        "把修订历史按钮嵌套在作者点击区域内"
+      ],
+      "props": [
+        "authorName",
+        "authorUsername?",
+        "isOp?",
+        "titleTag?",
+        "merchantGroupTitle?",
+        "floorNumber?",
+        "timestamp?",
+        "edited?",
+        "onAuthorClick?",
+        "onInspectRevisions?",
+        "trailing?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-FIND-BAR",
+      "name": "InTopicFindBar",
+      "tier": "L4-Overlays",
+      "summary": "贴内浮动查找条：activeMatch/totalMatches 等宽计数、上下跳、可选大小写敏感与 IME 安全 Enter/Shift+Enter/Esc。",
+      "tokens": [
+        "elevatedSurface",
+        "subtleSurface",
+        "accent",
+        "hairline",
+        "radius.sm"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoInTopicFindBar",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/overlays/LindoInTopicFindBar.tsx"
+        },
+        "compose": {
+          "symbol": "LindoInTopicFindBar",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/overlays/LindoInTopicFindBar.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoInTopicFindBar",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/overlays/LindoInTopicFindBar.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoInTopicFindBar",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Overlays/LindoInTopicFindBar.swift"
+        }
+      },
+      "antiPatterns": [
+        "中文输入法组字期间按下回车误跳转或关闭查找条",
+        "给查找浮条添加违规毛玻璃模糊"
+      ],
+      "props": [
+        "open?",
+        "query",
+        "onQueryChange",
+        "activeMatch?",
+        "totalMatches?",
+        "onPrev",
+        "onNext",
+        "onClose",
+        "placeholder?",
+        "caseSensitive?",
+        "onToggleCaseSensitive?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-SIDE-RAIL",
+      "name": "SideRail",
+      "tier": "L3-Layout",
+      "summary": "可折叠竖向主侧栏：未读角标合并无障碍标签、顶/底扩展槽与惰性隔离飞出抽屉槽，严禁残留永久 transform/contain。",
+      "tokens": [
+        "navBarSurface",
+        "selectedRowBg",
+        "accent",
+        "hairline"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoSideRail",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/layout/LindoSideRail.tsx"
+        },
+        "compose": {
+          "symbol": "LindoSideRail",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/layout/LindoSideRail.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoSideRail",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/layout/LindoSideRail.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoSideRail",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Layout/LindoSideRail.swift"
+        }
+      },
+      "antiPatterns": [
+        "在静止侧栏容器残留 transform/contain 导致内部 fixed 弹层被裁切",
+        "飞出抽屉收起后仍保留键盘焦点可达性"
+      ],
+      "props": [
+        "items",
+        "activeKey",
+        "onSelect",
+        "layout?",
+        "primaryAction?",
+        "collapsed?",
+        "onToggleCollapse?",
+        "header?",
+        "footer?",
+        "flyoutOpen?",
+        "flyoutContent?",
+        "onCloseFlyout?",
+        "ariaLabel?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-EDGE-FAB",
+      "name": "FloatingEdgeFab",
+      "tier": "L4-Overlays",
+      "summary": "可拖拽贴边磁吸悬浮球：左右边吸附、yRatio 限位、拖拽防误触点击，组合 LindoFloatingGlassBar 并支持轻量退化。",
+      "tokens": [
+        "elevatedSurface",
+        "accent",
+        "hairline",
+        "radius.pill"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoFloatingEdgeFab",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/overlays/LindoFloatingEdgeFab.tsx"
+        },
+        "compose": {
+          "symbol": "LindoFloatingEdgeFab",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/overlays/LindoFloatingEdgeFab.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoFloatingEdgeFab",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/overlays/LindoFloatingEdgeFab.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoFloatingEdgeFab",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Overlays/LindoFloatingEdgeFab.swift"
+        }
+      },
+      "antiPatterns": [
+        "拖拽松手后误触发点击回调",
+        "绕过 LindoFloatingGlassBar 直接在悬浮球源码里写 blur/Material"
+      ],
+      "props": [
+        "edge?",
+        "yRatio?",
+        "minYRatio?",
+        "maxYRatio?",
+        "onEdgeChange?",
+        "onClick",
+        "label?",
+        "loading?",
+        "draggable?",
+        "iconSpec?",
+        "lightweightFlat?",
+        "children?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-PINNED-BAR",
+      "name": "PinnedTopicsBar",
+      "tier": "L5-Patterns",
+      "summary": "可折叠置顶话题条：收起态展示置顶计数、首条标题与未读点，展开态呈现平铺 0.5 细线列表。",
+      "tokens": [
+        "subtleSurface",
+        "accent",
+        "unreadDot",
+        "hairline"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoPinnedTopicsBar",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/patterns/LindoPinnedTopicsBar.tsx"
+        },
+        "compose": {
+          "symbol": "LindoPinnedTopicsBar",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/patterns/LindoPinnedTopicsBar.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoPinnedTopicsBar",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/patterns/LindoPinnedTopicsBar.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoPinnedTopicsBar",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Patterns/LindoPinnedTopicsBar.swift"
+        }
+      },
+      "antiPatterns": [
+        "将每条置顶帖包成独立圆角浮卡占满首屏"
+      ],
+      "props": [
+        "items",
+        "onSelect",
+        "expanded?",
+        "defaultExpanded?",
+        "onExpandedChange?",
+        "pinnedLabel?",
+        "showDivider?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-EARLIER-DIVIDER",
+      "name": "EarlierRepliesDivider",
+      "tier": "L4-Overlays",
+      "summary": "列表顶部「加载更早回复」居中细线胶囊：内置可取消 140ms 防快加载闪烁延迟与失败重试 CTA。",
+      "tokens": [
+        "subtleSurface",
+        "hairline",
+        "danger",
+        "radius.pill"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoEarlierRepliesDivider",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/overlays/LindoEarlierRepliesDivider.tsx"
+        },
+        "compose": {
+          "symbol": "LindoEarlierRepliesDivider",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/overlays/LindoEarlierRepliesDivider.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoEarlierRepliesDivider",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/overlays/LindoEarlierRepliesDivider.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoEarlierRepliesDivider",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Overlays/LindoEarlierRepliesDivider.swift"
+        }
+      },
+      "antiPatterns": [
+        "卸载或切换状态时未取消 140ms 延迟计时器导致内存泄漏或闪态",
+        "加载更早回复失败时静默卡死无重试入口"
+      ],
+      "props": [
+        "state?",
+        "label?",
+        "loadingLabel?",
+        "errorText?",
+        "retryLabel?",
+        "remainingCount?",
+        "delayMs?",
+        "onLoadEarlier?",
+        "onRetry?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-PULL-REFRESH",
+      "name": "PullRefreshContainer",
+      "tier": "L3-Layout",
+      "summary": "下拉刷新容器：封装死区/触发阈值/线性指示器胶囊与可选 newItemsPillSlot 顶槽，空闲零残余位移。",
+      "tokens": [
+        "elevatedSurface",
+        "accent",
+        "hairline"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoPullRefreshContainer",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/layout/LindoPullRefreshContainer.tsx"
+        },
+        "compose": {
+          "symbol": "LindoPullRefreshContainer",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/layout/LindoPullRefreshContainer.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoPullRefreshContainer",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/layout/LindoPullRefreshContainer.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoPullRefreshContainer",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Layout/LindoPullRefreshContainer.swift"
+        }
+      },
+      "antiPatterns": [
+        "在静止态残留 translateY(0) 破坏内部 fixed 浮层定位",
+        "系统手势取消 touchcancel 时误触发 onRefresh"
+      ],
+      "props": [
+        "refreshing",
+        "onRefresh",
+        "enabled?",
+        "deadZonePx?",
+        "thresholdPx?",
+        "pullLabel?",
+        "releaseLabel?",
+        "refreshingLabel?",
+        "newItemsPillSlot?",
+        "children",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-DATE-RANGE-BAR",
+      "name": "DateRangeBar",
+      "tier": "L2-Forms",
+      "summary": "429 安全双日期区间条：after/before 独立 ±1 天步进、7d/30d/90d 快捷预设、倒置校验与显式 Apply 提交。",
+      "tokens": [
+        "subtleSurface",
+        "accent",
+        "danger",
+        "hairline",
+        "radius.sm"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoDateRangeBar",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/forms/LindoDateRangeBar.tsx"
+        },
+        "compose": {
+          "symbol": "LindoDateRangeBar",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/forms/LindoDateRangeBar.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoDateRangeBar",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/forms/LindoDateRangeBar.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoDateRangeBar",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Forms/LindoDateRangeBar.swift"
+        }
+      },
+      "antiPatterns": [
+        "每点一次 ±1 天立即发网络请求引发 429 限流",
+        "使用 18px 微小步进按钮或未校验起始日期晚于结束日期"
+      ],
+      "props": [
+        "afterIso",
+        "beforeIso",
+        "onApply",
+        "presets?",
+        "applyOnPreset?",
+        "showDayStepper?",
+        "applyLabel?",
+        "resetLabel?",
+        "onReset?",
+        "errorText?",
+        "disabled?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-TOPIC-MAP",
+      "name": "TopicMapStrip",
+      "tier": "L5-Patterns",
+      "summary": "纯数据帖子概览条：复用 LindoMetricStrip 指标、活跃参与者头像计数与可折叠热门链接列表。",
+      "tokens": [
+        "subtleSurface",
+        "hairline",
+        "inkPrimary",
+        "inkSecondary",
+        "radius.sm"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoTopicMapStrip",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/patterns/LindoTopicMapStrip.tsx"
+        },
+        "compose": {
+          "symbol": "LindoTopicMapStrip",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/patterns/LindoTopicMapStrip.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoTopicMapStrip",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/patterns/LindoTopicMapStrip.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoTopicMapStrip",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Patterns/LindoTopicMapStrip.swift"
+        }
+      },
+      "antiPatterns": [
+        "在概览条里耦合帖子详情网络拉取逻辑"
+      ],
+      "props": [
+        "metrics",
+        "participants?",
+        "onSelectParticipant?",
+        "links?",
+        "onOpenLink?",
+        "linksExpanded?",
+        "defaultLinksExpanded?",
+        "onLinksExpandedChange?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-ACTION-SHEET",
+      "name": "ActionSheet",
+      "tier": "L4-Overlays",
+      "summary": "垂直操作抽屉列表（基于 LindoBottomSheet）：图标 + 标题/副标平铺行与内嵌 LindoSwitch 开关行，零毛玻璃与零嵌套按钮。",
+      "tokens": [
+        "elevatedSurface",
+        "danger",
+        "hairline",
+        "radius.md"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoActionSheet",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/overlays/LindoActionSheet.tsx"
+        },
+        "compose": {
+          "symbol": "LindoActionSheet",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/overlays/LindoActionSheet.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoActionSheet",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/overlays/LindoActionSheet.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoActionSheet",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Overlays/LindoActionSheet.swift"
+        }
+      },
+      "antiPatterns": [
+        "绕过 LindoBottomSheet 裸用系统 ModalBottomSheet 或叠毛玻璃",
+        "点击内嵌开关行时直接误关抽屉或嵌套按钮"
+      ],
+      "props": [
+        "open",
+        "onClose",
+        "title?",
+        "subtitle?",
+        "items",
+        "cancelLabel?",
+        "closeOnAction?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-REACTION-PICKER",
+      "name": "ReactionPicker",
+      "tier": "L5-Patterns",
+      "summary": "横滑快捷表态胶囊条：当前选中态高亮、自定义站点图素插槽与收起按钮，与 LindoFloorActionBar 配合使用。",
+      "tokens": [
+        "elevatedSurface",
+        "activeChipBg",
+        "accent",
+        "hairline",
+        "radius.pill"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoReactionPicker",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/patterns/LindoReactionPicker.tsx"
+        },
+        "compose": {
+          "symbol": "LindoReactionPicker",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/patterns/LindoReactionPicker.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoReactionPicker",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/patterns/LindoReactionPicker.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoReactionPicker",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Patterns/LindoReactionPicker.swift"
+        }
+      },
+      "antiPatterns": [
+        "把表情表态按钮热区缩到小于 44×44 难按"
+      ],
+      "props": [
+        "options",
+        "selectedId?",
+        "onSelect",
+        "onClose?",
+        "renderGlyph?",
+        "wrap?",
+        "ariaLabel?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-ATTACHMENT-CARD",
+      "name": "FileAttachmentCard",
+      "tier": "L5-Patterns",
+      "summary": "附件展示件：支持非图片文件胶囊与图片缩略卡双形态，内置加载占位、失败重试浮层与兄弟删除按钮。",
+      "tokens": [
+        "subtleSurface",
+        "danger",
+        "dangerBg",
+        "hairline",
+        "radius.sm"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoFileAttachmentCard",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/patterns/LindoFileAttachmentCard.tsx"
+        },
+        "compose": {
+          "symbol": "LindoFileAttachmentCard",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/patterns/LindoFileAttachmentCard.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoFileAttachmentCard",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/patterns/LindoFileAttachmentCard.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoFileAttachmentCard",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Patterns/LindoFileAttachmentCard.swift"
+        }
+      },
+      "antiPatterns": [
+        "把删除或重试按钮嵌套在附件预览点击按钮内部"
+      ],
+      "props": [
+        "kind?",
+        "fileName",
+        "fileSizeLabel?",
+        "thumbnailUrl?",
+        "state?",
+        "errorText?",
+        "onClick?",
+        "onRetry?",
+        "onRemove?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-INLINE-CONFIRM",
+      "name": "InlineConfirmBar",
+      "tier": "L4-Overlays",
+      "summary": "行内轻确认条：消除「弹窗套弹窗」，支持破坏性/中性双态、busy 防重入与 1.28x 大字号自动折行。",
+      "tokens": [
+        "subtleSurface",
+        "danger",
+        "dangerBg",
+        "dangerBorder",
+        "radius.sm"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoInlineConfirmBar",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/overlays/LindoInlineConfirmBar.tsx"
+        },
+        "compose": {
+          "symbol": "LindoInlineConfirmBar",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/overlays/LindoInlineConfirmBar.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoInlineConfirmBar",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/overlays/LindoInlineConfirmBar.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoInlineConfirmBar",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Overlays/LindoInlineConfirmBar.swift"
+        }
+      },
+      "antiPatterns": [
+        "在已经打开的设置或编辑弹窗里再弹第二层全屏确认对话框"
+      ],
+      "props": [
+        "open?",
+        "message",
+        "description?",
+        "confirmLabel?",
+        "cancelLabel?",
+        "destructive?",
+        "busy?",
+        "onConfirm",
+        "onCancel",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-ACTIVITY-ROW",
+      "name": "ActivityRow",
+      "tier": "L5-Patterns",
+      "summary": "平铺细线动态行（基于 LindoListRow）：元信息行 + 2 行标题 + 2 行摘要 + 徽标插槽 + 兄弟尾操作。",
+      "tokens": [
+        "selectedRowBg",
+        "unreadRowTintAlpha",
+        "inkPrimary",
+        "inkSecondary",
+        "hairline"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoActivityRow",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/patterns/LindoActivityRow.tsx"
+        },
+        "compose": {
+          "symbol": "LindoActivityRow",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/patterns/LindoActivityRow.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoActivityRow",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/patterns/LindoActivityRow.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoActivityRow",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Patterns/LindoActivityRow.swift"
+        }
+      },
+      "antiPatterns": [
+        "给每条动态记录外包独立圆角边框卡片",
+        "把可点尾操作按钮嵌套在整行按钮内部"
+      ],
+      "props": [
+        "metaText?",
+        "title",
+        "excerpt?",
+        "badgesSlot?",
+        "leading?",
+        "trailing?",
+        "unread?",
+        "selected?",
+        "showDivider?",
+        "onClick?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-QUICK-TILE",
+      "name": "QuickEntryTile",
+      "tier": "L3-Layout",
+      "summary": "紧凑网格入口瓷砖 / Bento 卡：图标 + 锁/箭头 + 标题/副标 + 强调态与 99+ 未读角标合并语义。",
+      "tokens": [
+        "subtleSurface",
+        "activeChipBg",
+        "accent",
+        "hairline",
+        "radius.sm"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoQuickEntryTile",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/layout/LindoQuickEntryTile.tsx"
+        },
+        "compose": {
+          "symbol": "LindoQuickEntryTile",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/layout/LindoQuickEntryTile.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoQuickEntryTile",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/layout/LindoQuickEntryTile.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoQuickEntryTile",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Layout/LindoQuickEntryTile.swift"
+        }
+      },
+      "antiPatterns": [
+        "给网格瓷砖叠加高饱和渐变广告背景或悬停弹跳阴影"
+      ],
+      "props": [
+        "title",
+        "subtitle?",
+        "icon",
+        "badgeText?",
+        "badgeCount?",
+        "locked?",
+        "accented?",
+        "showChevron?",
+        "disabled?",
+        "onClick?",
+        "testId?"
+      ]
+    },
+    {
+      "id": "LD-SHORTCUT-GUIDE",
+      "name": "ShortcutGuide",
+      "tier": "L5-Patterns",
+      "summary": "响应式多列分组快捷键指南（语义 <dl>/<dt>/<dd>）：复用 LindoKbd 与 LindoDivider，窄屏自动单列折叠。",
+      "tokens": [
+        "subtleSurface",
+        "inkPrimary",
+        "inkSecondary",
+        "hairline"
+      ],
+      "platforms": {
+        "webReact": {
+          "symbol": "LindoShortcutGuide",
+          "status": "implemented",
+          "sourcePath": "packages/web-react/src/patterns/LindoShortcutGuide.tsx"
+        },
+        "compose": {
+          "symbol": "LindoShortcutGuide",
+          "status": "implemented",
+          "sourcePath": "packages/compose/src/commonMain/kotlin/do_/linux/lindoui/patterns/LindoShortcutGuide.kt"
+        },
+        "harmonyArkui": {
+          "symbol": "LindoShortcutGuide",
+          "status": "implemented",
+          "sourcePath": "packages/harmony-arkui/src/main/ets/patterns/LindoShortcutGuide.ets"
+        },
+        "iosSwiftui": {
+          "symbol": "LindoShortcutGuide",
+          "status": "implemented",
+          "sourcePath": "packages/ios-swiftui/Sources/LindoUI/Patterns/LindoShortcutGuide.swift"
+        }
+      },
+      "antiPatterns": [
+        "用纯文本括号拼装快捷键而不使用 LindoKbd 键帽组件"
+      ],
+      "props": [
+        "groups",
+        "columns?",
+        "title?",
+        "emptyLabel?",
+        "testId?"
+      ]
+    }
+  ],
+  "testIdContract": {
+    "pattern": "lindo.<component>.<slot>",
+    "webReact": "data-testid / testId",
+    "compose": "Modifier.testTag(...)",
+    "harmonyArkui": ".id(testId)",
+    "iosSwiftui": ".accessibilityIdentifier(...)"
+  },
+  "propsIndexNote": "Each component's `props` array is a Web React prop-name index extracted from exported `<Symbol>Props` (optionality marked with `?`). For full platform type signatures, read the verified `platforms.<platform>.sourcePath`."
+}

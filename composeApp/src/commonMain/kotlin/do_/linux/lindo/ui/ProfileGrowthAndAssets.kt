@@ -1,5 +1,6 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -75,14 +76,14 @@ internal fun ProfileAssetQuickRow(
                 val (iconVec, tint, onClick) = meta
                 val chipModifier = Modifier
                     .weight(1f)
-                    .heightIn(min = if (stackLabels) 48.dp else 36.dp)
+                    .heightIn(min = if (stackLabels) 52.dp else 42.dp)
                     .testTag(tag)
                     .clip(chipShape)
                     .background(palette.subtleSurface)
                     .border(0.5.dp, palette.hairline, chipShape)
                     .pointerHoverIcon(PointerIcon.Hand)
                     .clickable(role = Role.Button, onClick = onClick)
-                    .padding(horizontal = chipHPadding, vertical = 6.dp)
+                    .padding(horizontal = chipHPadding, vertical = 8.dp)
                 val chipContent: @Composable () -> Unit = {
                     Icon(
                         imageVector = iconVec,
@@ -104,7 +105,7 @@ internal fun ProfileAssetQuickRow(
                 if (stackLabels) {
                     Column(
                         modifier = chipModifier,
-                        verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+                        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) { chipContent() }
                 } else {

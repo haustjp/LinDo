@@ -2,24 +2,17 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { App } from "../App";
-import {
-  createDiscoverSession,
-  GlobalSearchModal,
-  ProfileSettingsView,
-  PublicUserCardModal,
-  SiteBadgesModal,
-} from "../components/SecondaryScreens";
-import {
-  fetchSiteCategories, fetchUserCardDetail, fetchPublicUserProfile,
-  clearTopicDetailCache,
-  currentRecoveryEpoch,
-  markSingleNotificationRead,
-  publishReply,
-  publishTopic,
-  resetNotificationReadState,
-  siteRequest,
-  uploadMediaToSite,
-} from "../lib/api";
+import { createDiscoverSession } from "../screens/DiscoverScreen";
+import { GlobalSearchModal } from "../screens/SearchScreen";
+import { ProfileSettingsView } from "../screens/ProfileScreen";
+import { PublicUserCardModal } from "../screens/UserAndMediaModals";
+import { SiteBadgesModal } from "../screens/UpdateNotice";
+import { fetchSiteCategories, clearTopicDetailCache } from "../lib/cache/topicDetailCache";
+import { fetchPublicUserProfile } from "../lib/topics/api";
+import { currentRecoveryEpoch, siteRequest } from "../lib/session/desktopSessionContext";
+import { markSingleNotificationRead, resetNotificationReadState } from "../lib/notifications/api";
+import { publishReply, publishTopic } from "../lib/posts/api";
+import { uploadMediaToSite } from "../lib/bootstrap";
 import { discourseMessageBus } from "../lib/messageBus";
 import { buildDiagReport, clearDiagEntries, formatLast10sApiTraffic, getDiagEntries } from "../lib/diagnostics";
 import { initialVerificationStatus, verificationStatus } from "../lib/verificationStatus";
@@ -43,6 +36,15 @@ vi.mock("@tauri-apps/api/webview", () => ({
 }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 
+const CHALLENGE_403_ERR = JSON.stringify({
+  code: "challenge",
+  messageZh: "需要完成站点验证",
+  status: 403,
+  retryable: true,
+  isChallenge: true,
+  isUnauthenticated: false,
+});
+
 it.each([true, false])("home only reuses an authenticated browser login (fresh=%s)", async fresh => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
@@ -53,11 +55,38 @@ it.each([true, false])("home only reuses an authenticated browser login (fresh=%
     if (cmd === "bootstrap_state") return {
       platform: "macos", isAuthorized: true, recentBrowserLoginMs: fresh ? 8000 : 0, state: { currentUser: user },
     };
+    if (cmd === "discourse_call") {
+      if (args?.op === "fetch_topic_feed") {
+        paths.push("/latest.json");
+        return { topics: [{ id: 10, title: "home", postsCount: 1 }], hasMore: false };
+      }
+      if (args?.op === "fetch_site_categories") {
+        paths.push("/site.json");
+        return { source: "site", canCreateTag: false, categories: [], rawRoot: {} };
+      }
+      if (args?.op === "fetch_public_user_profile" || args?.op === "fetch_user_card") {
+        paths.push(`/u/${args.params?.username || "unknown"}.json`);
+        return {};
+      }
+      if (args?.op === "fetch_current_session") {
+        paths.push("/session/current.json");
+        return {
+          authenticated: true,
+          currentUser: {
+            id: user.userId,
+            username: user.username,
+            name: user.username,
+            avatarTemplate: "",
+            trustLevel: 2,
+          },
+        };
+      }
+      return {};
+    }
     if (cmd === "site_request") {
       const path = new URL(args.url).pathname;
       paths.push(path);
-      const body = path === "/latest.json" ? { topic_list: { topics: [{ id: 10, title: "home", posts_count: 1 }] } }
-        : path === "/session/current.json" ? { current_user: user } : {};
+      const body = path === "/session/current.json" ? { current_user: user } : {};
       return { status: 200, body: JSON.stringify(body) };
     }
     return {};
@@ -79,29 +108,23 @@ it.each([true, false])("home only reuses an authenticated browser login (fresh=%
 
 it("home and profile never try a different endpoint after a challenge", async () => {
   clearTopicDetailCache();
-  const paths: string[] = [];
+  const ops: string[] = [];
   invoke.mockReset().mockImplementation(async (cmd: string, args) => {
-    if (cmd !== "site_request") return {};
-    paths.push(new URL(args.url).pathname);
-    return { status: 429, isChallenge: true, body: "" };
+    if (cmd !== "discourse_call") return {};
+    ops.push(String(args?.op || ""));
+    throw JSON.stringify({
+      code: "rate_limited",
+      messageZh: "请求过于频繁，请稍后重试",
+      status: 429,
+      retryable: true,
+      isChallenge: true,
+      isChallenge429: true,
+      isUnauthenticated: false,
+    });
   });
   await fetchSiteCategories();
-  await expect(fetchPublicUserProfile("alpha")).rejects.toMatchObject({status: 429});
-  expect(paths).toEqual(["/site.json", "/u/alpha.json"]);
-});
-
-it("home avoids duplicate card reads and never reuses them across accounts", async () => {
-  clearTopicDetailCache();
-  let calls = 0;
-  invoke.mockReset().mockImplementation(async (cmd: string) => {
-    if (cmd !== "site_request") return {};
-    return { status: 200, body: JSON.stringify({ user: { username: "alpha", id: ++calls } }) };
-  });
-  await Promise.all([fetchUserCardDetail("alpha"), fetchUserCardDetail("alpha")]);
-  expect((await fetchUserCardDetail("alpha")).user.id).toEqual(1);
-  resetNotificationReadState();
-  expect((await fetchUserCardDetail("alpha")).user.id).toEqual(2);
-  clearTopicDetailCache();
+  await expect(fetchPublicUserProfile("alpha")).rejects.toMatchObject({ status: 429 });
+  expect(ops).toEqual(["fetch_site_categories", "fetch_public_user_profile"]);
 });
 
 it.each(["sidebar", "corner-pill", "automatic", "reconnect-sidebar"])(
@@ -214,16 +237,33 @@ it.each([
   invoke.mockReset().mockImplementation(async (cmd: string, args) => {
     if (cmd === "bootstrap_state") return { platform: "macos", isAuthorized: true, state: { currentUser: { id: 1, username: "reader" } } };
     if (cmd === "site_verify") return confirmation;
-    if (cmd === "site_request" && new URL(args.url).pathname === "/notifications.json") {
-      return scenario.fromMessages && !confirmed
-        ? { status: 403, isChallenge: true, body: "" }
-        : { status: 200, body: '{"notifications":[]}' };
-    }
-    if (cmd === "site_request" && new URL(args.url).pathname === "/latest.json") {
-      const status = ++reads === 1 ? 403 : scenario.status;
-      return { status, isChallenge: status === 403, body: status === 200
-        ? JSON.stringify({topic_list:{topics:[{id:77, title:"关窗后可读的话题", posts_count:1}]}})
-        : status === 429 ? '{"errors":["请稍后重试"]}' : "" };
+    if (cmd === "discourse_call") {
+      if (args?.op === "fetch_notifications_page") {
+        if (scenario.fromMessages && !confirmed) throw CHALLENGE_403_ERR;
+        return { items: [], nextPageUrl: null, avatarWarmups: [] };
+      }
+      if (args?.op === "fetch_topic_feed") {
+        const status = ++reads === 1 ? 403 : scenario.status;
+        if (status === 200) {
+          return { topics: [{ id: 77, title: "关窗后可读的话题", postsCount: 1 }], hasMore: false };
+        }
+        if (status === 429) {
+          throw JSON.stringify({
+            code: "rate_limited",
+            messageZh: "请稍后重试",
+            status: 429,
+            retryable: true,
+            isChallenge: false,
+            isUnauthenticated: false,
+            rawError: "请稍后重试",
+          });
+        }
+        throw CHALLENGE_403_ERR;
+      }
+      if (args?.op === "fetch_site_categories") {
+        return { source: "site", canCreateTag: false, categories: [], rawRoot: {} };
+      }
+      return {};
     }
     if (cmd === "site_request") return { status: 200, body: "{}" };
     return {};
@@ -278,6 +318,10 @@ it("offers re-login before a topic challenge while the saved account is still pr
     if (cmd === "bootstrap_state") return {
       platform: "macos", isAuthorized: true, state: { currentUser: { username: "reader" } },
     };
+    if (cmd === "discourse_call" && args?.op === "fetch_current_session") {
+      listeners.get("lindo://session-login-hint")!({ payload: { username: "reader", needed: true } });
+      return { authenticated: false, currentUser: null };
+    }
     if (cmd === "site_request") {
       if (args.url.endsWith("/session/current.json")) {
         listeners.get("lindo://session-login-hint")!({ payload: { username: "reader", needed: true } });
@@ -335,6 +379,9 @@ it("shows the existing re-login action when a security window confirms an expire
       state: expired ? { expiredUsername: "reader" } : { currentUser: { username: "reader" } },
     };
     if (cmd === "site_verify") return windowResult;
+    if (cmd === "discourse_call" && args?.op === "fetch_current_session") {
+      return { authenticated: false, currentUser: null };
+    }
     if (cmd === "site_request") {
       if (args.url.includes("/session/current.json")) return { status: 404, body: "" };
       return { status: 200, body: "{}" };
@@ -366,7 +413,7 @@ it("shows the existing re-login action when a security window confirms an expire
   }
 });
 
-it("shows SideRail shield on reading-sync-verify-needed and triggers forceRefresh verification", async () => {
+it("never renders nagging SideRail shield or floating pill on reading-sync-verify-needed", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
   Object.defineProperty(window, "innerWidth", { value: 1280, configurable: true, writable: true });
@@ -388,14 +435,10 @@ it("shows SideRail shield on reading-sync-verify-needed and triggers forceRefres
     await act(async () => root.render(React.createElement(App)));
     expect(host.querySelector('[data-testid="siderail-shield-verify"]')).toBeNull();
     await act(async () => listeners.get("lindo://reading-sync-verify-needed")!({ payload: true }));
-    const shield = host.querySelector<HTMLButtonElement>('[data-testid="siderail-shield-verify"]');
-    expect(shield).toBeTruthy();
-    expect(shield?.getAttribute("title")).toBe("阅读计数同步受阻 · 点击刷新安全确认");
-    await act(async () => shield!.click());
-    expect(invoke).toHaveBeenCalledWith(
-      "site_verify",
-      expect.objectContaining({ manual: true, forceRefresh: true })
-    );
+    expect(host.querySelector('[data-testid="siderail-shield-verify"]')).toBeNull();
+    expect(host.querySelector('[data-testid="reading-sync-verify-pill"]')).toBeNull();
+    expect(host.textContent).not.toContain("阅读计数受阻");
+    expect(host.textContent).not.toContain("阅读计数同步受阻");
   } finally {
     await act(async () => root.unmount());
     host.remove();
@@ -457,13 +500,24 @@ it.each(["topic", "reply"])("returns the %s submission to the author after verif
   const submit = () => type === "topic"
     ? publishTopic({ title: "讨论", raw: text, categoryId: 4, tags: [] })
     : publishReply({ topicId: 482293, raw: text, replyToPostNumber: 2 });
-  invoke.mockReset().mockRejectedValueOnce("论坛连接已恢复，请确认后重新提交");
+  invoke.mockReset().mockRejectedValueOnce(
+    JSON.stringify({
+      code: "transport_error",
+      messageZh: "论坛连接已恢复，请确认后重新提交",
+      status: 0,
+      retryable: false,
+      isChallenge: false,
+      isUnauthenticated: false,
+      rawError: "论坛连接已恢复，请确认后重新提交",
+    })
+  );
   await expect(submit()).rejects.toThrow("请确认后重新提交");
   expect(invoke.mock.calls).toHaveLength(1);
-  expect(invoke).toHaveBeenCalledWith("site_request", expect.objectContaining({
-    method: "POST", form: expect.objectContaining({ raw: text }),
+  expect(invoke).toHaveBeenCalledWith("discourse_call", expect.objectContaining({
+    op: type === "topic" ? "create_topic" : "create_reply",
+    params: expect.objectContaining({ raw: text }),
   }));
-  invoke.mockResolvedValueOnce({ status: 200, body: '{"action":"enqueued"}' });
+  invoke.mockResolvedValueOnce({ enqueued: true, topicId: 0, post: null });
   await expect(submit()).resolves.toMatchObject({ pendingReview: true });
   expect(invoke.mock.calls).toHaveLength(2);
 });
@@ -479,67 +533,73 @@ it("narrow window returns from a message topic back to Messages without resettin
     if (cmd === "bootstrap_state") {
       return { platform: "macos", isAuthorized: true, state: { currentUser: { id: 1, username: "reader" } } };
     }
-    if (cmd === "site_request") {
-      const path = new URL(args.url).pathname;
-      if (path === "/latest.json") {
-        return { status: 200, body: JSON.stringify({ topic_list: { topics: [{ id: 10, title: "首页热门帖子", posts_count: 1 }] } }) };
+    if (cmd === "discourse_call") {
+      const p = args?.params ?? {};
+      if (args?.op === "fetch_topic_feed") {
+        return { topics: [{ id: 10, title: "首页热门帖子", postsCount: 1 }], hasMore: false };
       }
-      if (path === "/notifications.json") {
+      if (args?.op === "fetch_notifications_page") {
         return {
-          status: 200,
-          body: JSON.stringify({
-            notifications: [
-              {
-                id: 501,
-                notification_type: 2,
-                read: false,
-                topic_id: 909,
-                post_number: 2,
-                fancy_title: "消息来源验证帖",
-                data: { display_username: "bob", topic_title: "消息来源验证帖" },
-              },
-            ],
-          }),
-        };
-      }
-      if (path.startsWith("/topics/private-messages/")) {
-        return {
-          status: 200,
-          body: JSON.stringify({
-            users: [{ id: 2, username: "bob", name: "Bob", avatar_template: "" }],
-            topic_list: {
-              topics: [
-                {
-                  id: 991,
-                  title: "私信来源对话",
-                  slug: "pm-origin",
-                  posts_count: 2,
-                  archetype: "private_message",
-                  posters: [{ user_id: 2 }],
-                },
-              ],
+          items: [
+            {
+              id: 501,
+              notificationType: 2,
+              read: false,
+              topicId: 909,
+              postNumber: 2,
+              title: "消息来源验证帖",
+              actorUsername: "bob",
             },
-          }),
+          ],
+          nextPageUrl: null,
+          avatarWarmups: [],
         };
       }
-      if (path.startsWith("/t/991")) {
+      if (args?.op === "fetch_private_messages") {
         return {
-          status: 200,
-          body: JSON.stringify({
-            id: 991,
-            title: "私信来源对话",
-            slug: "pm-origin",
-            archetype: "private_message",
-            posts_count: 1,
-            post_stream: {
-              stream: [1001],
-              posts: [{ id: 1001, post_number: 1, username: "bob", cooked: "<p>私信正文内容</p>", created_at: "2026-12-05T10:00:00Z" }],
+          topics: [
+            {
+              id: 991,
+              title: "私信来源对话",
+              slug: "pm-origin",
+              postsCount: 2,
+              highestPostNumber: 1,
+              originalPoster: { id: 2, username: "bob", name: "Bob", avatarTemplate: "" },
+              participantAvatars: [{ id: 2, username: "bob", name: "Bob", avatarTemplate: "" }],
             },
-          }),
+          ],
+          hasMore: false,
+          moreTopicsUrl: null,
+          perPage: 30,
+          page: 0,
         };
       }
-      return { status: 200, body: "{}" };
+      if (args?.op === "fetch_topic_detail" && Number(p.topicId) === 991) {
+        return {
+          id: 991,
+          title: "私信来源对话",
+          slug: "pm-origin",
+          archetype: "private_message",
+          postsCount: 1,
+          stream: [1001],
+          posts: [
+            {
+              id: 1001,
+              topicId: 991,
+              postNumber: 1,
+              username: "bob",
+              cooked: "<p>私信正文内容</p>",
+              createdAt: "2026-12-05T10:00:00Z",
+            },
+          ],
+        };
+      }
+      if (args?.op === "fetch_site_categories") {
+        return { source: "site", canCreateTag: false, categories: [], rawRoot: {} };
+      }
+      return {};
     }
+    if (cmd === "site_request") return { status: 200, body: "{}" };
     return {};
   });
 
@@ -603,35 +663,38 @@ it("recovers DiscoverView hot topics and ProfileSettingsView sub-sheets after ve
       await new Promise((r) => setTimeout(r, 5));
       return true;
     }
-    if (cmd === "site_request") {
-      const path = new URL(args.url).pathname;
-      if (path === "/notifications/mark-read.json") {
+    if (cmd === "discourse_call") {
+      const p = args?.params ?? {};
+      if (args?.op === "mark_notifications_read") {
         markReadCalls += 1;
-        return markReadCalls === 1
-          ? { status: 403, isChallenge: true, body: "" }
-          : { status: 200, body: '{"success":"OK"}' };
+        if (markReadCalls === 1) throw CHALLENGE_403_ERR;
+        return { ok: true, notificationId: p.notificationId ?? null };
       }
-      if (path === "/top.json") {
-        topReads += 1;
-        return topReads === 1
-          ? { status: 403, isChallenge: true, body: "" }
-          : { status: 200, body: JSON.stringify({ topic_list: { topics: [{ id: 88, title: "验证恢复后的热门榜", posts_count: 5, views: 99 }] } }) };
+      if (args?.op === "fetch_topic_feed") {
+        if (p.sort === "top") {
+          topReads += 1;
+          if (topReads === 1) throw CHALLENGE_403_ERR;
+          return {
+            topics: [{ id: 88, title: "验证恢复后的热门榜", postsCount: 5, views: 99 }],
+            hasMore: false,
+          };
+        }
+        return { topics: [], hasMore: false };
       }
-      if (path.includes("/bookmarks.json")) {
+      if (args?.op === "fetch_user_bookmarks") {
         bookmarkReads += 1;
-        return bookmarkReads === 1
-          ? { status: 403, isChallenge: true, body: "" }
-          : {
-              status: 200,
-              body: JSON.stringify({
-                user_bookmark_list: {
-                  bookmarks: [{ id: 1, topic_id: 301, title: "恢复后的书签条目", linked_post_number: 1 }],
-                },
-              }),
-            };
+        if (bookmarkReads === 1) throw CHALLENGE_403_ERR;
+        return {
+          bookmarks: [{ id: 1, topicId: 301, title: "恢复后的书签条目", postNumber: 1, linkedPostNumber: 1 }],
+          hasMore: false,
+        };
       }
-      return { status: 200, body: "{}" };
+      if (args?.op === "fetch_site_categories") {
+        return { source: "site", canCreateTag: false, categories: [], rawRoot: {} };
+      }
+      return {};
     }
+    if (cmd === "site_request") return { status: 200, body: "{}" };
     return {};
   });
 
@@ -695,28 +758,39 @@ it("narrow window DISCOVER reader subscribes to MessageBus and handles Cmd+[ bac
     if (cmd === "bootstrap_state") {
       return { platform: "macos", isAuthorized: true, state: { currentUser: { id: 1, username: "reader" } } };
     }
-    if (cmd === "site_request") {
-      const path = new URL(args.url).pathname;
-      if (path === "/top.json") {
-        return { status: 200, body: JSON.stringify({ topic_list: { topics: [{ id: 456, title: "发现页窄窗话题", posts_count: 1, views: 10 }] } }) };
+    if (cmd === "discourse_call") {
+      const p = args?.params ?? {};
+      if (args?.op === "fetch_topic_feed" && p.sort === "top") {
+        return { topics: [{ id: 456, title: "发现页窄窗话题", postsCount: 1, views: 10 }], hasMore: false };
       }
-      if (path.startsWith("/t/456")) {
+      if (args?.op === "fetch_topic_feed") {
+        return { topics: [], hasMore: false };
+      }
+      if (args?.op === "fetch_topic_detail" && Number(p.topicId) === 456) {
         return {
-          status: 200,
-          body: JSON.stringify({
-            id: 456,
-            title: "发现页窄窗话题",
-            slug: "discover-narrow",
-            posts_count: 1,
-            post_stream: {
-              stream: [5001],
-              posts: [{ id: 5001, post_number: 1, username: "alice", cooked: "<p>窄窗正文内容</p>", created_at: "2026-12-06T00:00:00Z" }],
+          id: 456,
+          title: "发现页窄窗话题",
+          slug: "discover-narrow",
+          postsCount: 1,
+          stream: [5001],
+          posts: [
+            {
+              id: 5001,
+              topicId: 456,
+              postNumber: 1,
+              username: "alice",
+              cooked: "<p>窄窗正文内容</p>",
+              createdAt: "2026-12-06T00:00:00Z",
             },
-          }),
+          ],
         };
       }
-      return { status: 200, body: "{}" };
+      if (args?.op === "fetch_site_categories") {
+        return { source: "site", canCreateTag: false, categories: [], rawRoot: {} };
+      }
+      return {};
     }
+    if (cmd === "site_request") return { status: 200, body: "{}" };
     return {};
   });
 
@@ -758,74 +832,58 @@ it("ProfileSettingsView keeps activityError and bookmarksError visible with veri
   const onTriggerVerify = vi.fn();
 
   invoke.mockReset().mockImplementation(async (cmd: string, args) => {
-    if (cmd === "site_request") {
-      const url = new URL(args.url);
-      if (url.pathname === "/user_actions.json") {
+    if (cmd === "discourse_call") {
+      const p = args?.params ?? {};
+      if (args?.op === "fetch_user_follow_list") {
+        if (p.followers) throw CHALLENGE_403_ERR;
+        return {
+          users: [{ username: "friend1", displayName: "已关注好友", avatarTemplate: "", trustLevel: 2, isFollowing: true }],
+        };
+      }
+      if (args?.op === "fetch_user_actions") {
         activityCalls += 1;
-        // 1st call ("全部" filter): returns 2 items (< 25, so activityHasMore === false)
+        // 1st call ("全部" filter): returns 1 item (< 25, so activityHasMore === false)
         if (activityCalls === 1) {
           return {
-            status: 200,
-            body: JSON.stringify({
-              user_actions: [
-                { topic_id: 101, post_number: 1, title: "已加载的动态条目", action_type: 4, created_at: "2026-12-06T00:00:00Z" },
-              ],
-            }),
+            items: [
+              { id: 1010, topicId: 101, postNumber: 1, title: "已加载的动态条目", actionType: 4, createdAt: "2026-12-06T00:00:00Z" },
+            ],
           };
         }
         // 2nd call (switching filter): hits 403 challenge while old list (<25 items) remains rendered
-        if (activityCalls === 2) {
-          return { status: 403, isChallenge: true, body: "" };
-        }
+        if (activityCalls === 2) throw CHALLENGE_403_ERR;
         // 3rd call (after verification): recovers
         return {
-          status: 200,
-          body: JSON.stringify({
-            user_actions: [
-              { topic_id: 202, post_number: 2, title: "筛选恢复后的新动态", action_type: 5, created_at: "2026-12-06T01:00:00Z" },
-            ],
-          }),
+          items: [
+            { id: 2020, topicId: 202, postNumber: 2, title: "筛选恢复后的新动态", actionType: 5, createdAt: "2026-12-06T01:00:00Z" },
+          ],
         };
       }
-      if (url.pathname.includes("/bookmarks.json")) {
+      if (args?.op === "fetch_user_bookmarks") {
         bookmarkCalls += 1;
         // 1st call: returns 1 item with hasMore=false
         if (bookmarkCalls === 1) {
           return {
-            status: 200,
-            body: JSON.stringify({
-              user_bookmark_list: {
-                bookmarks: [{ id: 1, topic_id: 301, title: "已有书签条目", linked_post_number: 1 }],
-              },
-            }),
+            bookmarks: [{ id: 1, topicId: 301, title: "已有书签条目", postNumber: 1, linkedPostNumber: 1 }],
+            hasMore: false,
           };
         }
         // 2nd call (re-entering bookmarks): hits 403 challenge while previous item stays rendered and !bookmarksHasMore
-        return { status: 403, isChallenge: true, body: "" };
+        throw CHALLENGE_403_ERR;
       }
-      if (url.pathname.includes("/follow/following.json")) {
+      if (args?.op === "fetch_user_badges") {
         return {
-          status: 200,
-          body: JSON.stringify([{ username: "friend1", name: "已关注好友", avatar_template: "", trust_level: 2 }]),
+          badges: [{ id: 10, name: "铜质初见徽章", description: "测试", badgeTypeId: 3, isEarned: true }],
+          rawBadges: [],
+          rawUserBadges: [],
         };
       }
-      if (url.pathname.includes("/follow/followers.json")) {
-        return { status: 403, isChallenge: true, body: "" };
+      if (args?.op === "fetch_all_site_badges") {
+        throw CHALLENGE_403_ERR;
       }
-      if (url.pathname.includes("/user-badges/")) {
-        return {
-          status: 200,
-          body: JSON.stringify({
-            badges: [{ id: 10, name: "铜质初见徽章", description: "测试", badge_type_id: 3 }],
-            user_badges: [{ badge_id: 10 }],
-          }),
-        };
-      }
-      if (url.pathname === "/badges.json") {
-        return { status: 403, isChallenge: true, body: "" };
-      }
-      return { status: 200, body: "{}" };
+      return {};
     }
+    if (cmd === "site_request") return { status: 200, body: "{}" };
     return {};
   });
 
@@ -910,8 +968,9 @@ it("ProfileSettingsView keeps activityError and bookmarksError visible with veri
     expect(buttonContaining("去验证")).toBeDefined();
     expect(buttonContaining("重试")).toBeDefined();
 
-    // Close 收藏 and open 关注 -> loads 1 following user, switch to 我的粉丝 -> fails with 403 and exposes verify/retry
+    // Close 收藏, expand 账号与社区 accordion, and open 关注 -> loads 1 following user, switch to 我的粉丝 -> fails with 403 and exposes verify/retry
     await act(async () => closeSubSheetBtn()!.click());
+    await act(async () => node.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-account"]')!.click());
     await act(async () => buttonContaining("关注")!.click());
     expect(node.textContent).toContain("已关注好友");
     const followersTabBtn = [...node.querySelectorAll("button")].find(
@@ -922,10 +981,11 @@ it("ProfileSettingsView keeps activityError and bookmarksError visible with veri
     expect(buttonContaining("去验证")).toBeDefined();
     expect(buttonContaining("重试")).toBeDefined();
 
-    // Close 关注 and open 徽章 -> loads 1 bronze badge, filter by 金质 (filteredBadges.length === 0),
+    // Close 关注, return to L1 profile, and open 徽章 via the two-row badge summary pill -> loads 1 bronze badge, filter by 金质 (filteredBadges.length === 0),
     // switch to 全站徽章 -> fails with 403 -> badgesError banner with verify/retry must STILL render!
     await act(async () => closeSubSheetBtn()!.click());
-    await act(async () => buttonContaining("徽章")!.click());
+    await act(async () => node.querySelector<HTMLButtonElement>('[data-testid="settings-subpage-back"]')!.click());
+    await act(async () => node.querySelector<HTMLButtonElement>('[data-testid="profile-badges-all-btn"]')!.click());
     expect(node.textContent).toContain("铜质初见徽章");
     const goldTierBtn = [...node.querySelectorAll("button")].find(
       (el) => el.textContent?.trim() === "金"
@@ -955,49 +1015,63 @@ it("GlobalSearchModal, PublicUserCardModal, and SiteBadgesModal offer verify/ret
   const onTriggerVerify = vi.fn();
 
   invoke.mockReset().mockImplementation(async (cmd: string, args) => {
-    if (cmd === "site_request") {
-      const url = new URL(args.url);
-      if (url.pathname === "/search.json") {
+    if (cmd === "discourse_call") {
+      const p = args?.params ?? {};
+      if (args?.op === "fetch_user_follow_list") {
+        if (p.followers) throw CHALLENGE_403_ERR;
+        return {
+          users: [{ username: "friend1", displayName: "已关注好友", avatarTemplate: "", trustLevel: 2, isFollowing: true }],
+        };
+      }
+      if (args?.op === "search_community") {
         searchCalls += 1;
-        return searchCalls === 1
-          ? { status: 403, isChallenge: true, body: "" }
-          : {
-              status: 200,
-              body: JSON.stringify({
-                posts: [{ id: 1, topic_id: 901, post_number: 1, username: "bob", blurb: "搜索命中摘要", created_at: "2026-12-06T00:00:00Z" }],
-                topics: [{ id: 901, title: "搜索恢复后的话题", posts_count: 3, like_count: 2 }],
-              }),
-            };
+        if (searchCalls === 1) throw CHALLENGE_403_ERR;
+        return {
+          posts: [
+            {
+              id: "1",
+              topicId: 901,
+              postNumber: 1,
+              title: "搜索恢复后的话题",
+              username: "bob",
+              blurb: "搜索命中摘要",
+              createdAt: "2026-12-06T00:00:00Z",
+              postsCount: 3,
+              likeCount: 2,
+            },
+          ],
+          topics: [],
+          users: [],
+          tags: [],
+          hasMore: false,
+        };
       }
-      if (url.pathname === "/u/targetuser.json" || url.pathname === "/u/targetuser/card.json") {
-        if (url.pathname === "/u/targetuser.json") {
-          profileCalls += 1;
-        }
-        return profileCalls === 1
-          ? { status: 403, isChallenge: true, body: "" }
-          : {
-              status: 200,
-              body: JSON.stringify({
-                user: { id: 42, username: "targetuser", name: "恢复后的用户", trust_level: 3, avatar_template: "" },
-              }),
-            };
+      if (args?.op === "fetch_public_user_profile" && p.username === "targetuser") {
+        profileCalls += 1;
+        if (profileCalls === 1) throw CHALLENGE_403_ERR;
+        return {
+          id: 42,
+          username: "targetuser",
+          displayName: "恢复后的用户",
+          trustLevel: 3,
+          avatarTemplate: "",
+          badges: [],
+        };
       }
-      if (url.pathname === "/u/targetuser/summary.json") {
-        return { status: 200, body: JSON.stringify({ user_summary: {} }) };
+      if (args?.op === "fetch_user_actions") {
+        return { items: [], rawActions: [] };
       }
-      if (url.pathname === "/badges.json") {
+      if (args?.op === "fetch_all_site_badges") {
         badgesCalls += 1;
-        return badgesCalls === 1
-          ? { status: 403, isChallenge: true, body: "" }
-          : {
-              status: 200,
-              body: JSON.stringify({
-                badges: [{ id: 7, name: "恢复后的徽章", description: "站点验证恢复测试", badge_type_id: 1 }],
-              }),
-            };
+        if (badgesCalls === 1) throw CHALLENGE_403_ERR;
+        return {
+          badges: [{ id: 7, name: "恢复后的徽章", description: "站点验证恢复测试", badgeTypeId: 1, isEarned: false }],
+          rawBadges: [],
+        };
       }
-      return { status: 200, body: "{}" };
+      return {};
     }
+    if (cmd === "site_request") return { status: 200, body: "{}" };
     return {};
   });
 
@@ -1178,28 +1252,48 @@ it("keeps Discover rankings, scroll and reader on tab switches, and only re-fetc
   const calls: string[] = [];
   let resolveWeek!: (data: unknown) => void;
   let owner = "reader";
-  const response = (data: unknown) => ({ status: 200, body: JSON.stringify(data) });
-  const ranking = (title: string) => response({ topic_list: { topics: [
-    { id: 705, title: title + "一", posts_count: 1, views: 100 },
-    { id: 706, title: title + "二", posts_count: 1, views: 120 },
-  ] } });
+  const ranking = (title: string) => ({
+    topics: [
+      { id: 705, title: title + "一", postsCount: 1, views: 100 },
+      { id: 706, title: title + "二", postsCount: 1, views: 120 },
+    ],
+    hasMore: false,
+  });
   invoke.mockReset().mockImplementation(async (cmd: string, args) => {
     if (cmd === "bootstrap_state") return {
       platform: "macos", isAuthorized: true,
       state: { currentUser: { userId: owner === "reader" ? 1 : 2, username: owner }, preferences: { autoOpenFirstTopic: false } },
     };
-    if (cmd !== "site_request") return {};
-    const url = new URL(args.url);
-    if (url.pathname === "/top.json") {
-      const period = url.searchParams.get("period")!;
-      calls.push(owner + "/" + period);
-      if (period === "weekly" && calls.length === 2) return new Promise(resolve => { resolveWeek = resolve; });
-      return ranking(owner + period + calls.length);
+    if (cmd === "discourse_call") {
+      const p = args?.params ?? {};
+      if (args?.op === "fetch_topic_feed") {
+        if (p.sort === "top") {
+          const period = String(p.topPeriod || "daily");
+          calls.push(owner + "/" + period);
+          if (period === "weekly" && calls.length === 2) return new Promise(resolve => { resolveWeek = resolve; });
+          return ranking(owner + period + calls.length);
+        }
+        return { topics: [], hasMore: false };
+      }
+      if (args?.op === "fetch_topic_detail") {
+        const id = Number(p.topicId);
+        if (id === 705 || id === 706) {
+          return {
+            id,
+            title: "话题" + id,
+            postsCount: 1,
+            stream: [id],
+            posts: [{ id, topicId: id, postNumber: 1, username: "alice", cooked: "<p>榜单正文" + id + "</p>", createdAt: "2026-12-06T00:00:00Z" }],
+          };
+        }
+      }
+      if (args?.op === "fetch_site_categories") {
+        return { source: "site", canCreateTag: false, categories: [], rawRoot: {} };
+      }
+      return {};
     }
-    const id = Number(url.pathname.match(/^\/t\/(705|706)/)?.[1]);
-    if (id) return response({ id, title: "话题" + id, posts_count: 1, post_stream: { stream: [id],
-      posts: [{ id, post_number: 1, username: "alice", cooked: "<p>榜单正文" + id + "</p>", created_at: "2026-12-06T00:00:00Z" }] } });
-    return response({});
+    if (cmd === "site_request") return { status: 200, body: "{}" };
+    return {};
   });
   const node = document.body.appendChild(document.createElement("div"));
   const root = createRoot(node);
@@ -1280,11 +1374,24 @@ it("keeps Discover rankings, scroll and reader on tab switches, and only re-fetc
 
 it("retains a successful ranking on 429 and does not retry on remount or unrelated verification", async () => {
   const session = createDiscoverSession();
-  const response = { status: 200, body: JSON.stringify({ topic_list: {
-    topics: [{ id: 17, title: "上次成功的热门话题", posts_count: 1, views: 5 }],
-  } }) };
-  invoke.mockReset().mockResolvedValueOnce(response)
-    .mockResolvedValueOnce({ status: 429, body: '{"errors":["请稍后重试"]}', headers: { "retry-after": "60" } })
+  const response = {
+    topics: [{ id: 17, title: "上次成功的热门话题", postsCount: 1, views: 5 }],
+    hasMore: false,
+  };
+  invoke.mockReset()
+    .mockResolvedValueOnce(response)
+    .mockRejectedValueOnce(
+      JSON.stringify({
+        code: "rate_limited",
+        messageZh: "请稍后重试",
+        status: 429,
+        retryable: true,
+        isChallenge: false,
+        isUnauthenticated: false,
+        rateLimitedMs: 60000,
+        rawError: "请稍后重试",
+      })
+    )
     .mockResolvedValueOnce(response);
   await session.load("daily", null);
   await session.load("daily", null, true);
@@ -1298,13 +1405,64 @@ it("retains a successful ranking on 429 and does not retry on remount or unrelat
   expect(session.read("daily")?.error).toBeNull();
 });
 
+it("loads DiscoverView hot topics as foreground (waking idle-evicted bridge) and auto-retries an empty transient failure on re-entry", async () => {
+  const session = createDiscoverSession();
+  const seenParams: Array<Record<string, unknown>> = [];
+  let attempt = 0;
+  invoke.mockReset().mockImplementation(async (cmd: string, args) => {
+    if (cmd === "discourse_call" && args?.op === "fetch_topic_feed") {
+      seenParams.push((args?.params ?? {}) as Record<string, unknown>);
+      attempt += 1;
+      if (attempt === 1) {
+        throw JSON.stringify({
+          code: "transient",
+          messageZh: "网络连接波动，请稍后重试",
+          status: 503,
+          retryable: true,
+          isChallenge: false,
+          isUnauthenticated: false,
+          rawError: "transient_503",
+        });
+      }
+      return {
+        topics: [{ id: 901, title: "唤醒后恢复的热门话题", postsCount: 3, views: 42 }],
+        hasMore: false,
+      };
+    }
+    return {};
+  });
+
+  // First open hits transient 503 with empty topics; MUST dispatch as foreground (`background: false`)
+  await session.load("daily", null);
+  expect(seenParams.length).toBe(1);
+  expect(seenParams[0]?.background).toBe(false);
+  expect(session.read("daily")?.topics).toEqual([]);
+  expect(session.read("daily")?.error?.isRateLimited).toBe(false);
+
+  // Returning to Discover tab with empty topics & non-429 transient error auto-retries without stranding user
+  await session.load("daily", null);
+  expect(seenParams.length).toBe(2);
+  expect(seenParams[1]?.background).toBe(false);
+  expect(session.read("daily")?.error).toBeNull();
+  expect(session.read("daily")?.topics[0]?.id).toBe(901);
+});
+
 it("rejects an HTTP 200 error envelope without losing a ranking and accepts an empty list", async () => {
   const session = createDiscoverSession();
-  const response = (body: unknown) => ({ status: 200, body: JSON.stringify(body) });
   invoke.mockReset()
-    .mockResolvedValueOnce(response({ topic_list: { topics: [{ id: 71, title: "旧榜单" }] } }))
-    .mockResolvedValueOnce(response({ errors: ["upstream error"] }))
-    .mockResolvedValueOnce(response({ topic_list: { topics: [] } }));
+    .mockResolvedValueOnce({ topics: [{ id: 71, title: "旧榜单" }], hasMore: false })
+    .mockRejectedValueOnce(
+      JSON.stringify({
+        code: "invalid_payload",
+        messageZh: "upstream error",
+        status: 200,
+        retryable: false,
+        isChallenge: false,
+        isUnauthenticated: false,
+        rawError: "upstream error",
+      })
+    )
+    .mockResolvedValueOnce({ topics: [], hasMore: false });
   await session.load("daily", null);
   await session.load("daily", null, true);
   expect(session.read("daily")?.topics[0]?.id).toBe(71);
@@ -1484,8 +1642,255 @@ it("site-window-rescue bar renders compact copy without embedded FAQ and invokes
     expect(document.body.querySelector('[data-testid="site-window-rescue-card"]')?.textContent?.trim()).toBe(
       "验证反复跳转"
     );
+
+    // Reverse rescue on macOS verify window is hosted in native sheet; browser_callback and Windows/Linux render clickable card
+    await act(async () =>
+      rescueListener!({
+        payload: {
+          visible: true,
+          mode: "verify",
+          reason: "challenge_loop",
+          canForceDirect: false,
+          recommendedMode: "smart_auto",
+          vpnYielded: false,
+          proxyOrVpnActive: true,
+          tunActive: false,
+        },
+      })
+    );
+    expect(document.body.querySelector('[data-testid="site-window-rescue-card"]')).toBeNull();
   } finally {
     await act(async () => root.unmount());
     node.remove();
+  }
+});
+
+it("supports reverse rescue switching to smart_auto on non-macOS while keeping reading-sync pill retired", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
+  Object.defineProperty(window, "innerWidth", { value: 640, configurable: true, writable: true });
+  const calls: Array<{ cmd: string; args: unknown }> = [];
+  invoke.mockReset().mockImplementation(async (cmd: string, args?: unknown) => {
+    calls.push({ cmd, args });
+    if (cmd === "bootstrap_state") {
+      return {
+        platform: "windows",
+        isAuthorized: true,
+        state: {
+          currentUser: { id: 1, username: "reader", name: "Reader", trustLevel: 2 },
+          preferences: { echRoutingMode: "ech_force_direct" },
+        },
+      };
+    }
+    if (cmd === "switch_network_mode_and_retry_site_window") {
+      return { mode: "smart_auto", active: false, vpnYielded: false };
+    }
+    if (cmd === "site_request") return { status: 200, body: "{}" };
+    return {};
+  });
+  const node = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(node);
+  try {
+    await act(async () => root.render(React.createElement(App)));
+    await act(async () =>
+      listeners.get("lindo://site-window-rescue")!({
+        payload: {
+          visible: true,
+          mode: "verify",
+          reason: "challenge_loop",
+          canForceDirect: false,
+          recommendedMode: "smart_auto",
+          vpnYielded: false,
+          proxyOrVpnActive: true,
+          tunActive: false,
+        },
+      })
+    );
+    const card = document.body.querySelector('[data-testid="site-window-rescue-card"]');
+    expect(card?.getAttribute("role")).toBe("status");
+    expect(card?.textContent).toContain("验证反复跳转，可切换代理优先重试");
+    const btn = card?.querySelector<HTMLButtonElement>('[data-testid="site-window-rescue-force-direct-btn"]');
+    expect(btn?.textContent).toBe("切换代理优先");
+    await act(async () => btn!.click());
+    expect(calls).toContainEqual({
+      cmd: "switch_network_mode_and_retry_site_window",
+      args: { targetMode: "smart_auto" },
+    });
+
+    // Narrow window never shows retired floating reading-sync nagging pill
+    await act(async () => listeners.get("lindo://reading-sync-verify-needed")!({ payload: true }));
+    expect(node.querySelector('[data-testid="reading-sync-verify-pill"]')).toBeNull();
+    expect(node.querySelector('[data-testid="reading-sync-verify-dismiss"]')).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    node.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("passes forceRefresh: true when clicking 去验证 inside ComposerModal", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
+  Object.defineProperty(window, "innerWidth", { value: 1280, configurable: true, writable: true });
+  invoke.mockReset().mockImplementation(async (cmd: string, args?: any) => {
+    if (cmd === "bootstrap_state") {
+      return {
+        platform: "macos",
+        isAuthorized: true,
+        state: { currentUser: { id: 1, username: "writer", name: "Writer", trustLevel: 2 } },
+      };
+    }
+    if (cmd === "discourse_call") {
+      if (args?.op === "fetch_site_categories") {
+        return {
+          source: "site",
+          canCreateTag: false,
+          categories: [{ id: 4, name: "开发调优", slug: "develop", colorHex: "0088cc", canCreateTopic: true }],
+          rawRoot: {},
+        };
+      }
+      if (args?.op === "fetch_topic_feed") return { topics: [], hasMore: false };
+      if (args?.op === "fetch_category_allowed_tags") {
+        return {
+          options: [],
+          requiredGroup: null,
+          forbiddenMessage: null,
+          forbidden: false,
+          maxTagsPerTopic: 5,
+        };
+      }
+      if (args?.op === "create_topic") throw CHALLENGE_403_ERR;
+      return {};
+    }
+    if (cmd === "site_verify") return true;
+    if (cmd === "site_request") return { status: 200, body: '{"results":[]}' };
+    return {};
+  });
+  const node = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(node);
+  try {
+    await act(async () => root.render(React.createElement(App)));
+    await act(async () => listeners.get("lindo://tray-command")!({ payload: "new_topic" }));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+    const titleInput = document.body.querySelector<HTMLInputElement>('input[placeholder="话题标题"]');
+    const bodyTextarea = document.body.querySelector<HTMLTextAreaElement>("textarea");
+    expect(titleInput).toBeTruthy();
+    expect(bodyTextarea).toBeTruthy();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        titleInput!,
+        "测试标题不少于要求字数规范"
+      );
+      titleInput!.dispatchEvent(new Event("input", { bubbles: true }));
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+        bodyTextarea!,
+        "这是一段符合长度要求的测试正文内容。"
+      );
+      bodyTextarea!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const publishBtn = document.body.querySelector<HTMLButtonElement>('button[aria-label="发布"]');
+    expect(publishBtn).toBeTruthy();
+    await act(async () => publishBtn!.click());
+    const verifyBtn = [...document.body.querySelectorAll("button")].find(
+      (b) => b.textContent?.trim() === "去验证"
+    );
+    expect(verifyBtn).toBeTruthy();
+    await act(async () => verifyBtn!.click());
+    expect(invoke).toHaveBeenCalledWith(
+      "site_verify",
+      expect.objectContaining({ manual: true, forceRefresh: true })
+    );
+  } finally {
+    await act(async () => root.unmount());
+    node.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("recovers other verificationBlocked surfaces and delays auxiliary wakeups by 800ms on autoReplaying lindo://verified", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
+  Object.defineProperty(window, "innerWidth", { value: 1280, configurable: true, writable: true });
+  clearTopicDetailCache();
+
+  const timingsMod = await import("../lib/timings/api");
+  const msgBusMod = await import("../lib/messageBus");
+  const resumeSpy = vi.spyOn(timingsMod, "resumeTimingsAfterVerify");
+  const busSpy = vi.spyOn(msgBusMod.discourseMessageBus, "onVerifiedOrRecovered");
+
+  let feedCalls = 0;
+  invoke.mockReset().mockImplementation(async (cmd: string, args?: any) => {
+    if (cmd === "bootstrap_state") {
+      return {
+        platform: "macos",
+        isAuthorized: true,
+        state: { currentUser: { id: 1, username: "reader", name: "Reader", trustLevel: 2 } },
+      };
+    }
+    if (cmd === "discourse_call") {
+      if (args?.op === "fetch_site_categories") {
+        return { source: "site", canCreateTag: false, categories: [], rawRoot: {} };
+      }
+      if (args?.op === "fetch_topic_feed") {
+        feedCalls += 1;
+        if (feedCalls === 1) throw CHALLENGE_403_ERR;
+        return {
+          topics: [{ id: 501, title: "过盾后恢复的左栏话题", postsCount: 2, views: 10 }],
+          hasMore: false,
+        };
+      }
+      return {};
+    }
+    if (cmd === "site_request") return { status: 200, body: "{}" };
+    return {};
+  });
+
+  const node = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(node);
+  try {
+    await act(async () => root.render(React.createElement(App)));
+    expect(feedCalls).toBe(1);
+    expect(node.textContent).toContain("需要完成站点验证");
+    resumeSpy.mockClear();
+    busSpy.mockClear();
+
+    // Another in-flight request triggers Rust auto-verify (`autoReplaying: true, refreshBlocked: false`):
+    // the stuck HomeFeed surface MUST still recover immediately, while MessageBus & timings wakeups wait 800ms.
+    await act(async () => {
+      listeners.get("lindo://cf-attention-needed")!({ payload: true });
+    });
+    await act(async () => {
+      listeners.get("lindo://verified")!({
+        payload: { refreshBlocked: false, autoReplaying: true },
+      });
+    });
+
+    expect(feedCalls).toBe(2);
+    expect(node.textContent).toContain("过盾后恢复的左栏话题");
+    expect(resumeSpy).not.toHaveBeenCalled();
+    expect(busSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(790);
+    });
+    expect(resumeSpy).not.toHaveBeenCalled();
+    expect(busSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20);
+    });
+    expect(resumeSpy).toHaveBeenCalledTimes(1);
+    expect(busSpy).toHaveBeenCalledTimes(1);
+  } finally {
+    resumeSpy.mockRestore();
+    busSpy.mockRestore();
+    await act(async () => root.unmount());
+    node.remove();
+    clearTopicDetailCache();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
   }
 });

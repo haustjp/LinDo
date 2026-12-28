@@ -3,21 +3,54 @@ package do_.linux.lindo.core.network
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import do_.linux.lindo.core.NativeLindoCoreBridge
 import do_.linux.lindo.core.runUiSafeStateWrite
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import java.net.InetAddress
 
 const val ECH_ROUTING_MODE_PREF_KEY_V3 = "ech_routing_mode_v3"
+
+private fun parseEchPrefValueFallback(raw: String?): EchRoutingMode = when (raw?.trim()) {
+    "system_default" -> EchRoutingMode.SYSTEM_DEFAULT
+    "smart_auto" -> EchRoutingMode.SMART_AUTO
+    "ech_force_direct", "force_direct" -> EchRoutingMode.FORCE_DIRECT
+    else -> EchRoutingMode.FORCE_DIRECT
+}
 
 fun resolveOrMigrateAndroidRoutingMode(
     storedV3Pref: String?,
     persistV3Pref: (String) -> Unit
 ): EchRoutingMode {
-    val clean = storedV3Pref?.trim()
-    if (clean.isNullOrEmpty()) {
-        persistV3Pref(EchRoutingMode.FORCE_DIRECT.prefValue)
-        return EchRoutingMode.FORCE_DIRECT
+    val res = NativeLindoCoreBridge.callSyncObjectOrNull(
+        "ug_ech_migrate_v71",
+        buildJsonObject { put("storedV3Pref", storedV3Pref?.let(::JsonPrimitive) ?: JsonNull) }
+    )
+    val prefValue = res?.get("prefValue")?.jsonPrimitive?.contentOrNull
+        ?: res?.get("mode")?.jsonPrimitive?.contentOrNull
+    if (res == null || prefValue == null) {
+        val clean = storedV3Pref?.trim().orEmpty()
+        if (clean.isEmpty()) {
+            persistV3Pref(EchRoutingMode.FORCE_DIRECT.prefValue)
+            return EchRoutingMode.FORCE_DIRECT
+        }
+        return parseEchPrefValueFallback(clean)
     }
-    return EchRoutingMode.fromPref(clean)
+    val mode = when (prefValue) {
+        "system_default" -> EchRoutingMode.SYSTEM_DEFAULT
+        "smart_auto" -> EchRoutingMode.SMART_AUTO
+        else -> EchRoutingMode.FORCE_DIRECT
+    }
+    if (res["persist"]?.jsonPrimitive?.booleanOrNull == true) {
+        persistV3Pref(prefValue)
+    }
+    return mode
 }
 
 enum class EchRoutingMode(
@@ -42,12 +75,17 @@ enum class EchRoutingMode(
     );
 
     companion object {
-        // Old direct-only preferences inherit the same proxy/VPN safeguards as smart mode.
-        fun fromPref(raw: String?): EchRoutingMode = when (raw?.trim()?.lowercase()) {
-            "ech_force_direct", "force_direct" -> FORCE_DIRECT
-            "system_default" -> SYSTEM_DEFAULT
-            "ech_priority", "direct_only", "smart_bypass", "smart_auto" -> SMART_AUTO
-            else -> FORCE_DIRECT
+        // Delegates mode normalization to crates/lindo-core (`ug_ech_parse_mode`).
+        fun fromPref(raw: String?): EchRoutingMode {
+            val parsed = NativeLindoCoreBridge.callSyncNullableString(
+                "ug_ech_parse_mode",
+                buildJsonObject { put("rawMode", raw.orEmpty()) }
+            ) ?: return parseEchPrefValueFallback(raw)
+            return when (parsed) {
+                "system_default" -> SYSTEM_DEFAULT
+                "smart_auto" -> SMART_AUTO
+                else -> FORCE_DIRECT
+            }
         }
     }
 }
@@ -57,58 +95,126 @@ internal enum class SystemDnsClassification {
 
     companion object {
         fun classify(addresses: List<InetAddress>): SystemDnsClassification {
-            if (addresses.any { address ->
-                    val octets = address.address
-                    octets.size == 4 && (octets[0].toInt() and 0xff) == 198 &&
-                        (octets[1].toInt() and 0xff) in 18..19
-                }) return FAKE_IP
-            return if (addresses.isNotEmpty() && addresses.all(::isPublic)) PUBLIC else UNKNOWN
-        }
-
-        private fun isPublic(address: InetAddress): Boolean {
-            val octets = address.address.map { it.toInt() and 0xff }
-            val (first, second, third) = octets
-            if (octets.size == 16) {
-                return first in 0x20..0x3f && !(first == 0x20 && second == 0x01 && third == 0x0d && octets[3] == 0xb8)
+            if (addresses.isEmpty()) return UNKNOWN
+            val res = NativeLindoCoreBridge.callSyncStringOrNull(
+                "ug_classify_system_dns",
+                buildJsonObject {
+                    put("addresses", buildJsonArray {
+                        addresses.forEach { add(JsonPrimitive(it.hostAddress.orEmpty())) }
+                    })
+                }
+            )
+            return when (res) {
+                "FAKE_IP" -> FAKE_IP
+                "PUBLIC" -> PUBLIC
+                else -> UNKNOWN
             }
-            return first in 1..223 && first !in setOf(10, 127) &&
-                !(first == 100 && second in 64..127) &&
-                !(first == 169 && second == 254) &&
-                !(first == 172 && second in 16..31) &&
-                !(first == 192 && (second == 168 || (second == 0 && third in setOf(0, 2)) || (second == 88 && third == 99))) &&
-                !(first == 198 && (second in 18..19 || (second == 51 && third == 100))) &&
-                !(first == 203 && second == 0 && third == 113)
         }
     }
 }
 
-internal class FakeIpProbeHistory(private var provisional: Boolean = false) {
-    var detected = provisional
-        private set
-    private var consecutivePublic = 0
+internal class FakeIpProbeHistory(provisional: Boolean = false) : AutoCloseable {
+    @Volatile private var handleId: Long = createNativeHandle(provisional)
+    private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var cachedDetected: Boolean = provisional
+    @Volatile private var cachedConfirmed: Boolean = !provisional
+    @Volatile private var cachedAwaitingSecondPublic: Boolean = false
 
-    val confirmed get() = !provisional
-    val awaitingSecondPublic get() = consecutivePublic > 0
+    private fun createNativeHandle(provisionalFlag: Boolean): Long =
+        NativeLindoCoreBridge.callSyncLong(
+            "ug_fakeip_create",
+            buildJsonObject { put("provisional", provisionalFlag) }
+        )
+
+    private fun applySnapshot(snap: kotlinx.serialization.json.JsonObject) {
+        if (snap.isEmpty()) return
+        cachedDetected = snap["detected"]?.jsonPrimitive?.booleanOrNull ?: cachedDetected
+        cachedConfirmed = snap["confirmed"]?.jsonPrimitive?.booleanOrNull ?: cachedConfirmed
+        cachedAwaitingSecondPublic = snap["awaitingSecondPublic"]?.jsonPrimitive?.booleanOrNull ?: cachedAwaitingSecondPublic
+    }
+
+    private fun invokeNativeOrRehydrate(
+        cmd: String,
+        extra: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit = {}
+    ): kotlinx.serialization.json.JsonObject? {
+        if (handleId <= 0L) {
+            handleId = createNativeHandle(!cachedConfirmed)
+        }
+        if (handleId <= 0L) return null
+        val first = NativeLindoCoreBridge.callSync(
+            cmd,
+            buildJsonObject {
+                put("handle", handleId)
+                extra()
+            }
+        )
+        if (first is kotlinx.serialization.json.JsonObject) {
+            return first
+        }
+        // Handle was evicted by the bounded 256-entry LRU pool (or transient error): destroy old handle before rehydrating.
+        val prevHandle = handleId
+        if (prevHandle > 0L) {
+            NativeLindoCoreBridge.callSync(
+                "ug_fakeip_destroy",
+                buildJsonObject { put("handle", prevHandle) }
+            )
+        }
+        val nextHandle = createNativeHandle(!cachedConfirmed)
+        handleId = nextHandle
+        if (nextHandle <= 0L) return null
+        if (cachedConfirmed && cachedDetected) {
+            NativeLindoCoreBridge.callSync(
+                "ug_fakeip_observe",
+                buildJsonObject {
+                    put("handle", nextHandle)
+                    put("result", SystemDnsClassification.FAKE_IP.name)
+                }
+            )
+            if (cachedAwaitingSecondPublic) {
+                NativeLindoCoreBridge.callSync(
+                    "ug_fakeip_observe",
+                    buildJsonObject {
+                        put("handle", nextHandle)
+                        put("result", SystemDnsClassification.PUBLIC.name)
+                    }
+                )
+            }
+        }
+        val retried = NativeLindoCoreBridge.callSync(
+            cmd,
+            buildJsonObject {
+                put("handle", nextHandle)
+                extra()
+            }
+        )
+        return retried as? kotlinx.serialization.json.JsonObject
+    }
+
+    val detected: Boolean get() = cachedDetected
+    val confirmed: Boolean get() = cachedConfirmed
+    val awaitingSecondPublic: Boolean get() = cachedAwaitingSecondPublic
 
     fun discardHint() {
-        if (provisional) detected = false
-        provisional = false
+        if (closed.get()) return
+        invokeNativeOrRehydrate("ug_fakeip_discard")?.let(::applySnapshot)
     }
 
     fun observe(result: SystemDnsClassification) {
-        // A persisted hint may bridge an unknown startup only. A fresh public
-        // answer overrides it. Two negatives are required after a live hit.
-        if (result != SystemDnsClassification.UNKNOWN) discardHint()
-        when (result) {
-            SystemDnsClassification.FAKE_IP -> {
-                detected = true
-                consecutivePublic = 0
-            }
-            SystemDnsClassification.UNKNOWN -> consecutivePublic = 0
-            SystemDnsClassification.PUBLIC -> if (detected && ++consecutivePublic >= 2) {
-                detected = false
-                consecutivePublic = 0
-            }
+        if (closed.get()) return
+        invokeNativeOrRehydrate("ug_fakeip_observe") {
+            put("result", result.name)
+        }?.let(::applySnapshot)
+    }
+
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        val h = handleId
+        handleId = 0L
+        if (h > 0L) {
+            NativeLindoCoreBridge.callSync(
+                "ug_fakeip_destroy",
+                buildJsonObject { put("handle", h) }
+            )
         }
     }
 }
@@ -141,37 +247,120 @@ data class EchRouteDecision(
     val yielded: Boolean
 )
 
+enum class ActiveEchDirectKeepaliveAction {
+    KEEP_ACTIVE_AND_RETRY,
+    BIND_READY,
+    YIELD_TO_SYSTEM,
+    NOT_APPLICABLE;
+
+    companion object {
+        fun fromWire(raw: String?): ActiveEchDirectKeepaliveAction = when (raw) {
+            "KeepActiveAndRetry" -> KEEP_ACTIVE_AND_RETRY
+            "BindReady" -> BIND_READY
+            "YieldToSystem" -> YIELD_TO_SYSTEM
+            else -> NOT_APPLICABLE
+        }
+    }
+}
+
+data class ActiveEchDirectKeepaliveDecision(
+    val action: ActiveEchDirectKeepaliveAction,
+    val keepActive: Boolean,
+    val shouldYield: Boolean,
+    val retryAfterMs: Long,
+    val consecutiveTransientHits: Int,
+    val reason: String
+)
+
+/**
+ * Single-track Rust Core active-`EchDirect` transient keepalive evaluator
+ * (`ug_evaluate_active_ech_direct_keepalive` in `crates/lindo-core/src/net/ech_routing.rs`).
+ *
+ * Called unconditionally on every reconcile pass so Rust Core tracks transient Doze-wake /
+ * `cell <-> wifi` `physHandle == 0L` or `ENONET(64)/ENETUNREACH(101)` gaps (~1.4s grace across
+ * 2 `+700ms` retries) and immediately resets when `physHandle` recovers, VPN turns off, or
+ * user/rescue-bar switches `mode` away from `FORCE_DIRECT`.
+ */
+fun evaluateActiveEchDirectKeepaliveFromCore(
+    mode: EchRoutingMode,
+    vpnNow: Boolean,
+    echDirectAlreadyActive: Boolean,
+    physHandle: Long,
+    canBindPhys: Boolean,
+    bindErrno: Int = 0,
+    hasIpv4Route: Boolean = true,
+    scope: String = "android"
+): ActiveEchDirectKeepaliveDecision {
+    val res = NativeLindoCoreBridge.callSyncObjectOrNull(
+        "ug_evaluate_active_ech_direct_keepalive",
+        buildJsonObject {
+            put("scope", scope)
+            put("mode", mode.prefValue)
+            put("vpnNow", vpnNow)
+            put("hasIpv4Route", hasIpv4Route)
+            put("echDirectAlreadyActive", echDirectAlreadyActive)
+            put("physHandle", physHandle)
+            put("canBindPhys", canBindPhys)
+            put("bindErrno", if (physHandle == 0L || canBindPhys) 0 else bindErrno)
+        }
+    ) ?: return ActiveEchDirectKeepaliveDecision(
+        action = ActiveEchDirectKeepaliveAction.NOT_APPLICABLE,
+        keepActive = false,
+        shouldYield = false,
+        retryAfterMs = 0L,
+        consecutiveTransientHits = 0,
+        reason = "core_unavailable"
+    )
+    val actionStr = res["decision"]?.jsonPrimitive?.contentOrNull
+        ?: res["action"]?.jsonPrimitive?.contentOrNull
+    val action = ActiveEchDirectKeepaliveAction.fromWire(actionStr)
+    val keepActive = res["keepActive"]?.jsonPrimitive?.booleanOrNull
+        ?: (action == ActiveEchDirectKeepaliveAction.KEEP_ACTIVE_AND_RETRY)
+    val shouldYield = res["shouldYield"]?.jsonPrimitive?.booleanOrNull
+        ?: (action == ActiveEchDirectKeepaliveAction.YIELD_TO_SYSTEM)
+    val retryAfterMs = (res["retryAfterMs"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L)
+        .let { if (keepActive && it <= 0L) 700L else it }
+    val hits = res["consecutiveTransientHits"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0
+    val reason = res["reason"]?.jsonPrimitive?.contentOrNull.orEmpty()
+    return ActiveEchDirectKeepaliveDecision(
+        action = action,
+        keepActive = keepActive,
+        shouldYield = shouldYield,
+        retryAfterMs = retryAfterMs,
+        consecutiveTransientHits = hits,
+        reason = reason
+    )
+}
+
+fun resetActiveEchDirectKeepaliveInCore(scope: String = "android") {
+    if (!NativeLindoCoreBridge.loaded) return
+    runCatching {
+        NativeLindoCoreBridge.callSync(
+            "ug_reset_active_ech_direct_keepalive",
+            buildJsonObject { put("scope", scope) }
+        )
+    }
+}
+
 /**
  * Detects RFC 2544 / Clash / Mihomo / Sing-box Fake-IP & TUN ranges (`198.18.0.0/15` and `172.19.0.0/16`)
- * returned by OS DNS when the device sits behind an upstream transparent Fake-IP TUN/router
- * (e.g., macOS/Windows Clash TUN hosting an Android emulator, or an OpenWrt/Mihomo bypass gateway).
- * Mirrors Desktop's `is_fake_or_tun_ip` in `desktop-tauri/src-tauri/src/ech_desktop.rs`.
+ * via `crates/lindo-core` (`ug_is_fake_or_tun_ipv4`).
  */
-fun isFakeOrTunIpv4Bytes(bytes: ByteArray?): Boolean {
-    if (bytes == null || bytes.size != 4) return false
-    val o0 = bytes[0].toInt() and 0xFF
-    val o1 = bytes[1].toInt() and 0xFF
-    return (o0 == 198 && (o1 == 18 || o1 == 19)) || (o0 == 172 && o1 == 19)
-}
+fun isFakeOrTunIpv4String(ip: String?): Boolean =
+    NativeLindoCoreBridge.callSyncBool(
+        "ug_is_fake_or_tun_ipv4",
+        buildJsonObject { put("ip", ip.orEmpty()) }
+    )
 
-fun isFakeOrTunIpv4String(ip: String?): Boolean {
-    val parts = ip?.trim()?.split('.') ?: return false
-    if (parts.size != 4) return false
-    val o0 = parts[0].toIntOrNull() ?: return false
-    val o1 = parts[1].toIntOrNull() ?: return false
-    val o2 = parts[2].toIntOrNull() ?: return false
-    val o3 = parts[3].toIntOrNull() ?: return false
-    if (o0 !in 0..255 || o1 !in 0..255 || o2 !in 0..255 || o3 !in 0..255) return false
-    return (o0 == 198 && (o1 == 18 || o1 == 19)) || (o0 == 172 && o1 == 19)
-}
-
-fun parseChromiumMajorVersion(versionName: String?): Int {
-    val majorToken = versionName?.trim()?.substringBefore('.')?.takeWhile { it.isDigit() }.orEmpty()
-    return majorToken.toIntOrNull()?.takeIf { it > 0 } ?: 0
-}
+fun parseChromiumMajorVersion(versionName: String?): Int =
+    NativeLindoCoreBridge.callSyncInt(
+        "ug_parse_chromium_major_version",
+        buildJsonObject { put("versionName", versionName.orEmpty()) }
+    )
 
 /**
- * Pure routing decision for the native BoringSSL ECH gateway:
+ * Pure routing decision for the native BoringSSL ECH gateway, delegated to `crates/lindo-core`
+ * (`ug_decide_ech_gateway_route`):
  * - `SYSTEM_DEFAULT`: always off.
  * - `SMART_AUTO`: starts direct ECH on an unproxied IPv4 route, yielding cleanly to any proxy/VPN/Fake-IP.
  * - `FORCE_DIRECT`: forces direct ECH + DoH over IPv4 even with proxy/Fake-IP; when an active VPN is
@@ -185,23 +374,154 @@ fun decideEchGatewayRoute(
     upstreamFakeIpDetected: Boolean = false,
     hasIpv4Route: Boolean = true,
     canBindPhys: Boolean = false
-): EchRouteDecision = when (mode) {
-    EchRoutingMode.SYSTEM_DEFAULT -> EchRouteDecision(
-        shouldRun = false,
-        bypassVpn = false,
-        yielded = false
+): EchRouteDecision {
+    val res = NativeLindoCoreBridge.callSyncObject(
+        "ug_decide_ech_gateway_route",
+        buildJsonObject {
+            put("mode", mode.prefValue)
+            put("vpnNow", vpnNow)
+            put("hasSysProxy", hasSysProxy)
+            put("upstreamFakeIpDetected", upstreamFakeIpDetected)
+            put("hasIpv4Route", hasIpv4Route)
+            put("canBindPhys", canBindPhys)
+        }
     )
-    EchRoutingMode.SMART_AUTO -> EchRouteDecision(
-        shouldRun = hasIpv4Route && !vpnNow && !hasSysProxy && !upstreamFakeIpDetected,
-        bypassVpn = false,
-        yielded = false
+    return EchRouteDecision(
+        shouldRun = res["shouldRun"]?.jsonPrimitive?.booleanOrNull ?: false,
+        bypassVpn = res["bypassVpn"]?.jsonPrimitive?.booleanOrNull ?: false,
+        yielded = res["yielded"]?.jsonPrimitive?.booleanOrNull ?: false
     )
-    EchRoutingMode.FORCE_DIRECT -> when {
-        !hasIpv4Route -> EchRouteDecision(shouldRun = false, bypassVpn = false, yielded = false)
-        !vpnNow -> EchRouteDecision(shouldRun = true, bypassVpn = false, yielded = false)
-        canBindPhys -> EchRouteDecision(shouldRun = true, bypassVpn = true, yielded = false)
-        else -> EchRouteDecision(shouldRun = false, bypassVpn = false, yielded = true)
+}
+
+data class RescueBannerCoreDecision(
+    val emit: Boolean,
+    val canForceDirect: Boolean,
+    val recommendedMode: EchRoutingMode?,
+    val showNativeButton: Boolean,
+    val vpnYielded: Boolean
+)
+
+fun decideRescueBannerFromCore(
+    reason: String,
+    echSupported: Boolean,
+    echActive: Boolean,
+    echMode: EchRoutingMode,
+    vpnYielded: Boolean,
+    proxyOrVpnActive: Boolean
+): RescueBannerCoreDecision {
+    if (!NativeLindoCoreBridge.loaded) {
+        val canForce = echSupported && !echActive && !vpnYielded && echMode != EchRoutingMode.FORCE_DIRECT
+        val target = when {
+            !echSupported -> null
+            canForce -> EchRoutingMode.FORCE_DIRECT
+            vpnYielded || proxyOrVpnActive -> EchRoutingMode.SMART_AUTO
+            echMode == EchRoutingMode.FORCE_DIRECT || echActive -> EchRoutingMode.SYSTEM_DEFAULT
+            else -> null
+        }
+        return RescueBannerCoreDecision(
+            emit = true,
+            canForceDirect = canForce,
+            recommendedMode = target,
+            showNativeButton = target != null,
+            vpnYielded = vpnYielded
+        )
     }
+    val res = runCatching {
+        NativeLindoCoreBridge.callSyncObject(
+            "ug_decide_rescue_banner",
+            buildJsonObject {
+                put("reason", reason)
+                put("echSupported", echSupported)
+                put("echActive", echActive)
+                put("echMode", echMode.prefValue)
+                put("vpnYielded", vpnYielded)
+                put("proxyOrVpnActive", proxyOrVpnActive)
+            }
+        )
+    }.getOrNull() ?: return RescueBannerCoreDecision(
+        emit = true,
+        canForceDirect = false,
+        recommendedMode = null,
+        showNativeButton = false,
+        vpnYielded = vpnYielded
+    )
+    val recPref = (res["recommendedMode"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.takeIf { it.isNotBlank() && it != "null" }
+    return RescueBannerCoreDecision(
+        emit = (res["emit"] as? kotlinx.serialization.json.JsonPrimitive)?.booleanOrNull ?: true,
+        canForceDirect = (res["canForceDirect"] as? kotlinx.serialization.json.JsonPrimitive)?.booleanOrNull ?: false,
+        recommendedMode = recPref?.let { EchRoutingMode.fromPref(it) },
+        showNativeButton = (res["showNativeButton"] as? kotlinx.serialization.json.JsonPrimitive)?.booleanOrNull ?: false,
+        vpnYielded = (res["vpnYielded"] as? kotlinx.serialization.json.JsonPrimitive)?.booleanOrNull ?: vpnYielded
+    )
+}
+
+data class InPlaceNetworkSwitchDecision(
+    val show: Boolean = false,
+    val reason: String = "none",
+    val currentMode: EchRoutingMode = EchRoutingMode.FORCE_DIRECT,
+    val recommendedMode: EchRoutingMode? = null,
+    val title: String = "",
+    val subtitle: String = "",
+    val primaryActionLabel: String = "",
+    val availableModes: List<EchRoutingMode> = emptyList(),
+    val suppressReason: String = ""
+)
+
+fun decideInPlaceNetworkSwitchFromCore(
+    isBackground: Boolean = false,
+    isOffline: Boolean = false,
+    httpStatus: Int = 0,
+    retryAfterSecs: Long = 0L,
+    isCfChallenge: Boolean = false,
+    errorText: String = "",
+    echSupported: Boolean = EchRoutingPolicy.snapshot.supported,
+    echMode: EchRoutingMode = EchRoutingPolicy.mode,
+    proxyOrVpnActive: Boolean = EchRoutingPolicy.snapshot.vpnActive || EchRoutingPolicy.snapshot.upstreamFakeIpDetected,
+    vpnYielded: Boolean = EchRoutingPolicy.snapshot.vpnLockdownYielded,
+    hasIneffectiveClearanceOrLoop: Boolean = NetworkPolicyEngine.verifyCoordinator.hasUnresolvedIneffectiveClearance() ||
+        NetworkPolicyEngine.challengeLoopDetector.isLoopDetected()
+): InPlaceNetworkSwitchDecision {
+    if (!NativeLindoCoreBridge.loaded) return InPlaceNetworkSwitchDecision()
+    val res = runCatching {
+        NativeLindoCoreBridge.callSyncObject(
+            "ug_decide_in_place_network_switch",
+            buildJsonObject {
+                put("scope", LindoDiscourseClient.SCOPE)
+                put("isBackground", isBackground)
+                put("isOffline", isOffline)
+                put("httpStatus", httpStatus)
+                put("retryAfterSecs", retryAfterSecs)
+                put("isCfChallenge", isCfChallenge)
+                put("errorText", errorText)
+                put("echSupported", echSupported)
+                put("echMode", echMode.prefValue)
+                put("proxyOrVpnActive", proxyOrVpnActive)
+                put("vpnYielded", vpnYielded)
+                put("hasIneffectiveClearanceOrLoop", hasIneffectiveClearanceOrLoop)
+            }
+        )
+    }.getOrNull() ?: return InPlaceNetworkSwitchDecision()
+    val show = (res["show"] as? kotlinx.serialization.json.JsonPrimitive)?.booleanOrNull ?: false
+    if (!show) {
+        return InPlaceNetworkSwitchDecision(
+            show = false,
+            suppressReason = (res["suppressReason"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+        )
+    }
+    val recPref = (res["recommendedMode"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+    val avail = (res["availableModes"] as? kotlinx.serialization.json.JsonArray)
+        ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.let(EchRoutingMode::fromPref) }
+        .orEmpty()
+    return InPlaceNetworkSwitchDecision(
+        show = true,
+        reason = (res["reason"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty(),
+        currentMode = EchRoutingMode.fromPref((res["currentMode"] as? kotlinx.serialization.json.JsonPrimitive)?.content),
+        recommendedMode = recPref.takeIf { it.isNotBlank() }?.let(EchRoutingMode::fromPref),
+        title = (res["title"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty(),
+        subtitle = (res["subtitle"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty(),
+        primaryActionLabel = (res["primaryActionLabel"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty(),
+        availableModes = avail.ifEmpty { listOf(EchRoutingMode.FORCE_DIRECT, EchRoutingMode.SMART_AUTO, EchRoutingMode.SYSTEM_DEFAULT) }
+    )
 }
 
 object EchRoutingPolicy {
@@ -241,6 +561,7 @@ object EchRoutingPolicy {
         onRotateStickyIpForChallenge = null
         clearNetworkMemory = null
         leafVerifier = null
+        resetActiveEchDirectKeepaliveInCore("android")
         runUiSafeStateWrite {
             mode = EchRoutingMode.FORCE_DIRECT
             snapshot = EchRuntimeSnapshot()

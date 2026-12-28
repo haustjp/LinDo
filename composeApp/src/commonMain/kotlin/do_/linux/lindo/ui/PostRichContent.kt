@@ -1,5 +1,7 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.navigation.*
+import do_.linux.lindo.ui.theme.*
 import do_.linux.lindo.core.links.resolveFeature
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
@@ -11,10 +13,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -61,9 +68,9 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -94,7 +101,7 @@ import do_.linux.lindo.core.copy.UnsupportedBlockKind
 import do_.linux.lindo.core.copy.isSiteVerificationError
 import do_.linux.lindo.core.copy.isVerificationRecoverableError
 import do_.linux.lindo.core.network.LinuxDoRepository
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
@@ -106,7 +113,7 @@ import do_.linux.lindo.ui.components.LinDoIcons
 @Composable
 private fun Modifier.postImageSkeleton(palette: LinDoThemePalette): Modifier {
     val base = background(palette.subtleSurface.copy(alpha = 0.78f))
-    if (!LocalLinDoAnimations.current || !LocalWindowInfo.current.isWindowFocused) return base
+    if (palette.isLightweight || !LocalLinDoAnimations.current || !LocalWindowInfo.current.isWindowFocused) return base
 
     val progress = rememberInfiniteTransition(label = "postImageLoading").animateFloat(
         initialValue = 0f,
@@ -897,6 +904,7 @@ private fun PostRichContentBody(
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
         nodes.forEachIndexed { nodeIdx, node ->
+            androidx.compose.runtime.key(nodeIdx) {
             val nodeTocStart = siblingTocStarts?.get(nodeIdx)
             when (node) {
             is PostBlockNode.Paragraph -> {
@@ -1201,7 +1209,7 @@ private fun PostRichContentBody(
                 }
             }
             is PostBlockNode.DetailsSpoilerBlock -> {
-                var expanded by remember(node) { mutableStateOf(false) }
+                var expanded by remember(postId, nodeIdx, node.title) { mutableStateOf(false) }
                 val innerTocCount = remember(node.children) { countTocHeadingsInNodes(node.children) }
                 val detailsRequester = remember(postId, nodeTocStart, innerTocCount) { BringIntoViewRequester() }
                 if (!expanded && nodeTocStart != null && tocController != null && innerTocCount > 0) {
@@ -1255,6 +1263,7 @@ private fun PostRichContentBody(
             }
             is PostBlockNode.ImageGallery -> {
                 val postWideGallery = LocalPostWideImageGallery.current
+                val topicGalleryProvider = LocalTopicImageGalleryProvider.current
                 var lightboxIndex by remember(node) { mutableStateOf<Int?>(null) }
                 node.urls.forEachIndexed { index, url ->
                     var attempt by remember(url) { mutableIntStateOf(0) }
@@ -1469,20 +1478,25 @@ private fun PostRichContentBody(
                     }
                 }
                 lightboxIndex?.let { startIndex ->
-                    val effectiveGallery = postWideGallery ?: node
                     val targetFullUrl = node.fullUrls.getOrElse(startIndex) { node.urls.getOrElse(startIndex) { "" } }
-                    val resolvedStartIndex = if (postWideGallery != null) {
-                        postWideGallery.fullUrls.indexOfFirst { it == targetFullUrl }
+                    val targetUrl = node.urls.getOrNull(startIndex).orEmpty()
+                    val resolvedPair = remember(postWideGallery, topicGalleryProvider, node, startIndex) {
+                        val candidate = postWideGallery
+                            ?: topicGalleryProvider?.invoke()?.takeIf { it.urls.size > 1 }
+                            ?: node
+                        val found = candidate.fullUrls.indexOfFirst { it == targetFullUrl }
                             .takeIf { it >= 0 }
-                            ?: postWideGallery.urls.indexOfFirst { it == node.urls.getOrNull(startIndex) }
+                            ?: candidate.urls.indexOfFirst { it == targetUrl }
                                 .takeIf { it >= 0 }
-                            ?: startIndex
-                    } else {
-                        startIndex
+                        if (found != null) {
+                            candidate to found
+                        } else {
+                            node to startIndex.coerceIn(0, (node.urls.size - 1).coerceAtLeast(0))
+                        }
                     }
                     PostImageLightboxDialog(
-                        gallery = effectiveGallery,
-                        initialIndex = resolvedStartIndex,
+                        gallery = resolvedPair.first,
+                        initialIndex = resolvedPair.second,
                         onOpenLink = onOpenLink,
                         onDismiss = { lightboxIndex = null }
                     )
@@ -1876,6 +1890,7 @@ private fun PostRichContentBody(
                 }
             }
             PostBlockNode.Divider -> HorizontalDivider(color = palette.hairline)
+            }
             }
         }
     }
@@ -2272,7 +2287,7 @@ private fun wasImageInterrupted(failure: Throwable): Boolean {
     } else failure is java.io.IOException
 }
 
-private fun isPostImageAssetUrl(rawUrl: String): Boolean {
+internal fun isPostImageAssetUrl(rawUrl: String): Boolean {
     val cleanPath = rawUrl.substringBefore('#').substringBefore('?').lowercase()
     return cleanPath.endsWith(".png") ||
         cleanPath.endsWith(".jpg") ||
@@ -2287,46 +2302,32 @@ private fun isPostImageAssetUrl(rawUrl: String): Boolean {
 }
 
 @Composable
-internal fun PostImageLightboxDialog(
-    gallery: PostBlockNode.ImageGallery,
-    initialIndex: Int,
-    onOpenLink: (String) -> Unit,
+private fun LightboxSlidePage(
+    previewUrl: String,
+    fullUrl: String,
+    rawCaption: String,
+    isCurrentPage: Boolean,
+    scale: Float,
+    offset: Offset,
+    dismissDragY: Float,
+    onViewportSized: (IntSize) -> Unit,
+    onTransformChange: (Float, Offset) -> Unit,
+    onDismissDragChange: (Float) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val totalCount = gallery.urls.size
-    if (totalCount == 0) {
-        LaunchedEffect(Unit) { onDismiss() }
-        return
-    }
-    var currentIndex by remember(gallery, initialIndex) {
-        mutableIntStateOf(initialIndex.coerceIn(0, totalCount - 1))
-    }
-    var scale by remember(currentIndex) { mutableFloatStateOf(1f) }
-    var offset by remember(currentIndex) { mutableStateOf(Offset.Zero) }
-    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
-    var copiedLink by remember(currentIndex) { mutableStateOf(false) }
-    var retry by remember(gallery, currentIndex) { mutableIntStateOf(0) }
-    var previewFailed by remember(gallery, currentIndex, retry) { mutableStateOf(false) }
-    var loadOriginalFailed by remember(gallery, currentIndex, retry) { mutableStateOf(false) }
-    var fullLoaded by remember(gallery, currentIndex, retry) { mutableStateOf(false) }
-    val clipboard = LocalClipboardManager.current
-    val focusRequester = remember { FocusRequester() }
     val platformContext = LocalPlatformContext.current
-
-    LaunchedEffect(copiedLink) {
-        if (copiedLink) {
-            delay(1800)
-            copiedLink = false
-        }
-    }
-    LaunchedEffect(Unit) {
-        runCatching { focusRequester.requestFocus() }
-    }
-
-    val previewUrl = gallery.urls.getOrElse(currentIndex) { "" }
-    val fullUrl = gallery.fullUrls.getOrElse(currentIndex) { previewUrl }.ifBlank { previewUrl }
+    var retry by remember(fullUrl) { mutableIntStateOf(0) }
+    var previewFailed by remember(fullUrl, retry) { mutableStateOf(false) }
+    var loadOriginalFailed by remember(fullUrl, retry) { mutableStateOf(false) }
+    var fullLoaded by remember(fullUrl, retry) { mutableStateOf(false) }
+    var localViewport by remember { mutableStateOf(IntSize.Zero) }
     val displayUrl = if (loadOriginalFailed) previewUrl else fullUrl
-    val rawCaption = gallery.captions.getOrNull(currentIndex).orEmpty().trim()
+    val currentScale by rememberUpdatedState(if (isCurrentPage) scale else 1f)
+    val currentOffset by rememberUpdatedState(if (isCurrentPage) offset else Offset.Zero)
+    val currentOnTransformChange by rememberUpdatedState(onTransformChange)
+    val currentOnDismissDragChange by rememberUpdatedState(onDismissDragChange)
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
+
     val fullImageRequest = remember(platformContext, displayUrl, retry) {
         ImageRequest.Builder(platformContext)
             .data(do_.linux.lindo.core.site.LinuxDoSiteRules.withImageRetryParam(displayUrl, retry))
@@ -2343,15 +2344,318 @@ internal fun PostImageLightboxDialog(
             .build()
     }
 
-    fun clampOffset(candidate: Offset, targetScale: Float): Offset {
+    fun clampLocalOffset(candidate: Offset, targetScale: Float): Offset {
         if (targetScale <= 1.01f) return Offset.Zero
-        val maxX = (viewportSize.width * (targetScale - 1f) / 2f).coerceAtLeast(0f)
-        val maxY = (viewportSize.height * (targetScale - 1f) / 2f).coerceAtLeast(0f)
+        val maxX = (localViewport.width * (targetScale - 1f) / 2f).coerceAtLeast(0f)
+        val maxY = (localViewport.height * (targetScale - 1f) / 2f).coerceAtLeast(0f)
         return Offset(
             x = candidate.x.coerceIn(-maxX, maxX),
             y = candidate.y.coerceIn(-maxY, maxY)
         )
     }
+
+    val appliedScale = if (isCurrentPage) scale else 1f
+    val appliedOffsetX = if (isCurrentPage && scale > 1.02f) offset.x else 0f
+    val appliedOffsetY = if (isCurrentPage) {
+        if (scale > 1.02f) offset.y else dismissDragY
+    } else 0f
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onSizeChanged {
+                localViewport = it
+                if (isCurrentPage) onViewportSized(it)
+            }
+            .pointerInput(fullUrl) {
+                detectTapGestures(
+                    onDoubleTap = {
+                        if (currentScale > 1.05f) {
+                            currentOnTransformChange(1f, Offset.Zero)
+                        } else {
+                            currentOnTransformChange(2.5f, Offset.Zero)
+                        }
+                    },
+                    onTap = {
+                        if (currentScale <= 1.05f) {
+                            currentOnDismiss()
+                        }
+                    }
+                )
+            }
+            .pointerInput(fullUrl) {
+                val dismissThresholdPx = 110.dp.toPx()
+                awaitEachGesture {
+                    var gestureDismissY = 0f
+                    var verticalDismissActive = false
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        val pressed = event.changes.filter { it.pressed }
+                        if (pressed.size >= 2) {
+                            val zoomChange = event.calculateZoom()
+                            val panChange = event.calculatePan()
+                            if (zoomChange != 1f || panChange != Offset.Zero) {
+                                val nextScale = (currentScale * zoomChange).coerceIn(1f, 6f)
+                                val nextOffset = if (nextScale > 1.01f) {
+                                    clampLocalOffset(currentOffset + panChange, nextScale)
+                                } else {
+                                    Offset.Zero
+                                }
+                                currentOnTransformChange(nextScale, nextOffset)
+                                pressed.forEach { it.consume() }
+                            }
+                        } else if (pressed.size == 1) {
+                            val change = pressed[0]
+                            val delta = change.positionChange()
+                            if (currentScale > 1.02f) {
+                                if (delta != Offset.Zero) {
+                                    val nextOffset = clampLocalOffset(currentOffset + delta, currentScale)
+                                    currentOnTransformChange(currentScale, nextOffset)
+                                    change.consume()
+                                }
+                            } else {
+                                // At 1x zoom: leave horizontal drags UNCONSUMED so HorizontalPager swipes smoothly!
+                                // Only capture downward vertical drags for pull-down-to-dismiss.
+                                if (!verticalDismissActive &&
+                                    delta.y > 4f &&
+                                    kotlin.math.abs(delta.y) > kotlin.math.abs(delta.x) * 1.4f
+                                ) {
+                                    verticalDismissActive = true
+                                }
+                                if (verticalDismissActive) {
+                                    gestureDismissY = (gestureDismissY + delta.y).coerceAtLeast(0f)
+                                    currentOnDismissDragChange(gestureDismissY)
+                                    change.consume()
+                                }
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
+                    if (verticalDismissActive) {
+                        if (gestureDismissY > dismissThresholdPx) {
+                            currentOnDismiss()
+                        } else {
+                            currentOnDismissDragChange(0f)
+                        }
+                    }
+                }
+            }
+            .pointerInput(fullUrl) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        if (event.type == PointerEventType.Scroll) {
+                            val scrollY = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                            if (scrollY != 0f) {
+                                val factor = if (scrollY < 0f) 1.18f else (1f / 1.18f)
+                                val nextScale = (currentScale * factor).coerceIn(1f, 6f)
+                                currentOnTransformChange(nextScale, clampLocalOffset(currentOffset, nextScale))
+                                event.changes.forEach { it.consume() }
+                            }
+                        }
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        val slideBottomPad = 72.dp
+        if (!fullLoaded && previewUrl.isNotBlank() && previewUrl != displayUrl) {
+            AsyncImage(
+                model = previewUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = 8.dp, end = 8.dp, top = 52.dp, bottom = slideBottomPad)
+                    .graphicsLayer {
+                        scaleX = appliedScale
+                        scaleY = appliedScale
+                        translationX = appliedOffsetX
+                        translationY = appliedOffsetY
+                    }
+            )
+        }
+        androidx.compose.runtime.key(displayUrl, retry) {
+            AsyncImage(
+                model = fullImageRequest,
+                contentDescription = rawCaption.ifBlank { LinDoReaderCopy.IMAGE_PREVIEW_DESC.text },
+                contentScale = ContentScale.Fit,
+                filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
+                onSuccess = {
+                    fullLoaded = true
+                },
+                onError = {
+                    if (!loadOriginalFailed && previewUrl != fullUrl && previewUrl.isNotBlank()) {
+                        loadOriginalFailed = true
+                    } else previewFailed = true
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = 8.dp, end = 8.dp, top = 52.dp, bottom = slideBottomPad)
+                    .graphicsLayer {
+                        scaleX = appliedScale
+                        scaleY = appliedScale
+                        translationX = appliedOffsetX
+                        translationY = appliedOffsetY
+                    }
+            )
+        }
+        if (previewFailed) {
+            TextButton(onClick = { retry++ }) { Text("重试图片", color = Color.White) }
+        }
+    }
+}
+
+private fun Modifier.lightboxLiquidGlassSurface(isLightweight: Boolean): Modifier {
+    val shape = if (isLightweight) RoundedCornerShape(6.dp) else CircleShape
+    return if (isLightweight) {
+        this
+            .clip(shape)
+            .background(Color(0xE61A1D24))
+            .border(1.dp, Color.White.copy(alpha = 0.28f), shape)
+    } else {
+        this
+            .shadow(elevation = 14.dp, shape = shape, clip = false, ambientColor = Color.Black, spotColor = Color.Black)
+            .clip(shape)
+            .background(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0xC22D3546),
+                        Color(0xB3161B26)
+                    )
+                )
+            )
+            .border(
+                width = 0.85.dp,
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.40f),
+                        Color.White.copy(alpha = 0.14f)
+                    )
+                ),
+                shape = shape
+            )
+    }
+}
+
+@Composable
+private fun LightboxLiquidGlassPagerCapsule(
+    currentIndex: Int,
+    totalCount: Int,
+    isLightweight: Boolean,
+    onPrev: () -> Unit,
+    onNext: () -> Unit
+) {
+    val canPrev = currentIndex > 0
+    val canNext = currentIndex < totalCount - 1
+
+    Row(
+        modifier = Modifier
+            .testTag("lightbox_pager_capsule")
+            .height(44.dp)
+            .lightboxLiquidGlassSurface(isLightweight)
+            .pointerInput(Unit) { detectTapGestures { } }
+            .padding(horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .testTag("lightbox_prev_btn")
+                .clickable(
+                    enabled = canPrev,
+                    onClickLabel = LinDoReaderCopy.PREV_IMAGE_DESC.text,
+                    onClick = onPrev
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = LinDoIcons.ArrowLeft,
+                contentDescription = LinDoReaderCopy.PREV_IMAGE_DESC.text,
+                tint = if (canPrev) Color.White else Color.White.copy(alpha = 0.28f),
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        Box(
+            modifier = Modifier
+                .testTag("lightbox_page_indicator")
+                .widthIn(min = 48.dp)
+                .padding(horizontal = 4.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "${currentIndex + 1} / $totalCount",
+                color = Color.White,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .testTag("lightbox_next_btn")
+                .clickable(
+                    enabled = canNext,
+                    onClickLabel = LinDoReaderCopy.NEXT_IMAGE_DESC.text,
+                    onClick = onNext
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = LinDoIcons.ArrowRight,
+                contentDescription = LinDoReaderCopy.NEXT_IMAGE_DESC.text,
+                tint = if (canNext) Color.White else Color.White.copy(alpha = 0.28f),
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PostImageLightboxDialog(
+    gallery: PostBlockNode.ImageGallery,
+    initialIndex: Int,
+    onOpenLink: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val totalCount = gallery.urls.size
+    if (totalCount == 0) {
+        LaunchedEffect(Unit) { onDismiss() }
+        return
+    }
+    val safeInitial = initialIndex.coerceIn(0, totalCount - 1)
+    val pagerState = rememberPagerState(initialPage = safeInitial, pageCount = { totalCount })
+    val pagerScope = rememberCoroutineScope()
+    val currentIndex = pagerState.currentPage.coerceIn(0, totalCount - 1)
+    var scale by remember(currentIndex) { mutableFloatStateOf(1f) }
+    var offset by remember(currentIndex) { mutableStateOf(Offset.Zero) }
+    var dismissDragY by remember(currentIndex) { mutableFloatStateOf(0f) }
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+    var copiedLink by remember(currentIndex) { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
+    val focusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(copiedLink) {
+        if (copiedLink) {
+            delay(1800)
+            copiedLink = false
+        }
+    }
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
+
+    val previewUrl = gallery.urls.getOrElse(currentIndex) { "" }
+    val fullUrl = gallery.fullUrls.getOrElse(currentIndex) { previewUrl }.ifBlank { previewUrl }
+    val rawCaption = gallery.captions.getOrNull(currentIndex).orEmpty().trim()
+    val backdropAlpha = (0.92f * (1f - (dismissDragY / 720f).coerceIn(0f, 0.7f))).coerceIn(0.28f, 0.92f)
+    val isLightweight = LocalPalette.current.isLightweight
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -2364,7 +2668,7 @@ internal fun PostImageLightboxDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.92f))
+                .background(Color.Black.copy(alpha = backdropAlpha))
                 .windowInsetsPadding(WindowInsets.safeDrawing)
                 .focusRequester(focusRequester)
                 .focusable()
@@ -2377,13 +2681,13 @@ internal fun PostImageLightboxDialog(
                             }
                             Key.DirectionLeft -> {
                                 if (totalCount > 1 && currentIndex > 0) {
-                                    currentIndex -= 1
+                                    pagerScope.launch { pagerState.animateScrollToPage(currentIndex - 1) }
                                     true
                                 } else false
                             }
                             Key.DirectionRight -> {
                                 if (totalCount > 1 && currentIndex < totalCount - 1) {
-                                    currentIndex += 1
+                                    pagerScope.launch { pagerState.animateScrollToPage(currentIndex + 1) }
                                     true
                                 } else false
                             }
@@ -2392,107 +2696,36 @@ internal fun PostImageLightboxDialog(
                     } else false
                 }
         ) {
-            Box(
+            HorizontalPager(
+                state = pagerState,
+                beyondViewportPageCount = 1,
+                userScrollEnabled = scale <= 1.02f && totalCount > 1,
                 modifier = Modifier
                     .fillMaxSize()
-                    .onSizeChanged { viewportSize = it }
-                    .pointerInput(currentIndex) {
-                        detectTapGestures(
-                            onDoubleTap = {
-                                if (scale > 1.05f) {
-                                    scale = 1f
-                                    offset = Offset.Zero
-                                } else {
-                                    scale = 2.5f
-                                    offset = Offset.Zero
-                                }
-                            },
-                            onTap = {
-                                if (scale <= 1.05f) {
-                                    onDismiss()
-                                }
-                            }
-                        )
-                    }
-                    .pointerInput(currentIndex) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            val nextScale = (scale * zoom).coerceIn(1f, 6f)
-                            val nextOffset = if (nextScale > 1.01f) {
-                                clampOffset(offset + pan, nextScale)
-                            } else {
-                                Offset.Zero
-                            }
-                            scale = nextScale
-                            offset = nextOffset
-                        }
-                    }
-                    .pointerInput(currentIndex) {
-                        awaitPointerEventScope {
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                if (event.type == PointerEventType.Scroll) {
-                                    val scrollY = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
-                                    if (scrollY != 0f) {
-                                        val factor = if (scrollY < 0f) 1.18f else (1f / 1.18f)
-                                        val nextScale = (scale * factor).coerceIn(1f, 6f)
-                                        scale = nextScale
-                                        offset = clampOffset(offset, nextScale)
-                                        event.changes.forEach { it.consume() }
-                                    }
-                                }
-                            }
-                        }
+                    .testTag("lightbox_horizontal_pager")
+            ) { page ->
+                val pagePreview = gallery.urls.getOrElse(page) { "" }
+                val pageFull = gallery.fullUrls.getOrElse(page) { pagePreview }.ifBlank { pagePreview }
+                val pageCaption = gallery.captions.getOrNull(page).orEmpty().trim()
+                LightboxSlidePage(
+                    previewUrl = pagePreview,
+                    fullUrl = pageFull,
+                    rawCaption = pageCaption,
+                    isCurrentPage = page == currentIndex,
+                    scale = scale,
+                    offset = offset,
+                    dismissDragY = dismissDragY,
+                    onViewportSized = { viewportSize = it },
+                    onTransformChange = { nextScale, nextOffset ->
+                        scale = nextScale
+                        offset = nextOffset
                     },
-                contentAlignment = Alignment.Center
-            ) {
-                if (!fullLoaded && previewUrl.isNotBlank() && previewUrl != displayUrl) {
-                    AsyncImage(
-                        model = previewUrl,
-                        contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 8.dp, vertical = 52.dp)
-                            .graphicsLayer {
-                                scaleX = scale
-                                scaleY = scale
-                                translationX = offset.x
-                                translationY = offset.y
-                            }
-                    )
-                }
-                androidx.compose.runtime.key(displayUrl, retry) {
-                    AsyncImage(
-                        model = fullImageRequest,
-                        contentDescription = rawCaption.ifBlank { LinDoReaderCopy.IMAGE_PREVIEW_DESC.text },
-                        contentScale = ContentScale.Fit,
-                        filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
-                        onSuccess = {
-                            fullLoaded = true
-                        },
-                        onError = {
-                            if (!loadOriginalFailed && previewUrl != fullUrl && previewUrl.isNotBlank()) {
-                                loadOriginalFailed = true
-                            } else previewFailed = true
-                        },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 8.dp, vertical = 52.dp)
-                            .graphicsLayer {
-                                scaleX = scale
-                                scaleY = scale
-                                translationX = offset.x
-                                translationY = offset.y
-                            }
-                    )
-                }
-                if (previewFailed) {
-                    TextButton(onClick = { retry++ }) { Text("重试图片", color = Color.White) }
-                }
+                    onDismissDragChange = { dismissDragY = it },
+                    onDismiss = onDismiss
+                )
             }
 
-            // Top bar: gallery index / caption, zoom reset chip, Close button
+            // Top bar: caption, zoom reset chip, Close button
             Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -2501,21 +2734,6 @@ internal fun PostImageLightboxDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (totalCount > 1) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color.White.copy(alpha = 0.14f))
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
-                    ) {
-                        Text(
-                            text = "${currentIndex + 1} / $totalCount",
-                            color = Color.White.copy(alpha = 0.92f),
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
                 if (rawCaption.isNotBlank()) {
                     Text(
                         text = rawCaption,
@@ -2564,49 +2782,7 @@ internal fun PostImageLightboxDialog(
                 }
             }
 
-            // Prev / Next arrows for multi-image galleries
-            if (totalCount > 1) {
-                if (currentIndex > 0) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .padding(start = 14.dp)
-                            .size(42.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.16f))
-                            .clickable { currentIndex -= 1 },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = LinDoIcons.ArrowLeft,
-                            contentDescription = LinDoReaderCopy.PREV_IMAGE_DESC.text,
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-                if (currentIndex < totalCount - 1) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .padding(end = 14.dp)
-                            .size(42.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.16f))
-                            .clickable { currentIndex += 1 },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = LinDoIcons.ArrowRight,
-                            contentDescription = LinDoReaderCopy.NEXT_IMAGE_DESC.text,
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-            }
-
-            // Bottom subtle action bar (Copy Link + Save to Gallery + Open Original)
+            // Bottom dual-island Liquid Glass dock (single horizontal row: left pager capsule, right action capsule)
             val saveScope = rememberCoroutineScope()
             var savingImage by remember(currentIndex) { mutableStateOf(false) }
             var saveToast by remember(currentIndex) { mutableStateOf<String?>(null) }
@@ -2619,9 +2795,10 @@ internal fun PostImageLightboxDialog(
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 saveToast?.let { toast ->
                     Text(
@@ -2636,101 +2813,119 @@ internal fun PostImageLightboxDialog(
                             .padding(horizontal = 12.dp, vertical = 5.dp)
                     )
                 }
-                Row(
+                FlowRow(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(Color.White.copy(alpha = 0.14f))
-                        .border(0.5.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(22.dp))
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        .fillMaxWidth()
+                        .testTag("lightbox_bottom_dock"),
+                    horizontalArrangement = if (totalCount > 1) {
+                        Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)
+                    } else {
+                        Arrangement.Center
+                    },
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .clickable(
-                                onClickLabel = if (copiedLink) LinDoReaderCopy.IMAGE_LINK_COPIED.text else LinDoReaderCopy.COPY_IMAGE_LINK.text
-                            ) {
-                                clipboard.setText(AnnotatedString(fullUrl))
-                                copiedLink = true
+                    if (totalCount > 1) {
+                        LightboxLiquidGlassPagerCapsule(
+                            currentIndex = currentIndex,
+                            totalCount = totalCount,
+                            isLightweight = isLightweight,
+                            onPrev = {
+                                if (currentIndex > 0) {
+                                    pagerScope.launch { pagerState.animateScrollToPage(currentIndex - 1) }
+                                }
                             },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (copiedLink) LinDoIcons.Check else LinDoIcons.Link,
-                            contentDescription = if (copiedLink) LinDoReaderCopy.IMAGE_LINK_COPIED.text else LinDoReaderCopy.COPY_IMAGE_LINK.text,
-                            tint = if (copiedLink) Color(0xFFF5C451) else Color.White,
-                            modifier = Modifier.size(17.dp)
+                            onNext = {
+                                if (currentIndex < totalCount - 1) {
+                                    pagerScope.launch { pagerState.animateScrollToPage(currentIndex + 1) }
+                                }
+                            }
                         )
                     }
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .width(0.5.dp)
-                            .height(16.dp)
-                            .background(Color.White.copy(alpha = 0.25f))
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .testTag("lightbox_save_image_btn")
-                            .clickable(enabled = !savingImage, onClickLabel = "保存图片") {
-                                val saver = PlatformRichMediaBridge.saveImageToGallery
-                                if (saver == null) {
-                                    clipboard.setText(AnnotatedString(fullUrl))
-                                    saveToast = "已复制图片链接"
-                                    return@clickable
-                                }
-                                savingImage = true
-                                val suggestedName = fullUrl.substringAfterLast('/').substringBefore('?').ifBlank { "lindo_image.jpg" }
-                                saveScope.launch {
-                                    val res = runCatching { saver(fullUrl, suggestedName) }.getOrElse { Result.failure(it) }
-                                    savingImage = false
-                                    saveToast = res.fold(
-                                        onSuccess = { it.ifBlank { "已保存到相册 Pictures/LinDo" } },
-                                        onFailure = { err -> err.message?.takeIf { it.isNotBlank() } ?: "保存图片失败" }
-                                    )
-                                }
-                            },
-                        contentAlignment = Alignment.Center
+                            .testTag("lightbox_action_capsule")
+                            .height(44.dp)
+                            .lightboxLiquidGlassSurface(isLightweight)
+                            .pointerInput(Unit) { detectTapGestures { } }
+                            .padding(horizontal = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        if (savingImage) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(15.dp),
-                                strokeWidth = 1.8.dp,
-                                color = Color.White
-                            )
-                        } else {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .clickable(
+                                    onClickLabel = if (copiedLink) LinDoReaderCopy.IMAGE_LINK_COPIED.text else LinDoReaderCopy.COPY_IMAGE_LINK.text
+                                ) {
+                                    clipboard.setText(AnnotatedString(fullUrl))
+                                    copiedLink = true
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
                             Icon(
-                                imageVector = LinDoIcons.Download,
-                                contentDescription = "保存图片",
-                                tint = Color.White,
+                                imageVector = if (copiedLink) LinDoIcons.Check else LinDoIcons.Link,
+                                contentDescription = if (copiedLink) LinDoReaderCopy.IMAGE_LINK_COPIED.text else LinDoReaderCopy.COPY_IMAGE_LINK.text,
+                                tint = if (copiedLink) Color(0xFFF5C451) else Color.White,
                                 modifier = Modifier.size(17.dp)
                             )
                         }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .width(0.5.dp)
-                            .height(16.dp)
-                            .background(Color.White.copy(alpha = 0.25f))
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .clickable(onClickLabel = LinDoReaderCopy.OPEN_ORIGINAL_IN_BROWSER.text) {
-                                onOpenLink(fullUrl)
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = LinDoIcons.ExternalLink,
-                            contentDescription = LinDoReaderCopy.OPEN_ORIGINAL_IN_BROWSER.text,
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .testTag("lightbox_save_image_btn")
+                                .clickable(enabled = !savingImage, onClickLabel = "保存图片") {
+                                    val saver = PlatformRichMediaBridge.saveImageToGallery
+                                    if (saver == null) {
+                                        clipboard.setText(AnnotatedString(fullUrl))
+                                        saveToast = "已复制图片链接"
+                                        return@clickable
+                                    }
+                                    savingImage = true
+                                    val suggestedName = fullUrl.substringAfterLast('/').substringBefore('?').ifBlank { "lindo_image.jpg" }
+                                    saveScope.launch {
+                                        val res = runCatching { saver(fullUrl, suggestedName) }.getOrElse { Result.failure(it) }
+                                        savingImage = false
+                                        saveToast = res.fold(
+                                            onSuccess = { it.ifBlank { "已保存到相册 Pictures/LinDo" } },
+                                            onFailure = { err -> err.message?.takeIf { it.isNotBlank() } ?: "保存图片失败" }
+                                        )
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (savingImage) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(15.dp),
+                                    strokeWidth = 1.8.dp,
+                                    color = Color.White
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = LinDoIcons.Download,
+                                    contentDescription = "保存图片",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .clickable(onClickLabel = LinDoReaderCopy.OPEN_ORIGINAL_IN_BROWSER.text) {
+                                    onOpenLink(fullUrl)
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = LinDoIcons.ExternalLink,
+                                contentDescription = LinDoReaderCopy.OPEN_ORIGINAL_IN_BROWSER.text,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -2906,7 +3101,7 @@ private fun ForumSpecialEmbedCard(
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable {
                 if (spec.kind == ForumSpecialEmbedKind.MINI_APP) {
-                    val owner = do_.linux.lindo.core.network.UserApiKeyAuthManager.currentUser?.username.orEmpty()
+                    val owner = do_.linux.lindo.core.session.UserApiKeyAuthManager.currentUser?.username.orEmpty()
                     AppLibrary.record(owner, url, spec.title)
                 }
                 onOpenLink(url)

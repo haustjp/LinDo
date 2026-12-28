@@ -1,5 +1,8 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.auth.*
+import do_.linux.lindo.ui.components.*
+import do_.linux.lindo.ui.theme.*
 import do_.linux.lindo.core.links.NativeFeature
 import do_.linux.lindo.core.network.EchRoutingMode
 import do_.linux.lindo.core.network.EchRoutingPolicy
@@ -24,6 +27,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.luminance
 import do_.linux.lindo.ui.components.LinDoIcons
 import androidx.compose.ui.draw.clip
@@ -45,52 +49,197 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import do_.linux.lindo.core.copy.ReaderFontScalePreset
 import kotlin.math.roundToInt
 
-/** Inline choices start collapsed; presentation and motion are shared by every platform. */
+/**
+ * Formats verbose preview version strings (e.g. `1.1.77-beta.4-preview.20261225.1857`)
+ * into a concise row badge (`v1.1.77-beta.4 内测`) so trailing version text never squeezes the menu title.
+ */
+internal fun compactSettingVersionLabel(versionName: String): String {
+    val trimmed = versionName.trim().removePrefix("v").removePrefix("V")
+    if (trimmed.isEmpty()) return ""
+    val previewIdx = trimmed.indexOf("-preview.")
+    return if (previewIdx > 0) {
+        "v${trimmed.substring(0, previewIdx)} 内测"
+    } else {
+        "v$trimmed"
+    }
+}
+
+/**
+ * Top-level settings group navigation row on Profile main screen (iOS / WeChat / Telegram pattern).
+ * Tapping pushes a dedicated secondary settings sub-page so Level-1 and Level-2 menus never mix.
+ */
 @Composable
-internal fun ExpandableSetting(
+internal fun SettingsGroupEntryRow(
+    groupKey: String,
     icon: ImageVector,
     title: String,
-    value: String,
-    valueVisual: (@Composable () -> Unit)? = null,
-    fullWidth: Boolean = false,
-    initialExpanded: Boolean = false,
-    share: NativeFeature? = null,
-    content: @Composable ColumnScope.() -> Unit
+    summary: String = "",
+    showDivider: Boolean = true,
+    onClick: () -> Unit
 ) {
     val palette = LocalPalette.current
-    val animations = LocalLinDoAnimations.current
-    var expanded by remember { mutableStateOf(initialExpanded) }
-    Column(Modifier.fillMaxWidth()) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(palette.cardSurface)
+    ) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = LinDoTokens.SettingRowHeight)
-                .semantics { stateDescription = if (expanded) "已展开" else "已收起" }
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .testTag("settings_group_$groupKey")
                 .pointerHoverIcon(PointerIcon.Hand)
-                .rowClickable(role = Role.Button, onClickLabel = if (expanded) "收起" else "展开") { expanded = !expanded }
+                .rowClickable(role = Role.Button, onClickLabel = "进入$title") { onClick() }
                 .padding(horizontal = LinDoTokens.PageHorizontalPadding, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(icon, null, Modifier.size(20.dp), tint = palette.inkSecondary)
             Spacer(Modifier.width(14.dp))
-            Text(title, modifier = Modifier.weight(1f), fontSize = 15.sp,
-                fontWeight = FontWeight.Medium, color = palette.inkPrimary)
-            if (!expanded) {
-                Spacer(Modifier.width(12.dp))
-                if (valueVisual != null) {
-                    valueVisual()
-                    Spacer(Modifier.width(7.dp))
-                }
-                Text(value, modifier = Modifier.widthIn(max = 120.dp), fontSize = 13.sp,
-                    color = palette.inkTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                text = title,
+                modifier = Modifier.weight(1f),
+                fontSize = 15.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.inkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (summary.isNotBlank()) {
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = summary,
+                    modifier = Modifier.widthIn(max = 136.dp),
+                    fontSize = 12.5.sp,
+                    color = palette.inkTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(6.dp))
+            Icon(
+                imageVector = LinDoIcons.ChevronRight,
+                contentDescription = null,
+                modifier = Modifier.size(14.5.dp),
+                tint = palette.inkTertiary
+            )
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 50.dp, end = LinDoTokens.PageHorizontalPadding),
+                thickness = 0.5.dp,
+                color = palette.hairline
+            )
+        }
+    }
+}
+
+/** Inline choices start collapsed; optional description is disclosed via an (i) info icon on the right. */
+@Composable
+internal fun ExpandableSetting(
+    icon: ImageVector,
+    title: String,
+    value: String,
+    expandedValue: String? = null,
+    valueMaxWidth: Dp = 124.dp,
+    valueVisual: (@Composable () -> Unit)? = null,
+    info: String? = null,
+    fullWidth: Boolean = false,
+    initialExpanded: Boolean = false,
+    showDivider: Boolean = true,
+    share: NativeFeature? = null,
+    rowModifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val palette = LocalPalette.current
+    val animations = !palette.isLightweight && LocalLinDoAnimations.current
+    var expanded by remember { mutableStateOf(initialExpanded) }
+    var infoOpen by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            rowModifier.fillMaxWidth().heightIn(min = LinDoTokens.SettingRowHeight)
+                .semantics { stateDescription = if (expanded) "已展开" else "已收起" }
+                .pointerHoverIcon(PointerIcon.Hand)
+                .rowClickable(role = Role.Button, onClickLabel = if (expanded) "收起" else "展开") { expanded = !expanded }
+                .padding(horizontal = LinDoTokens.PageHorizontalPadding, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(icon, null, Modifier.size(20.dp), tint = palette.inkSecondary)
+            Spacer(Modifier.width(14.dp))
+            Text(
+                text = title,
+                modifier = Modifier.weight(1f),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Normal,
+                color = palette.inkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            val displayedValue = if (expanded) expandedValue else value
+            if (!displayedValue.isNullOrBlank()) {
+                Spacer(Modifier.width(8.dp))
+                if (!expanded && valueVisual != null) {
+                    valueVisual()
+                    Spacer(Modifier.width(6.dp))
+                }
+                Text(
+                    displayedValue,
+                    modifier = if (valueMaxWidth != Dp.Unspecified) Modifier.widthIn(max = valueMaxWidth) else Modifier,
+                    fontSize = 13.sp,
+                    color = palette.inkTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (!info.isNullOrBlank()) {
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = if (infoOpen) "收起说明" else "查看说明"
+                        ) { infoOpen = !infoOpen }
+                        .semantics { contentDescription = "查看「$title」说明" },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = LinDoIcons.InfoCircle,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp),
+                        tint = if (infoOpen) palette.activeChipText else palette.inkTertiary
+                    )
+                }
+            }
+            Spacer(Modifier.width(6.dp))
             if (expanded && share != null && !initialExpanded) CopyFeatureLink(share)
             Icon(if (expanded) LinDoIcons.ChevronUp else LinDoIcons.ChevronDown,
                 null, Modifier.size(14.dp), tint = palette.inkTertiary)
+        }
+        if (!info.isNullOrBlank()) {
+            AnimatedVisibility(
+                visible = infoOpen,
+                enter = if (animations) expandVertically(expandFrom = Alignment.Top) + fadeIn() else EnterTransition.None,
+                exit = if (animations) shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut() else ExitTransition.None
+            ) {
+                Text(
+                    text = info,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    color = palette.inkSecondary,
+                    modifier = Modifier.padding(
+                        start = 50.dp,
+                        end = LinDoTokens.PageHorizontalPadding,
+                        bottom = 10.dp
+                    )
+                )
+            }
         }
         AnimatedVisibility(
             visible = expanded,
@@ -105,8 +254,10 @@ internal fun ExpandableSetting(
                 content = content
             )
         }
-        HorizontalDivider(Modifier.padding(start = 50.dp, end = LinDoTokens.PageHorizontalPadding),
-            thickness = 0.5.dp, color = palette.hairline)
+        if (showDivider) {
+            HorizontalDivider(Modifier.padding(start = 50.dp, end = LinDoTokens.PageHorizontalPadding),
+                thickness = 0.5.dp, color = palette.hairline)
+        }
     }
 }
 
@@ -116,6 +267,7 @@ internal fun <T> SettingsChoices(
     selected: T,
     label: (T) -> String,
     optionVisual: (@Composable (T, Color) -> Unit)? = null,
+    optionTestTag: ((T) -> String)? = null,
     fillRow: Boolean = false,
     onSelect: (T) -> Unit
 ) {
@@ -129,9 +281,11 @@ internal fun <T> SettingsChoices(
                 Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
                     row.forEach { option ->
                         val active = option == selected
+                        val tag = optionTestTag?.invoke(option)
                         // Keep a 48 dp hit target while the visible segment stays compact.
                         val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
                         Box(Modifier.weight(1f).fillMaxHeight().heightIn(min = 48.dp)
+                            .then(if (!tag.isNullOrBlank()) Modifier.testTag(tag) else Modifier)
                             .selectable(selected = active, interactionSource = interaction, indication = null,
                                 role = Role.RadioButton, onClick = { onSelect(option) })
                             .padding(horizontal = 2.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
@@ -233,9 +387,14 @@ internal fun SettingsToggleRow(
     onChange: (Boolean) -> Unit
 ) {
     val palette = LocalPalette.current
-    val animations = LocalLinDoAnimations.current
+    val animations = !palette.isLightweight && LocalLinDoAnimations.current
     var infoOpen by remember { mutableStateOf(false) }
-    val explanation = info ?: hint
+    val baseExplanation = info ?: hint
+    val explanation = when {
+        !statusNote.isNullOrBlank() && !baseExplanation.isNullOrBlank() -> "$statusNote。$baseExplanation"
+        !statusNote.isNullOrBlank() -> statusNote
+        else -> baseExplanation
+    }
     val inset = if (icon == null) 0.dp else LinDoTokens.PageHorizontalPadding
     val dividerStart = if (icon == null) 0.dp else 50.dp
 
@@ -260,28 +419,17 @@ internal fun SettingsToggleRow(
             Text(
                 text = title,
                 fontSize = 15.sp,
+                fontWeight = FontWeight.Normal,
                 color = if (enabled) palette.inkPrimary else palette.inkSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            if (!statusNote.isNullOrBlank()) {
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = statusNote,
-                    fontSize = 11.5.sp,
-                    color = palette.inkTertiary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
             if (!explanation.isNullOrBlank()) {
                 Spacer(Modifier.width(6.dp))
                 Box(
                     modifier = Modifier
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .background(if (infoOpen) palette.activeChipBg else Color.Transparent)
+                        .size(28.dp)
                         .pointerHoverIcon(PointerIcon.Hand)
                         .clickable(
                             role = Role.Button,
@@ -293,7 +441,7 @@ internal fun SettingsToggleRow(
                     Icon(
                         imageVector = LinDoIcons.InfoCircle,
                         contentDescription = null,
-                        modifier = Modifier.size(14.dp),
+                        modifier = Modifier.size(15.dp),
                         tint = if (infoOpen) palette.activeChipText else palette.inkTertiary
                     )
                 }

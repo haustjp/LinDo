@@ -1,8 +1,42 @@
 import { createPortal } from "react-dom";
+import {
+  DESKTOP_UNREAD_BACKOFF_BASE_MS,
+  DESKTOP_UNREAD_BACKOFF_MAX_MS,
+  DESKTOP_UNREAD_BACKGROUND_POLL_INTERVAL_MS,
+  DESKTOP_UNREAD_FOCUS_DELAY_MS,
+  DESKTOP_UNREAD_FOCUS_MIN_INTERVAL_MS,
+  DESKTOP_UNREAD_POLL_INTERVAL_MS,
+  DESKTOP_UNREAD_POLL_LIVE_FALLBACK_INTERVAL_MS,
+  localReplySlot,
+  mergePostPreservingBadges,
+  mergeTopicDetailInPlace,
+  normalizeUserPreferences,
+  resolveInitialFeedSort,
+  sanitizeSplitFraction,
+} from "./state/appStateDefaults";
+export {
+  DESKTOP_UNREAD_BACKOFF_BASE_MS,
+  DESKTOP_UNREAD_BACKOFF_MAX_MS,
+  DESKTOP_UNREAD_BACKGROUND_POLL_INTERVAL_MS,
+  DESKTOP_UNREAD_FOCUS_DELAY_MS,
+  DESKTOP_UNREAD_FOCUS_MIN_INTERVAL_MS,
+  DESKTOP_UNREAD_POLL_INTERVAL_MS,
+  DESKTOP_UNREAD_POLL_LIVE_FALLBACK_INTERVAL_MS,
+  mergePostPreservingBadges,
+  normalizeDefaultFeedSort,
+  resolveInitialFeedSort,
+} from "./state/appStateDefaults";
+import { useFeedUiSignals } from "./state/feedFilterStore";
+import { useSessionStore } from "./state/sessionStore";
+import { usePreferencesStore } from "./state/preferencesStore";
+import { useLayoutStore } from "./state/layoutStore";
+import { useTauriEventBridge } from "./hooks/useTauriEventBridge";
+import { usePinnedTopics } from "./hooks/usePinnedTopics";
+import { ReadingSyncVerifyPill } from "./components/overlays/ReadingSyncVerifyPill";
 import { resolveFeature, guestBoot, readGuestChoice, writeGuestChoice, type Destination, type GuestTarget } from "./lib/guestAndLinks";
 import { DiagnosticExportModal, FeatureFrame } from "./components/FeatureControls";
 import { ShortcutGuide } from "./components/ShortcutGuide";
-import { BetaUpdateConfirmModal } from "./components/SecondaryScreens";
+import { BetaUpdateConfirmModal } from "./screens/UpdateNotice";
 import { chooseResumeFloor, createTopicPositions } from "./lib/topicResume";
 import { MascotIllustration } from "./components/MascotIllustration";
 import {
@@ -12,7 +46,6 @@ import {
   UiVisualModeProvider,
 } from "./lib/uiVisualMode";
 import {
-  DEFAULT_DESKTOP_APP_ICON,
   normalizeDesktopAppIcon,
   renderDesktopAppIconPngBase64,
 } from "./lib/appIcons";
@@ -27,19 +60,18 @@ import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useUpdatePrompt } from "./lib/useUpdatePrompt";
-import { initialVerificationStatus, verificationStatus, type VerifyPillEvent } from "./lib/verificationStatus";
+import { initialVerificationStatus, verificationStatus } from "./lib/verificationStatus";
 import { LinDoIcons } from "./components/LinDoIcons";
 import { ensureGlobalImeTracking, isImeComposingEvent, matchesShortcutCode, matchesShortcutKey } from "./lib/imeGuard";
 import type {
   CategoryMeta,
   ComposerLaunchRequest,
   CustomTopDateRange,
-  DefaultFeedSortPref,
   DesktopUpdateInfo,
   FeedSort,
   GrantedBadge,
+  EchRoutingModePref,
   LatestFeedSubFilter,
-  LocalDraftRecord,
   MainTab,
   PinnedTopicRecord,
   PostItemModel,
@@ -47,84 +79,29 @@ import type {
   ReaderFontFamily,
   ReaderPaperMode,
   ReaderWidthMode,
-  SavedAccountEntry,
   SiteWindowRescueEvent,
   TopPeriod,
   TopicDetailModel,
   TopicSummary,
   UpdateProgressPayload,
   UserPreferences,
-  UserProfile,
 } from "./lib/types";
-import {
-  addAccountWebLoginInRust,
-  bootstrapApp,
-  checkBetaAppUpdateInRust,
-  clearExpiredNoticeInRust,
-  deleteCloudDraft,
-  deleteLocalDraftInRust,
-  desktopScreenTrack,
-  downloadAndInstallUpdateInRust,
-  downloadAndOpenSiteAttachment,
-  currentRecoveryEpoch,
-  resetNotificationReadState,
-  drainPendingMarkReads,
-  extractTauriErrorMessage,
-  fetchCustomRangeTopTopics,
-  fetchPostsByIds,
-  fetchSiteCategories,
-  fetchTopicDetail,
-  fetchTopicFeed,
-  fetchPinnedTopicOpMetadata,
-  flushTopicTimingsNow,
-  getCachedCategories,
-  getCachedTopicDetail,
-  getEchStatus,
-  getShortCachedUnreadCount,
-  hasViewerParticipatedInTopic,
-  invalidateNotificationShortCache,
-  isLotteryTopicTags,
-  isSiteAttachmentUrl,
-  logoutAccount,
-  markManualRetryIntent,
-  MAX_PINNED_TOPICS,
-  normalizePinnedTopicList,
-  openInAppForumPanel,
-  openOrCreateDirectMessageChannel,
-  pauseAndDropPendingTimings,
-  putCachedTopicDetail,
-  recordConfirmedTopicFloorForNotifications,
-  recordLocalTopicVisit,
-  recordReadFloorInRust,
-  refreshCurrentUserSession,
-  removeSavedAccountInRust,
-  resumeTimingsAfterVerify,
-  savePinnedTopicsInRust,
-  savePreferencesToRust,
-  setApiDarkTheme,
-  setDesktopAppIcon,
-  seedForumBadges,
-  subscribeForumBadges,
-  getForumBadges,
-  setChatBadgeInRust,
-  siteVerify,
-  SiteError,
-  serverRetryDeadline,
-  type InteractiveVerifyOptions,
-  startBrowserOneClickAuth,
-  switchSavedAccount,
-  switchToForceDirectAndRetrySiteWindow,
-  triggerInteractiveVerifyOnce,
-} from "./lib/api";
+import { addAccountWebLoginInRust, clearExpiredNoticeInRust, currentRecoveryEpoch, extractTauriErrorMessage, logoutAccount, markManualRetryIntent, removeSavedAccountInRust, setApiDarkTheme, siteVerify, SiteError, serverRetryDeadline, type InteractiveVerifyOptions, startBrowserOneClickAuth, switchSavedAccount, triggerInteractiveVerifyOnce } from "./lib/session/desktopSessionContext";
+import { clearTopicDetailCache, fetchSiteCategories, getCachedCategories, getCachedTopicDetail, putCachedTopicDetail, recordLocalTopicVisit } from "./lib/cache/topicDetailCache";
+import { bootstrapApp, checkBetaAppUpdateInRust, deleteLocalDraftInRust, downloadAndInstallUpdateInRust, downloadAndOpenSiteAttachment, fetchPinnedTopicOpMetadata, isSiteAttachmentUrl, MAX_PINNED_TOPICS, normalizePinnedTopicList, openInAppForumPanel, recordReadFloorInRust, savePinnedTopicsInRust, savePreferencesToRust, setDesktopAppIcon, setChatBadgeInRust, setUnreadBadgeInRust } from "./lib/bootstrap";
+import { deleteCloudDraft } from "./lib/drafts/api";
+import { desktopScreenTrack, flushTopicTimingsNow, pauseAndDropPendingTimings, resumeTimingsAfterVerify } from "./lib/timings/api";
+import { resetNotificationReadState, drainPendingMarkReads, getShortCachedUnreadCount, getLatestCachedUnreadNotification, invalidateNotificationShortCache, recordConfirmedTopicFloorForNotifications } from "./lib/notifications/api";
+import { evaluateAndNotifyMessages, resetLocalNotificationState } from "./lib/notifications/localSystemNotify";
+import { fetchCustomRangeTopTopics, fetchPostsByIds, fetchTopicDetail, fetchTopicFeed, fetchUserBadges, readCachedUserBadges, refreshCurrentUserSession, seedForumBadges } from "./lib/topics/api";
+import { hasViewerParticipatedInTopic, isLotteryTopicTags } from "./lib/mappers/discourseMappers";
+import { openOrCreateDirectMessageChannel } from "./lib/posts/api";
+import { subscribeForumBadges, getForumBadges } from "./lib/notifications/forumBadges";
 import {
   applyPaletteToDocument,
   normalizeColorSchemePreset,
   performSmoothThemeSwitch,
 } from "./lib/palette";
-import {
-  normalizeExternalLinkOpenMode,
-  setExternalLinkOpenMode,
-} from "./lib/externalLinks";
 import {
   DEFAULT_GUEST_LOGIN_PROMPT,
   MESSAGES_GUEST_LOGIN_PROMPT,
@@ -150,21 +127,14 @@ import {
   resolvePendingFeedApply,
 } from "./lib/pendingFeedState";
 import {
-  clampReaderFontStep,
-  normalizeReaderFontFamily,
-  normalizeReaderPaperMode,
-  normalizeReaderWidthMode,
-} from "./components/ReaderModeFeatures";
-import {
   ProfileDraftPreviewPane,
   ProfileWorkbenchPane,
   type ActivitySubFilter,
   type ProfileDraftPreviewItem,
 } from "./components/ProfileWorkbench";
-import { diagLog, observeRuntimePerf, recordBreadcrumb, setUiSettingsCollector } from "./lib/diagnostics";
+import { diagLog, recordBreadcrumb, setUiSettingsCollector } from "./lib/diagnostics";
 import {
-  measureDisplayRefresh,
-  observeScrollActivity,
+  isWindowActive,
   setModalMotionPaused,
   setWindowFocusedState,
 } from "./lib/scrollActivity";
@@ -176,193 +146,19 @@ import { ComposerModal } from "./components/ComposerModal";
 import { EnhancedReadingModal } from "./components/EnhancedReadingModal";
 import {
   FloatingRefreshButton,
-  FLOATING_REFRESH_DEFAULT_EDGE,
-  FLOATING_REFRESH_DEFAULT_Y_RATIO,
   clampFloatingRefreshYRatio,
   normalizeFloatingRefreshEdge,
 } from "./components/FloatingRefreshButton";
-import {
-  AuthModal,
-  BadgeDetailModal,
-  ConfirmDialog,
-  DesktopUpdateModal,
-  DesktopUpdateNotice,
-  createDiscoverSession,
-  DiscoverView,
-  GlobalSearchModal,
-  GuestLoginGuideModal,
-  ImageLightboxModal,
-  MessagesView,
-  ProfileSettingsView,
-  PublicUserCardModal,
-  QrLoginModal,
-  SiteBadgesModal,
-  WelcomeLoginScreen,
-  NetworkRoutingSetting,
-  VisualStyleChoices,
-} from "./components/SecondaryScreens";
-
-const DEFAULT_PREFS: UserPreferences = {
-  appearance: "dark",
-  themeOption: "WARM_ORANGE",
-  themeStyle: "standard",
-  colorSchemePreset: "lindo_default",
-  fontScale: 1.0,
-  splitFraction: 0.42,
-  compactFeed: true,
-  defaultSearchExpanded: true,
-  enableAnimations: false,
-  showHomeMotto: false,
-  autoOpenFirstTopic: false,
-  rememberReadingFloor: true,
-  hideMascot: false,
-  expandFloorRepliesByDefault: false,
-  showExactPostTime: false,
-  compactAdjacentReplyQuote: true,
-  floatingRefreshButton: false,
-  verticalFloorScrubber: false,
-  quickImmersiveReader: true,
-  defaultImmersiveReader: false,
-  showSidebarToggleButton: false,
-  showTopHeaderToggleButton: false,
-  floatingRefreshEdge: FLOATING_REFRESH_DEFAULT_EDGE,
-  floatingRefreshYRatio: FLOATING_REFRESH_DEFAULT_Y_RATIO,
-  multiTabBrowserClickMode: false,
-  pendingFeedNewTopicsOnly: false,
-  defaultFeedSort: "latest",
-  externalLinkOpenMode: "ask",
-  enhanceReading: false,
-  readerFontFamily: "sans",
-  readerFontStep: 0,
-  readerWidthMode: "standard",
-  readerPaperMode: "theme",
-  echRoutingMode: "ech_force_direct",
-  echDefaultDirectV71Migrated: true,
-  appIcon: DEFAULT_DESKTOP_APP_ICON,
-};
-
-function sanitizeSplitFraction(value: unknown): number {
-  const numeric = typeof value === "number" ? value : Number(value);
-  if (!Number.isFinite(numeric)) return DEFAULT_PREFS.splitFraction;
-  return Math.min(0.75, Math.max(0.24, numeric));
-}
-
-export function normalizeDefaultFeedSort(raw: unknown): DefaultFeedSortPref {
-  const clean = typeof raw === "string" ? raw.trim().toLowerCase() : "";
-  if (clean === "hot" || clean === "new" || clean === "unread" || clean === "follow") {
-    return clean;
-  }
-  return "latest";
-}
-
-export function resolveInitialFeedSort(pref: unknown, isAuthorized: boolean): FeedSort {
-  const norm = normalizeDefaultFeedSort(pref);
-  if (!isAuthorized && (norm === "new" || norm === "unread" || norm === "follow")) {
-    return "latest";
-  }
-  return norm;
-}
-
-function normalizeUserPreferences(raw?: Partial<UserPreferences> | null): UserPreferences {
-  const merged: UserPreferences = { ...DEFAULT_PREFS };
-  if (raw && typeof raw === "object") {
-    for (const [key, val] of Object.entries(raw)) {
-      if (val !== undefined && val !== null) {
-        (merged as unknown as Record<string, unknown>)[key] = val;
-      }
-    }
-  }
-  merged.splitFraction = sanitizeSplitFraction(merged.splitFraction);
-  if (!Number.isFinite(merged.fontScale) || merged.fontScale <= 0) {
-    merged.fontScale = DEFAULT_PREFS.fontScale;
-  }
-  merged.rememberReadingFloor = true;
-  merged.compactAdjacentReplyQuote = true;
-  merged.verticalFloorScrubber = Boolean(merged.verticalFloorScrubber);
-  merged.quickImmersiveReader = merged.quickImmersiveReader !== false;
-  merged.defaultImmersiveReader = Boolean(merged.defaultImmersiveReader);
-  merged.multiTabBrowserClickMode = Boolean(merged.multiTabBrowserClickMode);
-  merged.pendingFeedNewTopicsOnly = Boolean(merged.pendingFeedNewTopicsOnly);
-  merged.defaultFeedSort = normalizeDefaultFeedSort(merged.defaultFeedSort);
-  merged.externalLinkOpenMode = normalizeExternalLinkOpenMode(merged.externalLinkOpenMode);
-  merged.enhanceReading = Boolean(merged.enhanceReading);
-  merged.colorSchemePreset = normalizeColorSchemePreset(merged.colorSchemePreset);
-  merged.readerFontFamily = normalizeReaderFontFamily(merged.readerFontFamily);
-  merged.readerFontStep = clampReaderFontStep(merged.readerFontStep);
-  merged.appIcon = normalizeDesktopAppIcon(merged.appIcon);
-  merged.readerWidthMode = normalizeReaderWidthMode(merged.readerWidthMode);
-  merged.readerPaperMode = normalizeReaderPaperMode(merged.readerPaperMode);
-  return merged;
-}
-
-function localReplySlot(req: ComposerLaunchRequest, drafts: Record<string, LocalDraftRecord>): string {
-  const floor = req.replyToPostNumber ?? 0;
-  const existing = Object.values(drafts)
-    .filter(draft => draft.action === "REPLY" && draft.topicId === req.topicId && (draft.replyToPostNumber ?? 0) === floor)
-    .sort((a, b) => b.updatedAt - a.updatedAt)[0];
-  if (existing) return existing.key;
-  const legacy = `reply_${req.topicId}`;
-  if (drafts[legacy] && (drafts[legacy].replyToPostNumber ?? 0) === floor) return legacy;
-  const key = `${legacy}_${floor}`;
-  // The old slot may now hold an unfinished reply retargeted to a different floor.
-  return drafts[key] ? `${key}_${crypto.randomUUID()}` : key;
-}
-
-export function mergePostPreservingBadges(
-  existing: PostItemModel | undefined,
-  next: PostItemModel
-): PostItemModel {
-  if (!existing) return next;
-  const preserveBoosts = next.hasBoostsField === false;
-  const preserveCanBoost = next.hasCanBoostField === false;
-  return {
-    ...next,
-    boosts: preserveBoosts ? existing.boosts : next.boosts,
-    canBoost: preserveCanBoost ? existing.canBoost : next.canBoost,
-    hasBoostsField: preserveBoosts ? existing.hasBoostsField : next.hasBoostsField,
-    hasCanBoostField: preserveCanBoost ? existing.hasCanBoostField : next.hasCanBoostField,
-    authorBadges:
-      next.authorBadges && next.authorBadges.length > 0
-        ? next.authorBadges
-        : existing.authorBadges,
-    badgesGranted:
-      next.badgesGranted && next.badgesGranted.length > 0
-        ? next.badgesGranted
-        : existing.badgesGranted,
-  };
-}
-
-export const DESKTOP_UNREAD_POLL_INTERVAL_MS = 60_000;
-export const DESKTOP_UNREAD_FOCUS_MIN_INTERVAL_MS = 30_000;
-export const DESKTOP_UNREAD_FOCUS_DELAY_MS = 1_500;
-export const DESKTOP_UNREAD_BACKOFF_BASE_MS = 60_000;
-export const DESKTOP_UNREAD_BACKOFF_MAX_MS = 180_000;
-
-function mergeTopicDetailInPlace(
-  prev: TopicDetailModel | null,
-  fresh: TopicDetailModel,
-  onlyOp: boolean
-): TopicDetailModel {
-  if (!prev || prev.id !== fresh.id || onlyOp) return fresh;
-  const validStreamSet = fresh.streamIds.length > 0 ? new Set(fresh.streamIds) : null;
-  const map = new Map<number, PostItemModel>();
-  for (const existing of prev.posts) {
-    if (!validStreamSet || validStreamSet.has(existing.id)) {
-      map.set(existing.id, existing);
-    }
-  }
-  for (const incoming of fresh.posts) {
-    map.set(incoming.id, mergePostPreservingBadges(map.get(incoming.id), incoming));
-  }
-  const merged: TopicDetailModel = {
-    ...fresh,
-    posts: Array.from(map.values()).sort((a, b) => a.postNumber - b.postNumber),
-  };
-  if (merged.posts[0]?.postNumber === 1) {
-    putCachedTopicDetail(merged);
-  }
-  return merged;
-}
+import { AuthModal, ConfirmDialog, GuestLoginGuideModal, QrLoginModal } from "./screens/AuthModals";
+import { BadgeDetailModal } from "./screens/BadgeDetailModal";
+import { DesktopUpdateModal, DesktopUpdateNotice, SiteBadgesModal } from "./screens/UpdateNotice";
+import { createDiscoverSession, DiscoverView } from "./screens/DiscoverScreen";
+import { GlobalSearchModal } from "./screens/SearchScreen";
+import { ImageLightboxModal, PublicUserCardModal } from "./screens/UserAndMediaModals";
+import { MessagesView } from "./screens/MessagesScreen";
+import { ProfileSettingsView } from "./screens/ProfileScreen";
+import { WelcomeLoginScreen } from "./screens/WelcomeLoginScreen";
+import { NetworkRoutingSetting, VisualStyleChoices } from "./screens/SettingsScreen";
 
 interface OpenTopicView {
   detail: TopicDetailModel;
@@ -374,20 +170,63 @@ interface OpenTopicView {
 type FeedReadRecovery = "idle" | "blocked" | "ready";
 
 export const App: React.FC = () => {
-  const [bootstrapped, setBootstrapped] = useState(false);
-  const [platform, setPlatform] = useState<"macos" | "windows" | "linux">("macos");
-  const [isAuthorized, setIsAuthorized] = useState(false);
+  const {
+    bootstrapped, setBootstrapped, platform, setPlatform, isAuthorized, setIsAuthorized,
+    isGuestMode, setIsGuestMode, currentUser, setCurrentUser, expiredUsername, setExpiredUsername,
+    loginHint, setLoginHint, savedAccounts, setSavedAccounts, showAuthModal, setShowAuthModal,
+    authModalStartAdding, setAuthModalStartAdding, showQrLoginModal, setShowQrLoginModal,
+    authCompleting, setAuthCompleting, switchingBusy, setSwitchingBusy, showLogoutConfirm,
+    setShowLogoutConfirm, cfAttentionDismissed, setCfAttentionDismissed,
+    setReadingSyncVerifyNeeded, setReadingSyncDismissed,
+  } = useSessionStore();
+  const {
+    preferences, setPreferences, readFloors, setReadFloors, drafts, setDrafts,
+    pinnedTopics, setPinnedTopics, systemPrefersDark, setSystemPrefersDark,
+  } = usePreferencesStore();
+  const {
+    windowWidth, setWindowWidth, narrowShowingReader, setNarrowShowingReader,
+    sidebarCollapsed, setSidebarCollapsed, homeTopHeaderCollapsed, setHomeTopHeaderCollapsed,
+    feedCollapsedState, setFeedCollapsed, chatOpen, setChatOpen, chatCollapsed, setChatCollapsed,
+    homeReaderCollapsed, setHomeReaderCollapsed, msgReaderCollapsed, setMsgReaderCollapsed,
+    profileReaderCollapsed, setProfileReaderCollapsed, isDraggingSplit, setIsDraggingSplit,
+    showCloseAllTabsConfirm, setShowCloseAllTabsConfirm, showSiteBadgesModal, setShowSiteBadgesModal,
+  } = useLayoutStore();
+  const {
+    signals: uiSignals,
+    requestNotifRefresh,
+    requestMessagesTabTap,
+    requestDiscoverManualRefresh,
+    requestMessageJump,
+    requestMessagesManualRefresh,
+    requestTargetJump,
+    requestFilterSettled,
+    requestMsgJump,
+    requestMsgFilterSettled,
+    requestPmRefresh,
+    requestProfileReset,
+    requestProfileWorkbenchActivity,
+    markDraftDeleted,
+    requestHomeFeedScrollToTop,
+  } = useFeedUiSignals();
+  // Keep referential stability across re-renders so ProfileScreen's deleted-draft effect
+  // only runs when a real new delete event arrives (never on unrelated App re-renders).
+  const externalDeletedDraftNonce = useMemo(
+    () =>
+      uiSignals.profileDeletedDraftEvent
+        ? {
+            nonce: uiSignals.profileDeletedDraftEvent.seq,
+            key: uiSignals.profileDeletedDraftEvent.key,
+          }
+        : null,
+    [uiSignals.profileDeletedDraftEvent]
+  );
   const isAuthorizedRef = useRef(isAuthorized);
   isAuthorizedRef.current = isAuthorized;
-  const [isGuestMode, setIsGuestMode] = useState(false);
   const [feature, setFeature] = useState<Destination>();
   const guestTarget = useRef<GuestTarget | undefined>(undefined);
   const [resumeAfterLogin, setResumeAfterLogin] = useState<GuestTarget>();
   const previousAuth = useRef<boolean | undefined>(undefined);
   const bootSerial = useRef(0);
-  const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
-  const [expiredUsername, setExpiredUsername] = useState<string | null>(null);
-  const [loginHint, setLoginHint] = useState<"none" | "visible" | "dismissed">("none");
   const suggestedLoginUser = isAuthorized && loginHint === "visible" ? currentUser?.username : null;
   const loginNoticeUser = isAuthorized ? suggestedLoginUser : expiredUsername;
   useEffect(() => {
@@ -395,13 +234,8 @@ export const App: React.FC = () => {
       diagLog("INFO", "AUTH", "SessionCheck", "会话接口返回游客身份，已显示重新登录入口并保留本地账号");
     }
   }, [suggestedLoginUser]);
-  const [savedAccounts, setSavedAccounts] = useState<SavedAccountEntry[]>([]);
-  const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFS);
-  const [readFloors, setReadFloors] = useState<Record<string, number>>({});
-  const [drafts, setDrafts] = useState<Record<string, LocalDraftRecord>>({});
   const draftsRef = useRef(drafts);
   draftsRef.current = drafts;
-  const [pinnedTopics, setPinnedTopics] = useState<PinnedTopicRecord[]>([]);
   const pinnedTopicsRef = useRef<PinnedTopicRecord[]>([]);
   pinnedTopicsRef.current = pinnedTopics;
   const attemptedPinOpHealIdsRef = useRef<Set<number>>(new Set());
@@ -411,25 +245,29 @@ export const App: React.FC = () => {
   );
   const { notifications, privateMessages } = React.useSyncExternalStore(subscribeForumBadges, getForumBadges);
   const unreadCount = notifications + privateMessages;
-  const [notifRefreshNonce, setNotifRefreshNonce] = useState(0);
-  const [messagesTabTapNonce, setMessagesTabTapNonce] = useState(0);
-  const [discoverManualRefreshNonce, setDiscoverManualRefreshNonce] = useState(0);
   const [discoverRefreshState, setDiscoverRefreshState] = useState({ loading: false, failed: false });
-  const [messageJumpNonce, setMessageJumpNonce] = useState(0);
-  const [messagesManualRefreshNonce, setMessagesManualRefreshNonce] = useState(0);
   const [messagesRefreshState, setMessagesRefreshState] = useState({ loading: false, failed: false });
   const unreadSyncInFlightRef = useRef(false);
+  const pendingForcedUnreadSyncRef = useRef(false);
   const lastUnreadSyncAtRef = useRef(0);
   const unreadSyncConsecutiveFailuresRef = useRef(0);
   const unreadSyncRetryAtRef = useRef(0);
-  const [systemPrefersDark, setSystemPrefersDark] = useState(
-    () => window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? true
-  );
+  const unreadSyncServerRetryAtRef = useRef(0);
+  const unreadSyncServerRetryOwnerRef = useRef("");
+  const lastMessageBusUserIdRef = useRef<number | null>(null);
+  const latestPushNotifRef = useRef<{
+    owner: string;
+    id: number;
+    actor: string;
+    title: string;
+    seq: number;
+  } | null>(null);
+  const [pushNotifSeq, setPushNotifSeq] = useState(0);
+  const lastEvaluatedPushSeqRef = useRef(0);
+  const lastSyncedForumBadgeRef = useRef<{ owner: string; count: number } | null>(null);
 
   // Layout & navigation
   const [currentTab, setCurrentTab] = useState<MainTab>("HOME");
-  const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
-  const [narrowShowingReader, setNarrowShowingReader] = useState(false);
 
   // Feed state — initialized immediately with canonical Chinese categories so "Develop" NEVER flashes!
   const [categories, setCategories] = useState<CategoryMeta[]>(() => getCachedCategories());
@@ -491,7 +329,9 @@ export const App: React.FC = () => {
   ]);
   const [homeResumeTop, setHomeResumeTop] = useState<number>();
   const [messageResumeTop, setMessageResumeTop] = useState<number>();
+  const homeFeedScrollTopRef = useRef<number>(0);
   const liveScrollTopByTopicRef = useRef(new Map<number, number>());
+  const liveFloorByTopicRef = useRef(new Map<number, number>());
   const rememberTabScroll = useCallback((id: number, top: number) => {
     liveScrollTopByTopicRef.current.set(id, top);
     const view = tabViews.get(id);
@@ -508,8 +348,25 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  const positionOwner = isAuthorized && preferences.rememberReadingFloor !== false ? currentUser?.userId ?? 0 : 0;
-  const positions = useMemo(() => createTopicPositions(positionOwner), [positionOwner]);
+  const [lastViewedFloorsByOwner, setLastViewedFloorsByOwner] = useState<Record<string, string>>({});
+  const positionOwnerKey =
+    preferences.rememberReadingFloor === false
+      ? ""
+      : isAuthorized && currentUser?.username
+        ? currentUser.username.trim().toLowerCase()
+        : "guest";
+  const initialRustFloorsEncoded = positionOwnerKey
+    ? (lastViewedFloorsByOwner[positionOwnerKey] ?? "")
+    : undefined;
+  const positions = useMemo(
+    () =>
+      createTopicPositions(
+        positionOwnerKey,
+        initialRustFloorsEncoded,
+        isAuthorized ? currentUser?.userId : undefined
+      ),
+    [positionOwnerKey, initialRustFloorsEncoded, isAuthorized, currentUser?.userId]
+  );
   useEffect(() => {
     window.addEventListener("pagehide", positions.flush);
     return () => {
@@ -517,9 +374,10 @@ export const App: React.FC = () => {
       positions.flush();
     };
   }, [positions]);
-  const rememberOpenFloor = useCallback((id: number, floor: number, regular: boolean) => {
+  const rememberOpenFloor = useCallback((id: number, floor: number, regular: boolean, explicit = false) => {
+    liveFloorByTopicRef.current.set(id, floor);
     if (preferences.keepOpenTopics) openFloors.current.set(id, floor);
-    if (regular) positions.record(id, floor);
+    if (regular) positions.record(id, floor, explicit);
   }, [positions, preferences.keepOpenTopics]);
   const [activeDetail, setActiveDetail] = useState<TopicDetailModel | null>(null);
   const activeDetailRef = useRef<TopicDetailModel | null>(null);
@@ -532,10 +390,8 @@ export const App: React.FC = () => {
   const [targetFloor, setTargetFloor] = useState<number | null>(null);
   const [targetFloorHighlight, setTargetFloorHighlight] = useState(false);
   const [targetFloorFocusFooter, setTargetFloorFocusFooter] = useState(false);
-  const [targetJumpNonce, setTargetJumpNonce] = useState(0);
   const [targetInlineReply, setTargetInlineReply] = useState<InlineReplyJumpTarget | null>(null);
   const inlineReplyJumpSeqRef = useRef(0);
-  const [filterSettledNonce, setFilterSettledNonce] = useState(0);
   const [onlyOpFilter, setOnlyOpFilter] = useState(false);
   const [summaryFilter, setSummaryFilter] = useState(false);
   const [homeReaderHistory, setHomeReaderHistory] = useState<
@@ -555,9 +411,7 @@ export const App: React.FC = () => {
   const [msgTargetFloor, setMsgTargetFloor] = useState<number | null>(null);
   const [msgTargetFloorHighlight, setMsgTargetFloorHighlight] = useState(false);
   const [msgTargetFloorFocusFooter, setMsgTargetFloorFocusFooter] = useState(false);
-  const [msgJumpNonce, setMsgJumpNonce] = useState(0);
   const [msgTargetInlineReply, setMsgTargetInlineReply] = useState<InlineReplyJumpTarget | null>(null);
-  const [msgFilterSettledNonce, setMsgFilterSettledNonce] = useState(0);
   const [msgOnlyOp, setMsgOnlyOp] = useState(false);
   const [msgSummaryFilter, setMsgSummaryFilter] = useState(false);
   const [msgReaderHistory, setMsgReaderHistory] = useState<
@@ -566,20 +420,14 @@ export const App: React.FC = () => {
   const [pendingPmRecipient, setPendingPmRecipient] = useState<string | null>(null);
 
   // Overlays & modals
-  const [showAuthModal, setShowAuthModal] = useState(false);
-  const [authModalStartAdding, setAuthModalStartAdding] = useState(false);
-  const [showQrLoginModal, setShowQrLoginModal] = useState(false);
   const [qrLoginInitialMode, setQrLoginInitialMode] = useState<"generate" | "redeem" | undefined>(
     undefined
   );
+  const [qrDeepLinkPrefill, setQrDeepLinkPrefill] = useState<{ uri: string; username: string } | null>(null);
   const [authStatusHint, setAuthStatusHint] = useState<string | null>(null);
-  const [authCompleting, setAuthCompleting] = useState(false);
   const authPending = useRef(false);
   const deferredGuest = useRef(false);
   const browserAuthWatchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [switchingBusy, setSwitchingBusy] = useState(false);
-  const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
-  const [showCloseAllTabsConfirm, setShowCloseAllTabsConfirm] = useState(false);
   const [guestPrompt, setGuestPrompt] = useState<{ title: string; subtitle: string } | null>(null);
   const [showGlobalSearch, setShowGlobalSearch] = useState<boolean | null>(null);
   const [composerReq, setComposerReq] = useState<ComposerLaunchRequest | null>(null);
@@ -601,10 +449,124 @@ export const App: React.FC = () => {
   msgSummaryRef.current = msgSummary;
   const msgTargetFloorRef = useRef<number | null>(null);
   msgTargetFloorRef.current = msgTargetFloor;
-  const [inspectedUsername, setInspectedUsername] = useState<string | null>(null);
+  const [inspectedUserState, setInspectedUserState] = useState<{
+    username: string;
+    hideChatAction: boolean;
+  } | null>(null);
+  const inspectedUsername = inspectedUserState?.username ?? null;
+  const inspectedUserHideChat = inspectedUserState?.hideChatAction ?? false;
+  const setInspectedUsername = useCallback((uname: string | null) => {
+    setInspectedUserState(uname ? { username: uname, hideChatAction: false } : null);
+  }, []);
+  const inspectUserFromChat = useCallback(
+    (uname: string, opts?: { hideChatAction?: boolean }) => {
+      setInspectedUserState(
+        uname ? { username: uname, hideChatAction: Boolean(opts?.hideChatAction) } : null
+      );
+    },
+    []
+  );
+  const [messagesActiveSubTab, setMessagesActiveSubTab] = useState<"NOTIFICATIONS" | "PM" | "CHAT">("NOTIFICATIONS");
+  const [requestedMessagesSubTab, setRequestedMessagesSubTab] = useState<
+    "NOTIFICATIONS" | "PM" | "CHAT" | null
+  >(null);
   const [inspectedBadge, setInspectedBadge] = useState<GrantedBadge | null>(null);
-  const [showSiteBadgesModal, setShowSiteBadgesModal] = useState(false);
-  const [pmRefreshNonce, setPmRefreshNonce] = useState(0);
+  const [lastVerifiedAtMs, setLastVerifiedAtMs] = useState<number | null>(null);
+  const [profileBadges, setProfileBadges] = useState<GrantedBadge[]>([]);
+  const [profileBadgesLoading, setProfileBadgesLoading] = useState(false);
+  const [profileBadgesAttemptedOwner, setProfileBadgesAttemptedOwner] = useState("");
+  const [badgeNetRetrySeq, setBadgeNetRetrySeq] = useState(0);
+  const profileBadgesHydratedOwnerRef = useRef<string>("");
+  const profileBadgesOwnerRef = useRef<string>("");
+  const profileBadgesInFlightOwnerRef = useRef<string>("");
+  useEffect(() => {
+    const bumpOnNetworkRestore = () => {
+      const owner = isAuthorized ? (currentUser?.username?.trim() || "") : "";
+      if (owner && currentTab === "PROFILE" && profileBadgesOwnerRef.current !== owner) {
+        setBadgeNetRetrySeq((seq) => seq + 1);
+      }
+    };
+    window.addEventListener("online", bumpOnNetworkRestore);
+    let unlistenEch: (() => void) | null = null;
+    let alive = true;
+    void listen("lindo://ech-updated", bumpOnNetworkRestore)
+      .then((fn) => {
+        if (alive) unlistenEch = fn;
+        else fn();
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+      window.removeEventListener("online", bumpOnNetworkRestore);
+      unlistenEch?.();
+    };
+  }, [currentTab, isAuthorized, currentUser?.username]);
+  useEffect(() => {
+    const owner = isAuthorized ? (currentUser?.username?.trim() || "") : "";
+    if (!owner) {
+      profileBadgesHydratedOwnerRef.current = "";
+      profileBadgesOwnerRef.current = "";
+      profileBadgesInFlightOwnerRef.current = "";
+      setProfileBadges([]);
+      setProfileBadgesAttemptedOwner("");
+      setProfileBadgesLoading(false);
+      return;
+    }
+    const cached = readCachedUserBadges(owner);
+    if (profileBadgesHydratedOwnerRef.current !== owner) {
+      profileBadgesHydratedOwnerRef.current = owner;
+      profileBadgesOwnerRef.current = "";
+      profileBadgesInFlightOwnerRef.current = "";
+      setProfileBadges(cached);
+      setProfileBadgesAttemptedOwner(cached.length > 0 ? owner : "");
+      setProfileBadgesLoading(false);
+    } else if (cached.length > 0 && profileBadgesOwnerRef.current !== owner) {
+      setProfileBadges((prev) => (prev.length > 0 ? prev : cached));
+    }
+    if (
+      currentTab !== "PROFILE" ||
+      profileBadgesOwnerRef.current === owner ||
+      profileBadgesInFlightOwnerRef.current === owner
+    ) {
+      return;
+    }
+    let cancelled = false;
+    profileBadgesInFlightOwnerRef.current = owner;
+    if (cached.length === 0) {
+      setProfileBadgesLoading(true);
+    }
+    // Visible PROFILE tab without cached badges MUST run as foreground (`background = false`)
+    // so it preempts background ReadingSync `/challenge` locks instead of starving for 22s.
+    fetchUserBadges(owner, cached.length > 0, true)
+      .then((list) => {
+        if (!cancelled && profileBadgesInFlightOwnerRef.current === owner) {
+          profileBadgesOwnerRef.current = owner;
+          setProfileBadges(list);
+          setProfileBadgesAttemptedOwner(owner);
+        }
+      })
+      .catch(() => {
+        if (!cancelled && profileBadgesInFlightOwnerRef.current === owner) {
+          // Exit loading skeleton to `[徽章 >]` fallback on cold failure while keeping
+          // `profileBadgesOwnerRef.current !== owner` eligible for post-verify / network-restore retry.
+          setProfileBadgesAttemptedOwner(owner);
+        }
+      })
+      .finally(() => {
+        if (profileBadgesInFlightOwnerRef.current === owner) {
+          profileBadgesInFlightOwnerRef.current = "";
+          if (!cancelled) {
+            setProfileBadgesLoading(false);
+          }
+        }
+      });
+    return () => {
+      cancelled = true;
+      if (profileBadgesInFlightOwnerRef.current === owner) {
+        profileBadgesInFlightOwnerRef.current = "";
+      }
+    };
+  }, [currentTab, isAuthorized, currentUser?.username, lastVerifiedAtMs, badgeNetRetrySeq]);
   const [lightboxState, setLightboxState] = useState<{
     src: string;
     images?: string[];
@@ -618,7 +580,12 @@ export const App: React.FC = () => {
     title?: string;
     nonce: number;
   } | null>(null);
-  const [globalNotice, setGlobalNotice] = useState<string | null>(null);
+  const [globalNotice, setGlobalNoticeState] = useState<string | null>(null);
+  const [globalNoticeNonce, setGlobalNoticeNonce] = useState(0);
+  const setGlobalNotice = useCallback((next: React.SetStateAction<string | null>) => {
+    setGlobalNoticeState(next);
+    setGlobalNoticeNonce((n) => n + 1);
+  }, []);
   const [pendingReviewNotice, setPendingReviewNotice] = useState<{
     action: "NEW_TOPIC" | "REPLY";
   } | null>(null);
@@ -627,34 +594,23 @@ export const App: React.FC = () => {
     activityFilter: "pending";
     nonce: number;
   } | null>(null);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const toggleSidebar = useCallback(() => {
     setSidebarCollapsed((v) => !v);
   }, []);
-  const [homeTopHeaderCollapsed, setHomeTopHeaderCollapsed] = useState(false);
   const toggleHomeTopHeader = useCallback(() => {
     setHomeTopHeaderCollapsed((v) => !v);
   }, []);
   const [profileWorkbench, setProfileWorkbench] = useState<ProfileWorkbenchSection | null>(null);
-  const [profileResetNonce, setProfileResetNonce] = useState(0);
   const [profileWorkbenchActivityFilter, setProfileWorkbenchActivityFilter] =
     useState<ActivitySubFilter | undefined>(undefined);
-  const [profileWorkbenchActivityNonce, setProfileWorkbenchActivityNonce] = useState(0);
   const [profilePreviewDraft, setProfilePreviewDraft] = useState<ProfileDraftPreviewItem | null>(null);
-  const [profileDeletedDraftNonce, setProfileDeletedDraftNonce] = useState<{
-    key: string;
-    nonce: number;
-  } | null>(null);
   const profileWorkbenchActive = currentTab === "PROFILE" && profileWorkbench !== null;
   const profileWorkbenchActiveRef = useRef(profileWorkbenchActive);
   profileWorkbenchActiveRef.current = profileWorkbenchActive;
-  const [feedCollapsedState, setFeedCollapsed] = useState(false);
   const isWideLayout = windowWidth >= 860;
   const discoverReading = currentTab === "DISCOVER" && narrowShowingReader && (isWideLayout || !!activeSummary);
   const communityOwner = isAuthorized ? currentUser?.username ?? "" : "";
-  const [chatOpen, setChatOpen] = useState(false);
   const [chatChannel, setChatChannel] = useState<number>();
-  const [chatCollapsed, setChatCollapsed] = useState(false);
   const chatRefreshRef = useRef<HTMLButtonElement>(null);
   const viewingChat = chatOpen && currentTab === "MESSAGES" && !!communityOwner && !switchingBusy && !pendingPmRecipient;
   const narrowChat = viewingChat && !isWideLayout;
@@ -672,16 +628,14 @@ export const App: React.FC = () => {
     setFeedCollapsed(false);
     setChatCollapsed(false);
     if (channel != null) setChatChannel(channel);
+    else requestMessagesTabTap();
     setChatOpen(true);
-  }, []);
+  }, [requestMessagesTabTap]);
   const feedCollapsed = narrowChat ? !!chatChannel : feedCollapsedState && (currentTab !== "DISCOVER" || (isWideLayout && discoverReading));
   const feedCollapsedRef = useRef(feedCollapsed);
   feedCollapsedRef.current = feedCollapsed;
   // Right reader pane is collapsed by default (no topic open) and tracked PER split tab so a topic
   // opened on HOME never leaves an empty expanded placeholder on MESSAGES (and vice versa).
-  const [homeReaderCollapsed, setHomeReaderCollapsed] = useState(true);
-  const [msgReaderCollapsed, setMsgReaderCollapsed] = useState(true);
-  const [profileReaderCollapsed, setProfileReaderCollapsed] = useState(true);
   const homeReaderCollapsedRef = useRef(homeReaderCollapsed);
   homeReaderCollapsedRef.current = homeReaderCollapsed;
   const msgReaderCollapsedRef = useRef(msgReaderCollapsed);
@@ -716,15 +670,15 @@ export const App: React.FC = () => {
     },
     [currentTab, viewingChat, profileWorkbenchActive]
   );
-  const [homeFeedScrollToTopNonce, setHomeFeedScrollToTopNonce] = useState(0);
   const lastHomeTabClickAtRef = useRef(0);
   const lastHomeDoubleRefreshAtRef = useRef(0);
   const [paneAnimKind, setPaneAnimKind] = useState<"feed" | "reader" | null>(null);
   const paneAnimTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const enableAnimationsRef = useRef(preferences.enableAnimations);
   enableAnimationsRef.current = preferences.enableAnimations;
+  const lightweightRef = useRef(normalizeThemeStyle(preferences.themeStyle) === "lightweight");
+  lightweightRef.current = normalizeThemeStyle(preferences.themeStyle) === "lightweight";
   const feedLoadedOnceRef = useRef(false);
-  const [isDraggingSplit, setIsDraggingSplit] = useState(false);
 
   useEffect(() => {
     return () => {
@@ -738,7 +692,7 @@ export const App: React.FC = () => {
       clearTimeout(paneAnimTimerRef.current);
       paneAnimTimerRef.current = null;
     }
-    if (!enableAnimationsRef.current) {
+    if (lightweightRef.current) {
       setPaneAnimKind(null);
       document.documentElement.classList.remove("lindo-pane-animating");
       return;
@@ -757,9 +711,19 @@ export const App: React.FC = () => {
   const connectionPending = verification.stage === "unavailable";
   const verifyActive = verification.pillVisible || verification.manualBusy;
   const pauseTimings = verification.attentionNeeded || verification.pillVisible || verification.stage === "panel" || connectionRecovering || connectionPending;
+  const deferTimingsResume = useRef(false);
+  const wasPausedForTimings = useRef(false);
   useEffect(() => {
-    if (pauseTimings) pauseAndDropPendingTimings();
-    else resumeTimingsAfterVerify();
+    if (pauseTimings) {
+      deferTimingsResume.current = false;
+      wasPausedForTimings.current = true;
+      pauseAndDropPendingTimings();
+    } else if (wasPausedForTimings.current) {
+      wasPausedForTimings.current = false;
+      if (!deferTimingsResume.current) {
+        resumeTimingsAfterVerify();
+      }
+    }
   }, [pauseTimings]);
   const homeReady = homeReadyAccount === (currentUser?.username ?? "");
   const discoverSession = useMemo(createDiscoverSession, [communityOwner, isAuthorized]);
@@ -774,7 +738,7 @@ export const App: React.FC = () => {
     isAuthorized && homeReady ? currentUser?.userId : undefined,
     currentUser?.username,
     pauseMessageSync,
-    notifRefreshNonce,
+    uiSignals.notifRefreshSeq,
     viewingChat,
     currentTab === "MESSAGES"
   );
@@ -786,12 +750,107 @@ export const App: React.FC = () => {
     if (!communityOwner || switchingBusy) return;
     void setChatBadgeInRust(communityOwner, chatUnreadCount).catch(() => {});
   }, [communityOwner, chatUnreadCount, switchingBusy]);
-  const [cfAttentionDismissed, setCfAttentionDismissed] = useState(false);
-  const [readingSyncVerifyNeeded, setReadingSyncVerifyNeeded] = useState(false);
-  const [readingSyncDismissed, setReadingSyncDismissed] = useState(false);
+
+  // Authoritative Dock/App-icon forum badge reconciliation: never let a stale startup
+  // persisted count or invalidated cache leave the macOS/Windows badge stuck non-zero after reading.
+  useEffect(() => {
+    if (!isAuthorized || !currentUser?.username || !homeReady || switchingBusy) return;
+    const ownerLower = currentUser.username.trim().toLowerCase();
+    const forumBadgeTotal = Math.max(0, notifications + privateMessages);
+    const prev = lastSyncedForumBadgeRef.current;
+    if (prev && prev.owner === ownerLower && prev.count === forumBadgeTotal) return;
+    lastSyncedForumBadgeRef.current = { owner: ownerLower, count: forumBadgeTotal };
+    void setUnreadBadgeInRust(forumBadgeTotal).catch(() => {});
+  }, [isAuthorized, currentUser?.username, homeReady, switchingBusy, notifications, privateMessages]);
+
+  const localNotifyContextRef = useRef({
+    currentTab,
+    viewingChat,
+    messagesActiveSubTab,
+  });
+  localNotifyContextRef.current = { currentTab, viewingChat, messagesActiveSubTab };
+  const localNotifyOwnerRef = useRef<string>("");
+  useEffect(() => {
+    if (!isAuthorized || !currentUser?.username) {
+      setRequestedMessagesSubTab(null);
+      latestPushNotifRef.current = null;
+      lastEvaluatedPushSeqRef.current = 0;
+      lastSyncedForumBadgeRef.current = null;
+      lastMessageBusUserIdRef.current = null;
+      if (localNotifyOwnerRef.current) {
+        localNotifyOwnerRef.current = "";
+        void resetLocalNotificationState();
+      }
+      return;
+    }
+    if (!homeReady || switchingBusy) return;
+    const owner = currentUser.username;
+    const ownerLower = owner.trim().toLowerCase();
+    if (
+      latestPushNotifRef.current &&
+      (latestPushNotifRef.current.owner !== ownerLower || notifications <= 0)
+    ) {
+      latestPushNotifRef.current = null;
+    }
+    localNotifyOwnerRef.current = owner;
+    const ctx = localNotifyContextRef.current;
+    const activeSurface: "messages_notifications" | "messages_pm" | "messages_chat" | "other" =
+      ctx.currentTab !== "MESSAGES"
+        ? "other"
+        : ctx.viewingChat || ctx.messagesActiveSubTab === "CHAT"
+          ? "messages_chat"
+          : ctx.messagesActiveSubTab === "PM"
+            ? "messages_pm"
+            : "messages_notifications";
+    const cachedNotif = notifications > 0 ? getLatestCachedUnreadNotification() : null;
+    const pushNotif =
+      notifications > 0 && latestPushNotifRef.current?.owner === ownerLower
+        ? latestPushNotifRef.current
+        : null;
+    const latestNotif =
+      cachedNotif && pushNotif
+        ? pushNotif.id > cachedNotif.id
+          ? pushNotif
+          : cachedNotif
+        : cachedNotif ?? pushNotif;
+    const fromLivePush = Boolean(
+      pushNotif && pushNotif.seq > lastEvaluatedPushSeqRef.current && latestNotif === pushNotif
+    );
+    if (pushNotif && pushNotif.seq > lastEvaluatedPushSeqRef.current) {
+      lastEvaluatedPushSeqRef.current = pushNotif.seq;
+    }
+    void evaluateAndNotifyMessages({
+      owner,
+      notifications,
+      privateMessages,
+      chatUnread: chatUnreadCount,
+      appInForeground: isWindowActive(),
+      activeSurface,
+      enabled: true,
+      forumReady: homeReady,
+      chatReady: chatList.ready,
+      latestNotificationId: latestNotif?.id ?? 0,
+      latestActor: latestNotif?.actor ?? "",
+      latestTitle: latestNotif?.title ?? "",
+      fromLivePush,
+    });
+  }, [
+    isAuthorized,
+    currentUser?.username,
+    homeReady,
+    switchingBusy,
+    notifications,
+    privateMessages,
+    chatUnreadCount,
+    chatList.ready,
+    uiSignals.notifRefreshSeq,
+    pushNotifSeq,
+    currentTab,
+    viewingChat,
+    messagesActiveSubTab,
+  ]);
   const [siteWindowRescue, setSiteWindowRescue] = useState<SiteWindowRescueEvent | null>(null);
   const [rescueSwitching, setRescueSwitching] = useState(false);
-  const [lastVerifiedAtMs, setLastVerifiedAtMs] = useState<number | null>(null);
   const lastFeedSyncedAtRef = useRef<number>(Date.now());
   const backgroundPollInFlightRef = useRef(false);
   const feedPollSchedule = useRef({ resumeAt: 0, retryAt: 0, failures: 0 });
@@ -965,13 +1024,15 @@ export const App: React.FC = () => {
     () =>
       resolveUiVisualMode(
         preferences.themeStyle,
-        preferences.hideMascot,
-        preferences.enableAnimations
+        false,
+        preferences.enableAnimations,
+        isDark
       ),
-    [preferences.themeStyle, preferences.hideMascot, preferences.enableAnimations]
+    [preferences.themeStyle, preferences.enableAnimations, isDark]
   );
   const effectiveAnimations = uiVisualMode.enableAnimations;
   enableAnimationsRef.current = effectiveAnimations;
+  lightweightRef.current = uiVisualMode.lightweight;
 
   useLayoutEffect(() => {
     setApiDarkTheme(isDark);
@@ -999,10 +1060,6 @@ export const App: React.FC = () => {
   }, [effectiveAnimations]);
 
   useEffect(() => {
-    setExternalLinkOpenMode(normalizeExternalLinkOpenMode(preferences.externalLinkOpenMode));
-  }, [preferences.externalLinkOpenMode]);
-
-  useEffect(() => {
     const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
     if (!mq) return;
     const onChange = (e: MediaQueryListEvent) => setSystemPrefersDark(e.matches);
@@ -1024,7 +1081,9 @@ export const App: React.FC = () => {
       targetPlatform: "macos" | "windows" | "linux"
     ) => {
       const normalized = normalizeDesktopAppIcon(iconKey);
-      if (normalized === DEFAULT_DESKTOP_APP_ICON) {
+      const isBundledNative =
+        normalized === "emblem_amber" || (normalized === "emblem_auto" && systemDarkNow);
+      if (isBundledNative) {
         return setDesktopAppIcon(normalized, "");
       }
       const probeCanvas =
@@ -1044,15 +1103,23 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!hasBootstrapped) return;
     const activeIcon = normalizeDesktopAppIcon(preferences.appIcon);
-    if (activeIcon === DEFAULT_DESKTOP_APP_ICON) {
-      lastSyncedNativeIconRef.current = `${activeIcon}|${systemPrefersDark}|${platform}`;
+    const isBundledNative =
+      activeIcon === "emblem_amber" || (activeIcon === "emblem_auto" && systemPrefersDark);
+    const stamp = `${activeIcon}|${systemPrefersDark}|${platform}`;
+    if (lastSyncedNativeIconRef.current === stamp) return;
+    if (isBundledNative) {
+      const hadPriorNativeSync = lastSyncedNativeIconRef.current.length > 0;
+      lastSyncedNativeIconRef.current = stamp;
+      if (hadPriorNativeSync) {
+        void applyDesktopIconAsset(activeIcon, systemPrefersDark, platform).catch(
+          () => {}
+        );
+      }
       return;
     }
     const probeCanvas =
       typeof document !== "undefined" ? document.createElement("canvas") : null;
     if (!probeCanvas?.getContext?.("2d")) return;
-    const stamp = `${activeIcon}|${systemPrefersDark}|${platform}`;
-    if (lastSyncedNativeIconRef.current === stamp) return;
     lastSyncedNativeIconRef.current = stamp;
     void applyDesktopIconAsset(activeIcon, systemPrefersDark, platform).catch(
       () => {}
@@ -1094,9 +1161,11 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (!globalNotice) return;
-    const t = setTimeout(() => setGlobalNotice(null), 3200);
+    const durationMs =
+      globalNotice.startsWith("已复制") || globalNotice.startsWith("已保存") ? 2200 : 3200;
+    const t = setTimeout(() => setGlobalNoticeState(null), durationMs);
     return () => clearTimeout(t);
-  }, [globalNotice]);
+  }, [globalNotice, globalNoticeNonce]);
 
   const browserLoginUntil = useRef(0);
   const initialSessionSyncedAccountRef = useRef<string | null>(null);
@@ -1105,6 +1174,21 @@ export const App: React.FC = () => {
     const started = performance.now();
     const serial = ++bootSerial.current;
     const boot = await bootstrapApp();
+    // Consume destructive `Option::take()` QR deep-link payload BEFORE stale-serial early return
+    // so overlapping cold-start `syncFromRustState()` calls never silently drop the deep-link.
+    if (boot.pendingQrDeeplink?.uri) {
+      const uri = String(boot.pendingQrDeeplink.uri).trim();
+      if (uri) {
+        setQrDeepLinkPrefill({
+          uri,
+          username: String(boot.pendingQrDeeplink.username || "").trim(),
+        });
+        setQrLoginInitialMode("redeem");
+        setShowQrLoginModal(true);
+      }
+    } else if (boot.pendingQrDeeplinkError) {
+      setGlobalNotice(String(boot.pendingQrDeeplinkError));
+    }
     if (serial !== bootSerial.current) return boot;
     const initial = previousAuth.current === undefined;
     const entered = previousAuth.current === false && boot.isAuthorized;
@@ -1123,6 +1207,7 @@ export const App: React.FC = () => {
         setSelectedTag(null);
       } else setResumeAfterLogin(wanted);
     } else if (!initial && !boot.isAuthorized && boot.state.expiredUsername != null) {
+      clearTopicDetailCache();
       guestTarget.current = undefined;
       setResumeAfterLogin(undefined);
       setSelectedCategoryId(null);setSelectedTag(null);setCurrentSort("latest");setLatestSubFilter("activity");
@@ -1131,6 +1216,7 @@ export const App: React.FC = () => {
     browserLoginUntil.current = started + (boot.recentBrowserLoginMs ?? 0);
     const username = boot.state.currentUser?.username ?? null;
     if (accountOwner.current !== undefined && accountOwner.current !== username) {
+      clearTopicDetailCache();
       resetNotificationReadState();
       setLoginHint("none");
       verificationBlocked.current = { feed: "idle", more: "idle", reader: false, message: false };
@@ -1225,6 +1311,7 @@ export const App: React.FC = () => {
     }
     setHasBootstrapped(true);
     setReadFloors(boot.state.readFloors ?? {});
+    setLastViewedFloorsByOwner(boot.state.lastViewedFloorsByOwner ?? {});
     setDrafts(boot.state.drafts ?? {});
     const normalizedPins = normalizePinnedTopicList(boot.state.pinnedTopics ?? []);
     pinnedTopicsRef.current = normalizedPins;
@@ -1604,9 +1691,14 @@ export const App: React.FC = () => {
       const nextOnlyOp = savedView?.onlyOp ?? opts?.onlyOp ?? false;
       const nextSummary = savedView?.summaryFilter ?? (!nextOnlyOp && Boolean(opts?.summary));
       const remembered = positions.get(topic.id);
-      const desiredFloor = chooseResumeFloor(opts,
+      const serverLastRead = Math.max(topic.lastReadPostNumber ?? 0, readFloors[String(topic.id)] ?? 0);
+      const desiredFloor = chooseResumeFloor(
+        { ...opts, rememberReadingFloor: preferences.rememberReadingFloor !== false },
         preferences.keepOpenTopics ? openFloors.current.get(topic.id) : undefined,
-        topic.highestPostNumber && remembered && remembered > topic.highestPostNumber ? undefined : remembered);
+        remembered,
+        serverLastRead > 1 ? serverLastRead : null,
+        topic.highestPostNumber
+      );
       const curDetail = activeDetailRef.current;
       const isInPlace = Boolean(
         opts?.inPlace &&
@@ -1644,7 +1736,7 @@ export const App: React.FC = () => {
         if (instantCached) {
           setReaderFilterLoading(false);
           setActiveDetail((prev) => applyTopicFilterResult(prev, instantCached));
-          setFilterSettledNonce((n) => n + 1);
+          requestFilterSettled();
           return;
         }
         setReaderFilterLoading(true);
@@ -1710,7 +1802,7 @@ export const App: React.FC = () => {
       if (savedView) {
         setReaderLoading(false);
         setActiveDetail(savedView.detail);
-        setTargetJumpNonce(n => n + 1);
+        requestTargetJump();
         return;
       }
 
@@ -1732,7 +1824,7 @@ export const App: React.FC = () => {
         }
         setReaderLoading(false);
         setActiveDetail(instantCached);
-        setTargetJumpNonce((n) => n + 1);
+        requestTargetJump();
         return;
       }
 
@@ -1791,7 +1883,7 @@ export const App: React.FC = () => {
           setReaderError(null);
           setReaderErrorIsChallenge429(false);
           setActiveDetail((prev) => applyTopicFilterResult(prev, detail));
-          setFilterSettledNonce((n) => n + 1);
+          requestFilterSettled();
           return;
         }
         if (isInPlace) {
@@ -1850,7 +1942,7 @@ export const App: React.FC = () => {
           )
         );
         setActiveDetail(detail);
-        setTargetJumpNonce((n) => n + 1);
+        requestTargetJump();
       } catch (err: any) {
         if (seq !== topicReqSeqRef.current) return;
         const msg = err?.message || (isInPlace || isFilterSwitch ? "切换筛选失败，请稍后重试" : "帖子加载失败，请重试");
@@ -1962,9 +2054,14 @@ export const App: React.FC = () => {
       const nextOnlyOp = savedView?.onlyOp ?? opts?.onlyOp ?? false;
       const nextSummary = savedView?.summaryFilter ?? (!nextOnlyOp && Boolean(opts?.summary));
       const remembered = positions.get(topic.id);
-      const desiredFloor = chooseResumeFloor(opts,
+      const serverLastRead = Math.max(topic.lastReadPostNumber ?? 0, readFloors[String(topic.id)] ?? 0);
+      const desiredFloor = chooseResumeFloor(
+        { ...opts, rememberReadingFloor: preferences.rememberReadingFloor !== false },
         preferences.keepOpenTopics ? openFloors.current.get(topic.id) : undefined,
-        topic.highestPostNumber && remembered && remembered > topic.highestPostNumber ? undefined : remembered);
+        remembered,
+        serverLastRead > 1 ? serverLastRead : null,
+        topic.highestPostNumber
+      );
       const curMsgDetail = msgDetailRef.current;
       const isInPlace = Boolean(
         opts?.inPlace &&
@@ -1994,7 +2091,7 @@ export const App: React.FC = () => {
         if (instantCached) {
           setMsgFilterLoading(false);
           setMsgDetail((prev) => applyTopicFilterResult(prev, instantCached));
-          setMsgFilterSettledNonce((n) => n + 1);
+          requestMsgFilterSettled();
           return;
         }
         setMsgFilterLoading(true);
@@ -2031,7 +2128,7 @@ export const App: React.FC = () => {
       if (savedView) {
         setMsgReaderLoading(false);
         setMsgDetail(savedView.detail);
-        setMsgJumpNonce(n => n + 1);
+        requestMsgJump();
         return;
       }
 
@@ -2081,7 +2178,7 @@ export const App: React.FC = () => {
           setMsgReaderError(null);
           setMsgReaderErrorIsChallenge429(false);
           setMsgDetail((prev) => applyTopicFilterResult(prev, detail));
-          setMsgFilterSettledNonce((n) => n + 1);
+          requestMsgFilterSettled();
           return;
         }
         if (isInPlace) {
@@ -2091,7 +2188,7 @@ export const App: React.FC = () => {
           return { addedReplies: Math.max(0, detail.postsCount - prevPostsCount) };
         }
         setMsgDetail(detail);
-        setMsgJumpNonce((n) => n + 1);
+        requestMsgJump();
       } catch (err: any) {
         if (seq !== msgReqSeqRef.current) return;
         const msg = err?.message || (isInPlace || isFilterSwitch ? "切换筛选失败，请稍后重试" : "消息内容加载失败，请重试");
@@ -2178,6 +2275,7 @@ export const App: React.FC = () => {
         highlightFloor: Boolean(effectiveFloor && (effectiveFloor > 1 || focusFooter)),
         forceRefresh,
         focusFooter,
+        resumeTab: effectiveFloor == null && !forceRefresh,
         newTab: openOpts?.newTab,
       });
     },
@@ -2189,7 +2287,7 @@ export const App: React.FC = () => {
       topicId: number,
       fallbackTitle: string,
       postNumber?: number,
-      forceRefresh = true,
+      forceRefresh = false,
       focusFooter = false
     ) => {
       const effectiveFloor = postNumber && postNumber > 0 ? postNumber : focusFooter ? 1 : null;
@@ -2201,6 +2299,7 @@ export const App: React.FC = () => {
           highlightFloor: shouldFlash,
           forceRefresh,
           focusFooter,
+          resumeTab: effectiveFloor == null && !forceRefresh,
         });
       } else {
         openMessageTopic(summary, {
@@ -2208,6 +2307,7 @@ export const App: React.FC = () => {
           highlightFloor: shouldFlash,
           forceRefresh,
           focusFooter,
+          resumeTab: effectiveFloor == null && !forceRefresh,
         });
       }
     },
@@ -2309,19 +2409,16 @@ export const App: React.FC = () => {
     []
   );
 
-  const openAccountManagement = useCallback(
-    (startAdding = false) => {
-      if (resolveAccountManagementTarget(isAuthorized, savedAccounts.length) === "guest_guide") {
-        requestGuestLogin();
-        return;
-      }
-      setGuestPrompt(null);
-      setAuthStatusHint(null);
-      setAuthModalStartAdding(startAdding);
-      setShowAuthModal(true);
-    },
-    [isAuthorized, savedAccounts.length, requestGuestLogin]
-  );
+  const openAccountManagement = useCallback(() => {
+    if (resolveAccountManagementTarget(isAuthorized, savedAccounts.length) === "guest_guide") {
+      requestGuestLogin();
+      return;
+    }
+    setGuestPrompt(null);
+    setAuthStatusHint(null);
+    setAuthModalStartAdding(false);
+    setShowAuthModal(true);
+  }, [isAuthorized, savedAccounts.length, requestGuestLogin]);
 
   const openQrLoginRedeem = useCallback(() => {
     setGuestPrompt(null);
@@ -2473,248 +2570,30 @@ export const App: React.FC = () => {
     [navigateTopicLinkInReader, isDark, isAuthorized, requestGuestLogin, communityOwner, setCommunity, openFeature]
   );
 
-  const persistPinnedTopics = useCallback((next: PinnedTopicRecord[]) => {
-    const normalized = normalizePinnedTopicList(next);
-    pinnedTopicsRef.current = normalized;
-    setPinnedTopics(normalized);
-    savePinnedTopicsInRust(normalized).catch(() => {});
-  }, []);
-
-  const togglePinTopic = useCallback(
-    (summary: TopicSummary, detail?: TopicDetailModel | null) => {
-      if (!summary?.id || summary.id <= 0) return;
-      const current = pinnedTopicsRef.current;
-      if (current.some((item) => item.topicId === summary.id)) {
-        const next = current.filter((item) => item.topicId !== summary.id);
-        persistPinnedTopics(next);
-        setGlobalNotice("已取消固定");
-        return;
-      }
-      if (current.length >= MAX_PINNED_TOPICS) {
-        setGlobalNotice(`最多可固定 ${MAX_PINNED_TOPICS} 篇话题，请先取消部分固定`);
-        return;
-      }
-      const matchedCat =
-        categories.find((c) => c.id === (detail?.categoryId ?? summary.categoryId)) ??
-        categories.find(
-          (c) =>
-            c.name === (detail?.categoryName || summary.categoryName) ||
-            c.displayName === (detail?.categoryName || summary.categoryName)
-        );
-      const categoryName =
-        detail?.categoryName || summary.categoryName || matchedCat?.name || "";
-      const categoryColorHex =
-        detail?.categoryColorHex || summary.categoryColorHex || matchedCat?.colorHex || "";
-      const categoryRestricted = Boolean(matchedCat?.readRestricted);
-      const tags =
-        detail?.tags && detail.tags.length > 0
-          ? detail.tags
-          : summary.tags && summary.tags.length > 0
-            ? summary.tags
-            : [];
-      const firstPost = detail?.posts?.find((p) => p.postNumber === 1);
-      const detailOpUsername = (detail?.opUsername || firstPost?.username || "").trim();
-      const firstPostMatchesDetailOp =
-        !detailOpUsername ||
-        firstPost?.username?.toLowerCase() === detailOpUsername.toLowerCase();
-      const detailOpAvatar = (
-        detail?.opAvatarTemplate ||
-        (firstPostMatchesDetailOp ? firstPost?.avatarTemplate : "") ||
-        ""
-      ).trim();
-      const feedTopic =
-        currentSort !== "follow" ? topics.find((t) => t.id === summary.id) : undefined;
-      const feedOpUsername =
-        feedTopic?.originalPoster?.username && feedTopic.originalPoster.username !== "linuxdo"
-          ? feedTopic.originalPoster.username.trim()
-          : "";
-      const feedOpAvatar = feedOpUsername
-        ? (feedTopic?.originalPoster?.avatarTemplate || "").trim()
-        : "";
-      const summaryOpUsername =
-        summary.originalPoster?.username && summary.originalPoster.username !== "linuxdo"
-          ? summary.originalPoster.username.trim()
-          : "";
-      const summaryOpAvatar = summaryOpUsername
-        ? (summary.originalPoster?.avatarTemplate || "").trim()
-        : "";
-      const authorUsername = detailOpUsername || feedOpUsername || summaryOpUsername || "";
-      const authorAvatarTemplate = detailOpUsername
-        ? detailOpAvatar ||
-          (feedOpUsername.toLowerCase() === detailOpUsername.toLowerCase() ? feedOpAvatar : "") ||
-          (summaryOpUsername.toLowerCase() === detailOpUsername.toLowerCase() ? summaryOpAvatar : "")
-        : feedOpUsername
-          ? feedOpAvatar
-          : summaryOpAvatar;
-      const opVerified = Boolean(
-        (detailOpUsername && authorAvatarTemplate) || (feedOpUsername && feedOpAvatar)
-      );
-      const record: PinnedTopicRecord = {
-        topicId: summary.id,
-        title: (detail?.title || summary.title || "").trim() || `话题 #${summary.id}`,
-        ...(summary.slug ? { slug: summary.slug } : {}),
-        ...(categoryName ? { categoryName } : {}),
-        ...(categoryColorHex ? { categoryColorHex } : {}),
-        ...(categoryRestricted ? { categoryRestricted: true } : {}),
-        ...(tags.length > 0 ? { tags } : {}),
-        ...(authorUsername ? { authorUsername } : {}),
-        ...(authorAvatarTemplate ? { authorAvatarTemplate } : {}),
-        ...(opVerified ? { opVerified: true } : {}),
-        pinnedAt: Date.now(),
-      };
-      persistPinnedTopics([record, ...current]);
-      setGlobalNotice("已固定到侧边栏");
-    },
-    [categories, currentSort, persistPinnedTopics, topics]
-  );
-
-  // Backfill & heal authoritative OP metadata onto already-pinned entries when their detail or Home Feed loads
-  useEffect(() => {
-    const details = [activeDetail, msgDetail].filter((d): d is TopicDetailModel => Boolean(d?.id));
-    if (details.length === 0 || pinnedTopicsRef.current.length === 0) return;
-    let changed = false;
-    const next = pinnedTopicsRef.current.map((item) => {
-      const detail = details.find((d) => d.id === item.topicId);
-      if (!detail) return item;
-      const matchedCat =
-        categories.find((c) => c.id === detail.categoryId) ??
-        categories.find((c) => c.name === detail.categoryName || c.displayName === detail.categoryName);
-      const firstPost = detail.posts.find((p) => p.postNumber === 1);
-      const detailOpUsername = (detail.opUsername || firstPost?.username || "").trim();
-      const firstPostMatchesOp =
-        !detailOpUsername ||
-        firstPost?.username?.toLowerCase() === detailOpUsername.toLowerCase();
-      const detailOpAvatar = (
-        detail.opAvatarTemplate ||
-        (firstPostMatchesOp ? firstPost?.avatarTemplate : "") ||
-        ""
-      ).trim();
-      const nextTitle = detail.title?.trim() || item.title;
-      const nextCat = detail.categoryName || item.categoryName || matchedCat?.name || "";
-      const nextColor = detail.categoryColorHex || item.categoryColorHex || matchedCat?.colorHex || "";
-      const nextRestricted = Boolean(item.categoryRestricted || matchedCat?.readRestricted);
-      const nextTags = detail.tags && detail.tags.length > 0 ? detail.tags.slice(0, 5) : item.tags;
-      const prevAuthor = item.authorUsername || "";
-      const nextAuthor = detailOpUsername || prevAuthor;
-      const authorChanged =
-        Boolean(detailOpUsername) &&
-        Boolean(prevAuthor) &&
-        detailOpUsername.toLowerCase() !== prevAuthor.toLowerCase();
-      const nextAvatar =
-        detailOpAvatar || (authorChanged ? "" : item.authorAvatarTemplate || "");
-      const nextOpVerified = Boolean(
-        (detailOpUsername && nextAvatar) || (!authorChanged && item.opVerified)
-      );
-      const tagsSame =
-        (nextTags?.length ?? 0) === (item.tags?.length ?? 0) &&
-        (nextTags ?? []).every((t, i) => t === item.tags?.[i]);
-      if (
-        nextTitle === item.title &&
-        nextCat === (item.categoryName || "") &&
-        nextColor === (item.categoryColorHex || "") &&
-        nextRestricted === Boolean(item.categoryRestricted) &&
-        tagsSame &&
-        nextAuthor === (item.authorUsername || "") &&
-        nextAvatar === (item.authorAvatarTemplate || "") &&
-        nextOpVerified === Boolean(item.opVerified)
-      ) {
-        return item;
-      }
-      changed = true;
-      return {
-        ...item,
-        title: nextTitle,
-        ...(nextCat ? { categoryName: nextCat } : {}),
-        ...(nextColor ? { categoryColorHex: nextColor } : {}),
-        ...(nextRestricted ? { categoryRestricted: true } : {}),
-        ...(nextTags && nextTags.length > 0 ? { tags: nextTags } : {}),
-        ...(nextAuthor ? { authorUsername: nextAuthor } : {}),
-        authorAvatarTemplate: nextAvatar || undefined,
-        opVerified: nextOpVerified ? true : undefined,
-      };
-    });
-    if (changed) {
-      persistPinnedTopics(next);
-    }
-  }, [activeDetail, msgDetail, categories, persistPinnedTopics]);
-
-  useEffect(() => {
-    if (currentSort === "follow" || topics.length === 0 || pinnedTopicsRef.current.length === 0) {
-      return;
-    }
-    let changed = false;
-    const next = pinnedTopicsRef.current.map((item) => {
-      if (item.opVerified) return item;
-      const live = topics.find((t) => t.id === item.topicId);
-      const liveOpUser = live?.originalPoster?.username?.trim() || "";
-      const liveOpAvatar = live?.originalPoster?.avatarTemplate?.trim() || "";
-      if (!live || !liveOpUser || liveOpUser === "linuxdo" || !liveOpAvatar) return item;
-      if (
-        item.authorUsername === liveOpUser &&
-        item.authorAvatarTemplate === liveOpAvatar &&
-        item.opVerified
-      ) {
-        return item;
-      }
-      changed = true;
-      return {
-        ...item,
-        authorUsername: liveOpUser,
-        authorAvatarTemplate: liveOpAvatar,
-        opVerified: true,
-      };
-    });
-    if (changed) {
-      persistPinnedTopics(next);
-    }
-  }, [topics, currentSort, persistPinnedTopics]);
-
-  const getPinnedDrawerAnchorRect = useCallback(() => {
-    if (typeof window === "undefined") return null;
-    const railW = sidebarCollapsed ? 0 : platform === "macos" ? 76 : 72;
-    const vw = window.innerWidth || 1080;
-    const el = leftPaneRef.current;
-    if (el && splitWorkspace && !feedCollapsed) {
-      const r = el.getBoundingClientRect();
-      if (r.width > 120) {
-        if (readerCollapsed && r.width > 820) {
-          const w = 820;
-          return { left: Math.round(r.left + (r.width - w) / 2), width: w };
-        }
-        return { left: Math.round(r.left), width: Math.round(r.width) };
-      }
-    }
-    const avail = Math.max(300, vw - railW);
-    if (!isWideLayout) {
-      return { left: railW, width: avail };
-    }
-    return { left: railW, width: Math.min(440, avail) };
-  }, [platform, sidebarCollapsed, isWideLayout, splitWorkspace, feedCollapsed, readerCollapsed]);
-
-  const unpinTopic = useCallback(
-    (topicId: number) => {
-      const current = pinnedTopicsRef.current;
-      const next = current.filter((item) => item.topicId !== topicId);
-      if (next.length === current.length) return;
-      persistPinnedTopics(next);
-    },
-    [persistPinnedTopics]
-  );
-
-  const movePinnedTopic = useCallback(
-    (topicId: number, direction: "up" | "down") => {
-      const current = pinnedTopicsRef.current;
-      const idx = current.findIndex((item) => item.topicId === topicId);
-      if (idx < 0) return;
-      const targetIdx = direction === "up" ? idx - 1 : idx + 1;
-      if (targetIdx < 0 || targetIdx >= current.length) return;
-      const next = current.slice();
-      const [moved] = next.splice(idx, 1);
-      next.splice(targetIdx, 0, moved);
-      persistPinnedTopics(next);
-    },
-    [persistPinnedTopics]
-  );
+  const {
+    togglePinTopic,
+    getPinnedDrawerAnchorRect,
+    unpinTopic,
+    movePinnedTopic,
+  } = usePinnedTopics({
+    pinnedTopicsRef,
+    setPinnedTopics,
+    normalizePinnedTopicList,
+    maxPinnedTopics: MAX_PINNED_TOPICS,
+    setGlobalNotice,
+    categories,
+    currentSort,
+    topics,
+    activeDetail,
+    msgDetail,
+    sidebarCollapsed,
+    platform,
+    getLeftPaneElement: () => leftPaneRef.current,
+    splitWorkspace,
+    feedCollapsed,
+    readerCollapsed,
+    isWideLayout,
+  });
 
   // Stable refs & callbacks so React.memo (`FeedTopicRow`, `MemoizedCookedBody`) and
   // `TopicReaderPane`'s scroll `useEffect` never tear down on unrelated `App` re-renders (e.g. `setReadFloors`).
@@ -2961,177 +2840,69 @@ export const App: React.FC = () => {
     );
   }, [isAuthorized, currentUser?.username]);
 
-  // Initial bootstrap & Tauri event listeners (await listener registration BEFORE syncFromRustState so cold-start deep links never race)
-  useEffect(() => {
-    const stopObservingScroll = observeScrollActivity();
-    const stopMeasuringRefresh = measureDisplayRefresh();
-    const stopObservingPerf = observeRuntimePerf();
-
-    let cancelled = false;
-    const unsubs: Array<() => void> = [];
-
-    (async () => {
-      // Refresh native routing at startup even when the profile page is never opened.
-      void getEchStatus().catch(() => {});
-      const registered = await Promise.all([
-        listen<{ username: string; needed: boolean }>("lindo://session-login-hint", ({ payload }) => {
-          if (payload.username !== accountOwner.current) return;
-          if (payload.needed) {
-            setLoginHint(previous => previous === "dismissed" ? previous : "visible");
-          } else {
-            setLoginHint("none");
-          }
-        }),
-        listen("lindo://state-updated", () => {
-          setLoginHint("none");
-          syncFromRustStateRef.current().then((b) => {
-            if (b.isAuthorized) {
-              if (browserAuthWatchdogRef.current) {
-                clearTimeout(browserAuthWatchdogRef.current);
-                browserAuthWatchdogRef.current = null;
-              }
-              authPending.current = false;
-              setAuthCompleting(false);
-              setAuthStatusHint(null);
-              setAuthModalStartAdding(false);
-              setShowAuthModal(false);
-              setShowQrLoginModal(false);
-              setQrLoginInitialMode(undefined);
-              setGuestPrompt(null);
-              if (b.state.currentUser?.username) {
-                setGlobalNotice(`已登录 @${b.state.currentUser.username}`);
-              }
-            }
-          });
-        }),
-        listen<{ refreshBlocked?: boolean } | null>("lindo://verified", ({ payload }) => {
-          dispatchVerification({ type: "verified" });
-          setCfAttentionDismissed(false);
-          setReadingSyncVerifyNeeded(false);
-          setReadingSyncDismissed(false);
-          resumeTimingsAfterVerify();
-          // When manualVerifyInFlight is active, handleTriggerVerify owns setLastVerifiedAtMs,
-          // view recovery, and draining queued mark-reads/timings AFTER siteVerify clears caches.
-          if (manualVerifyInFlight.current) return;
-          recoveryStarted.current = currentRecoveryEpoch();
-          recoveryRead.current = payload?.refreshBlocked === false
-            ? Promise.resolve()
-            : recoverVerifiedView.current();
-          setLastVerifiedAtMs((prev) => Math.max(Date.now(), (prev ?? 0) + 1));
-        }),
-        listen<{ level?: string; category?: string; tag?: string; summary?: string; detail?: string }>(
-          "lindo://diag-event",
-          (ev) => {
-            const p = ev.payload;
-            if (p?.summary) {
-              if (
-                browserAuthWatchdogRef.current &&
-                (p.summary.includes("收到默认浏览器授权回调") || p.tag === "AuthSuccess")
-              ) {
-                clearTimeout(browserAuthWatchdogRef.current);
-                browserAuthWatchdogRef.current = null;
-              }
-              diagLog(
-                (p.level as any) || "INFO",
-                (p.category as any) || "AUTH",
-                p.tag || "Native",
-                p.summary,
-                p.detail
-              );
-            }
-          }
-        ),
-        listen<boolean>("lindo://auth-completing", (ev) => {
-          authPending.current = Boolean(ev.payload);
-          setAuthCompleting(authPending.current);
-          if (!authPending.current && deferredGuest.current) {
-            deferredGuest.current = false;
-            if (previousAuth.current === false) setIsGuestMode(guestBoot(readGuestChoice(), false, false));
-          }
-        }),
-        listen<boolean>("lindo://cf-attention-needed", (ev) => {
-          const needed = Boolean(ev.payload);
-          dispatchVerification({ type: "attention", needed });
-          if (needed) setCfAttentionDismissed(false);
-        }),
-        listen<boolean>("lindo://reading-sync-verify-needed", (ev) => {
-          const needed = Boolean(ev.payload);
-          setReadingSyncVerifyNeeded(needed);
-          if (needed) setReadingSyncDismissed(false);
-        }),
-        listen("lindo://cf-origin-without-challenge", () => {
-          setGlobalNotice("已连接到站点");
-        }),
-        listen<SiteWindowRescueEvent>("lindo://site-window-rescue", (ev) => {
-          if (ev.payload?.visible) {
-            setSiteWindowRescue(ev.payload);
-            setRescueSwitching(false);
-          } else {
-            setSiteWindowRescue(null);
-            setRescueSwitching(false);
-          }
-        }),
-        listen<VerifyPillEvent>("lindo://verify-pill", ({ payload }) => {
-          dispatchVerification({ type: "progress", event: payload });
-          if (payload.stage === "unavailable") setGlobalNotice("网页验证已通过，论坛连接尚未恢复");
-        }),
-        listen<string>("lindo://auth-notice", (ev) => {
-          const msg = String(ev.payload || "").trim();
-          setAuthStatusHint(msg || null);
-          if (msg) setGlobalNotice(msg);
-        }),
-        listen<string>("lindo://tray-command", (ev) => {
-          if (ev.payload === "new_topic") {
-            launchOrAppendComposer({ action: "NEW_TOPIC" });
-          } else if (ev.payload === "refresh") {
-            loadFeedRef.current();
-          }
-        }),
-        listen<UpdateProgressPayload>("lindo://update-progress", (ev) => {
-          if (ev.payload) {
-            setUpdateProgress(ev.payload);
-          }
-        }),
-        listen<boolean>("lindo://window-focus", (ev) => {
-          setWindowFocusedState(Boolean(ev.payload));
-        }),
-      ]);
-
-      if (cancelled) {
-        registered.forEach((u) => u());
-        return;
-      }
-      unsubs.push(...registered);
-
-      if (!bootRanRef.current) {
-        bootRanRef.current = true;
-        const boot = await syncFromRustStateRef.current();
-        diagLog("INFO", "SYSTEM", "Bootstrap", `已读取本机会话 (authorized=${boot.isAuthorized})`);
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-      stopObservingScroll();
-      stopMeasuringRefresh();
-      stopObservingPerf();
-      if (browserAuthWatchdogRef.current) {
-        clearTimeout(browserAuthWatchdogRef.current);
-        browserAuthWatchdogRef.current = null;
-      }
-      unsubs.forEach((u) => u());
-    };
-  }, []);
-
-  // Sync composer / typing / visibility activity to Rust bridge so proactive CF security confirmation
-  // never steals focus while user is typing in ComposerModal or composing IME text.
-  useEffect(() => {
-    emit("lindo://ui-activity", {
-      composerOpen: Boolean(composerReq),
-      ...(composerReq ? {} : { imeComposing: false }),
-      windowVisible: typeof document !== "undefined" ? !document.hidden : true,
-    }).catch(() => {});
-  }, [composerReq]);
+  useTauriEventBridge(
+    {
+      accountOwner,
+      syncFromRustStateRef,
+      browserAuthWatchdogRef,
+      authPending,
+      deferredGuest,
+      previousAuth,
+      manualVerifyInFlight,
+      deferTimingsResume,
+      recoveryStarted,
+      recoveryRead,
+      recoverVerifiedView,
+      loadFeedRef,
+      bootRanRef,
+      setLoginHint,
+      setAuthCompleting,
+      setAuthStatusHint,
+      setAuthModalStartAdding,
+      setShowAuthModal,
+      setShowQrLoginModal,
+      setQrLoginInitialMode,
+      setGuestPrompt,
+      setGlobalNotice,
+      setCfAttentionDismissed,
+      setReadingSyncVerifyNeeded,
+      setReadingSyncDismissed,
+      setLastVerifiedAtMs,
+      setIsGuestMode,
+      setSiteWindowRescue,
+      setRescueSwitching,
+      setPreferences,
+      setQrDeepLinkPrefill,
+      setUpdateProgress,
+      setWindowFocusedState,
+      dispatchVerification,
+      launchOrAppendComposer,
+      onOpenMessagesFromNotification: (routeTab, options) => {
+        if (!options?.trustedAuth && !isAuthorizedRef.current) return;
+        const mapped: "NOTIFICATIONS" | "PM" | "CHAT" =
+          routeTab === "pm" ? "PM" : routeTab === "chat" ? "CHAT" : "NOTIFICATIONS";
+        setShowGlobalSearch(false);
+        setInspectedUsername(null);
+        setInspectedBadge(null);
+        setShowSiteBadgesModal(false);
+        setLightboxState(null);
+        setEnhancedTopic(null);
+        setCommunity(null);
+        setCurrentTab("MESSAGES");
+        setNarrowShowingReader(false);
+        setFeedCollapsed(false);
+        if (mapped === "CHAT") {
+          setChatChannel(undefined);
+          openChat();
+        } else {
+          setChatOpen(false);
+          setRequestedMessagesSubTab(mapped);
+        }
+        requestMessagesTabTap();
+      },
+    },
+    composerReq
+  );
 
   // Automatically unmount background animated avatars / halos & suspend background blurs
   // whenever any blocking overlay modal (composer, search, chat/community, profile, badges, auth, lightbox) is open.
@@ -3213,7 +2984,7 @@ export const App: React.FC = () => {
     const cachedUnread = getShortCachedUnreadCount();
     if (nextUnread > prevUnread || (cachedUnread !== null && cachedUnread < nextUnread)) {
       if (cachedUnread !== nextUnread) invalidateNotificationShortCache();
-      setNotifRefreshNonce((n) => n + 1);
+      requestNotifRefresh();
     }
   }, []);
 
@@ -3256,12 +3027,12 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!bootstrapped || !inMainApp || !homeReady || authCompleting || switchingBusy) return;
     const timer = setTimeout(() => {
-      fetchSiteCategories(false, currentUser?.username ?? "")
+      fetchSiteCategories(false, currentUser?.username ?? "", currentUser?.trustLevel ?? null)
         .then(rows => { if (accountOwner.current === (currentUser?.username ?? null)) setCategories(rows); })
         .catch(() => {});
     }, 900);
     return () => clearTimeout(timer);
-  }, [bootstrapped, inMainApp, homeReady, isAuthorized, currentUser?.username, authCompleting, switchingBusy]);
+  }, [bootstrapped, inMainApp, homeReady, isAuthorized, currentUser?.username, currentUser?.trustLevel, authCompleting, switchingBusy]);
 
   // The current username is part of the follow feed URL.
   useEffect(() => {
@@ -3440,64 +3211,122 @@ export const App: React.FC = () => {
   const messageSyncOwner = useRef("");
   messageSyncOwner.current = !pauseMessageSync && homeReady ? communityOwner : "";
   const syncUnreadNotificationsSilently = useCallback(
-    async (opts?: { minIntervalMs?: number; force?: boolean }) => {
+    async (opts?: { minIntervalMs?: number; force?: boolean; allowHidden?: boolean }) => {
       const owner = messageSyncOwner.current;
       if (!owner || !inMainApp || !feedPollCtxRef.current.isAuthorized) return;
-      if (typeof document !== "undefined" && document.hidden) return;
-      if (unreadSyncInFlightRef.current) return;
+      if (!opts?.allowHidden && typeof document !== "undefined" && document.hidden) return;
+      if (unreadSyncInFlightRef.current) {
+        if (opts?.force) {
+          pendingForcedUnreadSyncRef.current = true;
+        }
+        return;
+      }
       const minIntervalMs = opts?.minIntervalMs ?? DESKTOP_UNREAD_FOCUS_MIN_INTERVAL_MS;
       const now = Date.now();
-      if (unreadSyncRetryAtRef.current > now) {
+      if (unreadSyncServerRetryAtRef.current > now) {
+        return;
+      }
+      if (!opts?.force && unreadSyncRetryAtRef.current > now) {
         return;
       }
       if (!opts?.force && lastUnreadSyncAtRef.current > 0 && now - lastUnreadSyncAtRef.current < minIntervalMs) {
         return;
       }
       unreadSyncInFlightRef.current = true;
+      let syncSucceeded = false;
       try {
         const prevUnread = getForumBadges().notifications;
         const me = await refreshCurrentUserSession(() => owner === messageSyncOwner.current);
         if (owner !== messageSyncOwner.current) return;
+        syncSucceeded = true;
         lastUnreadSyncAtRef.current = Date.now();
         unreadSyncConsecutiveFailuresRef.current = 0;
         unreadSyncRetryAtRef.current = 0;
+        unreadSyncServerRetryAtRef.current = 0;
         if (me.profile) {
           signalUnreadNotificationsRefresh(prevUnread, getForumBadges().notifications);
         }
       } catch (err) {
         if (owner !== messageSyncOwner.current) return;
         const failedAt = Date.now();
-        lastUnreadSyncAtRef.current = failedAt;
-        const failures = Math.min(unreadSyncConsecutiveFailuresRef.current + 1, 4);
-        unreadSyncConsecutiveFailuresRef.current = failures;
-        const expBackoff = Math.min(
-          DESKTOP_UNREAD_BACKOFF_MAX_MS,
-          DESKTOP_UNREAD_BACKOFF_BASE_MS * 2 ** (failures - 1)
-        );
-        const serverRetryMs = err instanceof SiteError && err.retryAfterMs > 0 ? err.retryAfterMs : 0;
-        unreadSyncRetryAtRef.current = failedAt + Math.max(expBackoff, serverRetryMs);
+        if (err instanceof SiteError && err.isLocalCooldown) {
+          // Local post-verify quiet window or passive bridge deferral is NOT a server error:
+          // reschedule calmly right after the local window instead of locking out for 60-300s.
+          const localDeferMs = Math.min(Math.max(err.localCooldownMs || 3_000, 1_500), 31_000) + 200;
+          unreadSyncRetryAtRef.current = failedAt + localDeferMs;
+          unreadSyncServerRetryAtRef.current = 0;
+        } else {
+          lastUnreadSyncAtRef.current = failedAt;
+          const failures = Math.min(unreadSyncConsecutiveFailuresRef.current + 1, 4);
+          unreadSyncConsecutiveFailuresRef.current = failures;
+          const expBackoff = Math.min(
+            DESKTOP_UNREAD_BACKOFF_MAX_MS,
+            DESKTOP_UNREAD_BACKOFF_BASE_MS * 2 ** (failures - 1)
+          );
+          const serverRetryMs = err instanceof SiteError && err.retryAfterMs > 0 ? err.retryAfterMs : 0;
+          const retryUntil = failedAt + Math.max(expBackoff, serverRetryMs);
+          unreadSyncRetryAtRef.current = retryUntil;
+          if (
+            err instanceof SiteError &&
+            (err.status === 429 || err.retryAfterMs > 0 || err.isChallenge429)
+          ) {
+            unreadSyncServerRetryAtRef.current = retryUntil;
+          }
+        }
       } finally {
         unreadSyncInFlightRef.current = false;
+        if (pendingForcedUnreadSyncRef.current) {
+          pendingForcedUnreadSyncRef.current = false;
+          const nowAfter = Date.now();
+          if (
+            syncSucceeded &&
+            owner === messageSyncOwner.current &&
+            unreadSyncRetryAtRef.current <= nowAfter &&
+            unreadSyncServerRetryAtRef.current <= nowAfter
+          ) {
+            void syncUnreadNotificationsSilently({ force: true, allowHidden: true });
+          }
+        }
       }
     },
     [inMainApp, signalUnreadNotificationsRefresh]
   );
 
-  // Disciplined lightweight foreground unread-notification sync across ALL tabs (60s steady cadence, paused when hidden)
-  // plus a 1.5s-deferred window focus/visibility check (30s dedupe) to avoid foreground burst collisions and 429s.
+  // Adaptive unread-notification sync across ALL tabs:
+  // - 90s reconciliation when Discourse MessageBus long-polling is live (`!topicFallbackNeeded`)
+  // - 30s foreground fallback when MessageBus is unavailable/suspended
+  // - 60s calm background sync while hidden/minimized so desktop OS notifications still deliver
+  // - 1.5s-deferred window focus/visibility check (10s dedupe) to catch fresh messages promptly without bursts
   useEffect(() => {
     if (!inMainApp || !isAuthorized || !homeReady) return;
+    const ownerNorm = (currentUser?.username || "").trim().toLowerCase();
     unreadSyncConsecutiveFailuresRef.current = 0;
     unreadSyncRetryAtRef.current = 0;
+    if (unreadSyncServerRetryOwnerRef.current !== ownerNorm) {
+      unreadSyncServerRetryOwnerRef.current = ownerNorm;
+      unreadSyncServerRetryAtRef.current = 0;
+    }
     let focusDelayTimer: ReturnType<typeof setTimeout> | null = null;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
+    const currentIntervalMs = () => {
+      if (typeof document !== "undefined" && document.hidden) {
+        return DESKTOP_UNREAD_BACKGROUND_POLL_INTERVAL_MS;
+      }
+      return discourseMessageBus.topicFallbackNeeded
+        ? DESKTOP_UNREAD_POLL_INTERVAL_MS
+        : DESKTOP_UNREAD_POLL_LIVE_FALLBACK_INTERVAL_MS;
+    };
     const schedule = () => {
-      if (disposed || document.hidden) return;
+      if (disposed) return;
       clearTimeout(timer);
-      const due = Math.max(lastUnreadSyncAtRef.current + DESKTOP_UNREAD_POLL_INTERVAL_MS, unreadSyncRetryAtRef.current);
+      const interval = currentIntervalMs();
+      const due = Math.max(lastUnreadSyncAtRef.current + interval, unreadSyncRetryAtRef.current);
       timer = setTimeout(async () => {
-        await syncUnreadNotificationsSilently({ minIntervalMs: DESKTOP_UNREAD_POLL_INTERVAL_MS });
+        await syncUnreadNotificationsSilently({
+          minIntervalMs: currentIntervalMs(),
+          allowHidden: true,
+        });
         schedule();
       }, Math.max(5_000, due - Date.now()));
     };
@@ -3505,8 +3334,8 @@ export const App: React.FC = () => {
     const onForeground = () => {
       clearTimeout(timer);
       if (focusDelayTimer) clearTimeout(focusDelayTimer);
-      if (document.hidden) return;
       schedule();
+      if (typeof document !== "undefined" && document.hidden) return;
       focusDelayTimer = setTimeout(() => {
         focusDelayTimer = null;
         void syncUnreadNotificationsSilently({ minIntervalMs: DESKTOP_UNREAD_FOCUS_MIN_INTERVAL_MS });
@@ -3526,18 +3355,67 @@ export const App: React.FC = () => {
   // Disciplined Discourse MessageBus live subscription for near-real-time notifications & active topic updates
   useEffect(() => {
     if (!inMainApp || !isAuthorized || !homeReady || !currentUser?.userId) return;
+    if (lastMessageBusUserIdRef.current !== currentUser.userId) {
+      lastMessageBusUserIdRef.current = currentUser.userId;
+      discourseMessageBus.resetForSession();
+    }
+    const ownerLower = (currentUser.username || "").trim().toLowerCase();
     const unsubNotif = discourseMessageBus.subscribe(
       `/notification/${currentUser.userId}`,
-      () => {
+      (payload: any) => {
+        const rawLast = payload?.last_notification?.notification ?? payload?.last_notification;
+        if (rawLast && typeof rawLast === "object") {
+          const nId = Number(rawLast.id ?? 0);
+          if (rawLast.read === true) {
+            if (
+              latestPushNotifRef.current?.owner === ownerLower &&
+              latestPushNotifRef.current.id === nId
+            ) {
+              latestPushNotifRef.current = null;
+            }
+          } else if (rawLast.read === false && Number.isSafeInteger(nId) && nId > 0 && ownerLower) {
+            const nType = Number(rawLast.notification_type ?? 0);
+            const isPmRow =
+              rawLast.is_private_message === true ||
+              rawLast.topic_archetype === "private_message" ||
+              nType === 6 ||
+              nType === 7;
+            const cur = latestPushNotifRef.current;
+            if (!isPmRow && (!cur || cur.owner !== ownerLower || nId >= cur.id)) {
+              const decodePlain = (s: string) =>
+                s
+                  .replace(/<[^>]+>/g, "")
+                  .replace(/&quot;/g, '"')
+                  .replace(/&#34;/g, '"')
+                  .replace(/&apos;/g, "'")
+                  .replace(/&#39;/g, "'")
+                  .replace(/&#x27;/gi, "'")
+                  .replace(/&lt;/g, "<")
+                  .replace(/&gt;/g, ">")
+                  .replace(/&amp;/g, "&")
+                  .trim();
+              const d = rawLast.data && typeof rawLast.data === "object" ? rawLast.data : {};
+              const actor = String(
+                d.display_username || d.original_username || rawLast.acting_user_name || ""
+              ).trim();
+              const plainTopic = decodePlain(String(d.topic_title || ""));
+              const plainFancy = decodePlain(String(rawLast.fancy_title || ""));
+              const title = plainTopic || plainFancy;
+              const nextSeq = (latestPushNotifRef.current?.seq ?? 0) + 1;
+              latestPushNotifRef.current = { owner: ownerLower, id: nId, actor, title, seq: nextSeq };
+              setPushNotifSeq((s) => s + 1);
+            }
+          }
+        }
         // Push totals can describe a read we have already applied locally.
         invalidateNotificationShortCache();
-        void syncUnreadNotificationsSilently({ force: true });
+        void syncUnreadNotificationsSilently({ force: true, allowHidden: true });
       }
     );
     return () => {
       unsubNotif();
     };
-  }, [inMainApp, isAuthorized, homeReady, currentUser?.userId, syncUnreadNotificationsSilently]);
+  }, [inMainApp, isAuthorized, homeReady, currentUser?.userId, currentUser?.username, syncUnreadNotificationsSilently]);
 
   // Leave the first seconds after resume to visible reads. A simultaneous
   // interval or HOME event goes through the same freshness and retry checks.
@@ -3984,8 +3862,8 @@ export const App: React.FC = () => {
           if (chatList?.failed && !chatList.paused && !chatList.deferred) chatList.retry();
           return;
         }
-        if (currentTab === "DISCOVER") setDiscoverManualRefreshNonce(n => n + 1);
-        else if (currentTab === "MESSAGES") setMessagesManualRefreshNonce(n => n + 1);
+        if (currentTab === "DISCOVER") requestDiscoverManualRefresh();
+        else if (currentTab === "MESSAGES") requestMessagesManualRefresh();
         else loadFeed();
         if ((readingForum || (!isWideLayout && narrowShowingReader)) && activeSummary) {
           openTopic(activeSummary, { floor: targetFloor, forceRefresh: true });
@@ -4325,7 +4203,7 @@ export const App: React.FC = () => {
       if (themeChanged) {
         const nextStyle = normalizeThemeStyle(next.themeStyle);
         const nextPreset = normalizeColorSchemePreset(next.colorSchemePreset);
-        const allowThemeAnim = next.enableAnimations && nextStyle !== "lightweight";
+        const allowThemeAnim = nextStyle !== "lightweight";
         performSmoothThemeSwitch(() => {
           const nextDark =
             next.appearance === "light"
@@ -4336,7 +4214,7 @@ export const App: React.FC = () => {
           applyPaletteToDocument(nextDark, next.themeOption, next.fontScale, nextStyle, nextPreset);
           document.documentElement.classList.toggle(
             "lindo-hide-mascot",
-            Boolean(next.hideMascot) || nextStyle === "lightweight"
+            nextStyle === "lightweight"
           );
           document.documentElement.classList.toggle(
             "lindo-reduce-motion",
@@ -4350,6 +4228,14 @@ export const App: React.FC = () => {
       savePreferencesToRust(next).catch(() => {});
     },
     [preferences, systemPrefersDark]
+  );
+
+  const handleSwitchNetworkMode = useCallback(
+    async (echRoutingMode: EchRoutingModePref) => {
+      updatePreferences({ ...preferencesRef.current, echRoutingMode });
+      markManualRetryIntent();
+    },
+    [updatePreferences]
   );
 
   const handleSelectAppIcon = useCallback(
@@ -4406,10 +4292,7 @@ export const App: React.FC = () => {
       if (isAuthorized && draft.cloudDraftKey) {
         await deleteCloudDraft(draft.cloudDraftKey, draft.cloudSequence ?? 0).catch(() => {});
       }
-      setProfileDeletedDraftNonce((prev) => ({
-        key: draft.canonicalKey,
-        nonce: (prev?.nonce ?? 0) + 1,
-      }));
+      markDraftDeleted(draft.canonicalKey, draft.cloudDraftKey);
       setProfilePreviewDraft((prev) =>
         prev?.canonicalKey === draft.canonicalKey ? null : prev
       );
@@ -4709,7 +4592,7 @@ export const App: React.FC = () => {
     currentTab === "MESSAGES" ? msgTargetFloorHighlight : targetFloorHighlight;
   const activeRightFocusFooter =
     currentTab === "MESSAGES" ? msgTargetFloorFocusFooter : targetFloorFocusFooter;
-  const activeRightNonce = currentTab === "MESSAGES" ? msgJumpNonce : targetJumpNonce;
+  const activeRightNonce = currentTab === "MESSAGES" ? uiSignals.msgJumpSeq : uiSignals.targetJumpSeq;
   const activeRightInlineReply = currentTab === "MESSAGES" ? msgTargetInlineReply : targetInlineReply;
   const activeRightOnlyOp = currentTab === "MESSAGES" ? msgOnlyOp : onlyOpFilter;
 
@@ -4854,7 +4737,7 @@ export const App: React.FC = () => {
                 setMsgTargetFloorFocusFooter(false);
                 setMsgTargetFloorHighlight(true);
                 setMsgTargetFloor(post.postNumber);
-                setMsgJumpNonce((n) => n + 1);
+                requestMsgJump();
               } else {
                 setTargetInlineReply(null);
                 setActiveDetail(editUpdate);
@@ -4862,7 +4745,7 @@ export const App: React.FC = () => {
                 setTargetFloorFocusFooter(false);
                 setTargetFloorHighlight(true);
                 setTargetFloor(post.postNumber);
-                setTargetJumpNonce((n) => n + 1);
+                requestTargetJump();
               }
               return;
             }
@@ -4937,7 +4820,7 @@ export const App: React.FC = () => {
                 setMsgTargetFloorFocusFooter(false);
                 setMsgTargetFloorHighlight(true);
                 setMsgTargetFloor(plan.targetFloor);
-                setMsgJumpNonce((n) => n + 1);
+                requestMsgJump();
               } else {
                 setTargetInlineReply(null);
                 setActiveDetail(participatedDetail);
@@ -4945,7 +4828,7 @@ export const App: React.FC = () => {
                 setTargetFloorFocusFooter(false);
                 setTargetFloorHighlight(true);
                 setTargetFloor(plan.targetFloor);
-                setTargetJumpNonce((n) => n + 1);
+                requestTargetJump();
               }
               return;
             }
@@ -4970,7 +4853,7 @@ export const App: React.FC = () => {
                   setMsgTargetFloorFocusFooter(false);
                   setMsgTargetFloorHighlight(true);
                   setMsgTargetFloor(plan.targetFloor);
-                  setMsgJumpNonce((n) => n + 1);
+                  requestMsgJump();
                 } else {
                   if (activeDetailRef.current?.id !== topicId) return;
                   setTargetInlineReply(null);
@@ -4986,7 +4869,7 @@ export const App: React.FC = () => {
                   setTargetFloorFocusFooter(false);
                   setTargetFloorHighlight(true);
                   setTargetFloor(plan.targetFloor);
-                  setTargetJumpNonce((n) => n + 1);
+                  requestTargetJump();
                 }
               });
           } else if (act === "EDIT" && !post) {
@@ -5014,7 +4897,12 @@ export const App: React.FC = () => {
             });
           }
         }}
-        onTriggerVerify={handleReactiveVerify}
+        onTriggerVerify={(opts) => {
+          void handleTriggerVerify({
+            forceRefresh: opts?.forceRefresh ?? true,
+            source: "page",
+          });
+        }}
       />
     );
   };
@@ -5072,7 +4960,7 @@ export const App: React.FC = () => {
           onPrimaryWebLogin={handlePrimaryWebLogin}
           onBrowserOneClickAuth={handleBrowserOneClickAuth}
           onOpenQrLogin={openQrLoginRedeem}
-          onOpenSavedAccounts={() => openAccountManagement()}
+          onOpenSavedAccounts={openAccountManagement}
           onGuestBrowse={(saved) => {
             setIsGuestMode(true);
             if (!saved) setGlobalNotice("本次可浏览，未能记住选择");
@@ -5111,17 +4999,14 @@ export const App: React.FC = () => {
           <SideRail
             collapsed={sidebarCollapsed}
             onOpenSearch={() => setShowGlobalSearch(true)}
-            onHomeAccountAction={(action) => openAccountManagement(action === "add")}
             navOrder={preferences.navOrder}
             currentTab={currentTab}
-            currentUser={isAuthorized ? currentUser : null}
             isDark={isDark}
             chatUnread={chatUnread}
             unreadCount={messageBadgeCount}
             hasUpdate={Boolean(updateInfo?.hasUpdate)}
             isMacos={platform === "macos"}
             cfAttentionNeeded={cfAttentionNeeded && !cfAttentionDismissed}
-            readingSyncVerifyNeeded={isAuthorized && readingSyncVerifyNeeded && !readingSyncDismissed}
             connectionPending={connectionPending}
             verifyActive={verifyActive}
             pinnedTopics={pinnedTopics}
@@ -5140,24 +5025,20 @@ export const App: React.FC = () => {
             onUnpinTopic={unpinTopic}
             onMovePinnedTopic={movePinnedTopic}
             onTriggerVerify={() => {
-              if (!cfAttentionNeeded && readingSyncVerifyNeeded) {
-                setReadingSyncVerifyNeeded(false);
-                void handleTriggerVerify({ source: "sidebar", forceRefresh: true });
-              } else {
-                void handleTriggerVerify({ source: "sidebar" });
-              }
+              void handleTriggerVerify({ source: "sidebar" });
             }}
-            onJumpToLatestMessage={() => setMessageJumpNonce((n) => n + 1)}
+            onJumpToLatestMessage={() => requestMessageJump()}
             onSelectTab={(tab) => {
               if (tab === currentTab) {
                 if (narrowChat && chatChannel) {
                   setChatChannel(undefined);
+                  requestMessagesTabTap();
                   return;
                 }
                 if (!isWideLayout && narrowShowingReader) {
                   setNarrowShowingReader(false);
                   lastHomeTabClickAtRef.current = 0;
-                  if (tab === "MESSAGES") setMessagesTabTapNonce((n) => n + 1);
+                  if (tab === "MESSAGES") requestMessagesTabTap();
                   return;
                 }
                 if (feedCollapsed) {
@@ -5170,12 +5051,12 @@ export const App: React.FC = () => {
                     setProfilePreviewDraft(null);
                     setNarrowShowingReader(false);
                   } else {
-                    setProfileResetNonce((n) => n + 1);
+                    requestProfileReset();
                   }
                   return;
                 }
                 if (tab === "MESSAGES") {
-                  setMessagesTabTapNonce((n) => n + 1);
+                  requestMessagesTabTap();
                 }
                 if (tab === "HOME") {
                   const now = Date.now();
@@ -5183,7 +5064,7 @@ export const App: React.FC = () => {
                     lastHomeTabClickAtRef.current > 0 &&
                     now - lastHomeTabClickAtRef.current <= 450 &&
                     now - lastHomeDoubleRefreshAtRef.current >= 500;
-                  setHomeFeedScrollToTopNonce((n) => n + 1);
+                  requestHomeFeedScrollToTop();
                   if (isDoubleClick) {
                     lastHomeTabClickAtRef.current = 0;
                     lastHomeDoubleRefreshAtRef.current = now;
@@ -5202,22 +5083,48 @@ export const App: React.FC = () => {
               if (tab === "DISCOVER") setFeedCollapsed(false);
               if (tab === "MESSAGES" && !msgSummary) setFeedCollapsed(false);
               if (tab === "HOME" && !activeSummary) setFeedCollapsed(false);
-              if (preferences.keepOpenTopics && visibleTopic) {
-                const floor = openFloors.current.get(visibleTopic.id);
-                if (floor) {
-                  if (currentTab === "MESSAGES" && isWideLayout) {
-                    setMessageResumeTop(tabViews.get(visibleTopic.id)?.scrollTop);
+              // LD-177: Preserve active reader scrollTop & anchor floor unconditionally on tab switch
+              // (regardless of `keepOpenTopics`), so leaving HOME for PROFILE/DISCOVER/MESSAGES and returning
+              // restores both the Home feed list scrollTop and the active topic reading viewport with zero jump.
+              if (visibleTopic) {
+                const floor =
+                  liveFloorByTopicRef.current.get(visibleTopic.id) ??
+                  openFloors.current.get(visibleTopic.id);
+                const savedTop =
+                  liveScrollTopByTopicRef.current.get(visibleTopic.id) ??
+                  tabViews.get(visibleTopic.id)?.scrollTop;
+                if (currentTab === "MESSAGES" && isWideLayout) {
+                  if (savedTop !== undefined) setMessageResumeTop(savedTop);
+                  if (floor) {
                     setMsgTargetFloor(floor);
                     setMsgTargetFloorHighlight(false);
-                  } else {
-                    setHomeResumeTop(tabViews.get(visibleTopic.id)?.scrollTop);
+                  }
+                } else {
+                  if (savedTop !== undefined) setHomeResumeTop(savedTop);
+                  if (floor) {
                     setTargetFloor(floor);
                     setTargetFloorHighlight(false);
                   }
                 }
               }
+              if (tab === "HOME" && activeSummary) {
+                const homeSavedTop =
+                  liveScrollTopByTopicRef.current.get(activeSummary.id) ??
+                  tabViews.get(activeSummary.id)?.scrollTop;
+                const homeFloor =
+                  liveFloorByTopicRef.current.get(activeSummary.id) ??
+                  openFloors.current.get(activeSummary.id);
+                if (homeSavedTop !== undefined) setHomeResumeTop(homeSavedTop);
+                if (homeFloor) {
+                  setTargetFloor(homeFloor);
+                  setTargetFloorHighlight(false);
+                }
+              }
               setCurrentTab(tab);
               setNarrowShowingReader(false);
+              if (tab === "MESSAGES") {
+                requestMessagesTabTap();
+              }
             }}
             onPublishClick={() => {
               if (!isAuthorized) {
@@ -5243,7 +5150,9 @@ export const App: React.FC = () => {
             channel={chatChannel} onSelect={channel => { setChatChannel(channel); setChatCollapsed(false); }}
             refreshRef={chatRefreshRef} narrow={narrowChat} listCollapsed={feedCollapsed} onToggleList={toggleFeedCollapse}
             obscured={readerCollapsed || Boolean(composerReq || showGlobalSearch || lightboxState || enhancedTopic || showAuthModal || showQrLoginModal || showLogoutConfirm || showCloseAllTabsConfirm || showSiteBadgesModal || inspectedUsername || inspectedBadge || guestPrompt || betaModalInfo || community || feature) || verifyActive}
-            nudgeNonce={notifRefreshNonce}
+            nudgeNonce={uiSignals.notifRefreshSeq}
+            directoryTopNonce={uiSignals.messagesTabTapSeq}
+            onInspectUser={inspectUserFromChat}
             onWeb={openCommunityWeb} onVerify={handleReactiveVerify}
             verifyNeeded={cfAttentionNeeded} lastVerifiedAtMs={lastVerifiedAtMs}
           >
@@ -5266,6 +5175,13 @@ export const App: React.FC = () => {
                 isAuthorized={isAuthorized}
                 isDark={isDark}
                 currentUser={currentUser}
+                profileBadges={profileBadges}
+                profileBadgesLoading={
+                  isAuthorized &&
+                  Boolean(currentUser?.username?.trim()) &&
+                  profileBadges.length === 0 &&
+                  (profileBadgesLoading || profileBadgesAttemptedOwner !== (currentUser?.username?.trim() || ""))
+                }
                 savedAccounts={savedAccounts}
                 preferences={preferences}
                 readFloors={readFloors}
@@ -5282,7 +5198,7 @@ export const App: React.FC = () => {
                     PROFILE_GUEST_LOGIN_PROMPT.subtitle
                   )
                 }
-                onOpenAuthSheet={() => openAccountManagement()}
+                onOpenAuthSheet={openAccountManagement}
                 onOpenQrLoginSheet={() => {
                   setQrLoginInitialMode(isAuthorized ? "generate" : "redeem");
                   setShowQrLoginModal(true);
@@ -5297,13 +5213,13 @@ export const App: React.FC = () => {
                     return;
                   }
                   setHomeReaderHistory([]);
-                  openTopicById(tid, title, floor, true, false, { newTab: opts?.newTab });
+                  openTopicById(tid, title, floor, Boolean(floor && floor > 0), false, { newTab: opts?.newTab });
                 }}
                 onOpenWorkbench={(section, opts) => {
                   setProfileWorkbench(section);
                   if (opts?.activityFilter) {
                     setProfileWorkbenchActivityFilter(opts.activityFilter);
-                    setProfileWorkbenchActivityNonce((n) => n + 1);
+                    requestProfileWorkbenchActivity();
                   }
                   setProfilePreviewDraft(null);
                   setNarrowShowingReader(false);
@@ -5346,13 +5262,12 @@ export const App: React.FC = () => {
                 }}
                 openSheetRequest={profileOpenRequest}
                 onConsumeOpenSheetRequest={() => setProfileOpenRequest(null)}
-                resetNonce={profileResetNonce}
+                resetNonce={uiSignals.profileResetSeq}
                 lastVerifiedAtMs={lastVerifiedAtMs}
                 onTriggerVerify={handleReactiveVerify}
               />
             ) : isWideLayout || currentTab === "DISCOVER" || viewingChat ? (
               (() => {
-                const railWidthPx = activeRailWidthPx;
                 const workspaceWidthPx = activeWorkspaceWidthPx;
                 const safeSplitFraction = sanitizeSplitFraction(preferences.splitFraction);
                 const splitFractionPct = Math.round(safeSplitFraction * 1000) / 10;
@@ -5447,12 +5362,14 @@ export const App: React.FC = () => {
                       }}
                       lastVerifiedAtMs={lastVerifiedAtMs}
                       onTriggerVerify={handleReactiveVerify}
-                      manualRefreshNonce={discoverManualRefreshNonce}
+                      manualRefreshNonce={uiSignals.discoverManualRefreshSeq}
                       onRefreshStateChange={setDiscoverRefreshState}
                     />
                   ) : currentTab === "MESSAGES" ? (
                     <MessagesView
                       key={currentUser?.username ?? "guest"}
+                      echRoutingMode={preferences.echRoutingMode}
+                      onSwitchNetworkMode={handleSwitchNetworkMode}
                       isAuthorized={isAuthorized}
                       isDark={isDark}
                       currentUser={currentUser}
@@ -5461,11 +5378,14 @@ export const App: React.FC = () => {
                       pmUnreadCount={privateMessages}
                       chatUnread={chatUnread}
                       chatUnreadCount={chatUnreadCount}
-                      pmRefreshNonce={pmRefreshNonce}
-                      notifRefreshNonce={notifRefreshNonce}
-                      tabActivateNonce={messagesTabTapNonce}
-                      jumpNonce={messageJumpNonce}
-                      manualRefreshNonce={messagesManualRefreshNonce}
+                      pmRefreshNonce={uiSignals.pmRefreshSeq}
+                      notifRefreshNonce={uiSignals.notifRefreshSeq}
+                      tabActivateNonce={uiSignals.messagesTabTapSeq}
+                      jumpNonce={uiSignals.messageJumpSeq}
+                      manualRefreshNonce={uiSignals.messagesManualRefreshSeq}
+                      requestedSubTab={requestedMessagesSubTab}
+                      onConsumeRequestedSubTab={() => setRequestedMessagesSubTab(null)}
+                      onActiveSubTabChange={setMessagesActiveSubTab}
                       onRefreshStateChange={setMessagesRefreshState}
                       initialComposeRecipient={pendingPmRecipient}
                       onConsumeInitialRecipient={() => setPendingPmRecipient(null)}
@@ -5480,7 +5400,7 @@ export const App: React.FC = () => {
                           return;
                         }
                         setMsgReaderHistory([]);
-                        openMessageTopicById(tid, title, postNum, true, Boolean(opts?.focusFooter));
+                        openMessageTopicById(tid, title, postNum, Boolean(postNum && postNum > 0), Boolean(opts?.focusFooter));
                       }}
                       onInspectUser={(uname) => setInspectedUsername(uname)}
                       onInspectBadge={(b) => setInspectedBadge(b)}
@@ -5505,7 +5425,7 @@ export const App: React.FC = () => {
                       key={`workbench:${currentUser?.username ?? "guest"}`}
                       section={profileWorkbench}
                       initialActivityFilter={profileWorkbenchActivityFilter}
-                      activityRequestNonce={profileWorkbenchActivityNonce}
+                      activityRequestNonce={uiSignals.profileWorkbenchActivitySeq}
                       isAuthorized={isAuthorized}
                       currentUser={currentUser}
                       readFloors={readFloors}
@@ -5560,13 +5480,16 @@ export const App: React.FC = () => {
                       }}
                       onTriggerVerify={handleReactiveVerify}
                       onToggleReaderCollapse={toggleReaderCollapse}
-                      externalDeletedDraftNonce={profileDeletedDraftNonce}
+                      externalDeletedDraftNonce={externalDeletedDraftNonce}
                     />
                   ) : (
                     <HomeFeedPane
                       networkSettings={<NetworkRoutingSetting mode={preferences.echRoutingMode}
                         onSelect={(echRoutingMode) => updatePreferences({ ...preferences, echRoutingMode })} />}
-                      scrollToTopNonce={homeFeedScrollToTopNonce}
+                      echRoutingMode={preferences.echRoutingMode}
+                      onSwitchNetworkMode={handleSwitchNetworkMode}
+                      scrollToTopNonce={uiSignals.homeFeedScrollToTopSeq}
+                      savedScrollTopRef={homeFeedScrollTopRef}
                       showHomeMotto={preferences.showHomeMotto}
                       topics={topics}
                       categories={categories}
@@ -5744,6 +5667,8 @@ export const App: React.FC = () => {
                       <>
                     {renderOpenTopics(activeRightSummary?.id, true)}
                     <TopicReaderPane
+                      echRoutingMode={preferences.echRoutingMode}
+                      onSwitchNetworkMode={handleSwitchNetworkMode}
                       winCaptionInset={winReaderNeedsInset}
                       isWideReader={isWideLayout}
                       readerFontFamily={preferences.readerFontFamily}
@@ -5765,7 +5690,7 @@ export const App: React.FC = () => {
                         preferences.themeStyle !== "lightweight"
                       }
                       compactAdjacentReplyQuote={preferences.compactAdjacentReplyQuote !== false}
-                      onViewportFloor={preferences.keepOpenTopics || positionOwner ? rememberOpenFloor : undefined}
+                      onViewportFloor={rememberOpenFloor}
                       onViewportScroll={rememberTabScroll}
                       resumeScrollTop={viewingMessage ? messageResumeTop : homeResumeTop}
                       pauseLiveUpdates={pauseTimings || Boolean(composerReq || guestPrompt) || showAuthModal || showQrLoginModal || authCompleting || switchingBusy}
@@ -5777,7 +5702,7 @@ export const App: React.FC = () => {
                         currentTab === "MESSAGES" ? msgFilterLoading : readerFilterLoading
                       }
                       filterSettledNonce={
-                        currentTab === "MESSAGES" ? msgFilterSettledNonce : filterSettledNonce
+                        currentTab === "MESSAGES" ? uiSignals.msgFilterSettledSeq : uiSignals.filterSettledSeq
                       }
                       errorMessage={activeRightError}
                       errorIsChallenge429={
@@ -5892,7 +5817,7 @@ export const App: React.FC = () => {
                       onSelectCategory={handleSelectCategoryFromReader}
                       onSelectTag={handleSelectTagFromReader}
                       onOpenInAppUrl={handleOpenInAppUrl}
-                      onPmArchiveChanged={() => setPmRefreshNonce((n) => n + 1)}
+                      onPmArchiveChanged={() => requestPmRefresh()}
                       onRequestGuestLogin={requestGuestLogin}
                       onTriggerVerify={handleReactiveVerify}
                       cfAttentionNeeded={cfAttentionNeeded && !cfAttentionDismissed}
@@ -5910,6 +5835,8 @@ export const App: React.FC = () => {
             ) : currentTab === "MESSAGES" ? (
               <MessagesView
                 key={currentUser?.username ?? "guest"}
+                echRoutingMode={preferences.echRoutingMode}
+                onSwitchNetworkMode={handleSwitchNetworkMode}
                 isAuthorized={isAuthorized}
                 isDark={isDark}
                 currentUser={currentUser}
@@ -5918,11 +5845,14 @@ export const App: React.FC = () => {
                 pmUnreadCount={privateMessages}
                 chatUnread={chatUnread}
                 chatUnreadCount={chatUnreadCount}
-                pmRefreshNonce={pmRefreshNonce}
-                notifRefreshNonce={notifRefreshNonce}
-                tabActivateNonce={messagesTabTapNonce}
-                jumpNonce={messageJumpNonce}
-                manualRefreshNonce={messagesManualRefreshNonce}
+                pmRefreshNonce={uiSignals.pmRefreshSeq}
+                notifRefreshNonce={uiSignals.notifRefreshSeq}
+                tabActivateNonce={uiSignals.messagesTabTapSeq}
+                jumpNonce={uiSignals.messageJumpSeq}
+                manualRefreshNonce={uiSignals.messagesManualRefreshSeq}
+                requestedSubTab={requestedMessagesSubTab}
+                onConsumeRequestedSubTab={() => setRequestedMessagesSubTab(null)}
+                onActiveSubTabChange={setMessagesActiveSubTab}
                 onRefreshStateChange={setMessagesRefreshState}
                 initialComposeRecipient={pendingPmRecipient}
                 onConsumeInitialRecipient={() => setPendingPmRecipient(null)}
@@ -5937,7 +5867,7 @@ export const App: React.FC = () => {
                     return;
                   }
                   setHomeReaderHistory([]);
-                  openTopicById(tid, title, postNum, true, Boolean(opts?.focusFooter));
+                  openTopicById(tid, title, postNum, Boolean(postNum && postNum > 0), Boolean(opts?.focusFooter));
                 }}
                 onInspectUser={(uname) => setInspectedUsername(uname)}
                 onInspectBadge={(b) => setInspectedBadge(b)}
@@ -5958,7 +5888,7 @@ export const App: React.FC = () => {
                 key={`workbench-narrow:${currentUser?.username ?? "guest"}`}
                 section={profileWorkbench}
                 initialActivityFilter={profileWorkbenchActivityFilter}
-                activityRequestNonce={profileWorkbenchActivityNonce}
+                activityRequestNonce={uiSignals.profileWorkbenchActivitySeq}
                 isAuthorized={isAuthorized}
                 currentUser={currentUser}
                 readFloors={readFloors}
@@ -6007,11 +5937,12 @@ export const App: React.FC = () => {
                   void syncFromRustState();
                 }}
                 onTriggerVerify={handleReactiveVerify}
-                externalDeletedDraftNonce={profileDeletedDraftNonce}
+                externalDeletedDraftNonce={externalDeletedDraftNonce}
               />
             ) : (
               <HomeFeedPane
-                scrollToTopNonce={homeFeedScrollToTopNonce}
+                scrollToTopNonce={uiSignals.homeFeedScrollToTopSeq}
+                savedScrollTopRef={homeFeedScrollTopRef}
                 openTopicBar={renderOpenTopics()}
                 showHomeMotto={preferences.showHomeMotto}
                 topics={topics}
@@ -6033,6 +5964,8 @@ export const App: React.FC = () => {
                 errorMessage={feedError}
                 networkSettings={<NetworkRoutingSetting mode={preferences.echRoutingMode}
                   onSelect={(echRoutingMode) => updatePreferences({ ...preferences, echRoutingMode })} />}
+                echRoutingMode={preferences.echRoutingMode}
+                onSwitchNetworkMode={handleSwitchNetworkMode}
                 errorIsChallenge429={feedErrorIsChallenge429}
                 retryAt={feedRetryAt}
                 loadMoreError={loadMoreError}
@@ -6098,6 +6031,8 @@ export const App: React.FC = () => {
               >
                 {renderOpenTopics(activeSummary.id, true)}
                 <TopicReaderPane
+                  echRoutingMode={preferences.echRoutingMode}
+                  onSwitchNetworkMode={handleSwitchNetworkMode}
                   winCaptionInset={!hasOpenTopicBar}
                   isWideReader={false}
                   readerFontFamily={preferences.readerFontFamily}
@@ -6119,7 +6054,7 @@ export const App: React.FC = () => {
                     preferences.themeStyle !== "lightweight"
                   }
                   compactAdjacentReplyQuote={preferences.compactAdjacentReplyQuote !== false}
-                  onViewportFloor={preferences.keepOpenTopics || positionOwner ? rememberOpenFloor : undefined}
+                  onViewportFloor={rememberOpenFloor}
                   onViewportScroll={rememberTabScroll}
                   resumeScrollTop={homeResumeTop}
                   pauseLiveUpdates={pauseTimings || Boolean(composerReq || guestPrompt) || showAuthModal || showQrLoginModal || authCompleting || switchingBusy}
@@ -6128,14 +6063,14 @@ export const App: React.FC = () => {
                   detail={activeDetail}
                   isLoading={readerLoading}
                   isFilterSwitching={readerFilterLoading}
-                  filterSettledNonce={filterSettledNonce}
+                  filterSettledNonce={uiSignals.filterSettledSeq}
                   errorMessage={readerError}
                   errorIsChallenge429={readerErrorIsChallenge429}
                   retryAt={readerRetryAt}
                   targetFloor={targetFloor}
                   highlightTargetFloor={targetFloorHighlight}
                   focusTargetFooter={targetFloorFocusFooter}
-                  targetJumpNonce={targetJumpNonce}
+                  targetJumpNonce={uiSignals.targetJumpSeq}
                   targetInlineReply={targetInlineReply}
                   onlyOpFilter={onlyOpFilter}
                   summaryFilter={summaryFilter}
@@ -6190,7 +6125,7 @@ export const App: React.FC = () => {
                   onSelectCategory={handleSelectCategoryFromReader}
                   onSelectTag={handleSelectTagFromReader}
                   onOpenInAppUrl={handleOpenInAppUrl}
-                  onPmArchiveChanged={() => setPmRefreshNonce((n) => n + 1)}
+                  onPmArchiveChanged={() => requestPmRefresh()}
                   onRequestGuestLogin={requestGuestLogin}
                   onTriggerVerify={handleReactiveVerify}
                   cfAttentionNeeded={cfAttentionNeeded && !cfAttentionDismissed}
@@ -6239,7 +6174,7 @@ export const App: React.FC = () => {
               let floatingFailed = Boolean(feedError);
               let floatingResetKey: string | number = `home-feed-${currentSort}-${selectedCategoryId ?? "all"}-${selectedTag ?? ""}`;
               let handleFloatingRefresh = () => {
-                setHomeFeedScrollToTopNonce((n) => n + 1);
+                requestHomeFeedScrollToTop();
                 markManualRetryIntent();
                 if (pendingNewCount > 0) {
                   applyPendingNewTopicsNow();
@@ -6283,7 +6218,7 @@ export const App: React.FC = () => {
                 floatingResetKey = "discover";
                 handleFloatingRefresh = () => {
                   markManualRetryIntent();
-                  setDiscoverManualRefreshNonce((n) => n + 1);
+                  requestDiscoverManualRefresh();
                 };
               } else if (currentTab === "MESSAGES") {
                 targetLabel = "刷新消息列表";
@@ -6292,7 +6227,7 @@ export const App: React.FC = () => {
                 floatingResetKey = "messages";
                 handleFloatingRefresh = () => {
                   markManualRetryIntent();
-                  setMessagesManualRefreshNonce((n) => n + 1);
+                  requestMessagesManualRefresh();
                 };
               }
 
@@ -6393,7 +6328,7 @@ export const App: React.FC = () => {
           onPrimaryWebLogin={handlePrimaryWebLogin}
           onBrowserOneClickAuth={handleBrowserOneClickAuth}
           onOpenQrLogin={openQrLoginRedeem}
-          onOpenSavedAccounts={savedAccounts.length > 0 ? () => openAccountManagement() : undefined}
+          onOpenSavedAccounts={savedAccounts.length > 0 ? openAccountManagement : undefined}
           onDismiss={() => {guestTarget.current=undefined; setGuestPrompt(null);}}
         />
       )}
@@ -6437,12 +6372,16 @@ export const App: React.FC = () => {
       {/* 跨端登录二维码弹窗 */}
       {showQrLoginModal && (
         <QrLoginModal
-          key={`${qrLoginInitialMode}-${isAuthorized}-${currentUser?.username}`}
+          key={`${qrLoginInitialMode}-${isAuthorized}-${currentUser?.username}-${qrDeepLinkPrefill?.uri ?? ""}`}
           isAuthorized={isAuthorized}
           isDark={isDark}
           currentUser={currentUser}
           initialMode={qrLoginInitialMode}
+          initialToken={qrDeepLinkPrefill?.uri}
+          deepLinkUsername={qrDeepLinkPrefill?.username}
           onImported={async () => {
+            setQrDeepLinkPrefill(null);
+            void invoke("clear_pending_qr_deeplink").catch(() => {});
             if (browserAuthWatchdogRef.current) {
               clearTimeout(browserAuthWatchdogRef.current);
               browserAuthWatchdogRef.current = null;
@@ -6453,6 +6392,8 @@ export const App: React.FC = () => {
             guestTarget.current = undefined;
             setShowQrLoginModal(false);
             setQrLoginInitialMode(undefined);
+            setQrDeepLinkPrefill(null);
+            void invoke("clear_pending_qr_deeplink").catch(() => {});
           }}
         />
       )}
@@ -6559,7 +6500,7 @@ export const App: React.FC = () => {
             setNarrowShowingReader(false);
             setCurrentTab("MESSAGES");
           }}
-          onStartChat={handleStartDirectChat}
+          onStartChat={inspectedUserHideChat ? undefined : handleStartDirectChat}
           onOpenTopic={(tid, title, floor) => {
             // 用户名片内打开话题：开启增强阅读时关闭名片并改用增强阅读弹窗。
             if (preferencesRef.current.enhanceReading === true) {
@@ -6578,6 +6519,7 @@ export const App: React.FC = () => {
             setInspectedUsername(null);
             requestGuestLogin(title, subtitle, target);
           }}
+          onNotify={(msg) => setGlobalNotice(msg)}
           onClose={() => setInspectedUsername(null)}
         />
       )}
@@ -6679,7 +6621,7 @@ export const App: React.FC = () => {
             setCurrentTab("PROFILE");
             setProfileWorkbench("activity");
             setProfileWorkbenchActivityFilter("pending");
-            setProfileWorkbenchActivityNonce((n) => n + 1);
+            requestProfileWorkbenchActivity();
             setProfilePreviewDraft(null);
             setFeedCollapsed(false);
             setProfileReaderCollapsed(false);
@@ -6693,6 +6635,12 @@ export const App: React.FC = () => {
           key={`${enhancedTopic.topicId}:${enhancedTopic.nonce}`}
           topicId={enhancedTopic.topicId}
           initialPostNumber={enhancedTopic.targetPostNumber ?? null}
+          rememberedFloor={
+            preferences.rememberReadingFloor !== false
+              ? (positions.get(enhancedTopic.topicId) ?? null)
+              : null
+          }
+          onViewportFloor={rememberOpenFloor}
           fallbackTitle={enhancedTopic.title}
           currentUser={currentUser}
           isAuthorized={isAuthorized}
@@ -6736,258 +6684,59 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* 4 档渐进式安全校验轻胶囊 / 窄屏或欢迎页安全确认入口（宽屏主界面已整合至 SideRail 盾牌指示器，避免双重提示） */}
-      {(!inMainApp || !isWideLayout) &&
-        (verification.pillVisible ||
-          (inMainApp &&
-            cfAttentionNeeded &&
-            !cfAttentionDismissed &&
-            (Boolean(composerReq) ||
-              !narrowShowingReader ||
-              !activeSummary))) &&
-        !authCompleting &&
-        !switchingBusy && (
-          <div className="fixed bottom-5 right-5 z-[45] flex items-center gap-1.5">
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
-                if (verification.pillVisible) dispatchVerification({ type: "hidePill" });
-                void handleTriggerVerify({ source: "pill" });
-              }}
-              title="点击展开安全确认面板"
-              className="lindo-interactive group flex items-center gap-2 rounded-full px-3.5 py-1.5 shadow-lg transition-[background-color,color,border-color,opacity] duration-150 cursor-pointer"
-              style={{
-                backgroundColor: "color-mix(in srgb, var(--card-surface) 92%, transparent)",
-                backdropFilter: "blur(12px)",
-                WebkitBackdropFilter: "blur(12px)",
-                border: "0.5px solid var(--hairline)",
-                color: "var(--ink-primary)",
-              }}
-            >
-              {verification.pillVisible ? (
-                <span
-                  className="h-2 w-2 rounded-full animate-pulse shrink-0"
-                  style={{ backgroundColor: "var(--brand-gold)" }}
-                />
-              ) : (
-                <LinDoIcons.ShieldCheck
-                  size={13.5}
-                  className="shrink-0"
-                  style={{ color: "var(--brand-gold)" }}
-                />
-              )}
-              <span className="text-[12px] font-medium" style={{ color: "var(--ink-primary)" }}>
-                {verification.pillVisible ? "安全校验中…" : "连接需安全确认 · 去验证"}
-              </span>
-              <LinDoIcons.ChevronRight
-                size={12.5}
-                className="opacity-65 group-hover:opacity-100 transition-opacity"
-                style={{ color: "var(--ink-tertiary)" }}
-              />
-            </button>
-            {!verification.pillVisible && inMainApp && (
-              <button
-                type="button"
-                data-testid="verify-pill-refresh-btn"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  markManualRetryIntent();
-                  dispatchVerification({ type: "attention", needed: false });
-                  setCfAttentionDismissed(false);
-                  if (currentTab === "MESSAGES" && msgSummary) {
-                    void openMessageTopic(msgSummary, {
-                      floor: msgTargetFloor,
-                      inPlace: true,
-                      onlyOp: msgOnlyOp,
-                      summary: msgSummaryFilter,
-                      forceRefresh: true,
-                    });
-                    return;
-                  }
-                  if (activeSummary && (isWideLayout || narrowShowingReader)) {
-                    void openTopic(activeSummary, {
-                      floor: targetFloor,
-                      inPlace: true,
-                      onlyOp: onlyOpFilter,
-                      summary: summaryFilter,
-                      forceRefresh: true,
-                      trackVisit: false,
-                    });
-                  }
-                  if (homeFeedVisible || !activeSummary) {
-                    void loadFeed({ reason: "manual" });
-                  }
-                }}
-                aria-label="直接刷新重试"
-                title="直接刷新重试（误判时可跳过验证）"
-                className="lindo-interactive flex h-[31px] w-[31px] items-center justify-center rounded-full shadow-lg transition-[background-color,color,border-color,opacity] duration-150 cursor-pointer hover:opacity-90"
-                style={{
-                  backgroundColor: "color-mix(in srgb, var(--card-surface) 92%, transparent)",
-                  backdropFilter: "blur(12px)",
-                  WebkitBackdropFilter: "blur(12px)",
-                  border: "0.5px solid var(--hairline)",
-                  color: "var(--ink-secondary)",
-                }}
-              >
-                <LinDoIcons.Refresh size={13.5} />
-              </button>
-            )}
-          </div>
-        )}
-
-      {/* 仅阅读计数连续硬挑战时的非打断轻胶囊（不触发全局后台暂停） */}
-      {inMainApp &&
-        !isWideLayout &&
-        isAuthorized &&
-        readingSyncVerifyNeeded &&
-        !readingSyncDismissed &&
-        !cfAttentionNeeded &&
-        !verification.pillVisible &&
-        !authCompleting &&
-        !switchingBusy && (
-          <div className="fixed bottom-5 right-5 z-[45] flex items-center gap-1.5">
-            <button
-              type="button"
-              data-testid="reading-sync-verify-pill"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
-                setReadingSyncVerifyNeeded(false);
-                void handleTriggerVerify({ source: "pill", forceRefresh: true });
-              }}
-              title="阅读计数同步受阻，点击刷新安全确认"
-              className="lindo-interactive group flex w-max whitespace-nowrap items-center gap-2 rounded-full px-3.5 py-1.5 shadow-lg transition-[background-color,color,border-color,opacity] duration-150 cursor-pointer"
-              style={{
-                backgroundColor: "color-mix(in srgb, var(--card-surface) 92%, transparent)",
-                backdropFilter: "blur(12px)",
-                WebkitBackdropFilter: "blur(12px)",
-                border: "0.5px solid var(--hairline)",
-                color: "var(--ink-primary)",
-              }}
-            >
-              <span
-                className="h-2 w-2 rounded-full shrink-0"
-                style={{ backgroundColor: "var(--brand-gold)" }}
-              />
-              <span className="text-[12px] font-medium" style={{ color: "var(--ink-primary)" }}>
-                阅读计数受阻 · 去验证
-              </span>
-              <LinDoIcons.ChevronRight
-                size={12.5}
-                className="opacity-65 group-hover:opacity-100 transition-opacity"
-                style={{ color: "var(--ink-tertiary)" }}
-              />
-            </button>
-            <button
-              type="button"
-              data-testid="reading-sync-verify-dismiss"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => setReadingSyncDismissed(true)}
-              aria-label="忽略阅读计数提示"
-              className="lindo-interactive flex h-[31px] w-[31px] items-center justify-center rounded-full shadow-lg transition-[background-color,color,border-color,opacity] duration-150 cursor-pointer hover:opacity-90"
-              style={{
-                backgroundColor: "color-mix(in srgb, var(--card-surface) 92%, transparent)",
-                backdropFilter: "blur(12px)",
-                WebkitBackdropFilter: "blur(12px)",
-                border: "0.5px solid var(--hairline)",
-                color: "var(--ink-secondary)",
-              }}
-            >
-              <LinDoIcons.Close size={13.5} />
-            </button>
-          </div>
-        )}
-
-      {/* 验证/登录/OTP 窗口检测到验证码连接被阻断时的极简救援条 */}
-      {siteWindowRescue?.visible &&
-        typeof document !== "undefined" &&
-        createPortal(
-          <div
-            data-testid="site-window-rescue-card"
-            className="fixed bottom-16 right-5 z-[60] flex max-w-[calc(100vw-2.5rem)] items-center gap-2.5 rounded-full py-2 pl-3.5 pr-2 shadow-2xl"
-            style={{
-              backgroundColor: "color-mix(in srgb, var(--card-surface) 97%, transparent)",
-              backdropFilter: "blur(16px)",
-              WebkitBackdropFilter: "blur(16px)",
-              border: "0.5px solid var(--hairline)",
-              color: "var(--ink-primary)",
-            }}
-          >
-            <LinDoIcons.ShieldCheck
-              size={15}
-              className="shrink-0"
-              style={{ color: "var(--brand-gold)" }}
-            />
-            <span className="min-w-0 text-[12.2px] font-medium leading-snug">
-              {siteWindowRescue.reason === "challenge_loop"
-                ? siteWindowRescue.vpnYielded
-                  ? "验证反复跳转，可切换代理为全局模式重试"
-                  : siteWindowRescue.canForceDirect
-                    ? "验证反复跳转，可切换内置直连重试"
-                    : "验证反复跳转"
-                : siteWindowRescue.vpnYielded
-                  ? "验证码加载受阻，可切换代理为全局模式重试"
-                  : "验证码加载受阻"}
-            </span>
-            {siteWindowRescue.canForceDirect && (
-              <button
-                type="button"
-                data-testid="site-window-rescue-force-direct-btn"
-                disabled={rescueSwitching}
-                onClick={() => {
-                  setRescueSwitching(true);
-                  void switchToForceDirectAndRetrySiteWindow()
-                    .then((snap) => {
-                      setPreferences((prev) => ({ ...prev, echRoutingMode: "ech_force_direct" }));
-                      if (!snap?.vpnYielded) {
-                        setSiteWindowRescue(null);
-                        setGlobalNotice("已切换内置直连");
-                      } else {
-                        setSiteWindowRescue((prev) =>
-                          prev ? { ...prev, canForceDirect: false, vpnYielded: true } : prev
-                        );
-                      }
-                    })
-                    .catch((err) => {
-                      setGlobalNotice(extractTauriErrorMessage(err, "切换内置直连失败，请重试"));
-                    })
-                    .finally(() => setRescueSwitching(false));
-                }}
-                className="lindo-interactive shrink-0 whitespace-nowrap w-max rounded-full px-2.5 py-1 text-[11.6px] font-semibold cursor-pointer disabled:opacity-60"
-                style={{
-                  backgroundColor: "var(--accent)",
-                  color: "var(--on-accent, #111318)",
-                }}
-              >
-                {rescueSwitching ? "切换中…" : "切换内置直连"}
-              </button>
-            )}
-            <button
-              type="button"
-              aria-label="关闭提示"
-              onClick={() => setSiteWindowRescue(null)}
-              className="lindo-interactive flex h-6 w-6 shrink-0 items-center justify-center rounded-full cursor-pointer"
-              style={{ color: "var(--ink-tertiary)" }}
-            >
-              <LinDoIcons.Close size={13} />
-            </button>
-          </div>,
-          document.body
-        )}
-
-      {/* 全局通知 Toast */}
-      {globalNotice && (
-        <div
-          className="pointer-events-none fixed bottom-7 left-1/2 z-50 -translate-x-1/2 rounded-full px-4 py-1.5 text-[12.8px] font-medium shadow-xl"
-          style={{
-            backgroundColor: "var(--subtle-surface)",
-            border: "0.5px solid var(--hairline)",
-            color: "var(--ink-primary)",
-          }}
-        >
-          {globalNotice}
-        </div>
-      )}
+      <ReadingSyncVerifyPill
+        inMainApp={inMainApp}
+        isWideLayout={isWideLayout && !sidebarCollapsed}
+        isMacos={isMacos}
+        pillVisible={verification.pillVisible}
+        cfAttentionNeeded={cfAttentionNeeded}
+        cfAttentionDismissed={cfAttentionDismissed}
+        composerOpen={Boolean(composerReq)}
+        narrowShowingReader={narrowShowingReader}
+        hasActiveSummary={Boolean(activeSummary)}
+        authCompleting={authCompleting}
+        switchingBusy={switchingBusy}
+        siteWindowRescue={siteWindowRescue}
+        rescueSwitching={rescueSwitching}
+        globalNotice={globalNotice}
+        onHidePill={() => dispatchVerification({ type: "hidePill" })}
+        onTriggerVerify={(opts) => {
+          void handleTriggerVerify(opts);
+        }}
+        onClearAttention={() => {
+          dispatchVerification({ type: "attention", needed: false });
+          setCfAttentionDismissed(false);
+        }}
+        onDirectRetry={() => {
+          if (currentTab === "MESSAGES" && msgSummary) {
+            void openMessageTopic(msgSummary, {
+              floor: msgTargetFloor,
+              inPlace: true,
+              onlyOp: msgOnlyOp,
+              summary: msgSummaryFilter,
+              forceRefresh: true,
+            });
+            return;
+          }
+          if (activeSummary && (isWideLayout || narrowShowingReader)) {
+            void openTopic(activeSummary, {
+              floor: targetFloor,
+              inPlace: true,
+              onlyOp: onlyOpFilter,
+              summary: summaryFilter,
+              forceRefresh: true,
+              trackVisit: false,
+            });
+          }
+          if (homeFeedVisible || !activeSummary) {
+            void loadFeed({ reason: "manual" });
+          }
+        }}
+        onSetRescueSwitching={setRescueSwitching}
+        onSetSiteWindowRescue={setSiteWindowRescue}
+        onSetPreferences={setPreferences}
+        onSetGlobalNotice={setGlobalNotice}
+      />
     </div>
     </DesktopAppIconProvider>
     </UiVisualModeProvider>

@@ -1,0 +1,6 @@
+{
+  "layered-image": {
+    "background": "$media:icon_bg_emblem_ceramic",
+    "foreground": "$media:icon_fg_emblem_ceramic"
+  }
+}

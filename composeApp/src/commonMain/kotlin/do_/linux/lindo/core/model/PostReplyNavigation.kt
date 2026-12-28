@@ -485,8 +485,10 @@ fun mergeInlineReplyPosts(
         .sortedBy { it.postNumber }
 
 /**
- * Determines whether a leaf reply floor should be hidden from the top-level post stream
- * because its loaded parent floor (#2+) currently displays it inside an expanded inline-reply block.
+ * LD-215 + LD-226 hard invariant:
+ * In both pure v1 Classic Nested Replies (`flatPostStreamLayout = false`) and Flat Timeline
+ * (`flatPostStreamLayout = true`), top-level floors are NEVER removed or hidden from the main
+ * post stream after inline reply expansion or async `/posts/{id}/replies.json` hydration.
  */
 fun shouldHideInlinedChildFloor(
     post: PostItemModel,
@@ -496,17 +498,7 @@ fun shouldHideInlinedChildFloor(
     parentPostByFloor: Map<Int, PostItemModel>,
     localChildCountByFloor: Map<Int, Int>,
     renderedInlineReplyIdsByParent: Map<Int, Set<Int>>,
-    activeJumpFloors: Set<Int>
-): Boolean {
-    if (flatPostStreamLayout || filtered) return false
-    if (post.isSmallAction) return false
-    val parentFloor = post.replyToPostNumber ?: return false
-    if (parentFloor <= 1) return false
-    if (post.replyCount > 0 || (localChildCountByFloor[post.postNumber] ?: 0) > 0) return false
-    if (post.postNumber in activeJumpFloors) return false
-    val parent = parentPostByFloor[parentFloor] ?: return false
-    if (parent.id !in expandedParentIds) return false
-    val inlineIds = renderedInlineReplyIdsByParent[parent.id] ?: return false
-    return post.id in inlineIds
-}
+    activeJumpFloors: Set<Int>,
+    pinnedVisibleLeafIds: Set<Int> = emptySet()
+): Boolean = false
 

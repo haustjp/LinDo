@@ -42,10 +42,22 @@ pub const ECH_CACHE_MAX_STALE: Duration = Duration::from_secs(24 * 60 * 60);
 /// Minimum spacing between background ECH bootstrap refresh attempts, so a DoH outage while
 /// serving stale data does not turn every forum request into a fresh DoH fan-out.
 const ECH_BACKGROUND_REFRESH_MIN_INTERVAL: Duration = Duration::from_secs(15);
+/// Minimum fresh cache TTL for TLS-verified Cloudflare-zone tunnel hosts (e.g.
+/// `challenges.cloudflare.com`, whose authoritative DNS TTL is often ~60s). Failed tunnels
+/// still rotate/evict immediately via `rotate_host_cache_ip`, and `network_gen` bumps flush it.
+const HOST_CACHE_CF_MIN_TTL_SECS: u32 = 300;
+/// Stale-while-revalidate window for TLS-verified Cloudflare-zone tunnel hosts on the same
+/// `network_gen` so opening verification after an idle gap serves in 0ms while refreshing async.
+const HOST_CACHE_MAX_STALE: Duration = Duration::from_secs(30 * 60);
+const HOST_BACKGROUND_REFRESH_MIN_INTERVAL: Duration = Duration::from_secs(15);
 /// Cache lifetime for a Cloudflare-zone tunnel answer whose plain-SNI TLS probes all failed.
 /// Re-probing every 15 s fired six non-browser ClientHellos at the very endpoint the WebView's
 /// Turnstile was trying to reach; failed tunnels still rotate/evict via `rotate_host_cache_ip`.
 const UNVERIFIED_CF_HOST_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+/// Short negative-cache TTL for authoritative `NXDOMAIN` answers (e.g. Cloudflare transient
+/// challenge shards like `brunhild.challenges.cloudflare.com`) so repeated subresource attempts
+/// fail fast in <1ms instead of re-burning multi-second DoH timeouts.
+const NXDOMAIN_HOST_CACHE_TTL: Duration = Duration::from_secs(60);
 pub const CHALLENGE_DEGRADED_STICKY_IP_TTL: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Clone, Copy)]
@@ -90,6 +102,7 @@ const DOH_UPSTREAMS: &[DohUpstream] = &[
 
 #[derive(Debug, Clone, Default)]
 pub struct ParsedDnsResponse {
+    pub rcode: u8,
     pub ipv4: Vec<Ipv4Addr>,
     pub ech_configs: Vec<Vec<u8>>,
     pub ipv4_hints: Vec<Ipv4Addr>,
@@ -118,6 +131,27 @@ struct HostCacheEntry {
     ips: Vec<Ipv4Addr>,
     network_gen: u64,
     expires_at: Instant,
+    stale_until: Instant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HostCacheUse {
+    Fresh,
+    Stale,
+    Unusable,
+}
+
+fn classify_host_cache(entry: &HostCacheEntry, cur_gen: u64, now: Instant) -> HostCacheUse {
+    if entry.network_gen != cur_gen {
+        return HostCacheUse::Unusable;
+    }
+    if now < entry.expires_at {
+        HostCacheUse::Fresh
+    } else if !entry.ips.is_empty() && now < entry.stale_until {
+        HostCacheUse::Stale
+    } else {
+        HostCacheUse::Unusable
+    }
 }
 
 struct BootstrapFailure {
@@ -143,6 +177,8 @@ pub struct DohResolver {
     degraded_ips: Mutex<HashMap<Ipv4Addr, Instant>>,
     /// Single-flight guard + throttle for stale-while-revalidate refreshes of `ech_cache`.
     background_refresh: Mutex<BackgroundRefreshState>,
+    /// Per-host single-flight guard + throttle for SWR refreshes of `host_cache`.
+    host_bg_refresh: Mutex<HashMap<String, BackgroundRefreshState>>,
 }
 
 #[derive(Default)]
@@ -174,23 +210,28 @@ fn classify_ech_cache(cached: &EchBootstrap, cur_gen: u64) -> EchCacheUse {
     }
 }
 
+pub(crate) fn build_doh_tls_connector() -> Result<Arc<SslConnector>, String> {
+    let mut builder = SslConnector::builder(SslMethod::tls_client())
+        .map_err(|e| format!("doh ssl builder: {e}"))?;
+    builder.set_verify(SslVerifyMode::PEER);
+    let mut store = X509StoreBuilder::new().map_err(|e| format!("doh store: {e}"))?;
+    for der in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
+        if let Ok(cert) = X509::from_der(der) {
+            let _ = store.add_cert(cert);
+        }
+    }
+    builder
+        .set_verify_cert_store(store.build())
+        .map_err(|e| format!("doh set verify store: {e}"))?;
+    let _ = builder.set_alpn_protos(b"\x08http/1.1");
+    Ok(Arc::new(builder.build()))
+}
+
 impl DohResolver {
     pub fn new() -> Result<Arc<Self>, String> {
-        let mut builder = SslConnector::builder(SslMethod::tls_client())
-            .map_err(|e| format!("doh ssl builder: {e}"))?;
-        builder.set_verify(SslVerifyMode::PEER);
-        let mut store = X509StoreBuilder::new().map_err(|e| format!("doh store: {e}"))?;
-        for der in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
-            if let Ok(cert) = X509::from_der(der) {
-                let _ = store.add_cert(cert);
-            }
-        }
-        builder
-            .set_verify_cert_store(store.build())
-            .map_err(|e| format!("doh set verify store: {e}"))?;
-        let _ = builder.set_alpn_protos(b"\x08http/1.1");
+        let tls_connector = build_doh_tls_connector()?;
         Ok(Arc::new(Self {
-            tls_connector: Arc::new(builder.build()),
+            tls_connector,
             bootstrap_flight: tokio::sync::Mutex::new(None),
             host_flights: Mutex::new(HashMap::new()),
             ech_cache: Mutex::new(None),
@@ -199,6 +240,7 @@ impl DohResolver {
             avoid_sticky_ip: Mutex::new(None),
             degraded_ips: Mutex::new(HashMap::new()),
             background_refresh: Mutex::new(BackgroundRefreshState::default()),
+            host_bg_refresh: Mutex::new(HashMap::new()),
         }))
     }
 
@@ -326,25 +368,28 @@ impl DohResolver {
         if net_bind::network_gen() != cur_gen {
             return Err("network changed during DoH bootstrap".into());
         }
-        let https = match https_res {
-            Ok(response) => response,
-            Err(_) => self.query_first("linux.do", DnsGoal::Ech).await?,
+        let https_res = match https_res {
+            Ok(response) => Ok(response),
+            Err(_) => self.query_first("linux.do", DnsGoal::Ech).await,
         };
         if net_bind::network_gen() != cur_gen {
             return Err("network changed during fallback DoH lookup".into());
         }
-        let ech_list = https
-            .ech_configs
-            .into_iter()
-            .next()
-            .ok_or_else(|| "no valid ECHConfigList returned by DoH".to_string())?;
 
         let mut candidates: Vec<Ipv4Addr> = Vec::new();
-        for ip in https.ipv4_hints {
-            if is_cloudflare_for_linux_do(ip) && !candidates.contains(&ip) {
-                candidates.push(ip);
+        let mut min_ttl_secs: u32 = 180;
+        let ech_from_doh = match https_res {
+            Ok(https) => {
+                min_ttl_secs = https.min_ttl_secs;
+                for ip in https.ipv4_hints {
+                    if is_cloudflare_for_linux_do(ip) && !candidates.contains(&ip) {
+                        candidates.push(ip);
+                    }
+                }
+                https.ech_configs.into_iter().next()
             }
-        }
+            Err(_) => None,
+        };
         if let Ok(ref a) = a_res {
             for &ip in &a.ipv4 {
                 if is_cloudflare_for_linux_do(ip) && !candidates.contains(&ip) {
@@ -370,19 +415,32 @@ impl DohResolver {
             &healthy_candidates[..]
         };
 
-        // A refresh must not re-pick the edge by whichever SYN-ACK happened to win this time:
-        // keep the current sticky IP while it is healthy and still a candidate, race otherwise.
         let previous_sticky = self
             .ech_cache
             .lock()
             .as_ref()
             .filter(|cached| cached.network_gen == cur_gen)
             .map(|cached| cached.sticky_ip);
-        let sticky_ip = match keep_previous_sticky_ip(previous_sticky, &candidates, &degraded_snapshot) {
-            Some(prev) => prev,
-            None => race_fastest_cf_ip(race_pool).await.unwrap_or(race_pool[0]),
+
+        let (ech_list, sticky_ip) = if let Some(list) = ech_from_doh {
+            // A refresh must not re-pick the edge by whichever handshake happened to win this time:
+            // keep the current sticky IP while it is healthy and still a candidate, race by full
+            // verified TLS handshake RTT otherwise so nearby Asia/US-West PoPs beat distant EU edges.
+            let sticky = match keep_previous_sticky_ip(previous_sticky, &candidates, &degraded_snapshot) {
+                Some(prev) => prev,
+                None => race_fastest_cf_ip(&self.tls_connector, race_pool)
+                    .await
+                    .unwrap_or(race_pool[0]),
+            };
+            (list, sticky)
+        } else {
+            // RFC 9849 §6.1.6 Zero-DoH recovery: when all DoH resolvers are blocked (e.g. strict
+            // campus/hotel Wi-Fi or carrier DoH blackhole), perform an authenticated ECH handshake
+            // with outer SNI `cloudflare-ech.com` against curated Cloudflare edges to harvest
+            // signed `retry_configs` directly without leaking plaintext `linux.do` SNI.
+            self.bootstrap_via_rfc9849_retry_configs(race_pool).await?
         };
-        let ttl_secs = https.min_ttl_secs.clamp(60, 600);
+        let ttl_secs = min_ttl_secs.clamp(60, 600);
         let mut guard = self.ech_cache.lock();
         if net_bind::network_gen() != cur_gen {
             return Err("network changed during DoH bootstrap".into());
@@ -488,29 +546,39 @@ impl DohResolver {
         Some(next)
     }
 
-    /// Re-races candidate Cloudflare Anycast IPs (excluding degraded IPs whenever healthy
-    /// candidates remain) or re-bootstraps DoH ECH config for the current `network_gen`.
+    /// Re-races candidate Cloudflare Anycast IPs ONLY when the current sticky IP is degraded
+    /// or belongs to a stale `network_gen`, or re-bootstraps DoH ECH config if the cache is
+    /// missing/expired. When `rotate_current_sticky_ip_with_ttl_sync` already landed on a healthy
+    /// non-degraded candidate for the current `network_gen`, keep it pinned so we do not trigger a
+    /// second immediate PoP hop via 4-way TCP racing.
     pub async fn refresh_sticky_ip_after_rotation(self: &Arc<Self>) {
         let target_gen = net_bind::network_gen();
         let degraded = self.snapshot_active_degraded_ips();
+        let mut already_pinned_healthy = false;
         let race_candidates = {
             let mut guard = self.ech_cache.lock();
             if let Some(ref mut cached) = *guard {
                 if !cached.ech_config_list.is_empty()
                     && cached.fetched_at.elapsed() < ECH_CACHE_MAX_STALE
                 {
-                    if cached.network_gen != target_gen {
+                    let gen_changed = cached.network_gen != target_gen;
+                    if gen_changed {
                         let _ = rotate_cached_sticky_ip(cached, &degraded);
                         cached.network_gen = target_gen;
                         *self.last_sticky_ip.lock() = Some((target_gen, cached.sticky_ip));
                     }
-                    let ordered = order_candidates_by_diversity(&cached.candidates, &degraded);
-                    let healthy: Vec<Ipv4Addr> = ordered
-                        .iter()
-                        .copied()
-                        .filter(|ip| !degraded.contains_key(ip))
-                        .collect();
-                    Some(if healthy.is_empty() { ordered } else { healthy })
+                    if !gen_changed && !degraded.contains_key(&cached.sticky_ip) {
+                        already_pinned_healthy = true;
+                        None
+                    } else {
+                        let ordered = order_candidates_by_diversity(&cached.candidates, &degraded);
+                        let healthy: Vec<Ipv4Addr> = ordered
+                            .iter()
+                            .copied()
+                            .filter(|ip| !degraded.contains_key(ip))
+                            .collect();
+                        Some(if healthy.is_empty() { ordered } else { healthy })
+                    }
                 } else {
                     None
                 }
@@ -519,8 +587,11 @@ impl DohResolver {
             }
         };
 
+        if already_pinned_healthy {
+            return;
+        }
         if let Some(ordered) = race_candidates {
-            if let Some(fastest) = race_fastest_cf_ip(&ordered).await {
+            if let Some(fastest) = race_fastest_cf_ip(&self.tls_connector, &ordered).await {
                 let mut guard = self.ech_cache.lock();
                 if let Some(ref mut cached) = *guard {
                     if cached.network_gen == target_gen && net_bind::network_gen() == target_gen {
@@ -684,10 +755,10 @@ impl DohResolver {
         }
     }
 
-    /// Clean DoH `A` + `HTTPS ipv4hint` resolution with per-host single-flight coalescing and
-    /// concurrent fast-TLS/TCP candidate ordering for transparent pass-through hosts
-    /// (such as `challenges.cloudflare.com`, never MITM'd).
-    pub async fn resolve_clean_a(&self, host: &str) -> Result<Vec<Ipv4Addr>, String> {
+    /// Clean DoH `A` + `HTTPS ipv4hint` resolution with per-host single-flight coalescing,
+    /// stale-while-revalidate for verified Cloudflare-zone hosts, and concurrent fast-TLS/TCP
+    /// candidate ordering for transparent pass-through hosts (such as `challenges.cloudflare.com`).
+    pub async fn resolve_clean_a(self: &Arc<Self>, host: &str) -> Result<Vec<Ipv4Addr>, String> {
         let clean = crate::ca::normalize_host(host);
         if clean.is_empty() {
             return Err("empty host".to_string());
@@ -701,16 +772,26 @@ impl DohResolver {
             return Ok(vec![ip]);
         }
         let cur_gen = net_bind::network_gen();
-        {
+        let stale_hit = {
+            let now = Instant::now();
             let guard = self.host_cache.lock();
-            if let Some(entry) = guard.get(&clean) {
-                if entry.network_gen == cur_gen
-                    && Instant::now() < entry.expires_at
-                    && !entry.ips.is_empty()
-                {
-                    return Ok(entry.ips.clone());
-                }
+            match guard.get(&clean) {
+                Some(entry) => match classify_host_cache(entry, cur_gen, now) {
+                    HostCacheUse::Fresh => {
+                        if !entry.ips.is_empty() {
+                            return Ok(entry.ips.clone());
+                        }
+                        return Err(format!("dns_nxdomain (cached): {clean}"));
+                    }
+                    HostCacheUse::Stale => Some(entry.ips.clone()),
+                    HostCacheUse::Unusable => None,
+                },
+                None => None,
             }
+        };
+        if let Some(ips) = stale_hit {
+            self.spawn_host_background_refresh(clean, cur_gen);
+            return Ok(ips);
         }
 
         // Single-flight coalescing prevents Turnstile opening 2–6 simultaneous CONNECT tunnels
@@ -721,26 +802,78 @@ impl DohResolver {
             return Err("network changed while waiting for address resolution".into());
         }
         {
+            let now = Instant::now();
             let guard = self.host_cache.lock();
             if let Some(entry) = guard.get(&clean) {
-                if entry.network_gen == cur_gen
-                    && Instant::now() < entry.expires_at
-                    && !entry.ips.is_empty()
-                {
-                    return Ok(entry.ips.clone());
+                if classify_host_cache(entry, cur_gen, now) != HostCacheUse::Unusable {
+                    if !entry.ips.is_empty() {
+                        return Ok(entry.ips.clone());
+                    }
+                    return Err(format!("dns_nxdomain (cached): {clean}"));
                 }
             }
         }
+        self.resolve_clean_a_uncached(&clean, cur_gen).await
+    }
 
-        let cf_zone = is_cloudflare_zone_host(&clean);
-        let (a_res, https_res) = tokio::join!(
-            self.query_first(&clean, DnsGoal::Ipv4),
-            self.query_first(&clean, DnsGoal::AddressHints)
-        );
-        if a_res.is_err() && https_res.is_err() {
-            return Err(a_res.err().unwrap_or_else(|| format!("DoH failed for {clean}")));
+    fn spawn_host_background_refresh(self: &Arc<Self>, clean_host: String, cur_gen: u64) {
+        {
+            let mut map = self.host_bg_refresh.lock();
+            if map.len() > 32 {
+                map.retain(|_, s| {
+                    s.in_flight
+                        || s.last_started
+                            .is_some_and(|at| at.elapsed() < HOST_BACKGROUND_REFRESH_MIN_INTERVAL)
+                });
+            }
+            let state = map.entry(clean_host.clone()).or_default();
+            if state.in_flight
+                || state
+                    .last_started
+                    .is_some_and(|at| at.elapsed() < HOST_BACKGROUND_REFRESH_MIN_INTERVAL)
+            {
+                return;
+            }
+            state.in_flight = true;
+            state.last_started = Some(Instant::now());
         }
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            if let Some(s) = self.host_bg_refresh.lock().get_mut(&clean_host) {
+                s.in_flight = false;
+            }
+            return;
+        };
+        let this = Arc::clone(self);
+        rt.spawn(async move {
+            struct HostRefreshReset(Arc<DohResolver>, String);
+            impl Drop for HostRefreshReset {
+                fn drop(&mut self) {
+                    if let Some(s) = self.0.host_bg_refresh.lock().get_mut(&self.1) {
+                        s.in_flight = false;
+                    }
+                }
+            }
+            let _reset = HostRefreshReset(Arc::clone(&this), clean_host.clone());
+            let flight_lock = this.host_flight_lock(&clean_host);
+            let _flight_guard = flight_lock.lock().await;
+            if net_bind::network_gen() != cur_gen {
+                return;
+            }
+            let still_stale = this.host_cache.lock().get(&clean_host).is_some_and(|entry| {
+                classify_host_cache(entry, cur_gen, Instant::now()) == HostCacheUse::Stale
+            });
+            if still_stale {
+                let _ = this.resolve_clean_a_uncached(&clean_host, cur_gen).await;
+            }
+        });
+    }
 
+    async fn resolve_clean_a_uncached(
+        &self,
+        clean: &str,
+        cur_gen: u64,
+    ) -> Result<Vec<Ipv4Addr>, String> {
+        let cf_zone = is_cloudflare_zone_host(clean);
         let accept_ip = |ip: Ipv4Addr| -> bool {
             if cf_zone {
                 is_cloudflare_anycast_ipv4(ip)
@@ -748,6 +881,107 @@ impl DohResolver {
                 is_valid_public_ipv4(ip)
             }
         };
+
+        // Race `QTYPE_A` and `QTYPE_HTTPS` (`ipv4hint`) concurrently, but NEVER block a fast valid
+        // `QTYPE_A` answer for 6.5s–19.5s behind slow/empty `QTYPE_HTTPS` upstreams (e.g.,
+        // `challenges.cloudflare.com` has `A` records but no `HTTPS ipv4hint`). Once either query
+        // yields at least one valid IP, bound remaining wait on the companion query to 180ms.
+        let a_fut = self.query_first(clean, DnsGoal::Ipv4);
+        let https_fut = self.query_first(clean, DnsGoal::AddressHints);
+        tokio::pin!(a_fut);
+        tokio::pin!(https_fut);
+
+        let (a_res, https_res) = tokio::select! {
+            res_a = &mut a_fut => {
+                let has_usable_a = res_a
+                    .as_ref()
+                    .is_ok_and(|parsed| parsed.ipv4.iter().copied().any(&accept_ip));
+                let res_h = if has_usable_a {
+                    match timeout(Duration::from_millis(180), &mut https_fut).await {
+                        Ok(r) => r,
+                        Err(_) => Err("https_hint_grace_elapsed".to_string()),
+                    }
+                } else {
+                    https_fut.await
+                };
+                (res_a, res_h)
+            }
+            res_h = &mut https_fut => {
+                let has_usable_h = res_h.as_ref().is_ok_and(|parsed| {
+                    parsed.ipv4_hints.iter().copied().any(&accept_ip)
+                        || parsed.ipv4.iter().copied().any(&accept_ip)
+                });
+                let res_a = if has_usable_h {
+                    match timeout(Duration::from_millis(180), &mut a_fut).await {
+                        Ok(r) => r,
+                        Err(_) => Err("a_grace_elapsed".to_string()),
+                    }
+                } else {
+                    a_fut.await
+                };
+                (res_a, res_h)
+            }
+        };
+
+        if a_res.is_err() && https_res.is_err() {
+            let err_a = a_res.err().unwrap_or_default();
+            let err_h = https_res.err().unwrap_or_default();
+            let is_nxdomain = err_a.starts_with("dns_nxdomain:")
+                && (err_h.starts_with("dns_nxdomain:") || err_h.contains("no usable answers"));
+            if is_nxdomain {
+                let mut cache = self.host_cache.lock();
+                if net_bind::network_gen() == cur_gen {
+                    let exp = Instant::now() + NXDOMAIN_HOST_CACHE_TTL;
+                    cache.insert(
+                        clean.to_string(),
+                        HostCacheEntry {
+                            ips: Vec::new(),
+                            network_gen: cur_gen,
+                            expires_at: exp,
+                            stale_until: exp,
+                        },
+                    );
+                }
+                return Err(format!("dns_nxdomain: {clean}"));
+            }
+            // Zero-DoH Turnstile fallback: if all DoH resolvers are unreachable (not NXDOMAIN) while
+            // resolving canonical `challenges.cloudflare.com`, probe curated Cloudflare Anycast IPs
+            // with strict X.509 SAN certificate verification (`SslVerifyMode::PEER`).
+            if clean == "challenges.cloudflare.com" {
+                let (verified_ips, verified_any) = order_candidates_by_verified_tls(
+                    &self.tls_connector,
+                    clean,
+                    CURATED_CF_IPS,
+                    443,
+                )
+                .await;
+                if verified_any && !verified_ips.is_empty() {
+                    let mut cache = self.host_cache.lock();
+                    if net_bind::network_gen() == cur_gen {
+                        let now = Instant::now();
+                        let exp = now + Duration::from_secs(120);
+                        cache.insert(
+                            clean.to_string(),
+                            HostCacheEntry {
+                                ips: verified_ips.clone(),
+                                network_gen: cur_gen,
+                                expires_at: exp,
+                                stale_until: now + HOST_CACHE_MAX_STALE,
+                            },
+                        );
+                    }
+                    return Ok(verified_ips);
+                }
+            }
+            let combined = if !err_a.is_empty() {
+                err_a
+            } else if !err_h.is_empty() {
+                err_h
+            } else {
+                format!("DoH failed for {clean}")
+            };
+            return Err(combined);
+        }
 
         let mut candidates: Vec<Ipv4Addr> = Vec::new();
         let mut min_ttl_secs: u32 = 180;
@@ -778,7 +1012,7 @@ impl DohResolver {
         // 2 IPs in `104.16.x.x`; triggering supplemental queries on `all_share_same_prefix16`
         // previously stalled Turnstile for 5–11s waiting on blocked foreign DoH upstreams.
         if cf_zone && candidates.len() < 2 {
-            let query = build_dns_query(&clean, QTYPE_A);
+            let query = build_dns_query(clean, QTYPE_A);
             let mut extra_set = JoinSet::new();
             for &upstream in DOH_UPSTREAMS.iter().skip(2) {
                 let connector = Arc::clone(&self.tls_connector);
@@ -815,34 +1049,43 @@ impl DohResolver {
             return Err(format!("DoH A/HTTPS for {clean} yielded no clean public IPv4"));
         }
 
-        let (ordered, ttl) = if cf_zone {
+        let (ordered, ttl, allow_swr) = if cf_zone {
             let (verified_ips, verified_any) =
-                order_candidates_by_verified_tls(&self.tls_connector, &clean, &candidates, 443)
+                order_candidates_by_verified_tls(&self.tls_connector, clean, &candidates, 443)
                     .await;
             let cache_ttl = if verified_any {
-                Duration::from_secs(min_ttl_secs.clamp(60, 600) as u64)
+                Duration::from_secs(min_ttl_secs.clamp(HOST_CACHE_CF_MIN_TTL_SECS, 600) as u64)
             } else {
                 // Negative probe result: keep the TCP-ordered answer (per-host single-flight via
                 // `host_flight_lock`) instead of re-probing every 15 s; see the constant's docs.
                 UNVERIFIED_CF_HOST_CACHE_TTL
             };
-            (verified_ips, cache_ttl)
+            (verified_ips, cache_ttl, verified_any)
         } else {
             (
                 order_candidates_by_fast_tcp(&candidates, 443).await,
                 Duration::from_secs(min_ttl_secs.clamp(60, 600) as u64),
+                false,
             )
         };
         let mut cache = self.host_cache.lock();
         if net_bind::network_gen() != cur_gen {
             return Err("network changed during address resolution".into());
         }
+        let now = Instant::now();
+        let expires_at = now + ttl;
+        let stale_until = if allow_swr {
+            now + HOST_CACHE_MAX_STALE
+        } else {
+            expires_at
+        };
         cache.insert(
-            clean,
+            clean.to_string(),
             HostCacheEntry {
                 ips: ordered.clone(),
                 network_gen: cur_gen,
-                expires_at: Instant::now() + ttl,
+                expires_at,
+                stale_until,
             },
         );
         Ok(ordered)
@@ -852,12 +1095,15 @@ impl DohResolver {
     pub fn seed_host_cache_for_test(&self, host: &str, ips: Vec<Ipv4Addr>) {
         let clean = crate::ca::normalize_host(host);
         let cur_gen = net_bind::network_gen();
+        let now = Instant::now();
+        let exp = now + Duration::from_secs(300);
         self.host_cache.lock().insert(
             clean,
             HostCacheEntry {
                 ips,
                 network_gen: cur_gen,
-                expires_at: Instant::now() + Duration::from_secs(300),
+                expires_at: exp,
+                stale_until: now + HOST_CACHE_MAX_STALE,
             },
         );
     }
@@ -950,17 +1196,84 @@ impl DohResolver {
                     (upstream, res)
                 });
             }
+            let mut nxdomain_votes = 0usize;
+            let mut nodata_votes = 0usize;
+            let allow_nodata_abort = !matches!(goal, DnsGoal::Ech);
             while let Some(joined) = set.join_next().await {
                 let Ok((upstream, res)) = joined else {
                     continue;
                 };
                 match res {
                     Ok(mut parsed) => {
+                        if parsed.rcode == 3 {
+                            nxdomain_votes += 1;
+                            last_err = format!("{}: rcode3_nxdomain for {domain}", upstream.ip);
+                            // Once two independent resolvers confirm NXDOMAIN (or NXDOMAIN+NODATA
+                            // on address goals), abort waiting on blocked overseas upstreams.
+                            if should_abort_wave_on_negative_consensus(
+                                allow_nodata_abort,
+                                nxdomain_votes,
+                                nodata_votes,
+                            ) {
+                                if nxdomain_votes < 2 && !matches!(goal, DnsGoal::AddressHints) {
+                                    if let Ok(Some(Ok((_, Ok(mut late))))) =
+                                        timeout(Duration::from_millis(180), set.join_next()).await
+                                    {
+                                        if late.rcode == 0 && self.usable_response(goal, &mut late)
+                                        {
+                                            set.abort_all();
+                                            return Ok(late);
+                                        }
+                                        if late.rcode == 3 {
+                                            nxdomain_votes += 1;
+                                        }
+                                    }
+                                }
+                                set.abort_all();
+                                return Err(if nxdomain_votes >= 2 {
+                                    format!("dns_nxdomain: {domain}")
+                                } else {
+                                    last_err
+                                });
+                            }
+                            continue;
+                        }
+                        if parsed.rcode != 0 {
+                            last_err = format!(
+                                "{}: dns_rcode_{} for {domain}",
+                                upstream.ip, parsed.rcode
+                            );
+                            continue;
+                        }
                         if self.usable_response(goal, &mut parsed) {
                             set.abort_all();
                             return Ok(parsed);
                         }
+                        nodata_votes += 1;
                         last_err = format!("{} returned no usable answers for {domain}", upstream.ip);
+                        // Authoritative rcode=0 NODATA (e.g. `challenges.cloudflare.com` QTYPE_HTTPS
+                        // having no `ipv4hint` on AliDNS + DNSPod in ~40ms): abort immediately for
+                        // `AddressHints`; for `Ipv4`, allow 180ms for the remaining wave-1 resolver;
+                        // for `DnsGoal::Ech`, NEVER early-abort on domestic `SVC_PARAM_ECH` stripping
+                        // so a reachable `1.1.1.1` (~250ms) can deliver real ECHConfigList.
+                        if should_abort_wave_on_negative_consensus(
+                            allow_nodata_abort,
+                            nxdomain_votes,
+                            nodata_votes,
+                        ) {
+                            if !matches!(goal, DnsGoal::AddressHints) {
+                                if let Ok(Some(Ok((_, Ok(mut late))))) =
+                                    timeout(Duration::from_millis(180), set.join_next()).await
+                                {
+                                    if late.rcode == 0 && self.usable_response(goal, &mut late) {
+                                        set.abort_all();
+                                        return Ok(late);
+                                    }
+                                }
+                            }
+                            set.abort_all();
+                            return Err(last_err);
+                        }
                     }
                     Err(err) => {
                         last_err = format!("{}: {err}", upstream.ip);
@@ -970,6 +1283,305 @@ impl DohResolver {
         }
         Err(last_err)
     }
+
+    async fn bootstrap_via_rfc9849_retry_configs(
+        &self,
+        candidates: &[Ipv4Addr],
+    ) -> Result<(Vec<u8>, Ipv4Addr), String> {
+        bootstrap_ech_via_retry_configs_with_addrs(
+            &self.tls_connector,
+            &candidates
+                .iter()
+                .take(6)
+                .map(|&ip| (ip, SocketAddr::new(IpAddr::V4(ip), 443)))
+                .collect::<Vec<_>>(),
+            "cloudflare-ech.com",
+            "linux.do",
+            Duration::from_millis(2000),
+            Duration::from_millis(2500),
+        )
+        .await
+    }
+}
+
+/// Pure negative-DNS consensus predicate:
+/// - When `allow_nodata_abort` is `true` (`AddressHints` / `Ipv4`), 2 votes across `NXDOMAIN` +
+///   `NODATA` abort blocked overseas resolvers so empty-`HTTPS` hosts never stall 6.5s–19.5s.
+/// - When `allow_nodata_abort` is `false` (`DnsGoal::Ech` / `QTYPE_HTTPS` ECH probe), domestic
+///   resolvers stripping `SVC_PARAM_ECH` MUST NOT abort an in-flight `1.1.1.1` ECH response;
+///   only `>= 2` authoritative `NXDOMAIN` votes trigger early wave abort.
+pub(crate) fn should_abort_wave_on_negative_consensus(
+    allow_nodata_abort: bool,
+    nxdomain_votes: usize,
+    nodata_votes: usize,
+) -> bool {
+    if allow_nodata_abort {
+        nxdomain_votes.saturating_add(nodata_votes) >= 2
+    } else {
+        nxdomain_votes >= 2
+    }
+}
+
+/// Builds a syntactically valid RFC 9849 (`0xfe0d`) X25519 `ECHConfigList` for `public_name`
+/// (e.g. `"cloudflare-ech.com"`) used strictly to trigger an authenticated TLS 1.3 `ECH_REJECTED`
+/// response carrying the server's live signed `retry_configs` when all DoH servers are blocked.
+pub(crate) fn build_rfc9849_bootstrap_ech_config_list(public_name: &str) -> Vec<u8> {
+    // Non-low-order valid X25519 public key (RFC 7748 test vector basepoint output).
+    const PLACEHOLDER_X25519_PUBKEY: [u8; 32] = [
+        0xbb, 0x2f, 0x29, 0xe3, 0xe3, 0x05, 0x7e, 0x04, 0x19, 0xd5, 0x2f, 0xc5, 0xf4, 0x41, 0x18,
+        0x77, 0x6f, 0x8d, 0xb6, 0x1c, 0xea, 0x4f, 0xdf, 0x76, 0x07, 0x9b, 0x93, 0x60, 0x6c, 0x5a,
+        0x62, 0x48,
+    ];
+    let name_bytes = public_name.trim().trim_end_matches('.').as_bytes();
+    let mut body = Vec::with_capacity(48 + name_bytes.len());
+    body.push(0xfe); // config_id = 254 (unlikely to collide with active server key id)
+    body.extend_from_slice(&0x0020u16.to_be_bytes()); // KEM: DHKEM(X25519, HKDF-SHA256)
+    body.extend_from_slice(&0x0020u16.to_be_bytes()); // public_key len = 32
+    body.extend_from_slice(&PLACEHOLDER_X25519_PUBKEY);
+    body.extend_from_slice(&0x0008u16.to_be_bytes()); // cipher_suites byte len = 8
+    body.extend_from_slice(&0x0001u16.to_be_bytes()); // KDF: HKDF-SHA256
+    body.extend_from_slice(&0x0001u16.to_be_bytes()); // AEAD: AES-128-GCM
+    body.extend_from_slice(&0x0001u16.to_be_bytes()); // KDF: HKDF-SHA256
+    body.extend_from_slice(&0x0003u16.to_be_bytes()); // AEAD: ChaCha20-Poly1305
+    body.push(0x00); // maximum_name_length
+    body.push(name_bytes.len() as u8);
+    body.extend_from_slice(name_bytes);
+    body.extend_from_slice(&0x0000u16.to_be_bytes()); // extensions len = 0
+
+    let body_len = body.len() as u16;
+    let list_len = 4u16 + body_len;
+    let mut out = Vec::with_capacity(2 + list_len as usize);
+    out.extend_from_slice(&list_len.to_be_bytes());
+    out.extend_from_slice(&0xfe0du16.to_be_bytes());
+    out.extend_from_slice(&body_len.to_be_bytes());
+    out.extend_from_slice(&body);
+    out
+}
+
+pub(crate) async fn bootstrap_ech_via_retry_configs_with_addrs(
+    tls_connector: &Arc<SslConnector>,
+    targets: &[(Ipv4Addr, SocketAddr)],
+    public_name: &str,
+    inner_host: &str,
+    tcp_timeout: Duration,
+    tls_timeout: Duration,
+) -> Result<(Vec<u8>, Ipv4Addr), String> {
+    if targets.is_empty() {
+        return Err("no candidate edges for RFC 9849 retry_configs bootstrap".to_string());
+    }
+    let placeholder = Arc::new(build_rfc9849_bootstrap_ech_config_list(public_name));
+    let mut set = JoinSet::new();
+    for &(edge_ip, dial_addr) in targets.iter().take(6) {
+        let connector = Arc::clone(tls_connector);
+        let ph = Arc::clone(&placeholder);
+        let host = inner_host.to_string();
+        set.spawn(async move {
+            let (tcp, _) = net_bind::connect_tcp(dial_addr, tcp_timeout)
+                .await
+                .map_err(|e| format!("{edge_ip} tcp: {e}"))?;
+            let mut cfg = connector
+                .configure()
+                .map_err(|e| format!("{edge_ip} ssl cfg: {e}"))?;
+            cfg.set_ech_config_list(&ph)
+                .map_err(|e| format!("{edge_ip} set_ech_config_list: {e}"))?;
+            let ssl = cfg
+                .into_ssl(&host)
+                .map_err(|e| format!("{edge_ip} into_ssl: {e}"))?;
+            let mut tls =
+                SslStream::new(ssl, tcp).map_err(|e| format!("{edge_ip} wrap: {e}"))?;
+            match timeout(tls_timeout, Pin::new(&mut tls).connect()).await {
+                Ok(Err(err))
+                    if crate::tls_upstream::is_ech_rejected_error(&err)
+                        && tls.ssl().get_ech_name_override().is_some() =>
+                {
+                    if let Some(retry) = tls.ssl().get_ech_retry_configs() {
+                        if crate::tls_upstream::is_valid_ech_config_list(retry)
+                            && connector
+                                .configure()
+                                .and_then(|mut c| c.set_ech_config_list(retry))
+                                .is_ok()
+                        {
+                            return Ok((retry.to_vec(), edge_ip));
+                        }
+                    }
+                    Err(format!("{edge_ip} ECH_REJECTED carried no valid retry_configs"))
+                }
+                Ok(Ok(())) => Err(format!(
+                    "{edge_ip} unexpected acceptance of bootstrap placeholder ECHConfig"
+                )),
+                Ok(Err(err)) => Err(format!("{edge_ip} tls: {err}")),
+                Err(_) => Err(format!("{edge_ip} tls timeout")),
+            }
+        });
+    }
+    let mut last_err = String::from("RFC 9849 retry_configs bootstrap failed");
+    while let Some(joined) = set.join_next().await {
+        match joined {
+            Ok(Ok(found)) => {
+                set.abort_all();
+                return Ok(found);
+            }
+            Ok(Err(e)) => last_err = e,
+            Err(_) => {}
+        }
+    }
+    Err(format!("DoH unavailable and RFC 9849 retry_configs failed ({last_err})"))
+}
+
+/// Stateless one-shot DoH lookup used by `net_probe` with an explicit optional physical NIC handle.
+/// Never touches `DohResolver` caches or global `net_bind` state.
+pub(crate) async fn probe_doh_query_isolated(
+    domain: &str,
+    qtype: u16,
+    bind_handle: Option<u64>,
+    per_upstream_timeout: Duration,
+) -> Result<ParsedDnsResponse, String> {
+    let tls_connector = build_doh_tls_connector()?;
+    let query: Arc<[u8]> = Arc::from(build_dns_query(domain, qtype).into_boxed_slice());
+    let wave: &[DohUpstream] = &[DOH_UPSTREAMS[0], DOH_UPSTREAMS[2], DOH_UPSTREAMS[4]];
+    let mut set = JoinSet::new();
+    for &upstream in wave {
+        let connector = Arc::clone(&tls_connector);
+        let q = Arc::clone(&query);
+        set.spawn(async move {
+            let res = query_single_upstream_explicit(
+                &connector,
+                upstream,
+                &q,
+                bind_handle,
+                per_upstream_timeout,
+            )
+            .await;
+            (upstream, res)
+        });
+    }
+    let mut last_err = String::from("no DoH probe upstream succeeded");
+    let mut nxdomain_votes = 0usize;
+    let mut nodata_votes = 0usize;
+    let allow_nodata_abort = qtype != QTYPE_HTTPS;
+    while let Some(joined) = set.join_next().await {
+        let Ok((upstream, res)) = joined else {
+            continue;
+        };
+        match res {
+            Ok(mut parsed) => {
+                if parsed.rcode == 3 {
+                    nxdomain_votes += 1;
+                    last_err = format!("{}: rcode3_nxdomain for {domain}", upstream.ip);
+                    if should_abort_wave_on_negative_consensus(
+                        allow_nodata_abort,
+                        nxdomain_votes,
+                        nodata_votes,
+                    ) {
+                        set.abort_all();
+                        return Err(if nxdomain_votes >= 2 {
+                            format!("dns_nxdomain: {domain}")
+                        } else {
+                            last_err
+                        });
+                    }
+                    continue;
+                }
+                if parsed.rcode != 0 {
+                    last_err = format!("{}: dns_rcode_{} for {domain}", upstream.ip, parsed.rcode);
+                    continue;
+                }
+                if qtype == QTYPE_HTTPS {
+                    parsed
+                        .ech_configs
+                        .retain(|list| crate::tls_upstream::is_valid_ech_config_list(list));
+                    if !parsed.ech_configs.is_empty() {
+                        set.abort_all();
+                        return Ok(parsed);
+                    }
+                } else if !parsed.ipv4.is_empty() {
+                    set.abort_all();
+                    return Ok(parsed);
+                }
+                nodata_votes += 1;
+                last_err = format!("{} returned no usable probe answers for {domain}", upstream.ip);
+                if should_abort_wave_on_negative_consensus(
+                    allow_nodata_abort,
+                    nxdomain_votes,
+                    nodata_votes,
+                ) {
+                    set.abort_all();
+                    return Err(last_err);
+                }
+            }
+            Err(err) => {
+                last_err = format!("{}: {err}", upstream.ip);
+            }
+        }
+    }
+    Err(last_err)
+}
+
+async fn query_single_upstream_explicit(
+    tls_connector: &SslConnector,
+    upstream: DohUpstream,
+    dns_wire: &[u8],
+    bind_handle: Option<u64>,
+    per_step_timeout: Duration,
+) -> Result<ParsedDnsResponse, String> {
+    let addr = SocketAddr::new(IpAddr::V4(upstream.ip), 443);
+    let (tcp, _) = net_bind::connect_tcp_explicit(addr, per_step_timeout, bind_handle)
+        .await
+        .map_err(|e| format!("tcp connect: {e}"))?;
+
+    let ssl = tls_connector
+        .configure()
+        .map_err(|e| format!("ssl configure: {e}"))?
+        .into_ssl(upstream.sni)
+        .map_err(|e| format!("ssl sni: {e}"))?;
+    let mut tls = SslStream::new(ssl, tcp).map_err(|e| format!("ssl wrap: {e}"))?;
+    timeout(per_step_timeout, Pin::new(&mut tls).connect())
+        .await
+        .map_err(|_| "doh tls timeout".to_string())?
+        .map_err(|e| format!("doh tls handshake: {e}"))?;
+
+    let req = format!(
+        "POST {} HTTP/1.1\r\nHost: {}\r\nAccept: application/dns-message\r\nContent-Type: application/dns-message\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        upstream.path,
+        upstream.sni,
+        dns_wire.len()
+    );
+    tls.write_all(req.as_bytes())
+        .await
+        .map_err(|e| format!("doh write hdr: {e}"))?;
+    tls.write_all(dns_wire)
+        .await
+        .map_err(|e| format!("doh write body: {e}"))?;
+    tls.flush()
+        .await
+        .map_err(|e| format!("doh flush: {e}"))?;
+
+    let mut buf = Vec::with_capacity(2048);
+    let read_res = timeout(per_step_timeout, async {
+        let mut tmp = [0u8; 2048];
+        loop {
+            match tls.read(&mut tmp).await {
+                Ok(0) => break Ok(()),
+                Ok(n) => {
+                    buf.extend_from_slice(&tmp[..n]);
+                    if buf.len() > 65_536 {
+                        break Ok(());
+                    }
+                }
+                Err(e) => break Err(e),
+            }
+        }
+    })
+    .await
+    .map_err(|_| "doh read timeout".to_string())?;
+    if let Err(e) = read_res {
+        if buf.is_empty() {
+            return Err(format!("doh read error: {e}"));
+        }
+    }
+
+    let decoded = extract_http1_body(&buf)?;
+    parse_dns_response(&decoded)
 }
 
 async fn query_single_upstream_with_connector(
@@ -1037,27 +1649,75 @@ async fn query_single_upstream_with_connector(
     parse_dns_response(&decoded)
 }
 
-async fn race_fastest_cf_ip(candidates: &[Ipv4Addr]) -> Option<Ipv4Addr> {
-    if candidates.is_empty() {
+/// Races up to 6 diverse Cloudflare Anycast candidates by **full verified TLS 1.3 handshake**
+/// (`TCP SYN-ACK + ServerHello/Finished` to `"cloudflare-ech.com"`) so genuine edge PoP RTT
+/// determines `sticky_ip` (preventing distant European `-FRA`/`-AMS` edges from beating closer
+/// Asia/US-West PoPs on shallow middlebox TCP SYN-ACK timing). Falls back to the fastest TCP-reachable
+/// candidate if plain-SNI TLS probes all fail.
+async fn race_fastest_cf_ip(
+    tls_connector: &Arc<SslConnector>,
+    candidates: &[Ipv4Addr],
+) -> Option<Ipv4Addr> {
+    let targets: Vec<(Ipv4Addr, SocketAddr)> = candidates
+        .iter()
+        .take(6)
+        .map(|&ip| (ip, SocketAddr::new(IpAddr::V4(ip), 443)))
+        .collect();
+    race_fastest_cf_ip_with_addrs(
+        tls_connector,
+        &targets,
+        "cloudflare-ech.com",
+        Duration::from_millis(1800),
+        Duration::from_millis(2200),
+    )
+    .await
+}
+
+pub(crate) async fn race_fastest_cf_ip_with_addrs(
+    tls_connector: &Arc<SslConnector>,
+    targets: &[(Ipv4Addr, SocketAddr)],
+    sni_host: &str,
+    tcp_timeout: Duration,
+    tls_timeout: Duration,
+) -> Option<Ipv4Addr> {
+    if targets.is_empty() {
         return None;
     }
     let mut set = JoinSet::new();
-    for &ip in candidates.iter().take(4) {
+    for &(ip, addr) in targets.iter().take(6) {
+        let connector = Arc::clone(tls_connector);
+        let sni = sni_host.to_string();
         set.spawn(async move {
-            let addr = SocketAddr::new(IpAddr::V4(ip), 443);
-            match net_bind::connect_tcp(addr, Duration::from_millis(2000)).await {
-                Ok(_) => Some(ip),
-                Err(_) => None,
+            let Ok((tcp, _)) = net_bind::connect_tcp(addr, tcp_timeout).await else {
+                return (ip, false, false);
+            };
+            let tls_ok = async {
+                let cfg = connector.configure().ok()?;
+                let ssl = cfg.into_ssl(&sni).ok()?;
+                let mut tls = SslStream::new(ssl, tcp).ok()?;
+                match timeout(tls_timeout, Pin::new(&mut tls).connect()).await {
+                    Ok(Ok(())) => Some(()),
+                    _ => None,
+                }
             }
+            .await
+            .is_some();
+            (ip, true, tls_ok)
         });
     }
+    let mut first_tcp_fallback: Option<Ipv4Addr> = None;
     while let Some(res) = set.join_next().await {
-        if let Ok(Some(ip)) = res {
-            set.abort_all();
-            return Some(ip);
+        if let Ok((ip, tcp_ok, tls_ok)) = res {
+            if tls_ok {
+                set.abort_all();
+                return Some(ip);
+            }
+            if tcp_ok && first_tcp_fallback.is_none() {
+                first_tcp_fallback = Some(ip);
+            }
         }
     }
-    None
+    first_tcp_fallback
 }
 
 /// Concurrent TCP-connect preference ordering for transparent tunnel candidate addresses.
@@ -1197,9 +1857,9 @@ pub async fn order_socket_addrs_by_verified_tls(
                 winners.push(addr);
             }
             if grace_deadline.is_none() {
-                // Allow a short 400ms grace window so a second verified Cloudflare Anycast IP can
-                // also finish and stay in `host_cache` for instant failover if the primary degrades.
-                grace_deadline = Some(Instant::now() + Duration::from_millis(400));
+                // Allow a brief 120ms grace window so a same-RTT second verified Cloudflare Anycast
+                // IP can finish without stalling Turnstile on a slow asymmetric sibling IP.
+                grace_deadline = Some(Instant::now() + Duration::from_millis(120));
             }
             if winners.len() >= 2 && (winners.len() >= 3 || winners.len() >= probe_limit) {
                 break;
@@ -1301,11 +1961,29 @@ pub fn is_valid_public_ipv4(ip: Ipv4Addr) -> bool {
     if o[0] == 198 && (o[1] == 18 || o[1] == 19) {
         return false;
     }
+    // RFC 5737 documentation / Surge / Loon / Shadowrocket FakeIP ranges:
+    // 192.0.2.0/24 (TEST-NET-1), 198.51.100.0/24 (TEST-NET-2), 203.0.113.0/24 (TEST-NET-3)
+    if (o[0] == 192 && o[1] == 0 && o[2] == 2)
+        || (o[0] == 198 && o[1] == 51 && o[2] == 100)
+        || (o[0] == 203 && o[1] == 0 && o[2] == 113)
+    {
+        return false;
+    }
     // Reserved 240.0.0.0/4
     if o[0] >= 240 {
         return false;
     }
     true
+}
+
+/// Validates that an IPv6 address is a globally routable unicast address, rejecting
+/// unspecified (`::`), loopback (`::1`), link-local (`fe80::/10`), multicast (`ff00::/8`),
+/// ULA / sing-box IPv6 FakeIP (`fc00::/7`, e.g. `fdfe:dcba:9876::2`), and RFC 3849 (`2001:db8::/32`).
+pub fn is_valid_public_ipv6(ip: std::net::Ipv6Addr) -> bool {
+    let o = ip.octets();
+    let is_global_unicast = (o[0] & 0xe0) == 0x20;
+    let is_doc_prefix = o[0] == 0x20 && o[1] == 0x01 && o[2] == 0x0d && o[3] == 0xb8;
+    is_global_unicast && !is_doc_prefix
 }
 
 fn in_cidr(val: u32, a: u8, b: u8, c: u8, d: u8, prefix: u32) -> bool {
@@ -1447,7 +2125,7 @@ fn rotate_cached_sticky_ip(
     Some(next)
 }
 
-fn extract_http1_body(raw: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn extract_http1_body(raw: &[u8]) -> Result<Vec<u8>, String> {
     let Some(hdr_end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
         return Err("incomplete HTTP/1.1 DoH response".to_string());
     };
@@ -1522,6 +2200,7 @@ pub fn parse_dns_response(pkt: &[u8]) -> Result<ParsedDnsResponse, String> {
     if pkt.len() < 12 {
         return Err("dns packet shorter than header".to_string());
     }
+    let rcode = pkt[3] & 0x0F;
     let qdcount = u16::from_be_bytes([pkt[4], pkt[5]]) as usize;
     let ancount = u16::from_be_bytes([pkt[6], pkt[7]]) as usize;
 
@@ -1534,7 +2213,14 @@ pub fn parse_dns_response(pkt: &[u8]) -> Result<ParsedDnsResponse, String> {
         }
     }
 
-    let mut out = ParsedDnsResponse::default();
+    let mut out = ParsedDnsResponse {
+        rcode,
+        ..ParsedDnsResponse::default()
+    };
+    if rcode != 0 {
+        out.min_ttl_secs = 60;
+        return Ok(out);
+    }
     let mut min_ttl = u32::MAX;
 
     for _ in 0..ancount {
@@ -1842,6 +2528,41 @@ mod resolver_tests {
     #[test]
     fn unverified_cloudflare_probe_cache_outlives_old_15s_window() {
         assert!(UNVERIFIED_CF_HOST_CACHE_TTL >= Duration::from_secs(5 * 60));
+        assert!(HOST_CACHE_CF_MIN_TTL_SECS >= 300);
+    }
+
+    #[test]
+    fn host_cache_swr_serves_stale_on_same_network_and_excludes_nxdomain_or_network_change() {
+        let now = Instant::now();
+        let fresh = HostCacheEntry {
+            ips: vec![Ipv4Addr::new(104, 18, 94, 41)],
+            network_gen: 9,
+            expires_at: now + Duration::from_secs(60),
+            stale_until: now + HOST_CACHE_MAX_STALE,
+        };
+        assert_eq!(classify_host_cache(&fresh, 9, now), HostCacheUse::Fresh);
+        assert_eq!(
+            classify_host_cache(&fresh, 9, now + Duration::from_secs(61)),
+            HostCacheUse::Stale
+        );
+        assert_eq!(
+            classify_host_cache(&fresh, 9, now + HOST_CACHE_MAX_STALE + Duration::from_secs(1)),
+            HostCacheUse::Unusable
+        );
+        // Network generation change must immediately invalidate stale & fresh entries.
+        assert_eq!(classify_host_cache(&fresh, 10, now), HostCacheUse::Unusable);
+        // Negative NXDOMAIN cache (empty ips) must never serve stale past expires_at.
+        let nx = HostCacheEntry {
+            ips: Vec::new(),
+            network_gen: 9,
+            expires_at: now + Duration::from_secs(60),
+            stale_until: now + HOST_CACHE_MAX_STALE,
+        };
+        assert_eq!(classify_host_cache(&nx, 9, now), HostCacheUse::Fresh);
+        assert_eq!(
+            classify_host_cache(&nx, 9, now + Duration::from_secs(61)),
+            HostCacheUse::Unusable
+        );
     }
 
     #[test]

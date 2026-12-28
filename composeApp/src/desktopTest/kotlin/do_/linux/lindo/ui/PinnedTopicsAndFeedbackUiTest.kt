@@ -1,5 +1,11 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.components.*
+import do_.linux.lindo.ui.home.*
+import do_.linux.lindo.ui.navigation.*
+import do_.linux.lindo.ui.profile.*
+import do_.linux.lindo.ui.reader.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -30,11 +36,11 @@ import do_.linux.lindo.core.model.TopicDetailModel
 import do_.linux.lindo.core.model.TopicSummary
 import do_.linux.lindo.core.model.TopicUser
 import do_.linux.lindo.core.model.UserActivityItem
-import do_.linux.lindo.core.network.CookieSentinel
+import do_.linux.lindo.core.cf.CookieSentinel
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.QrLoginManager
 import do_.linux.lindo.core.network.SavedAccounts
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.site.AuthorFeedbackSpec
 import do_.linux.lindo.core.site.PinnedTopicEntry
 import do_.linux.lindo.core.site.PinnedTopicsStore
@@ -62,7 +68,6 @@ class PinnedTopicsAndFeedbackUiTest {
     }
 
     private fun resetGlobals() {
-        isAndroidRuntimeOverrideForTest = null
         PinnedTopicsStore.resetForTest()
         SavedAccounts.resetForTest()
         QrLoginManager.resetForTest()
@@ -187,10 +192,8 @@ class PinnedTopicsAndFeedbackUiTest {
                     streamIds = listOf(1001)
                 )
             )
-            var mobileGlassMode by mutableStateOf(false)
 
             setContent {
-                isAndroidRuntimeOverrideForTest = mobileGlassMode
                 TestTheme {
                     CommunityTopicReaderPane(
                         summary = summary,
@@ -211,7 +214,7 @@ class PinnedTopicsAndFeedbackUiTest {
                 }
             }
 
-            // 1. Wide top bar Pin button (snapshot baseline calls after initial reader mount)
+            // 1. Floating-glass top capsule Pin button pins cleanly with zero extra network calls
             waitForTag("reader_pin_btn")
             waitForIdle()
             val callsBeforePin = networkCalls.get()
@@ -233,10 +236,7 @@ class PinnedTopicsAndFeedbackUiTest {
                 onNodeWithTag("reader_pin_btn").assertContentDescriptionEquals("取消固定帖子")
             }
 
-            // 2. Mobile floating-glass top capsule Pin button unpins cleanly
-            mobileGlassMode = true
-            waitForIdle()
-            waitForTag("reader_pin_btn")
+            // 2. Clicking Pin button again unpins cleanly
             edt {
                 onNodeWithTag("reader_pin_btn")
                     .assertIsDisplayed()
@@ -320,38 +320,6 @@ class PinnedTopicsAndFeedbackUiTest {
             assertEquals("jedilus", pinned.authorUsername, "Must resolve true OP from details.created_by, never posts[0] commenter")
             assertEquals("/user_avatar/linux.do/jedilus/{size}/777.png", pinned.authorAvatarTemplate)
             assertTrue(pinned.opVerified)
-        }
-
-    @Test
-    fun desktopSideRailShowsLivePinBadgeAndOpensSheet() =
-        runDesktopComposeUiTest(width = 120, height = 640) {
-            val openCount = AtomicInteger(0)
-
-            setContent {
-                TestTheme {
-                    DesktopSideRail(
-                        currentTab = MainTab.HOME,
-                        isDarkTheme = false,
-                        onSelectTab = {},
-                        onOpenPinnedTopics = { openCount.incrementAndGet() },
-                        onToggleTheme = {}
-                    )
-                }
-            }
-
-            waitForTag("side_rail_pin_btn")
-            edt {
-                assertTrue(onAllNodesWithTag("side_rail_pin_badge").fetchSemanticsNodes().isEmpty())
-            }
-
-            PinnedTopicsStore.pin(101, "话题 A")
-            PinnedTopicsStore.pin(102, "话题 B")
-            waitForTag("side_rail_pin_badge")
-            edt {
-                onNodeWithTag("side_rail_pin_badge").onChild().assertTextEquals("2")
-                onNodeWithTag("side_rail_pin_btn").performClick()
-            }
-            assertEquals(1, openCount.get())
         }
 
     @Test
@@ -475,14 +443,24 @@ class PinnedTopicsAndFeedbackUiTest {
                 }
             }
 
-            // 「固定帖子」已从「我的 -> 社区与账号」移除（桌面走侧栏，移动端走首页顶栏）
-            waitForTag("profile_feedback_row")
+            // LD-193: tap 账号与社区 to open dedicated secondary page; confirm no other Level-1 entries mix in and 「固定帖子」/「我的发帖」 absent
+            waitForTag("settings_group_account")
             edt {
+                onNodeWithTag("settings_group_account").performClick()
+            }
+            waitForTag("settings_subpage_back")
+            edt {
+                assertTrue(onAllNodesWithTag("settings_group_network").fetchSemanticsNodes().isEmpty())
                 assertTrue(onAllNodesWithTag("profile_pinned_topics_row").fetchSemanticsNodes().isEmpty())
                 assertTrue(onAllNodesWithText("固定帖子").fetchSemanticsNodes().isEmpty())
-                // Must NOT add 「我的发帖」
                 assertTrue(onAllNodesWithText("我的发帖").fetchSemanticsNodes().isEmpty())
+                onNodeWithTag("settings_subpage_back").performClick()
             }
+            waitForTag("settings_group_network")
+            edt {
+                onNodeWithTag("settings_group_network").performClick()
+            }
+            waitForTag("profile_feedback_row")
             assertEquals(0, pinnedOpenedCount)
 
             // Open upgraded 3-row FeedbackGuideDialog
@@ -560,7 +538,7 @@ class PinnedTopicsAndFeedbackUiTest {
         }
 
     @Test
-    fun homeHeaderShowsPinnedTopicsButtonUnlessDesktopRailProvidesIt() =
+    fun homeHeaderShowsPinnedTopicsButtonInBothPhoneAndWideLayouts() =
         runDesktopComposeUiTest(width = 430, height = 760) {
             val openCount = AtomicInteger(0)
             var wideMode by mutableStateOf(false)
@@ -612,10 +590,11 @@ class PinnedTopicsAndFeedbackUiTest {
             }
             assertEquals(1, openCount.get())
 
+            // Android tablets/foldables use bottom dock (no desktop side rail), so top header keeps the pin button.
             wideMode = true
             waitForIdle()
             edt {
-                assertTrue(onAllNodesWithTag("home_top_pinned_topics_btn").fetchSemanticsNodes().isEmpty())
+                onNodeWithTag("home_top_pinned_topics_btn").assertIsDisplayed()
             }
         }
 
@@ -668,5 +647,68 @@ class PinnedTopicsAndFeedbackUiTest {
                 onNodeWithContentDescription("返回").performClick()
             }
             assertTrue(dismissed)
+        }
+
+    @Test
+    fun myTopicsSheetShowsUnifiedOrbitLoaderOnOpenAndRefreshAndMascotEmptyState() =
+        runDesktopComposeUiTest(width = 412, height = 840) {
+            UserApiKeyAuthManager.requireBrowserTransportOnly = true
+            val gate = kotlinx.coroutines.CompletableDeferred<String>()
+            var activeGate = gate
+            val callCount = AtomicInteger(0)
+            UserApiKeyAuthManager.webViewHttpExecutor = { url, _, _, _ ->
+                if (url.contains("/user_actions.json") && url.contains("filter=4")) {
+                    callCount.incrementAndGet()
+                    200 to activeGate.await()
+                } else {
+                    200 to "{}"
+                }
+            }
+
+            setContent {
+                TestTheme {
+                    UserMyTopicsSheet(
+                        username = "alice",
+                        browse = MobilePage<UserActivityItem>(),
+                        onDismiss = {},
+                        onSelectTopic = { _, _ -> }
+                    )
+                }
+            }
+
+            // 1. Initial load renders centered LinDoLoadingIndicator ("加载中") matching Bookmarks
+            waitForText("加载中")
+            edt { onNodeWithText("加载中").assertIsDisplayed() }
+
+            activeGate.complete(
+                """
+                {
+                  "user_actions": [
+                    {
+                      "action_type": 4,
+                      "topic_id": 88992,
+                      "title": "刷新前已加载的主题",
+                      "excerpt": "测试刷新加载态",
+                      "post_number": 1,
+                      "created_at": "2026-12-27T10:00:00Z",
+                      "username": "alice"
+                    }
+                  ]
+                }
+                """.trimIndent()
+            )
+            waitForText("刷新前已加载的主题")
+
+            // 2. Manual top-bar Refresh also renders centered LinDoLoadingIndicator ("加载中")
+            activeGate = kotlinx.coroutines.CompletableDeferred()
+            edt { onNodeWithContentDescription("刷新").performClick() }
+            waitForText("加载中")
+            edt { onNodeWithText("加载中").assertIsDisplayed() }
+
+            // 3. Completing refresh with empty list renders mascot empty state ("暂未发布过话题")
+            activeGate.complete("""{"user_actions":[]}""")
+            waitForText("暂未发布过话题")
+            edt { onNodeWithText("暂未发布过话题").assertIsDisplayed() }
+            assertEquals(2, callCount.get())
         }
 }

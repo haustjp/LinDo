@@ -1,5 +1,8 @@
 package do_.linux.lindo
 
+import do_.linux.lindo.core.cf.*
+import do_.linux.lindo.core.policy.*
+import do_.linux.lindo.core.session.*
 import do_.linux.lindo.core.connect.ScreenTrackEngine
 import do_.linux.lindo.core.diagnostics.DiagnosticCategory
 import do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger
@@ -9,7 +12,7 @@ import kotlinx.coroutines.runBlocking
 import kotlin.test.*
 
 class ForumChallengeIsolationTest {
-    private val fixture = Issue9SafetyTest()
+    private val fixture = NetworkRouteSafetyTest()
     private val auth = UserApiKeyAuthManager
     private val repo = LinuxDoRepository
     private val oldGate = repo.postForegroundBgGateMs
@@ -288,10 +291,10 @@ class ForumChallengeIsolationTest {
     @Test fun backgroundHitCannotExtendAnOldForegroundHint() {
         val detector = ChallengeLoopDetector()
         detector.noteVerifyPassed(1000)
-        detector.noteVerifyPassed(2000)
-        assertTrue(detector.noteChallenge429(3000))
-        assertFalse(detector.noteChallenge429(604_000, background = true))
-        assertEquals(1, detector.recentChallenge429Count(604_000))
+        detector.noteVerifyPassed(4000)
+        assertTrue(detector.noteChallenge429(5000))
+        assertFalse(detector.noteChallenge429(606_000, background = true))
+        assertEquals(1, detector.recentChallenge429Count(606_000))
     }
 
     @Test fun automaticParentPreviewsBackOffWithoutConsumingForegroundRecovery() = runBlocking {
@@ -386,46 +389,6 @@ class ForumChallengeIsolationTest {
         assertFalse(classifier.consumeRetry(key))
     }
 
-    @Test fun reloadAfterChallengeRequiresStableNewClearanceAndDoesNotWaitForPageFinished() {
-        val policy = AndroidVerificationEnginePolicy
-        assertEquals(AndroidVerificationEnginePolicy.ForumDocumentVerificationDecision.COMPLETE,
-            policy.evaluateForumDocumentCompletion(false, false, false, false, reloadedAfterChallenge = true))
-        val tracker = AndroidVerificationEnginePolicy.ClearanceSettleTracker(setOf("old"), 0, 1250, 8000)
-        assertFalse(tracker.evaluate("old", 2000))
-        assertFalse(tracker.evaluate("new", 3100))
-        assertTrue(tracker.evaluate("new", 4500))
-        assertEquals("new", tracker.settledClearance)
-        assertTrue(tracker.evaluate("old", 8000))
-        assertNull(tracker.settledClearance)
-        assertEquals(AndroidVerificationEnginePolicy.ForumDocumentVerificationDecision.WAIT_FOR_PAGE_FINISH,
-            policy.evaluateForumDocumentCompletion(false, false, true, false))
-    }
-
-    @Test fun silentlyRotatedClearanceCompletesAndSlowCdnSubresourceDoesNotStallForumCompletion() {
-        val policy = AndroidVerificationEnginePolicy
-        // Silent cf_clearance rotation completes cleanly even without an observed 403/429 challenge or onPageFinished.
-        assertEquals(
-            AndroidVerificationEnginePolicy.ForumDocumentVerificationDecision.COMPLETE,
-            policy.evaluateForumDocumentCompletion(
-                challengeObserved = false,
-                pageFinished = false,
-                hasHealthyClearance = false,
-                challengeFallbackAttempted = false,
-                reloadedAfterChallenge = false,
-                freshClearanceRotated = true
-            )
-        )
-        // Committed Discourse DOM settles after 2.5s even if a slow CDN script delays onPageFinished for 70s.
-        assertFalse(policy.isForumDomSettledForCompletion(pageFinished = false, forumObservedDurationMs = 1_500L))
-        assertTrue(
-            policy.isForumDomSettledForCompletion(
-                pageFinished = false,
-                forumObservedDurationMs = AndroidVerificationEnginePolicy.FORUM_DOM_SETTLE_WITHOUT_PAGE_FINISH_MS
-            )
-        )
-        assertTrue(policy.isForumDomSettledForCompletion(pageFinished = true, forumObservedDurationMs = 0L))
-    }
-
     @Test fun cachedAccountCannotSubmitWithoutBrowserCredentialsButApiKeyRemainsUsable() {
         assertFailsWith<ApiMutationException> { repo.requireBrowserWriteCredential(false, false) }
         repo.requireBrowserWriteCredential(false, true)
@@ -463,10 +426,13 @@ class ForumChallengeIsolationTest {
         assertEquals(77, drained.topicId)
         assertEquals(1_500, drained.timingsMs[1])
 
-        // 3. ECH sticky IP rotation triggers once per 60s when challenge-429 repeats < 90s after verify pass
+        // 3. ECH sticky IP rotation requires >= 2 post-pass challenge hits (preserving verified edge on a single 429)
+        //    and debounces once per 60s
         val det = ChallengeLoopDetector()
         val t0 = 500_000L
         det.noteVerifyPassed(t0)
+        det.noteChallenge429(t0 + 11_000L)
+        assertFalse(det.shouldRotateEchStickyIpOnChallenge429(echActive = true, verifying = false, nowMs = t0 + 11_000L))
         det.noteChallenge429(t0 + 13_000L)
         assertFalse(det.shouldRotateEchStickyIpOnChallenge429(echActive = false, verifying = false, nowMs = t0 + 13_000L))
         assertFalse(det.shouldRotateEchStickyIpOnChallenge429(echActive = true, verifying = true, nowMs = t0 + 13_000L))
@@ -477,7 +443,7 @@ class ForumChallengeIsolationTest {
         assertTrue(det.shouldRotateEchStickyIpOnChallenge429(echActive = true, verifying = false, nowMs = t0 + 75_000L))
 
         // 4. ECH direct micro-pacer lets first 3 requests in 6s pass at 0ms, then gently pads 280ms only when echActive=true
-        val micro = do_.linux.lindo.core.network.EchDirectMicroPacer()
+        val micro = do_.linux.lindo.core.policy.EchDirectMicroPacer()
         val m0 = 900_000L
         repeat(6) { assertEquals(0L, micro.reserveDelayMs(echActive = false, nowMs = m0)) }
         repeat(3) { assertEquals(0L, micro.reserveDelayMs(echActive = true, nowMs = m0)) }

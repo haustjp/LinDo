@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { fetchChatChannels, markChatRead, markManualRetryIntent, SiteError } from "./api";
+import { fetchChatChannels, markChatRead } from "./chat/api";
+import { markManualRetryIntent, SiteError } from "./session/desktopSessionContext";
 import { diagLog } from "./diagnostics";
 import { discourseMessageBus } from "./messageBus";
 
 import { remainingUnread, type ChatRead, channelRows, chatEventMessage, type Message, type Channel } from "./communityTools";
 
-const CHAT_SNAPSHOT_INTERVAL_MS = 60_000;
-const CHAT_RESUME_AGE_MS = 30_000;
+const CHAT_SNAPSHOT_INTERVAL_MS = 30_000;
+const CHAT_SNAPSHOT_LIVE_INTERVAL_MS = 60_000;
+const CHAT_RESUME_AGE_MS = 10_000;
 
 type LiveHandler = (message: Message, seq: number, previous?: number) => void;
 
@@ -17,6 +19,34 @@ interface ChatSnapshot {
 }
 
 export function parseDirectChatSnapshot(data: any, userId: number): ChatSnapshot | null {
+  const isTyped =
+    data &&
+    typeof data === "object" &&
+    ("directMessageChannels" in data || "channelTracking" in data);
+  if (isTyped) {
+    if (data.hasDirectMessageChannels === false || data.hasChannelTracking === false) return null;
+    const channels = data?.directMessageChannels;
+    const tracking = data?.channelTracking;
+    if (!Array.isArray(channels) || !tracking || typeof tracking !== "object" || Array.isArray(tracking)) return null;
+    const cursor = (n: unknown) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : -1;
+    const ids = data.messageBusLastIds;
+    const cursors = new Map<string, number>([
+      ["/chat/new-channel", cursor(ids?.newChannel)],
+      [`/chat/user-tracking-state/${userId}`, cursor(ids?.userTrackingState)],
+      [`/chat/bulk-user-tracking-state/${userId}`, cursor(ids?.bulkUserTrackingState)],
+      [`/chat/user-channel-mute/${userId}`, cursor(ids?.userChannelMute)],
+    ]);
+    let unread = false;
+    for (const channel of channels) {
+      if (!Number.isSafeInteger(channel?.id) || channel.id <= 0) return null;
+      if (channel.muted) continue;
+      const state = tracking[channel.id] ?? tracking[String(channel.id)];
+      if (!Number.isSafeInteger(state?.unreadCount) || state.unreadCount < 0) return null;
+      unread ||= state.unreadCount > 0 || (state.watchedThreadsUnreadCount ?? 0) > 0;
+      cursors.set(`/chat/${channel.id}/new-messages`, cursor(channel.cursor));
+    }
+    return { unread, cursors, channels: channelRows(data, userId) };
+  }
   const channels = data?.direct_message_channels;
   const tracking = data?.tracking?.channel_tracking;
   if (!Array.isArray(channels) || !tracking || typeof tracking !== "object" || Array.isArray(tracking)) return null;
@@ -169,6 +199,7 @@ export function useDirectChatUnread(
     let pendingInteractive = false;
     let failures = 0;
     let dirty = false;
+    let dirtyAllowHidden = false;
     let serverProtectedUntil = serverQuiet.current.owner === owner ? serverQuiet.current.until : 0;
     let nextAllowed = serverProtectedUntil;
     let protectedUntil = serverProtectedUntil;
@@ -176,20 +207,32 @@ export function useDirectChatUnread(
     let timer: ReturnType<typeof setTimeout>;
     let scheduledAt = Infinity;
     const subscriptions = new Map<string, () => void>();
-    function schedule(delay = 300) {
+    function effectiveSteadyIntervalMs(): number {
+      return discourseMessageBus.topicFallbackNeeded && !busActiveRef.current
+        ? CHAT_SNAPSHOT_INTERVAL_MS
+        : CHAT_SNAPSHOT_LIVE_INTERVAL_MS;
+    }
+    function schedule(delay = 300, allowHidden = false) {
       clearTimeout(timer);
-      if (disposed || document.hidden) return;
-      if (reading) { dirty = true; return; }
+      if (disposed || (!allowHidden && document.hidden)) return;
+      if (reading) {
+        dirty = true;
+        if (allowHidden) dirtyAllowHidden = true;
+        return;
+      }
       const now = Date.now();
       scheduledAt = Math.max(now + delay, nextAllowed);
-      timer = setTimeout(() => void read(false), scheduledAt - now);
+      timer = setTimeout(() => void read(false, allowHidden), scheduledAt - now);
     }
-    async function read(interactive = false) {
+    async function read(interactive = false, allowHidden = false) {
       scheduledAt = Infinity;
-      if (disposed || document.hidden) return;
+      if (disposed || (!allowHidden && document.hidden)) return;
       if (reading) {
         if (interactive) pendingInteractive = true;
-        else dirty = true;
+        else {
+          dirty = true;
+          if (allowHidden) dirtyAllowHidden = true;
+        }
         return;
       }
       clearTimeout(timer);
@@ -197,12 +240,15 @@ export function useDirectChatUnread(
       reading = true;
       if (interactive) setLoadingOwner(owner);
       transportFailed = false;
+      const runDirtyHidden = dirtyAllowHidden;
       dirty = false;
+      dirtyAllowHidden = false;
       let cooldown = Math.min(60_000 * 2 ** Math.min(failures, 2), 180_000);
       let localDeferMs = 0;
       try {
         // A timer must never claim an interactive request just because the chat tab is open.
-        const next = parseDirectChatSnapshot(await fetchChatChannels(owner, interactive), userId!);
+        // Pass plain `username` (NOT composite `${userId}:${username}`) so Rust `ExpectedSession::check` matches.
+        const next = parseDirectChatSnapshot(await fetchChatChannels(username!, interactive), userId!);
         if (disposed) return;
         if (!next) {
           diagLog("WARN", "NETWORK", "ChatList", "会话列表未更新", "reason=invalid_channels_or_tracking");
@@ -236,7 +282,8 @@ export function useDirectChatUnread(
                   if (row) listener.handler(row, seq, previous);
                 }
               }
-              schedule();
+              const isHidden = typeof document !== "undefined" && document.hidden;
+              schedule(isHidden ? 800 : 300, true);
             }, cursor));
           }
         }
@@ -287,10 +334,11 @@ export function useDirectChatUnread(
           void read(true);
         } else if (localDeferMs > 0) {
           nextAllowed = Date.now() + localDeferMs;
-          schedule(localDeferMs);
+          schedule(localDeferMs, allowHidden || runDirtyHidden || dirtyAllowHidden);
         } else {
           nextAllowed = Date.now() + cooldown;
-          schedule(dirty ? 300 : CHAT_SNAPSHOT_INTERVAL_MS);
+          const allowHiddenFollowup = dirty && dirtyAllowHidden;
+          schedule(dirty ? 300 : effectiveSteadyIntervalMs(), allowHiddenFollowup);
         }
       }
     }
@@ -335,7 +383,8 @@ export function useDirectChatUnread(
       }
       const age = lastSuccess.current.owner === owner ? Date.now() - lastSuccess.current.at : Infinity;
       // Visibility changes can restore a cancelled timer. Keep the original deadline on quick returns.
-      const delay = age >= CHAT_RESUME_AGE_MS ? 1_000 : CHAT_SNAPSHOT_INTERVAL_MS - age;
+      const interval = effectiveSteadyIntervalMs();
+      const delay = age >= CHAT_RESUME_AGE_MS ? 1_000 : Math.max(1_000, interval - age);
       if (Date.now() + delay < scheduledAt) schedule(delay);
     };
     refreshStale.current = resume;

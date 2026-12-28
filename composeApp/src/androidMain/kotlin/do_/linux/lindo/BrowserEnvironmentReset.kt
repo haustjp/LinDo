@@ -11,14 +11,14 @@ import android.webkit.WebView
 import do_.linux.lindo.core.diagnostics.DiagnosticCategory
 import do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger
 import do_.linux.lindo.core.network.AccountSessionGate
-import do_.linux.lindo.core.network.AndroidVerificationEnginePolicy
+import do_.linux.lindo.core.cf.AndroidVerificationEnginePolicy
 import do_.linux.lindo.core.network.CfClearanceAuthority
-import do_.linux.lindo.core.network.CookieSentinel
+import do_.linux.lindo.core.cf.CookieSentinel
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.NetworkPolicyEngine
 import do_.linux.lindo.core.network.SavedAccounts
 import do_.linux.lindo.core.network.StartupClearance
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -294,9 +294,8 @@ internal object BrowserEnvironmentReset {
 
             // Once destructive wipe starts, run under NonCancellable so modal dismissal cannot leave `_t` missing.
             withContext(NonCancellable) {
-                // 3. Tear down handoff view and abort in-flight bridge work on Main thread.
+                // 3. Abort in-flight bridge work on Main thread.
                 withContext(Dispatchers.Main) {
-                    MainActivity.discardHandoffVerifyWebView()
                     activity.abortAllInFlightBridgeWorkForReset("env_reset")
                 }
 

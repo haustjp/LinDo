@@ -1,5 +1,8 @@
+import json
 import pathlib
+import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -38,6 +41,73 @@ class RenderDownloadMatrixPortableTest(unittest.TestCase):
         self.assertEqual(urls["win_portable_arm64"], "")
         table = rdm.render_os_table(urls, badges=False)
         self.assertNotIn("便携免安装", table)
+
+    def test_merges_cloud_extra_assets_meta_with_local_macos_dir_into_manifest_and_sha256sums(self):
+        script = pathlib.Path(__file__).resolve().parent / "render_download_matrix.py"
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            mac_dir = root / "macos"
+            mac_dir.mkdir()
+            (mac_dir / "Lindo-1.2.0-beta.7-macos-arm64.dmg").write_bytes(b"arm64-dmg")
+            (mac_dir / "Lindo-1.2.0-beta.7-macos-x64.dmg").write_bytes(b"x64-dmg")
+            meta_file = root / "cloud-assets-meta.json"
+            meta_file.write_text(
+                json.dumps(
+                    [
+                        {"name": "lindo-1.2.0-beta.7-build254.apk", "size": 1234, "sha256": "a" * 64},
+                        {"name": "Lindo-1.2.0-beta.7-windows-x64-setup.exe", "size": 5678, "sha256": "b" * 64},
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            notes_out = root / "notes.md"
+            latest_out = root / "latest.json"
+            upd_out = root / "update-manifest.json"
+            sums_out = root / "SHA256SUMS.txt"
+
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(script),
+                    "--mode",
+                    "release",
+                    "--repo",
+                    "lucaslus/LinDo",
+                    "--tag",
+                    "v1.2.0-beta.7",
+                    "--assets-dir",
+                    str(mac_dir),
+                    "--extra-assets-meta",
+                    str(meta_file),
+                    "--notes-out",
+                    str(notes_out),
+                    "--manifest-out",
+                    str(latest_out),
+                    "--update-manifest-out",
+                    str(upd_out),
+                    "--sha256sums-out",
+                    str(sums_out),
+                ],
+                check=True,
+            )
+
+            latest = json.loads(latest_out.read_text(encoding="utf-8"))
+            self.assertEqual(latest["android"]["versionCode"], 254)
+            upd = json.loads(upd_out.read_text(encoding="utf-8"))
+            names = [a["name"] for a in upd["assets"]]
+            self.assertEqual(
+                names,
+                [
+                    "Lindo-1.2.0-beta.7-macos-arm64.dmg",
+                    "Lindo-1.2.0-beta.7-macos-x64.dmg",
+                    "Lindo-1.2.0-beta.7-windows-x64-setup.exe",
+                    "lindo-1.2.0-beta.7-build254.apk",
+                ],
+            )
+            sums = sums_out.read_text(encoding="utf-8")
+            self.assertIn(("a" * 64) + "  lindo-1.2.0-beta.7-build254.apk", sums)
+            self.assertIn("latest.json", sums)
+            self.assertIn("update-manifest.json", sums)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,7 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.composer.*
+import do_.linux.lindo.ui.theme.*
 import do_.linux.lindo.core.links.BARE_FEATURE
 import do_.linux.lindo.core.site.LinuxDoEmojiCatalog
 import do_.linux.lindo.core.links.resolveFeature
@@ -158,7 +160,13 @@ internal enum class ChatTool { MENU, DATE, TEMPLATE, FEATURE }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ChatToolSheet(timeline: ChatTimeline, tool: ChatTool, selected: String = "", pick: () -> Unit, insert: (String) -> Unit) {
+internal fun ChatToolSheet(
+    timeline: ChatTimeline,
+    tool: ChatTool,
+    selected: String = "",
+    pick: (String) -> Unit,
+    insert: (String) -> Unit
+) {
     val state = timeline.state
     val p = LocalPalette.current
     val id = timeline.id
@@ -189,7 +197,9 @@ internal fun ChatToolSheet(timeline: ChatTimeline, tool: ChatTool, selected: Str
                         Text(title, Modifier.padding(start = 14.dp), color = ink, fontSize = 15.sp)
                     }
                 }
-                entry("附加文件", LinDoIcons.Paperclip, !state.paused && !timeline.uploading && state.attachments[id] == null) { close(); pick() }
+                val canAttach = !state.paused && !timeline.uploading && state.attachments[id] == null
+                entry("图片 / 相册", LinDoIcons.Image, canAttach) { close(); pick("image/*") }
+                entry("附加文件", LinDoIcons.Paperclip, canAttach) { close(); pick("*/*") }
                 entry("插入日期/时间", LinDoIcons.Calendar) { timeline.tool = ChatTool.DATE }
                 entry("插入功能链接", LinDoIcons.Link) { timeline.tool = ChatTool.FEATURE }
                 entry("插入模板", LinDoIcons.FileText, !state.paused || state.chatTemplates != null) { timeline.tool = ChatTool.TEMPLATE }

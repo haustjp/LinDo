@@ -30,7 +30,8 @@ import {
   ComposerModal,
 } from "../components/ComposerModal";
 import { InTopicFindBar } from "../components/ReaderEnhancements";
-import { MessagesView, ProfileSettingsView } from "../components/SecondaryScreens";
+import { MessagesView } from "../screens/MessagesScreen";
+import { ProfileSettingsView } from "../screens/ProfileScreen";
 import { SiteEmojiPicker } from "../components/SiteEmojiPicker";
 import { clearDiagEntries, diagLog } from "../lib/diagnostics";
 
@@ -322,9 +323,18 @@ describe("ComposerModal split preview debounce, IME guard & upload:// settling",
     const cdnUrl = "https://cdn3.ldstatic.com/original/4X/finalToken12345.png";
 
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd === "site_request" && args.url === "https://linux.do/uploads/lookup-urls") {
-        lookupRequests.push(args.form);
-        return jsonResponse([{ short_url: finalShortUrl, url: cdnUrl }]);
+      if (cmd === "discourse_call") {
+        if (args?.op === "fetch_upload_short_urls") {
+          const shortUrls = Array.isArray(args?.params?.shortUrls) ? args.params.shortUrls : [];
+          lookupRequests.push(shortUrls);
+          return { resolved: { [finalShortUrl]: cdnUrl } };
+        }
+        if (args?.op === "fetch_cloud_draft_by_key") {
+          return { sequence: 0, draft: null };
+        }
+        if (args?.op === "fetch_category_allowed_tags") {
+          return { options: [], requiredGroup: null, forbiddenMessage: null, forbidden: false, maxTagsPerTopic: 5 };
+        }
       }
       return jsonResponse({ draft: null, draft_sequence: 0, results: [] });
     });
@@ -371,7 +381,7 @@ describe("ComposerModal split preview debounce, IME guard & upload:// settling",
     await flushMicrotasks(6);
 
     expect(lookupRequests).toHaveLength(1);
-    expect(lookupRequests[0]).toEqual({ "short_urls[0]": finalShortUrl });
+    expect(lookupRequests[0]).toEqual([finalShortUrl]);
     expect(el.querySelector<HTMLImageElement>(".lindo-cooked img")?.getAttribute("src")).toBe(cdnUrl);
   });
 
@@ -379,9 +389,20 @@ describe("ComposerModal split preview debounce, IME guard & upload:// settling",
     vi.useFakeTimers();
     const mentionQueries: string[] = [];
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd === "site_request" && String(args.url).includes("/u/search/users.json")) {
-        mentionQueries.push(String(args.url));
-        return jsonResponse({ users: [{ username: "zhongwen", name: "中文用户", avatar_template: "" }] });
+      if (cmd === "discourse_call") {
+        if (args?.op === "search_mention_users") {
+          mentionQueries.push(String(args?.params?.term ?? ""));
+          return {
+            users: [{ username: "zhongwen", name: "中文用户", avatarTemplate: "" }],
+            groups: [],
+          };
+        }
+        if (args?.op === "fetch_cloud_draft_by_key") {
+          return { sequence: 0, draft: null };
+        }
+        if (args?.op === "fetch_category_allowed_tags") {
+          return { options: [], requiredGroup: null, forbiddenMessage: null, forbidden: false, maxTagsPerTopic: 5 };
+        }
       }
       return jsonResponse({ draft: null, draft_sequence: 0, results: [] });
     });
@@ -432,7 +453,7 @@ describe("ComposerModal split preview debounce, IME guard & upload:// settling",
     });
     await flushMicrotasks();
     expect(mentionQueries).toHaveLength(1);
-    expect(decodeURIComponent(mentionQueries[0])).toContain("term=中文");
+    expect(mentionQueries[0]).toBe("中文");
   });
 });
 
@@ -560,13 +581,13 @@ describe("Cross-component desktop debounce, memoization & IME audit regressions"
   });
 
   it("stretches Desktop PM composer editor and preview to full pane height and supports Cmd/Ctrl+Enter submit", async () => {
-    let sentPostPayload: any = null;
+    let sentPmParams: Record<string, unknown> | null = null;
     invokeMock.mockImplementation(async (cmd: string, args?: any) => {
+      if (cmd === "discourse_call" && args?.op === "send_private_message") {
+        sentPmParams = args.params ?? null;
+        return { enqueued: false, topicId: 9876 };
+      }
       if (cmd === "site_request") {
-        if (args?.method === "POST" && String(args?.url ?? "").includes("/posts.json")) {
-          sentPostPayload = args;
-          return jsonResponse({ topic_id: 9876, id: 1001 });
-        }
         return jsonResponse({ notifications: [], topic_list: { topics: [] } });
       }
       return jsonResponse({});
@@ -635,7 +656,12 @@ describe("Cross-component desktop debounce, memoization & IME audit regressions"
       await Promise.resolve();
     });
     await flushMicrotasks(8);
-    expect(sentPostPayload).toBeTruthy();
+    expect(sentPmParams).toMatchObject({
+      scope: "desktop",
+      targetUsernames: "bob",
+      title: "鸿蒙内测邀请",
+      raw: "## 欢迎测试\n\n详细内容",
+    });
     expect(onOpenNotificationTopic).toHaveBeenCalledWith(9876, "鸿蒙内测邀请", 1);
   });
 
@@ -750,7 +776,10 @@ describe("Cross-component desktop debounce, memoization & IME audit regressions"
     );
     await flushMicrotasks();
 
-    // Open 导出诊断日志 (single-step export modal does not render raw log stream or poll snapshot IPC on bursts)
+    // Open 网络与系统 -> 导出诊断日志 (single-step export modal does not render raw log stream or poll snapshot IPC on bursts)
+    const networkGroupBtn = el.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-network"]')!;
+    expect(networkGroupBtn).toBeTruthy();
+    act(() => networkGroupBtn.click());
     const diagBtn = Array.from(el.querySelectorAll("button")).find((b) =>
       b.textContent?.includes("导出诊断日志")
     )!;

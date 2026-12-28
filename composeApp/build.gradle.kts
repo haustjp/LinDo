@@ -1,4 +1,3 @@
-import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
@@ -8,26 +7,6 @@ plugins {
     alias(libs.plugins.kotlinSerialization)
     alias(libs.plugins.composeMultiplatform)
     alias(libs.plugins.composeCompiler)
-}
-
-// Keep dependency metadata intact and select the same patched artifact for
-// Kotlin's JAR artifact views, tests and the native packager. Android never opts in.
-if (org.gradle.internal.os.OperatingSystem.current().isMacOsX) {
-    val macInputPatched = Attribute.of("lindo.macInputPatched", Boolean::class.javaObjectType)
-    dependencies.attributesSchema.attribute(macInputPatched)
-    dependencies.artifactTypes.getByName("jar").attributes.attribute(macInputPatched, false)
-    dependencies.registerTransform(do_.linux.lindo.buildlogic.MacComposeInputPatch::class) {
-        from.attribute(macInputPatched, false)
-        to.attribute(macInputPatched, true)
-    }
-    // Opt in once Kotlin has created the JVM compilation configurations.
-    afterEvaluate {
-        configurations.matching {
-            it.name.startsWith("desktop") && it.name.endsWith("Classpath")
-        }.configureEach {
-            attributes.attribute(macInputPatched, true)
-        }
-    }
 }
 
 kotlin {
@@ -61,8 +40,6 @@ kotlin {
 
             implementation(libs.ktor.client.core)
             implementation(libs.ktor.client.okhttp)
-            implementation(libs.ktor.client.content.negotiation)
-            implementation(libs.ktor.serialization.kotlinx.json)
 
             implementation(libs.coil.compose)
             implementation(libs.coil.network.ktor3)
@@ -88,10 +65,11 @@ kotlin {
             implementation(libs.coil.gif)
         }
 
+        // Headless JVM UI test harness for shared Android Compose UI (`:composeApp:desktopTest`).
+        // The production Desktop product is 100% `desktop-tauri` (legacy Compose Desktop app retired).
         desktopMain.dependencies {
             implementation(compose.desktop.currentOs)
             implementation(libs.kotlinx.coroutines.swing)
-            implementation("net.java.dev.jna:jna:5.17.0")
         }
 
         desktopTest.dependencies {
@@ -131,8 +109,8 @@ android {
         manifestPlaceholders["appLabel"] = previewLabel
         minSdk = 24
         targetSdk = 36
-        versionCode = 231
-        versionName = "1.1.76"
+        versionCode = 254
+        versionName = "1.2.0"
         overrideCode?.let { versionCode = it }
         overrideName?.let { versionName = it }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -167,6 +145,14 @@ android {
     }
 
     buildTypes {
+        getByName("debug") {
+            // Keep x86_64 strictly on Debug builds for local emulators; AGP unions defaultConfig
+            // abiFilters with buildType abiFilters, so placing x86_64 in defaultConfig would leak
+            // ~8.7 MiB of unused x86_64 .so files into arm64 Release APKs.
+            ndk {
+                abiFilters += listOf("arm64-v8a", "x86_64")
+            }
+        }
         getByName("release") {
             isMinifyEnabled = false
             // 复用 debug 签名以便直接覆盖升级现有安装，同时获得 Release 模式下的 ART AOT 编译与 Compose 高帧率跳过优化（消除 Debug 模式 3~5 倍的列表重组开销）
@@ -189,128 +175,141 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-test-manifest:1.9.4")
 }
 
-compose.desktop {
-    application {
-        mainClass = "do_.linux.lindo.MainKt"
-        // Native JNA entry points and the versioned Compose input bridge must retain their names.
-        // The packaged release uses the same verified bytecode as desktop tests.
-        if (org.gradle.internal.os.OperatingSystem.current().isMacOsX) {
-            buildTypes.release.proguard.isEnabled.set(false)
-        }
-        jvmArgs += buildList {
-            add("-XX:+IgnoreUnrecognizedVMOptions")
-            add("-XX:+UseZGC")
-            add("-XX:+ZGenerational")
-            add("-Dskiko.vsync.enabled=true")
-            add("-Dskiko.rendering.macos.waitForPreviousFrameVsyncOnRedrawImmediately=false")
-            add("-Dskiko.rendering.windows.waitForVsyncOnRedrawImmediately=false")
-            add("-Dskiko.gpu.resourceCacheLimit=268435456")
-            add("-Dfile.encoding=UTF-8")
-            if (org.gradle.internal.os.OperatingSystem.current().isMacOsX) {
-                add("-Dsun.java2d.metal=true")
-                add("-Dapple.awt.application.name=Lindo")
-                add("-Dapple.awt.enableTemplateImages=true")
+// Build host crates/lindo-core shared library automatically before JVM unit/desktop tests
+// so NativeLindoCoreBridge is ALWAYS loaded with zero Kotlin fallback drift.
+val buildHostLindoCore by tasks.registering(Exec::class) {
+    val hostOs = org.gradle.internal.os.OperatingSystem.current()
+    val isWindows = hostOs.isWindows
+    val cargoName = if (isWindows) "cargo.exe" else "cargo"
+    val homeCargo = File(System.getProperty("user.home"), ".cargo/bin/$cargoName")
+    val cargoBin = listOf(homeCargo, File("/opt/homebrew/bin/$cargoName"), File("/usr/local/bin/$cargoName"))
+        .firstOrNull { it.canExecute() }?.absolutePath ?: cargoName
+    val hostLibName = when {
+        hostOs.isMacOsX -> "liblindo_core.dylib"
+        isWindows -> "lindo_core.dll"
+        else -> "liblindo_core.so"
+    }
+    val cargoManifest = rootProject.file("crates/lindo-core/Cargo.toml")
+    val hostLibOut = rootProject.file("crates/lindo-core/target/debug/$hostLibName")
+    inputs.dir(rootProject.file("crates/lindo-core/src"))
+    inputs.file(rootProject.file("crates/lindo-core/build.rs"))
+    inputs.dir(rootProject.file("crates/lindo-core/native"))
+    inputs.dir(rootProject.file("crates/lindo-core/assets"))
+    inputs.file(rootProject.file("desktop-tauri/src-tauri/native/macos_webkit_bridge.m"))
+    inputs.file(cargoManifest)
+    inputs.dir(rootProject.file("native-ech/src"))
+    inputs.file(rootProject.file("native-ech/Cargo.toml"))
+    val cargoLock = rootProject.file("crates/lindo-core/Cargo.lock")
+    if (cargoLock.isFile) {
+        inputs.file(cargoLock)
+    }
+    outputs.file(hostLibOut)
+    workingDir = rootProject.projectDir
+    val currentPath = System.getenv("PATH").orEmpty()
+    val extraBin = File(System.getProperty("user.home"), ".cargo/bin").absolutePath
+    if (currentPath.isNotEmpty() && !currentPath.contains(extraBin)) {
+        environment("PATH", "$extraBin${File.pathSeparator}$currentPath")
+    }
+    val cargoTargetDir = rootProject.file("crates/lindo-core/target")
+    commandLine(
+        cargoBin,
+        "build",
+        "--manifest-path",
+        cargoManifest.absolutePath,
+        "--target-dir",
+        cargoTargetDir.absolutePath,
+        "--locked",
+        "--lib"
+    )
+}
+
+tasks.matching { it.name == "testDebugUnitTest" || it.name == "desktopTest" }.configureEach {
+    dependsOn(buildHostLindoCore)
+}
+
+fun registerAndroidJniLibsPreflight(taskName: String, requiredAbis: List<String>) =
+    tasks.register(taskName) {
+        val jniRoot = project.file("src/androidMain/jniLibs")
+        val requiredSymbols = listOf(
+            "Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeCallSync",
+            "Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeStartCore",
+            "Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeInvokeCore",
+            "Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeCancelCore",
+            "Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeRegisterWebViewExecutor",
+            "Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeSetForeground",
+            "Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeNotifyUiActivity",
+            "Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeNotifyNetworkChanged",
+            "Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeCompleteWebViewCommand",
+            "missing discourse_call op",
+            "ug_screentrack_verification_block_delay_ms"
+        )
+        val injectedAbis = project.findProperty("android.injected.build.abi")
+            ?.toString()
+            ?.split(",")
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            .orEmpty()
+        doLast {
+            val abisToCheck = if (taskName == "verifyAndroidDebugJniLibs" && injectedAbis.isNotEmpty()) {
+                requiredAbis.filter { it in injectedAbis }.ifEmpty { requiredAbis }
+            } else {
+                requiredAbis
             }
-        }
-
-        nativeDistributions {
-            modules("java.net.http", "jdk.crypto.ec")
-            targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
-            packageName = "Lindo"
-            packageVersion = "1.1.63"
-            description = "Lindo — High-Performance Native Linux.do Client for Android, macOS, and Windows"
-            vendor = "Lindo Community"
-
-            macOS {
-                packageBuildVersion = "1.1.63"
-                bundleID = "do.linux.lindo"
-                iconFile.set(project.file("src/desktopMain/resources/icon.icns"))
-                infoPlist {
-                    extraKeysRawXml = """
-                        <key>CFBundleURLTypes</key>
-                        <array>
-                            <dict>
-                                <key>CFBundleURLName</key>
-                                <string>Lindo Auth Redirect</string>
-                                <key>CFBundleURLSchemes</key>
-                                <array>
-                                    <string>discourse</string>
-                                    <string>lindo</string>
-                                </array>
-                            </dict>
-                        </array>
-                        <key>CADisableMinimumFrameDuration</key>
-                        <true/>
-                        <key>CADisableMinimumFrameDurationOnPhone</key>
-                        <true/>
-                        <key>NSHighResolutionCapable</key>
-                        <true/>
-                    """.trimIndent()
+            for (abi in abisToCheck) {
+                val soFile = File(jniRoot, "$abi/liblindo_ech.so")
+                if (!soFile.isFile || soFile.length() < 1_000_000L) {
+                    throw GradleException(
+                        "Missing or truncated Android native library ${soFile.path}. " +
+                            "Run `./scripts/build_android_ech.sh` before building Android APK."
+                    )
+                }
+                val bytes = soFile.readBytes()
+                for (symName in requiredSymbols) {
+                    val needle = symName.encodeToByteArray()
+                    var found = false
+                    val limit = bytes.size - needle.size
+                    var i = 0
+                    while (i <= limit) {
+                        if (bytes[i] == needle[0]) {
+                            var match = true
+                            var j = 1
+                            while (j < needle.size) {
+                                if (bytes[i + j] != needle[j]) {
+                                    match = false
+                                    break
+                                }
+                                j++
+                            }
+                            if (match) {
+                                found = true
+                                break
+                            }
+                        }
+                        i++
+                    }
+                    if (!found) {
+                        throw GradleException(
+                            "Stale Android native library ${soFile.path} is missing required lindo-core ABI symbol " +
+                                "$symName. Rebuild with `./scripts/build_android_ech.sh`."
+                        )
+                    }
                 }
             }
-
-            windows {
-                iconFile.set(project.file("src/desktopMain/resources/icon.ico"))
-                menuGroup = "Lindo"
-                shortcut = true
-                dirChooser = true
-                perUserInstall = true
-                upgradeUuid = "9a4e7c31-62b8-4d95-b7f2-8c1e3409a520"
-            }
-
-            linux {
-                iconFile.set(project.file("src/desktopMain/resources/icon.png"))
-                shortcut = true
-                menuGroup = "Network"
-            }
         }
     }
-}
 
-tasks.matching { it.name == "packageDmg" }.configureEach {
-    dependsOn("createDistributable")
-    doLast {
-        val uvBin = listOf(
-            File(System.getProperty("user.home"), ".local/bin/uv").absolutePath,
-            "/opt/homebrew/bin/uv",
-            "/usr/local/bin/uv"
-        ).firstOrNull { File(it).canExecute() } ?: "uv"
-        val scriptFile = rootProject.file("scripts/build_macos_dmg.py")
-        val pkgVer = compose.desktop.application.nativeDistributions.packageVersion ?: "1.0.29"
-        val appDir = layout.buildDirectory.dir("compose/binaries/main/app/Lindo.app").get().asFile
-        val dmgOut = layout.buildDirectory.file("compose/binaries/main/dmg/Lindo-$pkgVer.dmg").get().asFile
-        val iconFile = project.file("src/desktopMain/resources/icon.icns")
-        val markFile = rootProject.file("design/brand-v3/sources/mark-transparent.png")
-        if (scriptFile.isFile && appDir.isDirectory) {
-            val proc = ProcessBuilder(
-                uvBin, "run", "--with", "dmgbuild,pillow",
-                "python3", scriptFile.absolutePath,
-                "--app", appDir.absolutePath,
-                "--icon", iconFile.absolutePath,
-                "--mark", markFile.absolutePath,
-                "--out", dmgOut.absolutePath
-            ).inheritIO().start()
-            val code = proc.waitFor()
-            if (code != 0) {
-                throw GradleException("Best-practice macOS DMG packaging failed with exit code $code")
-            }
-        }
-    }
-}
+val verifyAndroidDebugJniLibs = registerAndroidJniLibsPreflight(
+    "verifyAndroidDebugJniLibs",
+    listOf("arm64-v8a", "x86_64")
+)
+val verifyAndroidReleaseJniLibs = registerAndroidJniLibsPreflight(
+    "verifyAndroidReleaseJniLibs",
+    listOf("arm64-v8a")
+)
 
-// Compile the native WebKit host into desktop resources. Android never packages it.
-if (org.gradle.internal.os.OperatingSystem.current().isMacOsX) {
-    val webKitResources = layout.buildDirectory.dir("generated/webkitResources")
-    val buildMacWebKit by tasks.registering(Exec::class) {
-        val source = file("src/desktopMain/native/LindoWebView.m")
-        val output = webKitResources.map { it.file("native/libLindoWebView.dylib") }
-        inputs.file(source)
-        outputs.file(output)
-        doFirst { output.get().asFile.parentFile.mkdirs() }
-        commandLine("xcrun", "clang", "-dynamiclib", "-fobjc-arc", "-fblocks", "-O2",
-            "-mmacosx-version-min=11.0", "-framework", "Cocoa", "-framework", "WebKit",
-            source.absolutePath, "-o", output.get().asFile.absolutePath)
-    }
-    kotlin.sourceSets.getByName("desktopMain").resources.srcDir(webKitResources)
-    tasks.named("desktopProcessResources") { dependsOn(buildMacWebKit) }
+tasks.matching { it.name == "mergeDebugJniLibFolders" }.configureEach {
+    dependsOn(verifyAndroidDebugJniLibs)
+}
+tasks.matching { it.name == "mergeReleaseJniLibFolders" }.configureEach {
+    dependsOn(verifyAndroidReleaseJniLibs)
 }

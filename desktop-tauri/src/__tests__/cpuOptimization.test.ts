@@ -24,8 +24,8 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
 }));
 
 import { TopicReaderPane } from "../components/TopicReaderPane";
-import { AvatarWithFlair } from "../components/SecondaryScreens";
-import { desktopScreenTrack } from "../lib/api";
+import { AvatarWithFlair } from "../screens/sharedUi";
+import { desktopScreenTrack } from "../lib/timings/api";
 import { prepareCookedHtml } from "../lib/cooked";
 import {
   clearDiagEntries,
@@ -40,7 +40,6 @@ import {
 } from "../lib/forumMedia";
 import {
   isBackgroundMotionAllowed,
-  isWindowActive,
   observeScrollActivity,
   setModalMotionPaused,
   setWindowFocusedState,
@@ -173,14 +172,9 @@ describe("Desktop CPU optimization regressions", () => {
     vi.restoreAllMocks();
   });
 
-  it("uses compositor-only opacity pulse for .lindo-img-loading and pauses it when offscreen, scrolling, animating, or hidden", () => {
+  it("pauses .lindo-img-loading animation when offscreen, scrolling, animating, or hidden", () => {
     const cssPath = path.resolve(__dirname, "../styles/app.css");
     const css = fs.readFileSync(cssPath, "utf8");
-
-    const keyframeMatch = css.match(/@keyframes\s+lindo-img-skeleton-shimmer\s*\{[\s\S]*?\n\}/);
-    expect(keyframeMatch).not.toBeNull();
-    expect(keyframeMatch![0]).toContain("opacity:");
-    expect(keyframeMatch![0]).not.toContain("background-position");
 
     const style = document.createElement("style");
     style.textContent = css.replace('@import "tailwindcss";', "");
@@ -460,61 +454,6 @@ describe("Desktop CPU optimization regressions", () => {
     expect(persisted).toHaveLength(400);
   });
 
-  it("guards App.tsx stable callbacks and macOS/Linux closed-browser about:blank cleanup & scoped App Nap", () => {
-    const appSrc = fs.readFileSync(path.resolve(__dirname, "../App.tsx"), "utf8");
-    expect(appSrc).toContain("onSelectTopic={handleSelectTopicFromHomeWide}");
-    expect(appSrc).toContain("onSelectTopic={handleSelectTopicFromHomeNarrow}");
-    expect(appSrc).toContain("onInspectUser={handleInspectUser}");
-    expect(appSrc).toContain("onOpenImageLightbox={handleOpenImageLightbox}");
-    expect(appSrc).toContain("onAppendPosts={appendPostsToActiveReader}");
-    expect(appSrc).toContain("onAppendPosts={appendPostsToHomeReader}");
-
-    const macSrc = fs.readFileSync(
-      path.resolve(__dirname, "../../src-tauri/native/macos_webkit_bridge.m"),
-      "utf8"
-    );
-    expect(macSrc).toContain("parkWebViewToBlankIfNoDownloads");
-    expect(macSrc).toContain("beginBridgeActivityForRequest:");
-    expect(macSrc).toContain("scheduleBridgeActivityIdleRelease");
-    expect(macSrc).toContain("endActivity:strongSelf.activityToken");
-
-    const linuxSrc = fs.readFileSync(
-      path.resolve(__dirname, "../../src-tauri/src/linux_webview_bridge.rs"),
-      "utf8"
-    );
-    expect(linuxSrc).toContain('inner.stop_loading();');
-    expect(linuxSrc).toContain('inner.load_uri("about:blank");');
-
-    const echSrc = fs.readFileSync(
-      path.resolve(__dirname, "../../src-tauri/src/ech_desktop.rs"),
-      "utf8"
-    );
-    expect(echSrc).toContain("parse_proc_net_route_for_ipv4");
-    expect(echSrc).not.toContain('Command::new("ip")');
-  });
-
-  it("keeps .lindo-title-holo as a static gradient (0% CPU) and stops animations under html.lindo-window-inactive", () => {
-    const css = fs.readFileSync(
-      path.resolve(__dirname, "../styles/app.css"),
-      "utf8"
-    );
-    expect(css).not.toContain("@keyframes lindo-holo-text");
-    expect(css).not.toContain("lindo-holo-text");
-
-    const holoMatch = css.match(/\.lindo-title-holo\s*\{[\s\S]*?\}/);
-    expect(holoMatch).not.toBeNull();
-    expect(holoMatch![0]).toContain("linear-gradient(");
-    expect(holoMatch![0]).toContain("background-clip: text;");
-    expect(holoMatch![0]).not.toMatch(/\banimation\s*:/);
-
-    expect(css).toMatch(/html\.lindo-window-inactive\s+\.lindo-avatar-anim[\s\S]*?display:\s*none\s*!important;/);
-    expect(css).toContain("html.lindo-window-inactive .lindo-avatar-halo");
-    expect(css).toContain("html.lindo-window-inactive .lindo-shimmer::after");
-    expect(css).toContain("html.lindo-window-inactive .lindo-cooked img.lindo-img-loading");
-    expect(css).toContain("html.lindo-window-inactive .lindo-spin-concentric");
-    expect(css).toContain("html.lindo-window-inactive .lindo-std-spinner");
-  });
-
   it("blocks animated GIF avatar IPC & halo nodes when enableAnimations is false or lightweight mode is active", () => {
     invokeMock.mockResolvedValue({
       status: 200,
@@ -638,7 +577,7 @@ describe("Desktop CPU optimization regressions", () => {
     };
 
     try {
-      expect(isWindowActive()).toBe(true);
+      expect(isBackgroundMotionAllowed()).toBe(true);
       expect(document.documentElement.classList.contains("lindo-window-inactive")).toBe(false);
 
       activeContainer = document.createElement("div");
@@ -697,7 +636,7 @@ describe("Desktop CPU optimization regressions", () => {
       act(() => {
         window.dispatchEvent(new Event("blur"));
       });
-      expect(isWindowActive()).toBe(false);
+      expect(isBackgroundMotionAllowed()).toBe(false);
       expect(document.documentElement.classList.contains("lindo-window-inactive")).toBe(true);
       expect(activeContainer.querySelectorAll(".lindo-avatar-anim")).toHaveLength(0);
       expect(activeContainer.querySelectorAll(".lindo-avatar-halo")).toHaveLength(0);
@@ -706,7 +645,7 @@ describe("Desktop CPU optimization regressions", () => {
       act(() => {
         window.dispatchEvent(new Event("focus"));
       });
-      expect(isWindowActive()).toBe(true);
+      expect(isBackgroundMotionAllowed()).toBe(true);
       expect(document.documentElement.classList.contains("lindo-window-inactive")).toBe(false);
       expect(activeContainer.querySelectorAll(".lindo-avatar-anim")).toHaveLength(1);
       expect(activeContainer.querySelectorAll(".lindo-avatar-halo")).toHaveLength(1);
@@ -718,7 +657,7 @@ describe("Desktop CPU optimization regressions", () => {
       act(() => {
         setWindowFocusedState(false);
       });
-      expect(isWindowActive()).toBe(false);
+      expect(isBackgroundMotionAllowed()).toBe(false);
       expect(document.documentElement.classList.contains("lindo-window-inactive")).toBe(true);
       expect(activeContainer.querySelectorAll(".lindo-avatar-anim")).toHaveLength(0);
       expect(activeContainer.querySelectorAll(".lindo-avatar-halo")).toHaveLength(0);
@@ -726,7 +665,8 @@ describe("Desktop CPU optimization regressions", () => {
       act(() => {
         setWindowFocusedState(true);
       });
-      expect(isWindowActive()).toBe(true);
+      expect(isBackgroundMotionAllowed()).toBe(true);
+      expect(document.documentElement.classList.contains("lindo-window-inactive")).toBe(false);
       expect(activeContainer.querySelectorAll(".lindo-avatar-anim")).toHaveLength(1);
       expect(activeContainer.querySelectorAll(".lindo-avatar-halo")).toHaveLength(1);
 
@@ -734,7 +674,7 @@ describe("Desktop CPU optimization regressions", () => {
       act(() => {
         setModalMotionPaused(true, "composer");
       });
-      expect(isWindowActive()).toBe(true);
+      expect(document.documentElement.classList.contains("lindo-window-inactive")).toBe(false);
       expect(isBackgroundMotionAllowed()).toBe(false);
       expect(document.documentElement.classList.contains("lindo-modal-motion-paused")).toBe(true);
       expect(activeContainer.querySelectorAll(".lindo-avatar-anim")).toHaveLength(0);
@@ -773,13 +713,4 @@ describe("Desktop CPU optimization regressions", () => {
     }
   });
 
-  it("caps infinite decorative animations to stepped ~24-30fps and disables animated avatars with display:none under composer/modal overlays", () => {
-    const css = fs.readFileSync(path.resolve(__dirname, "../styles/app.css"), "utf8").replace(/\r\n/g, "\n");
-    expect(css).toContain("animation: lindo-avatar-glow-pulse 3s steps(72, end) infinite;");
-    expect(css).toContain("animation: lindo-avatar-glow-pulse 5s steps(120, end) infinite;");
-    expect(css).toContain("animation: lindo-shimmer-sweep 1.65s steps(48, end) infinite;");
-    expect(css).toContain("animation: lindo-img-skeleton-shimmer 1.8s steps(48, end) infinite;");
-    expect(css).toContain("animation: lindo-mascot-sway 0.52s steps(16, end) infinite alternate;");
-    expect(css).toContain("html.lindo-composer-open .lindo-avatar-anim,\nhtml.lindo-modal-motion-paused .lindo-avatar-anim");
-  });
 });

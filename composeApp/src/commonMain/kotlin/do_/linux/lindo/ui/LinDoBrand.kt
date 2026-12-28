@@ -1,5 +1,6 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -31,9 +32,6 @@ import do_.linux.lindo.core.copy.LinDoCommonCopy
 import do_.linux.lindo.core.copy.LinDoFeedCopy
 import do_.linux.lindo.core.copy.LinDoMessagesCopy
 import do_.linux.lindo.ui.components.LinDoIcons
-import lindo.composeapp.generated.resources.Res
-import lindo.composeapp.generated.resources.lindo_mascot_greeting
-import org.jetbrains.compose.resources.painterResource
 
 private fun brandText(dark: Boolean) = if (dark) Color(0xFFF3F4F6) else Color(0xFF161A22)
 private fun brandSecondary(dark: Boolean) = if (dark) Color(0xFF9CA3AF) else Color(0xFF4F5665)
@@ -44,16 +42,26 @@ private fun brandBorder(dark: Boolean) = if (dark) Color(0xFF262A33) else Color(
 internal fun LinDoGlassAppIcon(tileSize: Dp = 84.dp, isCircle: Boolean = false, modifier: Modifier = Modifier) {
     val palette = LocalPalette.current
     val hideMascot = LocalLinDoHideMascot.current
-    val icon = LocalLinDoAppIcon.current ?: LinDoAppIcon.Classic
+    val icon = LocalLinDoAppIcon.current ?: LinDoAppIcon.Default
+    val displayed = icon.artwork.resolveDisplayedArtwork(hideMascot)
     val tileShape = when {
         palette.isLightweight -> RectangleShape
         isCircle -> CircleShape
         else -> RoundedCornerShape(tileSize * 0.25f)
     }
+    if (displayed.isFullBleed && !palette.isLightweight) {
+        LinDoIconArtworkImage(
+            artwork = displayed,
+            modifier = modifier.size(tileSize).clip(tileShape),
+            respectHideMascot = false
+        )
+        return
+    }
     LinDoIconArtworkImage(
-        artwork = icon.artwork.resolveDisplayedArtwork(hideMascot),
+        artwork = displayed,
         modifier = modifier.size(tileSize).clip(tileShape)
-            .background(if (palette.isLightweight) palette.subtleSurface else icon.background.color).padding(tileSize * 0.07f)
+            .background(if (palette.isLightweight) palette.subtleSurface else icon.background.resolvedColor).padding(tileSize * 0.07f),
+        respectHideMascot = false
     )
 }
 
@@ -120,8 +128,9 @@ fun LinDoBrandWordmark(
             contentAlignment = Alignment.Center
         ) {
             LinDoIconArtworkImage(
-                artwork = (LocalLinDoAppIcon.current?.artwork ?: LinDoIconArtwork.Classic).resolveDisplayedArtwork(hideMascot),
-                modifier = Modifier.size(iconSize)
+                artwork = (LocalLinDoAppIcon.current?.artwork ?: LinDoIconArtwork.EmblemAuto).resolveDisplayedArtwork(hideMascot),
+                modifier = Modifier.size(iconSize),
+                isDarkOverride = isDark
             )
         }
         Row(
@@ -171,19 +180,13 @@ internal fun LinDoWelcomeScreen(
     BoxWithConstraints(Modifier.fillMaxSize().background(palette.canvas)
         .then(if (showHeader) Modifier.windowInsetsPadding(WindowInsets.statusBars).windowInsetsPadding(WindowInsets.navigationBars) else Modifier)) {
         val hideMascot = LocalLinDoHideMascot.current
-        val rawArtwork = LocalLinDoAppIcon.current?.takeUnless { it == LinDoAppIcon.Default }?.artwork
-        val artwork = when {
-            rawArtwork != null -> rawArtwork.resolveDisplayedArtwork(hideMascot)
-            hideMascot -> LinDoIconArtwork.Official
-            else -> null
-        }
+        val selectedArtwork = LocalLinDoAppIcon.current?.artwork ?: LinDoIconArtwork.EmblemAuto
+        val artwork = selectedArtwork.resolveDisplayedArtwork(hideMascot)
         val effectiveHideMascot = hideMascot && artwork == LinDoIconArtwork.Official
         val heroSize = if (effectiveHideMascot) {
             if (maxHeight < 680.dp) 80.dp else 96.dp
-        } else if (artwork == null) {
-            if (maxHeight < 680.dp) 128.dp else 160.dp
         } else {
-            if (maxHeight < 680.dp) 112.dp else 140.dp
+            if (maxHeight < 680.dp) 96.dp else 118.dp
         }
         val actionShape = if (palette.isLightweight) RectangleShape else RoundedCornerShape(16.dp)
         Column(Modifier.align(Alignment.Center).widthIn(max = 440.dp).fillMaxWidth()
@@ -211,12 +214,7 @@ internal fun LinDoWelcomeScreen(
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Column(Modifier.fillMaxWidth().padding(vertical = 16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (artwork != null) {
-                        LinDoIconArtworkImage(artwork, Modifier.size(heroSize))
-                    } else {
-                        Image(painterResource(Res.drawable.lindo_mascot_greeting), LinDoAuthCopy.WELCOME_WAVE_DESC.text,
-                            Modifier.size(heroSize), contentScale = ContentScale.Fit)
-                    }
+                    LinDoIconArtworkImage(artwork, Modifier.size(heroSize), respectHideMascot = false, isDarkOverride = isDark)
                     Spacer(Modifier.height(18.dp))
                     Text(LinDoAuthCopy.WELCOME_GREETING.text, fontSize = 24.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.3).sp,
                         color = brandText(isDark), textAlign = TextAlign.Center, lineHeight = 36.sp)

@@ -170,14 +170,14 @@ class AndroidCommunityCustomizationPersistenceTest {
         assertEquals(false, prefs.getBoolean("ui_quick_immersive_reader", true))
         assertEquals(true, prefs.getBoolean("ui_default_immersive_reader", false))
 
-        // Reset in-memory state to defaults, then verify restore normalizes mobile keepOpenTopics to false
+        // Reset in-memory state to defaults, then verify restore normalizes retired mobile flags
         CommunityCustomization.restore(false, false, null, false, true, null, false)
         restoreAndroidCommunityCustomization(prefs)
 
         assertEquals(
             persistedInput.copy(
                 keepOpenTopics = false,
-                rememberReadingFloor = true,
+                hideMascot = false,
                 compactAdjacentReplyQuote = true
             ),
             CommunityCustomization.preferences

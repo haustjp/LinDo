@@ -40,17 +40,54 @@ it("shows incoming direct chat on both entry points until the server confirms it
     if (command === "bootstrap_state") return { platform: "macos", isAuthorized: true,
       state: { currentUser: { userId: 42, username: "reader" } } };
     if (command === "open_in_app_forum_panel") { opened.push(args.url); return; }
-    if (command === "site_request") {
-      const path = new URL(args.url).pathname;
-      if (path === "/chat/api/channels/7/messages") {
+    if (command === "discourse_call") {
+      const op = String(args?.op || "");
+      if (op === "fetch_chat_history" && args?.params?.channelId === 7) {
         historyReads++;
-        return { status: 200, body: JSON.stringify({ messages: [] }) };
+        return { rawRoot: { messages: [] } };
       }
-      if (path === "/chat/api/me/channels") {
+      if (op === "fetch_chat_channels") {
+        // Regression guard for LD-213: must pass plain username ("reader"), never composite "42:reader"
+        expect(args?.params?.expectedSession?.username).toBe("reader");
         reads++;
-        if (unavailable !== null) return { status: unavailable, body: "" };
-        return { status: 200, body: JSON.stringify(report(count)) };
+        if (unavailable !== null) {
+          return Promise.reject(JSON.stringify({
+            code: unavailable === 0 ? "transport_error" : unavailable === 429 ? "rate_limited" : "transient",
+            messageZh: unavailable === 429 ? "请求过于频繁，请稍后重试" : "加载聊天频道列表失败",
+            status: unavailable,
+            retryable: true,
+            isChallenge: false,
+            isChallenge429: false,
+            isUnauthenticated: false,
+          }));
+        }
+        return { rawRoot: report(count) };
       }
+      if (op === "fetch_topic_feed") return { topics: [], hasMore: false };
+      if (op === "fetch_site_categories") return { source: "site", canCreateTag: null, categories: [], rawRoot: {} };
+      if (op === "fetch_notifications_page") {
+        return Promise.reject(JSON.stringify({
+          code: "invalid_payload",
+          messageZh: "通知列表响应缺少 notifications 字段",
+          status: 200,
+          retryable: false,
+          isChallenge: false,
+          isUnauthenticated: false,
+        }));
+      }
+      if (op === "fetch_private_messages") {
+        return Promise.reject(JSON.stringify({
+          code: "invalid_payload",
+          messageZh: "私信列表响应缺少 topic_list",
+          status: 200,
+          retryable: false,
+          isChallenge: false,
+          isUnauthenticated: false,
+        }));
+      }
+      return {};
+    }
+    if (command === "site_request") {
       return { status: 200, body: "{}" };
     }
     return {};
@@ -89,8 +126,7 @@ it("shows incoming direct chat on both entry points until the server confirms it
     expect(opened).toEqual([]);
     expect(document.querySelector('[aria-label="社区聊天"]')?.textContent).toContain("会话 7");
     expect(reads).toBe(3);
-    await click("网页版聊天");
-    expect(opened).toEqual(["https://linux.do/chat"]);
+    expect(Array.from(document.querySelectorAll("button")).find(b => b.textContent?.includes("网页版聊天"))).toBeUndefined();
     expect(dots()).toBe(2);
     await act(async () => (document.querySelector(".chat-room") as HTMLButtonElement).click());
     const event = {type: "channel", channel_id: 7, message: {
@@ -142,7 +178,7 @@ it("keeps chat inside the Messages split, preserves drafts, switches to a single
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("innerWidth", 1240);
-  const history: Array<{ path: string; bg: boolean }> = [];
+  const history: Array<{ channelId: number; bg: boolean }> = [];
   let finishSend!: () => void;
   let sends = 0;
   let serverMessages: any[] = [{
@@ -157,6 +193,57 @@ it("keeps chat inside the Messages split, preserves drafts, switches to a single
   mockIPC((command, args: any) => {
     if (command === "bootstrap_state") return { platform: "macos", isAuthorized: true,
       state: { currentUser: { userId: 42, username: "reader" } } };
+    if (command === "discourse_call") {
+      const op = String(args?.op || "");
+      if (op === "fetch_chat_channels") return { rawRoot: report(0) };
+      if (op === "fetch_chat_history") {
+        history.push({ channelId: Number(args?.params?.channelId || 0), bg: args?.params?.background === true });
+        return { rawRoot: { messages: serverMessages } };
+      }
+      if (op === "send_chat_message" && args?.params?.channelId === 7) {
+        sends++;
+        return new Promise(resolve => {
+          finishSend = () => resolve({ messageId: 100 });
+        });
+      }
+      if (op === "fetch_topic_feed") return { topics: [], hasMore: false };
+      if (op === "fetch_site_categories") return { source: "site", canCreateTag: null, categories: [], rawRoot: {} };
+      if (op === "fetch_notifications_page") {
+        return Promise.reject(JSON.stringify({
+          code: "invalid_payload",
+          messageZh: "通知列表响应缺少 notifications 字段",
+          status: 200,
+          retryable: false,
+          isChallenge: false,
+          isUnauthenticated: false,
+        }));
+      }
+      if (op === "fetch_private_messages") {
+        return Promise.reject(JSON.stringify({
+          code: "invalid_payload",
+          messageZh: "私信列表响应缺少 topic_list",
+          status: 200,
+          retryable: false,
+          isChallenge: false,
+          isUnauthenticated: false,
+        }));
+      }
+      if (op === "fetch_current_session") {
+        return {
+          authenticated: true,
+          currentUser: {
+            id: 42,
+            username: "reader",
+            name: "reader",
+            avatarTemplate: "",
+            trustLevel: 2,
+            unreadNotifications,
+            allUnreadNotificationsCount: unreadNotifications,
+          },
+        };
+      }
+      return {};
+    }
     if (command !== "site_request") return {};
     const path = new URL(args.url).pathname;
     if (path === "/session/current.json") {
@@ -171,17 +258,6 @@ it("keeps chat inside the Messages split, preserves drafts, switches to a single
           },
         }),
       };
-    }
-    if (path === "/chat/api/me/channels") return { status: 200, body: JSON.stringify(report(0)) };
-    if (path.endsWith("/messages")) {
-      history.push({ path, bg: args.headers?.["Discourse-Background"] === "true" });
-      return { status: 200, body: JSON.stringify({ messages: serverMessages }) };
-    }
-    if (path === "/chat/7.json" && args.method === "POST") {
-      sends++;
-      return new Promise(resolve => {
-        finishSend = () => resolve({ status: 200, body: '{"message_id":100}' });
-      });
     }
     return { status: 200, body: "{}" };
   }, { shouldMockEvents: true });
@@ -230,8 +306,8 @@ it("keeps chat inside the Messages split, preserves drafts, switches to a single
     expect(right.querySelector(".chat-log")?.textContent).toContain("后台实时同步的新消息");
     expect(left.querySelector(".chat-room")?.textContent).toContain("后台实时同步的新消息");
     expect(history).toEqual([
-      { path: "/chat/api/channels/7/messages", bg: false },
-      { path: "/chat/api/channels/7/messages", bg: true },
+      { channelId: 7, bg: false },
+      { channelId: 7, bg: true },
     ]);
 
     // 2. Advance past the 30s focus-sync dedupe window (two more 15s active room ticks -> t ~ 46.8s, 1.6s after last room tick so focus alone < 12s won't poll),
@@ -309,24 +385,57 @@ it("never locks chat list as failed on post-verify localCooldown and loads immed
         state: { currentUser: { userId: 42, username: "reader" } },
       };
     }
-    if (command !== "site_request") return {};
-    const path = new URL(args.url).pathname;
-    if (path === "/chat/api/me/channels") {
-      const isBg = args.headers?.["Discourse-Background"] === "true";
-      channelCalls.push({ bg: isBg });
-      if (isBg) {
-        // Simulate bridge post_verify_bg_quiet_until returning localCooldown 429
-        return {
-          status: 429,
-          body: '{"errors":["请求较频繁，请稍后再试"],"localCooldown":true}',
+    if (command === "discourse_call") {
+      const op = String(args?.op || "");
+      if (op === "fetch_chat_channels") {
+        const isBg = args?.params?.background === true;
+        channelCalls.push({ bg: isBg });
+        if (isBg) {
+          // Simulate bridge post_verify_bg_quiet_until returning localCooldown 429
+          return Promise.reject(JSON.stringify({
+            code: "rate_limited",
+            messageZh: "请求较频繁，请稍后再试",
+            status: 429,
+            retryable: true,
+            isChallenge: false,
+            isChallenge429: false,
+            isUnauthenticated: false,
+            localCooldown: true,
+            rateLimitedMs: 18_000,
+            rawError: "请求较频繁，请稍后再试",
+          }));
+        }
+        return { rawRoot: report(1) };
+      }
+      if (op === "fetch_topic_feed") return { topics: [], hasMore: false };
+      if (op === "fetch_site_categories") return { source: "site", canCreateTag: null, categories: [], rawRoot: {} };
+      if (op === "fetch_notifications_page") {
+        return Promise.reject(JSON.stringify({
+          code: "invalid_payload",
+          messageZh: "通知列表响应缺少 notifications 字段",
+          status: 200,
+          retryable: false,
           isChallenge: false,
           isUnauthenticated: false,
-          rateLimitedMs: 18_000,
-          diag: { localCooldown: true },
+        }));
+      }
+      if (op === "fetch_current_session") {
+        return {
+          authenticated: true,
+          currentUser: {
+            id: 42,
+            username: "reader",
+            name: "reader",
+            avatarTemplate: "",
+            trustLevel: 2,
+            unreadNotifications: 0,
+            allUnreadNotificationsCount: 0,
+          },
         };
       }
-      return { status: 200, body: JSON.stringify(report(1)) };
+      return {};
     }
+    if (command !== "site_request") return {};
     return { status: 200, body: "{}" };
   }, { shouldMockEvents: true });
 
@@ -383,12 +492,28 @@ it("without MessageBus, updates the combined badge silently and keeps forum and 
     if (cmd === "bootstrap_state") return { platform: "macos", isAuthorized: true,
       state: { currentUser: { userId: 42, username: "reader" }, unreadNotifications: 3 } };
     if (cmd === "set_unread_badge" && args.chatOwner === "reader") chatBadges.push(args.chatCount);
+    if (cmd === "discourse_call") {
+      const op = String(args?.op || "");
+      if (op === "fetch_chat_channels") {
+        reads.push(args?.params?.background === true);
+        return { rawRoot: report(pending) };
+      }
+      if (op === "fetch_topic_feed") return { topics: [], hasMore: false };
+      if (op === "fetch_site_categories") return { source: "site", canCreateTag: null, categories: [], rawRoot: {} };
+      if (op === "fetch_notifications_page") {
+        return Promise.reject(JSON.stringify({
+          code: "invalid_payload",
+          messageZh: "通知列表响应缺少 notifications 字段",
+          status: 200,
+          retryable: false,
+          isChallenge: false,
+          isUnauthenticated: false,
+        }));
+      }
+      return {};
+    }
     if (cmd !== "site_request") return {};
     const path = new URL(args.url).pathname;
-    if (path === "/chat/api/me/channels") {
-      reads.push(args.headers?.["Discourse-Background"] === "true");
-      return { status: 200, body: JSON.stringify(report(pending)) };
-    }
     if (path === "/session/current.json") return { status: 200, body: JSON.stringify({
       current_user: { id: 42, username: "reader", unread_notifications: 3 }
     }) };
@@ -403,7 +528,7 @@ it("without MessageBus, updates the combined badge silently and keeps forum and 
     await tick(1600);
     expect(badge()).toContain("3");
     pending = 2;
-    await tick(60_000);
+    await tick(30_000);
     expect(reads).toEqual([true, true]);
     expect(badge()).toContain("5");
     expect(chatBadges.at(-1)).toBe(2);
@@ -435,10 +560,21 @@ it("chat timers stay silent in the open directory and preserve server Retry-Afte
   mockWindows("main");
   const background: boolean[] = [];
   mockIPC((cmd, args: any) => {
-    if (cmd !== "site_request") return {};
-    background.push(args.headers?.["Discourse-Background"] === "true");
-    if (background.length === 2) return { status: 429, body: "{}", rateLimitedMs: 90_000 };
-    return { status: 200, body: JSON.stringify(report(background.length === 1 ? 2 : 0)) };
+    if (cmd !== "discourse_call" || args?.op !== "fetch_chat_channels") return {};
+    background.push(args?.params?.background === true);
+    if (background.length === 2) {
+      return Promise.reject(JSON.stringify({
+        code: "rate_limited",
+        messageZh: "请求过于频繁，请稍后重试",
+        status: 429,
+        retryable: true,
+        isChallenge: false,
+        isChallenge429: false,
+        isUnauthenticated: false,
+        rateLimitedMs: 90_000,
+      }));
+    }
+    return { rawRoot: report(background.length === 1 ? 2 : 0) };
   }, { shouldMockEvents: true });
   const el = document.createElement("div");
   const root = createRoot(el);
@@ -451,7 +587,7 @@ it("chat timers stay silent in the open directory and preserve server Retry-Afte
   try {
     await render(false);
     expect(background).toEqual([false]);
-    await tick(60_001);
+    await tick(30_001);
     expect(background).toEqual([false, true]);
     expect(el.textContent).toBe("2");
     await render(true);
@@ -465,6 +601,63 @@ it("chat timers stay silent in the open directory and preserve server Retry-Afte
     expect(el.textContent).toBe("0");
   } finally {
     await act(async () => root.unmount());
+    clearMocks();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("wakes a background chat snapshot refresh and notifies when a live MessageBus /chat/*/new-messages event arrives while hidden", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  mockWindows("main");
+  let hidden = false;
+  let pendingUnread = 0;
+  let fetchHits = 0;
+  const visibility = vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
+  const { discourseMessageBus } = await import("../lib/messageBus");
+  discourseMessageBus.resetForSession();
+
+  mockIPC((cmd, args: any) => {
+    if (cmd === "discourse_call" && args?.op === "fetch_chat_channels") {
+      fetchHits += 1;
+      return { rawRoot: report(pendingUnread) };
+    }
+    if (cmd === "discourse_call" && args?.op === "poll_message_bus") {
+      return {
+        messages: pendingUnread > 0 ? [{ channel: "/chat/7/new-messages", message_id: 12, data: {} }] : [],
+        liveConfirmed: true,
+        nextDelayMs: 25_000,
+      };
+    }
+    return {};
+  }, { shouldMockEvents: true });
+
+  const el = document.createElement("div");
+  const root = createRoot(el);
+  const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const View = () => {
+    const { unreadCount } = useDirectChatUnread(42, "reader", false, 0, false, false);
+    return React.createElement("span", null, String(unreadCount));
+  };
+  try {
+    await act(async () => root.render(React.createElement(View)));
+    await tick(2_000);
+    expect(fetchHits).toBe(1);
+    expect(el.textContent).toBe("0");
+
+    // Window becomes hidden/minimized, then a live MessageBus DM push arrives
+    hidden = true;
+    document.dispatchEvent(new Event("visibilitychange"));
+    pendingUnread = 1;
+    await tick(10_000);
+    expect(fetchHits).toBe(2);
+    expect(el.textContent).toBe("1");
+  } finally {
+    discourseMessageBus.resetForSession();
+    discourseMessageBus.stop();
+    await act(async () => root.unmount());
+    visibility.mockRestore();
     clearMocks();
     vi.useRealTimers();
     vi.unstubAllGlobals();

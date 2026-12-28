@@ -1,5 +1,9 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.core.cf.*
+import do_.linux.lindo.core.session.*
+import do_.linux.lindo.ui.composer.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.background
 import androidx.compose.ui.Modifier
 import androidx.compose.material3.MaterialTheme
@@ -12,6 +16,7 @@ import do_.linux.lindo.core.network.*
 import do_.linux.lindo.core.model.PostItemModel
 import javax.swing.SwingUtilities
 import kotlin.test.*
+import do_.linux.lindo.core.discourse.PlatformMediaPicker
 
 @OptIn(ExperimentalTestApi::class)
 class ComposerFormValidationTest {
@@ -115,6 +120,7 @@ class ComposerFormValidationTest {
             navigation.guardNavigation { navigated = true }
         }
         waitUntil(timeoutMillis = 5000L) { onEdt { navigated && !visible.value } }
+        waitUntil(timeoutMillis = 5000L) { deleted.get() == 1 }
         assertEquals(1, deleted.get())
         assertNull(LocalComposerDrafts.get("tester", "topic_42"))
         onEdt { visible.value = true }
@@ -342,10 +348,108 @@ class ComposerFormValidationTest {
         onEdt { onNodeWithContentDescription("保存").performClick() }
         waitUntil(timeoutMillis = 5_000L) { published.isNotEmpty() }
         assertEquals(1, metaWrites.size)
-        assertEquals(setOf("title"), metaWrites.single().keys)
+        val metaJson = kotlinx.serialization.json.Json.parseToJsonElement(
+            requireNotNull(metaWrites.single()["__lindo_json_body__"])
+        ) as kotlinx.serialization.json.JsonObject
+        assertEquals(setOf("title"), metaJson.keys)
         assertNull(published.single().updatedCategoryId)
         assertNull(published.single().updatedTags)
         onEdt { onAllNodesWithText("需选标签", substring = true).assertCountEquals(0) }
+    }
+
+    @Test
+    fun tagPickerRevalidatesOnToggleSupportsClearAndDoneAndSubmitsJsonTagObjects() = runDesktopComposeUiTest(
+        width = 900,
+        height = 760
+    ) {
+        val tagSearchUrls = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val createdPayloads = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val published = java.util.concurrent.CopyOnWriteArrayList<ComposerPublished>()
+        UserApiKeyAuthManager.webViewHttpExecutor = { url, method, form, _ ->
+            when {
+                url.contains("/drafts/") -> 200 to """{"draft":null,"draft_sequence":1}"""
+                url.contains("/tags/filter/search.json") -> {
+                    tagSearchUrls += url
+                    val hasPure = url.contains("selected_tag_ids%5B%5D=77") || url.contains("%E7%BA%AF%E6%B0%B4")
+                    200 to """{
+                        "results":[
+                            {"id":77,"name":"纯水","count":520,"disabled":false},
+                            {"id":78,"name":"非水","count":110,"disabled":$hasPure,"title":"同组标签仅能选一个"}
+                        ],
+                        "max_tags_per_topic":5
+                    }"""
+                }
+                method == "POST" && url.endsWith("/posts.json") -> {
+                    createdPayloads += form?.get("__lindo_json_body__").orEmpty()
+                    200 to """{"id":901,"topic_id":7777,"post_number":1}"""
+                }
+                else -> 200 to "{}"
+            }
+        }
+        val palette = buildLinDoPalette(isDark = false, option = BrandThemeOption.OFFICIAL_GOLD)
+        setContent {
+            CompositionLocalProvider(
+                LocalPalette provides palette,
+                LocalLinDoDarkTheme provides false,
+                LocalLinDoAnimations provides false
+            ) {
+                MaterialTheme(colorScheme = buildMaterialSchemeFromPalette(palette)) {
+                    ComposerSheet(
+                        action = ComposerAction.NEW_TOPIC,
+                        initialCategoryId = 4,
+                        topicTitle = "测试发帖标题足够长",
+                        initialRaw = "测试发帖正文内容足够长",
+                        onDismiss = {},
+                        onPublished = { published += it }
+                    )
+                }
+            }
+        }
+
+        // Quick recommended tag strip loads "纯水" directly on composer canvas
+        waitUntil(timeoutMillis = 5_000L) {
+            onEdt { onAllNodesWithText("纯水").fetchSemanticsNodes().isNotEmpty() }
+        }
+        onEdt { onAllNodesWithText("纯水").onFirst().performClick() }
+        waitUntil(timeoutMillis = 5_000L) {
+            tagSearchUrls.any { it.contains("selected_tag_ids%5B%5D=77") }
+        }
+
+        // Open Tag Picker -> verify explicit "完成" button and pinned "清空" button
+        onEdt { onNodeWithText("管理标签 (1/5)").performClick() }
+        waitUntil(timeoutMillis = 5_000L) {
+            onEdt {
+                onAllNodesWithText("完成").fetchSemanticsNodes().isNotEmpty() &&
+                    onAllNodesWithText("清空").fetchSemanticsNodes().isNotEmpty()
+            }
+        }
+        onEdt { onNodeWithText("清空").performClick() }
+        waitUntil(timeoutMillis = 5_000L) {
+            onEdt { onAllNodesWithText("已选 0/5").fetchSemanticsNodes().isNotEmpty() }
+        }
+        onEdt { onAllNodesWithText("纯水").onLast().performClick() }
+        waitUntil(timeoutMillis = 5_000L) {
+            onEdt { onAllNodesWithText("已选 1/5").fetchSemanticsNodes().isNotEmpty() }
+        }
+        onEdt { onNodeWithText("完成").performClick() }
+        waitForIdle()
+        onEdt { onAllNodes(hasSetTextAction()).onFirst().performTextInput("测试发帖标题足够长") }
+        waitUntil(timeoutMillis = 5_000L) {
+            runCatching {
+                onEdt { onNodeWithContentDescription("发布").assertIsEnabled() }
+                true
+            }.getOrDefault(false)
+        }
+        onEdt { onNodeWithContentDescription("发布").performClick() }
+        waitUntil(timeoutMillis = 5_000L) { published.isNotEmpty() }
+
+        assertEquals(1, createdPayloads.size)
+        val payload = kotlinx.serialization.json.Json.parseToJsonElement(createdPayloads.single()) as kotlinx.serialization.json.JsonObject
+        val tagsArr = payload["tags"] as kotlinx.serialization.json.JsonArray
+        assertEquals(1, tagsArr.size)
+        val firstTag = tagsArr[0] as kotlinx.serialization.json.JsonObject
+        assertEquals("77", (firstTag["id"] as kotlinx.serialization.json.JsonPrimitive).content)
+        assertEquals("纯水", (firstTag["name"] as kotlinx.serialization.json.JsonPrimitive).content)
     }
     @Test fun directMessageTools() = checkToolbar(null, 320, 420)
 

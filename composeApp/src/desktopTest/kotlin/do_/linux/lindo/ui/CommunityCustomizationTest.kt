@@ -1,5 +1,9 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.discover.*
+import do_.linux.lindo.ui.home.*
+import do_.linux.lindo.ui.navigation.*
+import do_.linux.lindo.ui.reader.*
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.getValue
@@ -9,6 +13,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
+import do_.linux.lindo.core.links.PlatformAndroidSystemSettings
 import do_.linux.lindo.core.model.PostItemModel
 import do_.linux.lindo.core.model.TopicDetailModel
 import do_.linux.lindo.core.model.TopicRepliesFilterMode
@@ -43,10 +48,11 @@ class CommunityCustomizationTest {
                     }
                 }
                 waitForIdle()
-                // Clicking ⓘ info icon expands humanized explanation without flipping switch
-                edt { onNodeWithContentDescription("查看「首页顶部标语」说明").performClick() }
+                // Self-explanatory switches no longer render redundant (i) info icons, while non-obvious settings retain them
+                onAllNodesWithContentDescription("查看「首页顶部标语」说明").assertCountEquals(0)
+                edt { onNodeWithContentDescription("查看「启动默认首页页签」说明").performClick() }
                 waitForIdle()
-                onNodeWithText("真诚 · 友善 · 团结 · 专业", substring = true).assertExists()
+                onNodeWithText("设置启动应用进入首页时默认打开的页签", substring = true).assertExists()
                 assertFalse(CommunityCustomization.preferences.showHomeMotto)
                 edt {
                     onNodeWithText("启动后自动打开首帖").assertIsOff().performClick()
@@ -281,7 +287,6 @@ class CommunityCustomizationTest {
     @Test fun discoverSectionOrderCustomizesAndReordersPortraitAndWideDiscoverImmediately() {
         val original = CommunityCustomization.preferences
         val previousPersist = CommunityCustomization.onPersist
-        val previousAndroidOverride = isAndroidRuntimeOverrideForTest
         val writes = mutableListOf<CustomizationPreferences>()
         val sampleHotTopics = listOf(
             TopicSummary(
@@ -299,7 +304,6 @@ class CommunityCustomizationTest {
 
             // 1. Reorder in 「佬友定制」 via drag and verify live update on Portrait Discover (390x1400)
             runDesktopComposeUiTest(width = 390, height = 1400) {
-                isAndroidRuntimeOverrideForTest = true
                 var showDiscover by mutableStateOf(false)
                 setContent {
                     if (!showDiscover) {
@@ -394,7 +398,6 @@ class CommunityCustomizationTest {
             assertEquals(customWideOrder, CommunityCustomization.preferences.discoverSectionOrder)
 
             runDesktopComposeUiTest(width = 1280, height = 1400) {
-                isAndroidRuntimeOverrideForTest = false
                 setContent {
                     CommunityDiscoverScreen(
                         hotTopics = sampleHotTopics,
@@ -410,7 +413,6 @@ class CommunityCustomizationTest {
                 assertTrue(catTop < hotTop, "Wide Discover: CATEGORIES ($catTop) must render above HOT_TOPICS ($hotTop)")
             }
         } finally {
-            isAndroidRuntimeOverrideForTest = previousAndroidOverride
             CommunityCustomization.onPersist = null
             CommunityCustomization.update(original)
             CommunityCustomization.onPersist = previousPersist
@@ -447,6 +449,71 @@ class CommunityCustomizationTest {
             CommunityCustomization.onPersist = null
             CommunityCustomization.update(original)
             CommunityCustomization.onPersist = previousPersist
+        }
+    }
+
+    @Test fun navigationInteractionSettingsAlignAllTenRowTitlesAt50Dp() {
+        val original = CommunityCustomization.preferences
+        val prevSupports = PlatformAndroidSystemSettings.supportsAppLinkDefaultSetting
+        val prevEnabled = PlatformAndroidSystemSettings.isLinuxDoDefaultOpenEnabled
+        val prevOpener = PlatformAndroidSystemSettings.openAppLinkDefaultSettings
+        var openedSystemLinkSettings = 0
+        try {
+            CommunityCustomization.restore(showMotto = false, keepTopics = false, order = null)
+            PlatformAndroidSystemSettings.supportsAppLinkDefaultSetting = true
+            PlatformAndroidSystemSettings.isLinuxDoDefaultOpenEnabled = false
+            PlatformAndroidSystemSettings.openAppLinkDefaultSettings = { openedSystemLinkSettings += 1 }
+
+            runDesktopComposeUiTest(width = 390, height = 1200) {
+                setContent {
+                    Column {
+                        NavigationInteractionSettingsSection()
+                    }
+                }
+                waitForIdle()
+
+                val expectedTitles = listOf(
+                    "启动后自动打开首帖",
+                    "收藏点击行为",
+                    "悬浮刷新按钮",
+                    "右侧纵向楼层滑块",
+                    "内置浏览器打开外链",
+                    "锁定手机竖屏浏览",
+                    "默认打开站内链接",
+                    "启动默认首页页签",
+                    "主导航栏排序",
+                    "发现页板块排序"
+                )
+                val leftByTitle = expectedTitles.associateWith { title ->
+                    onNodeWithText(title, useUnmergedTree = true).getUnclippedBoundsInRoot().left
+                }
+                val minLeft = leftByTitle.values.minOrNull()!!
+                val maxLeft = leftByTitle.values.maxOrNull()!!
+                assertTrue(
+                    maxLeft - minLeft <= 0.5.dp,
+                    "All 10 Navigation & Interaction row titles must align within <= 0.5.dp, got: $leftByTitle"
+                )
+                leftByTitle.forEach { (title, left) ->
+                    assertTrue(
+                        kotlin.math.abs((left - 50.dp).value) <= 0.5f,
+                        "Expected '$title' left edge at 50.dp (±0.5.dp), got $left"
+                    )
+                }
+
+                // Verify right-side borderless (i) info disclosure and click action on row 7
+                edt { onNodeWithContentDescription("查看「默认打开站内链接」说明").performClick() }
+                waitForIdle()
+                onNodeWithText("在系统设置中勾选关联 linux.do 域名后", substring = true).assertExists()
+
+                edt { onNodeWithTag("customization_default_open_links_row").performClick() }
+                waitForIdle()
+                assertEquals(1, openedSystemLinkSettings)
+            }
+        } finally {
+            PlatformAndroidSystemSettings.supportsAppLinkDefaultSetting = prevSupports
+            PlatformAndroidSystemSettings.isLinuxDoDefaultOpenEnabled = prevEnabled
+            PlatformAndroidSystemSettings.openAppLinkDefaultSettings = prevOpener
+            CommunityCustomization.update(original)
         }
     }
 }

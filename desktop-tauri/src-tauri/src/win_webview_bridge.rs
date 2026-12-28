@@ -1,12 +1,14 @@
 #![cfg(target_os = "windows")]
 
 use crate::bridge::NO_NAVIGATION_ERROR;
+use crate::lindo_ech;
 use crate::platform_bridge::{
     build_win_async_cancel_js, build_win_async_isolated_js, build_win_async_launch_js,
     build_win_async_poll_js, format_windows_memory_diag, next_win_async_poll_delay_ms,
     should_block_hidden_bridge_subresource, WinWebViewProcSample,
 };
 use serde_json::{json, Value};
+use crate::platform_bridge_state::BRIDGE_RUNTIME_STATE;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -18,6 +20,11 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Cookie, ICoreWebView2CookieManager, ICoreWebView2Environment8, ICoreWebView2_19,
     ICoreWebView2_2, COREWEBVIEW2_COOKIE_SAME_SITE_KIND_LAX,
     COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_UNKNOWN_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_KIND, COREWEBVIEW2_PROCESS_KIND_BROWSER, COREWEBVIEW2_PROCESS_KIND_GPU,
     COREWEBVIEW2_PROCESS_KIND_PPAPI_BROKER, COREWEBVIEW2_PROCESS_KIND_PPAPI_PLUGIN,
     COREWEBVIEW2_PROCESS_KIND_RENDERER, COREWEBVIEW2_PROCESS_KIND_SANDBOX_HELPER,
@@ -27,7 +34,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 };
 use webview2_com::{
     take_pwstr, GetCookiesCompletedHandler, NavigationCompletedEventHandler,
-    NavigationStartingEventHandler, WebResourceRequestedEventHandler,
+    NavigationStartingEventHandler, ProcessFailedEventHandler, WebResourceRequestedEventHandler,
 };
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2NavigationCompletedEventArgs2, COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED,
@@ -37,65 +44,10 @@ use windows_core::{Interface, HSTRING, PCWSTR, PWSTR};
 const BRIDGE_WINDOW_LABEL: &str = "lindo-bridge-host";
 const BROWSER_WINDOW_LABEL: &str = "lindo-forum-browser";
 
-/// 当前内置浏览器窗口的真实域名。窗口标题始终带域名前缀，
-/// 防止外站用伪造页面标题冒充 LINUX DO 授权页。
-static BROWSER_CURRENT_HOST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-static BRIDGE_CURRENT_HOST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-static BROWSER_ALLOW_EXTERNAL: AtomicBool = AtomicBool::new(false);
-
-fn remember_browser_host(url: &Url) {
-    if let Some(host) = url.host_str() {
-        if let Ok(mut current) = BROWSER_CURRENT_HOST.lock() {
-            *current = host.to_ascii_lowercase();
-        }
-    }
-}
-
-fn remember_bridge_host(url: &Url) {
-    if let Some(host) = url.host_str() {
-        if let Ok(mut current) = BRIDGE_CURRENT_HOST.lock() {
-            *current = host.to_ascii_lowercase();
-        }
-    }
-}
-
-fn current_window_host(window_label: &str) -> String {
-    let lock = if window_label == BROWSER_WINDOW_LABEL {
-        &BROWSER_CURRENT_HOST
-    } else {
-        &BRIDGE_CURRENT_HOST
-    };
-    lock.lock().map(|h| h.clone()).unwrap_or_default()
-}
-
-fn browser_title_with_host(title: &str) -> String {
-    let host = BROWSER_CURRENT_HOST
-        .lock()
-        .map(|h| h.clone())
-        .unwrap_or_default();
-    if host.is_empty() || title == host || title.starts_with(&format!("{host} ")) {
-        title.to_string()
-    } else {
-        format!("{host} — {title}")
-    }
-}
-
-
-static VERIFY_CANCELLED: AtomicBool = AtomicBool::new(false);
-static MAIN_STATUS: AtomicU64 = AtomicU64::new(0);
-static DOCUMENT_PENDING: AtomicBool = AtomicBool::new(false);
-static BRIDGE_LOADING: AtomicBool = AtomicBool::new(false);
-static BRIDGE_ORIGIN_404: AtomicBool = AtomicBool::new(false);
-static BRIDGE_INTERACTIVE: AtomicBool = AtomicBool::new(false);
-static CHALLENGE: crate::platform_bridge::DocumentChallenge = crate::platform_bridge::DocumentChallenge::new();
+static BRIDGE_BROWSER_PROCESS_EXITED: AtomicBool = AtomicBool::new(false);
 static MAIN_MEMORY_LOW: AtomicBool = AtomicBool::new(false);
 static HIDDEN_BOOTSTRAP_ONLY: AtomicBool = AtomicBool::new(false);
 static BRIDGE_PARKED_BLANK: AtomicBool = AtomicBool::new(true);
-static POST_CHALLENGE_NAVS: AtomicU64 = AtomicU64::new(0);
-static EVAL_SEQ: AtomicU64 = AtomicU64::new(1);
-static RELOAD_EPOCH: AtomicU64 = AtomicU64::new(0);
-static PROTOCOL_REGISTERED: OnceLock<()> = OnceLock::new();
-static CACHED_BRIDGE_UA: OnceLock<std::sync::Mutex<String>> = OnceLock::new();
 
 #[repr(C)]
 #[allow(non_snake_case)]
@@ -345,25 +297,15 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
             if !matches!(url.scheme(), "discourse" | "lindo")
                 || !matches!(url.host_str(), Some("auth_redirect" | "qr-login"))
             {
-                if window_label == BROWSER_WINDOW_LABEL {
-                    let allow_ext = BROWSER_ALLOW_EXTERNAL.load(Ordering::Acquire);
-                    if !crate::platform_bridge::is_browser_navigation_allowed(url, allow_ext) {
-                        return false;
-                    }
-                    remember_browser_host(url);
-                }
                 if window_label == BRIDGE_WINDOW_LABEL {
-                    if matches!(url.scheme(), "https" | "http") {
-                        remember_bridge_host(url);
-                    }
                     // `observe_main_document`'s `NavigationStarting` handler runs after `on_navigation`
-                    // and resets per-document challenge state via `CHALLENGE.begin_document()` before
+                    // and resets per-document challenge state via `BRIDGE_RUNTIME_STATE.challenge.begin_document()` before
                     // observing challenge URLs, so track post-challenge navs and wake verifier here.
                     if !crate::platform_bridge::is_cloudflare_challenge_nav_url(url)
-                        && CHALLENGE.seen()
+                        && BRIDGE_RUNTIME_STATE.challenge.seen()
                         && is_forum_host(url.host_str())
                     {
-                        POST_CHALLENGE_NAVS.fetch_add(1, Ordering::Relaxed);
+                        BRIDGE_RUNTIME_STATE.post_challenge_navs.fetch_add(1, Ordering::Relaxed);
                     }
                     if is_forum_host(url.host_str()) {
                         if let Some(engine) =
@@ -375,13 +317,9 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
                 }
                 return true;
             }
-            let current_host = current_window_host(window_label);
-            if !crate::platform_bridge::is_auth_callback_allowed(url, Some(&current_host)) {
-                return false;
-            }
             let left_site_window = window_label == BRIDGE_WINDOW_LABEL;
             if left_site_window {
-                VERIFY_CANCELLED.store(true, Ordering::SeqCst);
+                BRIDGE_RUNTIME_STATE.verify_cancelled.store(true, Ordering::SeqCst);
             }
             if let Some(window) = host.get_webview_window(window_label) {
                 if window_label == BROWSER_WINDOW_LABEL {
@@ -395,18 +333,19 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
             let raw = url.to_string();
             tauri::async_runtime::spawn(async move {
                 if let Some(engine) = app.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>() {
-                    let _ = engine.handle_window_redirect(&app, &raw, left_site_window).await;
+                    let host = crate::tauri_host(&app);
+                    let _ = engine.handle_window_redirect(&host, &raw, left_site_window).await;
                 }
             });
             false
         })
-        .on_page_load(move |_wv, payload| {
+        .on_page_load(move |wv, payload| {
             if window_label != BRIDGE_WINDOW_LABEL {
                 return;
             }
             match payload.event() {
                 PageLoadEvent::Started => {
-                    BRIDGE_LOADING.store(true, Ordering::Relaxed);
+                    BRIDGE_RUNTIME_STATE.bridge_loading.store(true, Ordering::Relaxed);
                     if is_forum_host(payload.url().host_str()) {
                         if let Some(engine) =
                             load_host.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>()
@@ -418,7 +357,10 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
                 PageLoadEvent::Finished => {
                     // Native completion owns the loading flag when an ID is available.
                     if NAVIGATION_ID.load(Ordering::Acquire) == 0 {
-                        BRIDGE_LOADING.store(false, Ordering::Release);
+                        BRIDGE_RUNTIME_STATE.bridge_loading.store(false, Ordering::Release);
+                    }
+                    if let Some(spec) = crate::platform_bridge_state::RESCUE_BAR_TRACKER.active() {
+                        let _ = wv.eval(crate::platform_bridge_state::build_rescue_bar_sync_js(Some(&spec)));
                     }
                     if let Some(engine) =
                         load_host.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>()
@@ -431,7 +373,7 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
 }
 
 fn cached_bridge_ua() -> &'static std::sync::Mutex<String> {
-    CACHED_BRIDGE_UA.get_or_init(|| std::sync::Mutex::new(String::new()))
+    BRIDGE_RUNTIME_STATE.cached_bridge_ua.get_or_init(|| std::sync::Mutex::new(String::new()))
 }
 
 fn is_forum_host(host: Option<&str>) -> bool {
@@ -452,7 +394,7 @@ fn is_ecosystem_subdomain(clean_domain: &str) -> bool {
 }
 
 fn register_windows_url_protocols_once() {
-    PROTOCOL_REGISTERED.get_or_init(|| {
+    BRIDGE_RUNTIME_STATE.protocol_registered.get_or_init(|| {
         let Ok(exe_path) = std::env::current_exe() else {
             return;
         };
@@ -495,29 +437,29 @@ fn observe_main_document(wv: &WebviewWindow, app: &AppHandle) -> Result<(), Stri
             let Some(args) = args else { return Ok(()) };
             // If an earlier handler (e.g. Tauri `on_navigation` handling `discourse://` / `lindo://`)
             // already cancelled this navigation, `ContentLoading`/`NavigationCompleted` will never fire:
-            // bail out cleanly instead of sticking `DOCUMENT_PENDING = true` for 300 seconds.
+            // bail out cleanly instead of sticking `BRIDGE_RUNTIME_STATE.document_pending = true` for 300 seconds.
             let mut cancelled = windows_core::BOOL::default();
             if args.Cancel(&mut cancelled).is_ok() && cancelled.as_bool() {
                 return Ok(());
             }
             let mut id = 0;
             args.NavigationId(&mut id)?;
-            DOCUMENT_PENDING.store(true, Ordering::Release);
-            CHALLENGE.begin_document();
+            BRIDGE_RUNTIME_STATE.document_pending.store(true, Ordering::Release);
+            BRIDGE_RUNTIME_STATE.challenge.begin_document();
             let mut uri = PWSTR::null();
             if args.Uri(&mut uri).is_ok() {
                 let raw = take_pwstr(uri);
                 if Url::parse(&raw)
                     .is_ok_and(|u| crate::platform_bridge::is_cloudflare_challenge_nav_url(&u))
                 {
-                    CHALLENGE.observe();
+                    BRIDGE_RUNTIME_STATE.challenge.observe();
                 }
             }
             NAVIGATION_ID.store(id, Ordering::Release);
             NAVIGATION_ERROR.store(NO_NAVIGATION_ERROR, Ordering::Release);
-            MAIN_STATUS.store(0, Ordering::Release);
-            BRIDGE_ORIGIN_404.store(false, Ordering::Relaxed);
-            BRIDGE_LOADING.store(true, Ordering::Release);
+            BRIDGE_RUNTIME_STATE.main_status.store(0, Ordering::Release);
+            BRIDGE_RUNTIME_STATE.bridge_origin_404.store(false, Ordering::Relaxed);
+            BRIDGE_RUNTIME_STATE.bridge_loading.store(true, Ordering::Release);
             Ok(())
         }));
         let content = webview2_com::ContentLoadingEventHandler::create(Box::new(|_, args| {
@@ -525,10 +467,11 @@ fn observe_main_document(wv: &WebviewWindow, app: &AppHandle) -> Result<(), Stri
             let mut id = 0;
             args.NavigationId(&mut id)?;
             if id == NAVIGATION_ID.load(Ordering::Acquire) {
-                DOCUMENT_PENDING.store(false, Ordering::Release);
+                BRIDGE_RUNTIME_STATE.document_pending.store(false, Ordering::Release);
             }
             Ok(())
         }));
+        let app_for_completed = app.clone();
         let completed = NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
             let Some(args) = args else { return Ok(()) };
             let mut id = 0;
@@ -546,8 +489,9 @@ fn observe_main_document(wv: &WebviewWindow, app: &AppHandle) -> Result<(), Stri
                 if reason != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
                     NAVIGATION_ERROR.store(reason.0, Ordering::Release);
                     let recent = lindo_ech::proxy::recent_forum_proxy_stage().unwrap_or("none");
+                    let host = crate::tauri_host(&app_for_completed);
                     crate::bridge::emit_diag(
-                        &app, "WARN", "NET", "WebView2Navigation", "主文档未收到 HTTP 响应",
+                        &host, "WARN", "NET", "WebView2Navigation", "主文档未收到 HTTP 响应",
                         Some(&format!("code={} recentForumProxy={recent}", reason.0)),
                     );
                 }
@@ -563,14 +507,17 @@ fn observe_main_document(wv: &WebviewWindow, app: &AppHandle) -> Result<(), Stri
                         && view.DocumentTitle(&mut title).is_ok()
                         && crate::platform_bridge::is_cloudflare_challenge_title(&take_pwstr(title))
                     {
-                        CHALLENGE.observe();
+                        BRIDGE_RUNTIME_STATE.challenge.observe();
                     }
                 }
             }
-            MAIN_STATUS.store(code.max(0) as u64, Ordering::Release);
-            DOCUMENT_PENDING.store(false, Ordering::Release);
-            BRIDGE_LOADING.store(false, Ordering::Release);
-            if let Some(engine) = app.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>() {
+            BRIDGE_RUNTIME_STATE.main_status.store(code.max(0) as u64, Ordering::Release);
+            if code != 404 {
+                BRIDGE_RUNTIME_STATE.bridge_origin_404.store(false, Ordering::Relaxed);
+            }
+            BRIDGE_RUNTIME_STATE.document_pending.store(false, Ordering::Release);
+            BRIDGE_RUNTIME_STATE.bridge_loading.store(false, Ordering::Release);
+            if let Some(engine) = app_for_completed.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>() {
                 engine.notify_verify_event();
             }
             Ok(())
@@ -580,6 +527,33 @@ fn observe_main_document(wv: &WebviewWindow, app: &AppHandle) -> Result<(), Stri
             log::warn!("WebView2 main navigation reporting unavailable");
         }
         let _ = core.add_ContentLoading(&content, &mut token);
+        let app_for_pf = app.clone();
+        let process_failed = ProcessFailedEventHandler::create(Box::new(move |_, args| {
+            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND_UNKNOWN_PROCESS_EXITED;
+            if let Some(ref a) = args {
+                let _ = unsafe { a.ProcessFailedKind(&mut kind) };
+            }
+            let is_browser_exited = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
+            let affects_document = is_browser_exited
+                || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+                || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE
+                || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED
+                || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_UNKNOWN_PROCESS_EXITED;
+            if !affects_document {
+                return Ok(());
+            }
+            if is_browser_exited {
+                BRIDGE_BROWSER_PROCESS_EXITED.store(true, Ordering::Release);
+            }
+            BRIDGE_RUNTIME_STATE.bridge_process_terminated.store(true, Ordering::Release);
+            BRIDGE_RUNTIME_STATE.bridge_loading.store(false, Ordering::Release);
+            BRIDGE_RUNTIME_STATE.document_pending.store(false, Ordering::Release);
+            if let Some(engine) = app_for_pf.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>() {
+                engine.notify_verify_event();
+            }
+            Ok(())
+        }));
+        let _ = core.add_ProcessFailed(&process_failed, &mut token);
 
         // Block Discourse's ~35 MB Ember SPA JS/CSS/WebFont bundles strictly during hidden
         // `/about` fetch-origin bootstrap so V8 never compiles an 800 MB+ SPA heap in the background.
@@ -636,9 +610,28 @@ fn observe_main_document(wv: &WebviewWindow, app: &AppHandle) -> Result<(), Stri
     }).map_err(|e| e.to_string())
 }
 
-fn ensure_bridge_window(app: &AppHandle) -> Result<WebviewWindow, String> {
+static ENSURE_BRIDGE_WINDOW_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+
+async fn ensure_bridge_window(app: &AppHandle) -> Result<WebviewWindow, String> {
+    let _ensure_guard = ENSURE_BRIDGE_WINDOW_LOCK
+        .get_or_init(|| tokio::sync::Mutex::new(()))
+        .lock()
+        .await;
     if let Some(existing) = app.get_webview_window(BRIDGE_WINDOW_LABEL) {
-        return Ok(existing);
+        if BRIDGE_BROWSER_PROCESS_EXITED.load(Ordering::Acquire) {
+            let _ = existing.destroy();
+            for _ in 0..10 {
+                if app.get_webview_window(BRIDGE_WINDOW_LABEL).is_none() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+            if app.get_webview_window(BRIDGE_WINDOW_LABEL).is_some() {
+                return Err("旧 WebView2 桥接窗口仍在注销中，请稍后重试".to_string());
+            }
+        } else {
+            return Ok(existing);
+        }
     }
     let init_url: Url = "about:blank"
         .parse()
@@ -652,9 +645,25 @@ fn ensure_bridge_window(app: &AppHandle) -> Result<WebviewWindow, String> {
         BRIDGE_WINDOW_LABEL,
     )
         .on_document_title_changed(move |window, title| {
+            if let Some(target_mode) =
+                crate::platform_bridge_state::RESCUE_BAR_TRACKER.consume_title_command(&title)
+            {
+                let app_for_switch = app_for_title.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Some(engine) =
+                        app_for_switch.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>()
+                    {
+                        let host = crate::tauri_host(&app_for_switch);
+                        let _ = engine
+                            .switch_site_window_network_mode(&host, &target_mode)
+                            .await;
+                    }
+                });
+                return;
+            }
             if crate::platform_bridge::is_cloudflare_challenge_title(&title)
                 && window.url().is_ok_and(|url| crate::platform_bridge::is_verification_origin(&url)) {
-                CHALLENGE.observe();
+                BRIDGE_RUNTIME_STATE.challenge.observe();
                 if let Some(engine) =
                     app_for_title.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>()
                 {
@@ -672,6 +681,8 @@ fn ensure_bridge_window(app: &AppHandle) -> Result<WebviewWindow, String> {
         .map_err(|e| format!("无法初始化 WebView2 桥接实例: {e}"))?;
 
     observe_main_document(&wv, app)?;
+    BRIDGE_RUNTIME_STATE.bridge_process_terminated.store(false, Ordering::Release);
+    BRIDGE_BROWSER_PROCESS_EXITED.store(false, Ordering::Release);
     set_window_memory_low(&wv, true);
 
     wv.on_window_event({
@@ -680,7 +691,8 @@ fn ensure_bridge_window(app: &AppHandle) -> Result<WebviewWindow, String> {
         move |event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                VERIFY_CANCELLED.store(true, Ordering::SeqCst);
+                crate::platform_bridge_state::RESCUE_BAR_TRACKER.clear();
+                BRIDGE_RUNTIME_STATE.verify_cancelled.store(true, Ordering::SeqCst);
                 let _ = wv_clone.hide();
                 set_window_memory_low(&wv_clone, true);
                 if let Some(engine) =
@@ -700,9 +712,7 @@ fn open_or_reuse_browser_window(
     target_url: Url,
     dark: bool,
     compact: bool,
-    allow_external: bool,
 ) -> Result<(), String> {
-    BROWSER_ALLOW_EXTERNAL.store(allow_external, Ordering::Release);
     let theme = if dark { Theme::Dark } else { Theme::Light };
     let (width, height, min_w, min_h) = if compact {
         (460.0, 680.0, 380.0, 520.0)
@@ -710,7 +720,6 @@ fn open_or_reuse_browser_window(
         (1120.0, 780.0, 720.0, 520.0)
     };
     let initial_title = target_url.host_str().unwrap_or("linux.do").to_string();
-    remember_browser_host(&target_url);
     if let Some(existing) = app.get_webview_window(BROWSER_WINDOW_LABEL) {
         set_window_memory_low(&existing, false);
         let _ = existing.set_theme(Some(theme));
@@ -740,14 +749,11 @@ fn open_or_reuse_browser_window(
     .on_document_title_changed(|window, title| {
         let clean = title.trim();
         if !clean.is_empty() {
-            let _ = window.set_title(&browser_title_with_host(clean));
+            let _ = window.set_title(clean);
         }
     })
     .on_new_window(move |url, _features| {
-        let allow_ext = BROWSER_ALLOW_EXTERNAL.load(Ordering::Acquire);
-        if matches!(url.scheme(), "https" | "http")
-            && crate::platform_bridge::is_browser_navigation_allowed(&url, allow_ext)
-        {
+        if matches!(url.scheme(), "https" | "http") {
             // Dispatch asynchronously to avoid re-entrant WebView2 callback deadlocks on Windows.
             let host = new_win_app.clone();
             tauri::async_runtime::spawn(async move {
@@ -803,7 +809,7 @@ async fn eval_async_promise(
     script: &str,
     timeout_secs: u64,
 ) -> Result<Value, String> {
-    let slot = format!("__lindo_r_{}", EVAL_SEQ.fetch_add(1, Ordering::Relaxed));
+    let slot = format!("__lindo_r_{}", BRIDGE_RUNTIME_STATE.eval_seq.fetch_add(1, Ordering::Relaxed));
     let launch_js = build_win_async_launch_js(&slot, script, timeout_secs);
 
     wv.eval(launch_js)
@@ -1131,11 +1137,11 @@ pub async fn native_call(
 
     match method {
         "init" => {
-            VERIFY_CANCELLED.store(false, Ordering::SeqCst);
-            CHALLENGE.begin_round();
-            POST_CHALLENGE_NAVS.store(0, Ordering::Relaxed);
+            BRIDGE_RUNTIME_STATE.verify_cancelled.store(false, Ordering::SeqCst);
+            BRIDGE_RUNTIME_STATE.challenge.begin_round();
+            BRIDGE_RUNTIME_STATE.post_challenge_navs.store(0, Ordering::Relaxed);
             register_windows_url_protocols_once();
-            let wv = ensure_bridge_window(&app)?;
+            let wv = ensure_bridge_window(&app).await?;
             purge_storage_auth_js(&wv);
             Ok(json!({}))
         }
@@ -1145,7 +1151,7 @@ pub async fn native_call(
                     .destroy()
                     .map_err(|e| format!("关闭旧账号网页失败: {e}"))?;
             }
-            let store = ensure_bridge_window(&app)?;
+            let store = ensure_bridge_window(&app).await?;
             clear_connect_cookies_native(&store).await?;
             Ok(json!({}))
         }
@@ -1154,26 +1160,19 @@ pub async fn native_call(
             let parsed: Url = raw_url
                 .parse()
                 .map_err(|_| "无效的社区链接".to_string())?;
-            let allow_external = params
-                .get("allowExternal")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let forum_url = parsed.scheme() == "https" && is_forum_host(parsed.host_str());
-            let external_url =
-                allow_external && matches!(parsed.scheme(), "https" | "http") && parsed.host_str().is_some();
-            if !forum_url && !external_url {
+            if parsed.scheme() != "https" || !is_forum_host(parsed.host_str()) {
                 return Err("仅允许在内置浏览器打开 linux.do 域名".to_string());
             }
             let dark = params.get("dark").and_then(|v| v.as_bool()).unwrap_or(true);
             let compact = params.get("compact").and_then(|v| v.as_bool()).unwrap_or(false);
-            open_or_reuse_browser_window(&app, parsed, dark, compact, allow_external)?;
+            open_or_reuse_browser_window(&app, parsed, dark, compact)?;
             Ok(json!({}))
         }
         "show" => {
             HIDDEN_BOOTSTRAP_ONLY.store(false, Ordering::Release);
-            let wv = ensure_bridge_window(&app)?;
+            let wv = ensure_bridge_window(&app).await?;
             set_window_memory_low(&wv, false);
-            VERIFY_CANCELLED.store(false, Ordering::SeqCst);
+            BRIDGE_RUNTIME_STATE.verify_cancelled.store(false, Ordering::SeqCst);
             let dark = params.get("dark").and_then(|v| v.as_bool()).unwrap_or(true);
             let login = params.get("login").and_then(|v| v.as_bool()).unwrap_or(false);
             let forum_connection = params.get("forumConnection").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -1195,23 +1194,38 @@ pub async fn native_call(
             Ok(json!({}))
         }
         "hide" => {
-            CHALLENGE.begin_round();
-            POST_CHALLENGE_NAVS.store(0, Ordering::Relaxed);
+            crate::platform_bridge_state::RESCUE_BAR_TRACKER.clear();
+            BRIDGE_RUNTIME_STATE.challenge.begin_round();
+            BRIDGE_RUNTIME_STATE.post_challenge_navs.store(0, Ordering::Relaxed);
             if let Some(wv) = app.get_webview_window(BRIDGE_WINDOW_LABEL) {
+                let _ = wv.eval(crate::platform_bridge_state::build_rescue_bar_sync_js(None));
                 wv.hide().map_err(|err| err.to_string())?;
                 set_window_memory_low(&wv, true);
+                if BRIDGE_BROWSER_PROCESS_EXITED.load(Ordering::Acquire) {
+                    let _ = wv.destroy();
+                }
+            }
+            Ok(json!({}))
+        }
+        "parkHiddenFrame" => {
+            crate::platform_bridge_state::RESCUE_BAR_TRACKER.clear();
+            if let Some(wv) = app.get_webview_window(BRIDGE_WINDOW_LABEL) {
+                if !wv.is_visible().unwrap_or(false) {
+                    set_window_memory_low(&wv, true);
+                }
             }
             Ok(json!({}))
         }
         "parkIdle" => {
+            crate::platform_bridge_state::RESCUE_BAR_TRACKER.clear();
             if let Some(wv) = app.get_webview_window(BRIDGE_WINDOW_LABEL) {
                 if !wv.is_visible().unwrap_or(false) {
                     HIDDEN_BOOTSTRAP_ONLY.store(true, Ordering::Release);
                     BRIDGE_PARKED_BLANK.store(true, Ordering::Release);
-                    BRIDGE_LOADING.store(false, Ordering::Release);
-                    DOCUMENT_PENDING.store(false, Ordering::Release);
-                    MAIN_STATUS.store(0, Ordering::Release);
-                    CHALLENGE.begin_round();
+                    BRIDGE_RUNTIME_STATE.bridge_loading.store(false, Ordering::Release);
+                    BRIDGE_RUNTIME_STATE.document_pending.store(false, Ordering::Release);
+                    BRIDGE_RUNTIME_STATE.main_status.store(0, Ordering::Release);
+                    BRIDGE_RUNTIME_STATE.challenge.begin_round();
                     let blank_url: Url = "about:blank"
                         .parse()
                         .map_err(|e| format!("Invalid blank URL: {e}"))?;
@@ -1223,14 +1237,14 @@ pub async fn native_call(
             Ok(json!({ "parked": false }))
         }
         "status" => {
-            let cancelled = VERIFY_CANCELLED.load(Ordering::SeqCst);
+            let cancelled = BRIDGE_RUNTIME_STATE.verify_cancelled.load(Ordering::SeqCst);
             let mut ua = cached_bridge_ua()
                 .lock()
                 .map(|g| g.clone())
                 .unwrap_or_default();
-            let loading = BRIDGE_LOADING.load(Ordering::Relaxed);
-            let origin_404 = BRIDGE_ORIGIN_404.load(Ordering::Relaxed);
-            let interactive_required = BRIDGE_INTERACTIVE.load(Ordering::Relaxed);
+            let loading = BRIDGE_RUNTIME_STATE.bridge_loading.load(Ordering::Relaxed);
+            let origin_404 = BRIDGE_RUNTIME_STATE.bridge_origin_404.load(Ordering::Relaxed);
+            let interactive_required = BRIDGE_RUNTIME_STATE.bridge_interactive.load(Ordering::Relaxed);
 
             // Cache navigator.userAgent once with a tight 1.2s bound so cold-start `status`
             // never outlives the caller's 5s `native_call` deadline and aborts verification.
@@ -1247,6 +1261,9 @@ pub async fn native_call(
                         let parsed_ua: String = serde_json::from_str::<String>(trimmed)
                             .unwrap_or_else(|_| trimmed.trim_matches('"').to_string());
                         if !parsed_ua.is_empty() {
+                            if let Some(major) = lindo_core::net_policy::parse_chromium_major_from_ua(&parsed_ua) {
+                                lindo_ech::set_browser_major_version(major);
+                            }
                             if let Ok(mut g) = cached_bridge_ua().lock() {
                                 *g = parsed_ua.clone();
                             }
@@ -1255,32 +1272,39 @@ pub async fn native_call(
                     }
                 }
             }
-            let pending = DOCUMENT_PENDING.load(Ordering::Acquire);
-            let main_status = MAIN_STATUS.load(Ordering::Acquire);
+            let pending = BRIDGE_RUNTIME_STATE.document_pending.load(Ordering::Acquire);
+            let main_status = BRIDGE_RUNTIME_STATE.main_status.load(Ordering::Acquire);
             let nav_error = NAVIGATION_ERROR.load(Ordering::Acquire);
             let error = if nav_error == NO_NAVIGATION_ERROR {
                 String::new()
             } else {
                 crate::bridge::windows_navigation_notice(nav_error, lindo_ech::proxy::recent_forum_proxy_stage())
             };
+            let current_url = app
+                .get_webview_window(BRIDGE_WINDOW_LABEL)
+                .and_then(|wv| wv.url().ok())
+                .map(|u| u.to_string())
+                .unwrap_or_default();
             Ok(json!({
                 "cancelled": cancelled,
                 "loading": loading,
+                "url": current_url,
                 "navigationErrorCode": nav_error,
                 "error": error,
                 "documentPending": pending,
                 "mainFrameStatus": main_status,
-                "mainFrameChallenge": CHALLENGE.protects_error(main_status),
-                "mainFrameChallengeCount": CHALLENGE.rounds(),
+                "mainFrameChallenge": BRIDGE_RUNTIME_STATE.challenge.protects_error(main_status),
+                "mainFrameChallengeCount": BRIDGE_RUNTIME_STATE.challenge.rounds(),
                 "origin404": origin_404,
                 "interactiveRequired": interactive_required,
-                "observedMainFrameChallenge": CHALLENGE.seen(),
+                "observedMainFrameChallenge": BRIDGE_RUNTIME_STATE.challenge.seen(),
                 "userReloading": false,
-                "reloadEpoch": RELOAD_EPOCH.load(Ordering::Relaxed),
-                "postChallengeNavs": POST_CHALLENGE_NAVS.load(Ordering::Relaxed),
+                "reloadEpoch": BRIDGE_RUNTIME_STATE.reload_epoch.load(Ordering::Relaxed),
+                "postChallengeNavs": BRIDGE_RUNTIME_STATE.post_challenge_navs.load(Ordering::Relaxed),
                 "maskVisible": Value::Null,
                 "maskMessage": "",
-                "processTerminated": false,
+                "processTerminated": BRIDGE_RUNTIME_STATE.bridge_process_terminated.load(Ordering::Acquire),
+                "browserProcessExited": BRIDGE_BROWSER_PROCESS_EXITED.load(Ordering::Acquire),
                 "bridgeUa": ua
             }))
         }
@@ -1297,17 +1321,6 @@ pub async fn native_call(
             Ok(json!({}))
         }
         "navigate" => {
-            let wv = ensure_bridge_window(&app)?;
-            VERIFY_CANCELLED.store(false, Ordering::SeqCst);
-            BRIDGE_LOADING.store(true, Ordering::Relaxed);
-            NAVIGATION_ID.store(u64::MAX, Ordering::Release);
-            DOCUMENT_PENDING.store(true, Ordering::Release);
-            NAVIGATION_ERROR.store(NO_NAVIGATION_ERROR, Ordering::Release);
-            MAIN_STATUS.store(0, Ordering::Release);
-            BRIDGE_ORIGIN_404.store(false, Ordering::Relaxed);
-            BRIDGE_INTERACTIVE.store(false, Ordering::Relaxed);
-            CHALLENGE.begin_round();
-            POST_CHALLENGE_NAVS.store(0, Ordering::Relaxed);
             let raw_url = params.get("url").and_then(|v| v.as_str()).unwrap_or("");
             let parsed: Url = raw_url
                 .parse()
@@ -1317,26 +1330,51 @@ pub async fn native_call(
             if !valid {
                 return Err("非法跳转域名".to_string());
             }
+            let wv = ensure_bridge_window(&app).await?;
+            BRIDGE_RUNTIME_STATE.verify_cancelled.store(false, Ordering::SeqCst);
+            BRIDGE_RUNTIME_STATE.bridge_loading.store(true, Ordering::Relaxed);
+            NAVIGATION_ID.store(u64::MAX, Ordering::Release);
+            BRIDGE_RUNTIME_STATE.document_pending.store(true, Ordering::Release);
+            NAVIGATION_ERROR.store(NO_NAVIGATION_ERROR, Ordering::Release);
+            BRIDGE_RUNTIME_STATE.main_status.store(0, Ordering::Release);
+            BRIDGE_RUNTIME_STATE.bridge_origin_404.store(false, Ordering::Relaxed);
+            BRIDGE_RUNTIME_STATE.bridge_interactive.store(false, Ordering::Relaxed);
+            BRIDGE_RUNTIME_STATE.challenge.begin_round();
+            BRIDGE_RUNTIME_STATE.post_challenge_navs.store(0, Ordering::Relaxed);
             let bg_bootstrap = params
                 .get("backgroundBootstrap")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false)
                 && !wv.is_visible().unwrap_or(false);
+            let is_challenge_nav = parsed.path().contains("/challenge")
+                || parsed.path().contains("/__lindo_silent_challenge__");
+            if is_challenge_nav {
+                // Temporarily lift WebView2 to NORMAL memory usage so Chromium never throttles
+                // Cloudflare's background JS challenge timers while solving in a hidden window.
+                set_window_memory_low(&wv, false);
+            } else if (parsed.as_str() == "about:blank" || bg_bootstrap)
+                && !wv.is_visible().unwrap_or(false)
+            {
+                set_window_memory_low(&wv, true);
+            }
             HIDDEN_BOOTSTRAP_ONLY.store(bg_bootstrap, Ordering::Release);
             BRIDGE_PARKED_BLANK.store(parsed.as_str() == "about:blank", Ordering::Release);
             wv.navigate(parsed)
                 .map_err(|e| format!("WebView2 导航失败: {e}"))?;
+            // Only clear renderer-terminated flag AFTER navigation is accepted; never clear
+            // `BRIDGE_BROWSER_PROCESS_EXITED` here (owned exclusively by `ensure_bridge_window`).
+            BRIDGE_RUNTIME_STATE.bridge_process_terminated.store(false, Ordering::Release);
             Ok(json!({}))
         }
         "evaluate" => {
-            let wv = ensure_bridge_window(&app)?;
+            let wv = ensure_bridge_window(&app).await?;
             let script = params.get("script").and_then(|v| v.as_str()).unwrap_or("null");
             let isolated = params
                 .get("isolated")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             let eval_res = if isolated {
-                let slot = format!("__lindo_r_{}", EVAL_SEQ.fetch_add(1, Ordering::Relaxed));
+                let slot = format!("__lindo_r_{}", BRIDGE_RUNTIME_STATE.eval_seq.fetch_add(1, Ordering::Relaxed));
                 let sync_or_thenable_js = build_win_async_isolated_js(&slot, script, timeout_secs);
                 let raw = eval_single_sync(&wv, sync_or_thenable_js).await?;
                 let trimmed = raw.trim();
@@ -1362,16 +1400,16 @@ pub async fn native_call(
             };
             if let Ok(ref val) = eval_res {
                 if val.get("challenge").and_then(|v| v.as_bool()) == Some(true) {
-                    CHALLENGE.observe();
+                    BRIDGE_RUNTIME_STATE.challenge.observe();
                 }
                 if val.get("origin404").and_then(|v| v.as_bool()) == Some(true) {
-                    BRIDGE_ORIGIN_404.store(true, Ordering::Relaxed);
+                    BRIDGE_RUNTIME_STATE.bridge_origin_404.store(true, Ordering::Relaxed);
                 }
             }
             eval_res
         }
         "cookies" => {
-            let wv = ensure_bridge_window(&app)?;
+            let wv = ensure_bridge_window(&app).await?;
             let list = read_forum_cookies_native(&wv, params["checkClearance"] == true).await?;
             let out: Vec<Value> = list
                 .into_iter()
@@ -1389,15 +1427,14 @@ pub async fn native_call(
             Ok(json!({ "cookies": out }))
         }
         "setCookies" => {
-            let wv = ensure_bridge_window(&app)?;
+            let wv = ensure_bridge_window(&app).await?;
             let incoming = params
                 .get("cookies")
                 .and_then(|v| v.as_array())
                 .cloned()
                 .unwrap_or_default();
 
-            // Site-owned Cloudflare cookies remain 100% managed by WebView2's native store; never delete or synthesize them.
-            let target_pairs: Vec<(String, String)> = incoming
+            let target_entries: Vec<(String, String)> = incoming
                 .iter()
                 .filter_map(|i| {
                     let name = i.get("name")?.as_str()?;
@@ -1411,13 +1448,14 @@ pub async fn native_call(
                 .collect();
 
             let target_names: std::collections::HashSet<String> =
-                target_pairs.iter().map(|(n, _)| n.clone()).collect();
+                target_entries.iter().map(|(n, _)| n.clone()).collect();
             if target_names.is_empty() {
                 return Ok(json!({}));
             }
 
             // Enumerate all profile cookies (`None`) so both host-only `linux.do` and dot-prefixed
-            // `.linux.do` variants across any path are cleanly deleted before writing fresh host-only cookies.
+            // `.linux.do` variants across any path are cleanly deleted before writing fresh cookies.
+            // Never write `cf_clearance` via `CreateCookie` (which would synthesize unpartitioned shadow cookies).
             with_cookie_manager_cookies(&wv, None, move |cm, items| {
                 for (meta, raw) in items {
                     if meta.clean_domain().eq_ignore_ascii_case("linux.do")
@@ -1428,10 +1466,11 @@ pub async fn native_call(
                         }
                     }
                 }
-                for (name, val) in target_pairs {
-                    let persistent = name == "_t";
+                for (name, val) in target_entries {
                     unsafe {
-                        if let Err(err) = add_host_only_forum_cookie_win32(cm, &name, &val, persistent) {
+                        let persistent = name == "_t";
+                        let res = add_host_only_forum_cookie_win32(cm, &name, &val, persistent);
+                        if let Err(err) = res {
                             log::warn!("[win_webview_bridge] setCookies failed for {name}: {err}");
                             return Err(err);
                         }
@@ -1443,7 +1482,7 @@ pub async fn native_call(
             Ok(json!({}))
         }
         "sweepAuthCookies" => {
-            let wv = ensure_bridge_window(&app)?;
+            let wv = ensure_bridge_window(&app).await?;
             let mode = params
                 .get("mode")
                 .and_then(|v| v.as_str())
@@ -1574,9 +1613,15 @@ pub async fn native_call(
             Ok(json!({ "swept": !swept_marker.is_empty() }))
         }
         "clearCookies" | "deleteCookie" | "clearForumClearance" => {
-            let wv = ensure_bridge_window(&app)?;
+            let wv = ensure_bridge_window(&app).await?;
             let is_clear_all = method == "clearCookies";
             let clearance_only = method == "clearForumClearance";
+            let keep_cf_value = params
+                .get("keepValue")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
             let target_name = params
                 .get("name")
                 .and_then(|v| v.as_str())
@@ -1586,10 +1631,21 @@ pub async fn native_call(
             // Enumerate all profile cookies (`None`) and filter by `is_forum_host` so dot-prefixed
             // `.linux.do`, `.connect.linux.do`, `connect.linux.do`, and non-root paths are all deleted cleanly.
             with_cookie_manager_cookies(&wv, None, move |cm, items| {
+                let has_domain_winner = !keep_cf_value.is_empty()
+                    && items.iter().any(|(m, _)| {
+                        crate::platform_bridge::is_forum_clearance(&m.name, &m.domain)
+                            && m.value.trim() == keep_cf_value
+                            && m.domain.starts_with('.')
+                    });
                 for (meta, raw) in items {
                     if clearance_only {
                         if crate::platform_bridge::is_forum_clearance(&meta.name, &meta.domain) {
-                            unsafe { cm.DeleteCookie(&raw).map_err(|e| format!("清理旧版验证 Cookie 失败: {e}"))?; }
+                            let should_keep = !keep_cf_value.is_empty()
+                                && meta.value.trim() == keep_cf_value
+                                && (!has_domain_winner || meta.domain.starts_with('.'));
+                            if !should_keep {
+                                unsafe { cm.DeleteCookie(&raw).map_err(|e| format!("清理旧版验证 Cookie 失败: {e}"))?; }
+                            }
                         }
                     } else if is_forum_host(Some(meta.clean_domain()))
                         && (is_clear_all || meta.name == target_name)
@@ -1607,25 +1663,33 @@ pub async fn native_call(
         "setRescueButton" => {
             let visible = params.get("visible").and_then(|v| v.as_bool()).unwrap_or(false);
             let login = params.get("login").and_then(|v| v.as_bool()).unwrap_or(false);
+            let target_mode = params.get("targetMode").and_then(|v| v.as_str());
+            let label = params.get("label").and_then(|v| v.as_str());
+            let reason = params.get("reason").and_then(|v| v.as_str());
+            let spec = crate::platform_bridge_state::RESCUE_BAR_TRACKER
+                .set_rescue_bar(visible, target_mode, label, reason);
             if let Some(wv) = app.get_webview_window(BRIDGE_WINDOW_LABEL) {
-                let title = if visible {
-                    if login {
-                        "登录 LINUX DO · 验证码加载受阻"
-                    } else {
-                        "安全确认 · 验证码加载受阻"
-                    }
-                } else if login {
-                    "登录 LINUX DO"
-                } else {
-                    "安全确认"
-                };
-                let _ = wv.set_title(title);
+                let _ = wv.set_title(crate::platform_bridge_state::format_rescue_window_title(
+                    visible, login,
+                ));
+                let _ = wv.eval(crate::platform_bridge_state::build_rescue_bar_sync_js(
+                    spec.as_ref(),
+                ));
             }
             Ok(json!({}))
         }
         "setVerifyMask" => {
             // Never inject overlay DOM nodes into Cloudflare `/challenge` documents on Windows WebView2:
-            // keep the Turnstile document 100% authentic and untouched.
+            // keep the Turnstile document 100% authentic and untouched. Once origin `/challenge` 404 is
+            // reached (post-Turnstile), hide the native window immediately while CookieManager settles
+            // without resetting `BRIDGE_RUNTIME_STATE.challenge` or entering low-memory mode.
+            let visible = params.get("visible").and_then(|v| v.as_bool()).unwrap_or(false);
+            let origin_reached = params.get("originReached").and_then(|v| v.as_bool()).unwrap_or(false);
+            if visible && origin_reached {
+                if let Some(wv) = app.get_webview_window(BRIDGE_WINDOW_LABEL) {
+                    let _ = wv.hide();
+                }
+            }
             Ok(json!({}))
         }
         _ => Err(format!("Unsupported bridge command: {method}")),

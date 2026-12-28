@@ -1,5 +1,7 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.core.session.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.toAwtImage
@@ -12,19 +14,29 @@ import java.io.File
 import javax.imageio.ImageIO
 import javax.swing.SwingUtilities
 import kotlin.test.*
+import do_.linux.lindo.core.discourse.PlatformMediaPicker
+
+internal fun syntheticPortraitImage(argb: Int, width: Int = 64, height: Int = 64): coil3.Image {
+    val awt = java.awt.image.BufferedImage(width, height, java.awt.image.BufferedImage.TYPE_INT_ARGB).apply {
+        val g = createGraphics()
+        g.color = java.awt.Color(argb, true)
+        g.fillRect(0, 0, width, height)
+        g.dispose()
+    }
+    val bytes = java.io.ByteArrayOutputStream().also { ImageIO.write(awt, "png", it) }.toByteArray()
+    val image = org.jetbrains.skia.Image.makeFromEncoded(bytes)
+    return org.jetbrains.skia.Bitmap.makeFromImage(image).asImage()
+}
 
 // Exercise the real post avatar at both thumbnail sizes without touching the CDN.
 @OptIn(coil3.annotation.ExperimentalCoilApi::class)
 internal val fixturePortraits = coil3.compose.AsyncImagePreviewHandler { request ->
-    val pose = when {
-        "moon" in request.data.toString() -> "rest"
-        "cloud" in request.data.toString() -> "reading"
-        else -> "greeting"
+    val argb = when {
+        "moon" in request.data.toString() -> 0xFF5B8DEF.toInt()
+        "cloud" in request.data.toString() -> 0xFF4CAF7D.toInt()
+        else -> 0xFFE59B38.toInt()
     }
-    val name = "src/commonMain/composeResources/drawable/lindo_mascot_$pose.png"
-    val file = listOf(File(name), File("composeApp/$name")).first { it.exists() }
-    val image = org.jetbrains.skia.Image.makeFromEncoded(file.readBytes())
-    org.jetbrains.skia.Bitmap.makeFromImage(image).asImage()
+    syntheticPortraitImage(argb)
 }
 
 @OptIn(ExperimentalTestApi::class)
@@ -91,12 +103,18 @@ class ChatPanelUiTest {
                         429 to """{"errors":["请求过于频繁"]}"""
                     }
                 }
+                val inspectedUsers = mutableListOf<Pair<String, Boolean>>()
                 setContent {
                     CompositionLocalProvider(LocalPalette provides palette, LocalLinDoAnimations provides false,
                         androidx.compose.ui.platform.LocalInspectionMode provides true,
                         coil3.compose.LocalAsyncImagePreviewHandler provides fixturePortraits,
                         LocalDensity provides Density(1f, scale)) {
-                        MaterialTheme(colorScheme = buildMaterialSchemeFromPalette(palette)) { CommunityPanel(state) {} }
+                        MaterialTheme(colorScheme = buildMaterialSchemeFromPalette(palette)) {
+                            CommunityPanel(
+                                state = state,
+                                onInspectUser = { uname, hideChat -> inspectedUsers.add(uname to hideChat) }
+                            ) {}
+                        }
                     }
                 }
                 runOnIdle { state.channels = listOf(
@@ -121,8 +139,8 @@ class ChatPanelUiTest {
                 waitUntil(timeoutMillis = 2500) { state.pendingReads[7] == null }
                 assertEquals(5L, state.readThrough[7], "calls=$requests attempted=${state.attempted} pending=${state.pendingReads}")
                 onNodeWithText("下周去山里看看吗？").performClick()
-                onAllNodesWithContentDescription("lin").onFirst().performClick()
-                onNodeWithText("复制用户名").performClick()
+                onAllNodesWithContentDescription("查看 @lin").onFirst().performClick()
+                assertEquals("lin" to true, inspectedUsers.last())
                 onNodeWithText("复制用户名").assertDoesNotExist()
                 mainClock.advanceTimeBy(1200)
                 onNodeWithContentDescription("输入消息").performTextInput("早上八点出发？")

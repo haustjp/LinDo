@@ -6,7 +6,9 @@ body:
     id: platform
     attributes:
       label: 你用的是哪一端？
+      description: 请手动选择你实际复现问题的端（勿保持默认第一项）。
       options:
+        - 请选择（勿保持默认）
         - Android（手机）
         - Android（折叠屏 / 平板）
         - HarmonyOS NEXT（鸿蒙）
@@ -19,10 +21,19 @@ body:
       required: true
 
   - type: input
-    id: version
+    id: app_version
     attributes:
-      label: LinDo 版本 & 系统版本
-      placeholder: 例如：v1.1.67，macOS 15.3 / Android 15 / HarmonyOS NEXT / iOS 18
+      label: LinDo 版本号
+      description: 可以在应用内「我的 → 关于 Lindo / 检查更新」中查看。
+      placeholder: 例如：v1.1.76（内测包请贴完整版本号）
+    validations:
+      required: true
+
+  - type: input
+    id: os_version
+    attributes:
+      label: 系统版本
+      placeholder: 例如：macOS 15.3 / Windows 11 24H2 / Android 15 / HarmonyOS NEXT / iOS 18
     validations:
       required: true
 

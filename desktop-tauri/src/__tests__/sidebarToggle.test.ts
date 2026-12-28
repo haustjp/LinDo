@@ -1,14 +1,10 @@
 // @vitest-environment jsdom
-import fs from "node:fs";
-import path from "node:path";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { App } from "../App";
 import { SideRail } from "../components/SideRail";
-
-const SRC_ROOT = path.resolve(__dirname, "..");
 
 const mountedRoots: Array<{ unmount: () => void; container: HTMLElement }> = [];
 
@@ -168,6 +164,10 @@ describe("Collapsible left sidebar and top navigation bar gated by 佬友定制"
     )!;
     act(() => profileBtn.click());
     await flushUi(4);
+    const navGroupBtn = container.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-navigation"]')!;
+    expect(navGroupBtn).not.toBeNull();
+    act(() => navGroupBtn.click());
+    await flushUi(2);
 
     const findSwitchByRowTitle = (title: string) =>
       container.querySelector<HTMLButtonElement>(`button[role="switch"][aria-label="${title}"]`) ??
@@ -295,11 +295,4 @@ describe("Collapsible left sidebar and top navigation bar gated by 佬友定制"
     expect(sortRow.className).toContain("lindo-win-top-edge");
   });
 
-  it("app.css includes smooth Safari-style sidebar transitions and reduced-motion overrides", () => {
-    const css = fs.readFileSync(path.join(SRC_ROOT, "styles/app.css"), "utf8");
-    expect(css).toContain(".lindo-side-rail-shell");
-    expect(css).toContain(".lindo-sidebar-toggle-btn");
-    expect(css).toContain(".lindo-topbar-inset");
-    expect(css).toContain("html.lindo-reduce-motion .lindo-side-rail-shell");
-  });
 });

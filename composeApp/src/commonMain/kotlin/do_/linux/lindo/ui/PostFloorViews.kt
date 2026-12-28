@@ -1,5 +1,9 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.components.*
+import do_.linux.lindo.ui.home.*
+import do_.linux.lindo.ui.reader.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -75,7 +79,7 @@ import do_.linux.lindo.core.model.mergeInlineReplyPosts
 import do_.linux.lindo.core.network.ApiReadException
 import do_.linux.lindo.ui.components.LocalOpenInAppWebUrl
 import do_.linux.lindo.core.network.LinuxDoRepository
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.render.postPreviewText
 import do_.linux.lindo.core.render.inlineReplyPreview
 import do_.linux.lindo.core.site.LinuxDoEmojiCatalog
@@ -798,24 +802,36 @@ internal fun PostInlineChildRepliesSection(
         if (loadingRemoteReplies) {
             val useBackgroundLane = !manualRetryRequested
             manualRetryRequested = false
-            cache[post.id] = try {
-                val fetched = LinuxDoRepository.fetchPostReplies(
-                    postId = post.id,
-                    topicId = post.topicId,
-                    background = useBackgroundLane
-                )
-                InlineReplyResult(
-                    count = post.replyCount,
-                    posts = mergeInlineReplyPosts(fetched, cache[post.id]?.posts.orEmpty())
+            val fetchedResult = try {
+                Result.success(
+                    LinuxDoRepository.fetchPostReplies(
+                        postId = post.id,
+                        topicId = post.topicId,
+                        background = useBackgroundLane
+                    )
                 )
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                InlineReplyResult(
-                    count = post.replyCount,
-                    posts = cache[post.id]?.posts.orEmpty(),
-                    error = error.message ?: "回复加载失败",
-                    isChallenge429 = (error as? ApiReadException)?.isChallenge429 == true
+                Result.failure(error)
+            }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                val existingPosts = cache[post.id]?.posts.orEmpty()
+                cache[post.id] = fetchedResult.fold(
+                    onSuccess = { fetched ->
+                        InlineReplyResult(
+                            count = post.replyCount,
+                            posts = mergeInlineReplyPosts(fetched, existingPosts)
+                        )
+                    },
+                    onFailure = { error ->
+                        InlineReplyResult(
+                            count = post.replyCount,
+                            posts = existingPosts,
+                            error = error.message ?: "回复加载失败",
+                            isChallenge429 = (error as? ApiReadException)?.isChallenge429 == true
+                        )
+                    }
                 )
             }
         }

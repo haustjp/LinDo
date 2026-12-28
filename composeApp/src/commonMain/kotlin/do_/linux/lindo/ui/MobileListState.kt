@@ -1,5 +1,6 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.navigation.*
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.getValue
@@ -18,7 +19,7 @@ import do_.linux.lindo.core.model.PendingPostItem
 import do_.linux.lindo.core.model.TopicSummary
 import do_.linux.lindo.core.model.UserActivityItem
 import do_.linux.lindo.core.model.UserFullProfileSummary
-import do_.linux.lindo.core.network.FollowUserEntry
+import do_.linux.lindo.core.discourse.FollowUserEntry
 import do_.linux.lindo.core.network.LinuxDoRepository
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
@@ -103,7 +104,11 @@ internal class MessageLists(
     val notifications = NotificationList(LinuxDoRepository.getCachedRecentNotificationsPage(owner), clock)
     val inbox = MobilePage<TopicSummary>(clock = clock)
     val filters = ScrollState(0)
+    val pmFilters = ScrollState(0)
+    val chatFilters = ScrollState(0)
     var filter = NotificationCategoryFilter.ALL
+    var pmBox by mutableStateOf(PrivateMessagesViewMode.INBOX)
+    var loadedPmBox by mutableStateOf<PrivateMessagesViewMode?>(null)
 
     private var leftNotificationsAt: TimeMark? = null
     private var leftInboxAt: TimeMark? = null
