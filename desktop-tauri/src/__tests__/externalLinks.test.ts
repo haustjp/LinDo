@@ -7,8 +7,11 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
   openUrl: (url: string) => openUrlMock(url),
 }));
 
-vi.mock("../lib/api", () => ({
+vi.mock("../lib/session/desktopSessionContext", () => ({
   getApiDarkTheme: () => true,
+}));
+
+vi.mock("../lib/bootstrap", () => ({
   openInAppForumPanel: (url: string, isDark: boolean, opts?: unknown) =>
     openInAppForumPanelMock(url, isDark, opts),
 }));

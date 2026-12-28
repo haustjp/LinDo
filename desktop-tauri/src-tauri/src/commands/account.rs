@@ -106,9 +106,10 @@ pub async fn open_in_app_forum_panel(
     url: String,
     is_dark: bool,
     compact: Option<bool>,
+    allow_external: Option<bool>,
 ) -> Result<(), String> {
     engine
-        .open_forum_web_panel(&url, is_dark, compact.unwrap_or(false))
+        .open_forum_web_panel(&url, is_dark, compact.unwrap_or(false), allow_external.unwrap_or(false))
         .await
 }
 

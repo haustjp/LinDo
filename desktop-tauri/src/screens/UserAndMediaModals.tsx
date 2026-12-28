@@ -52,6 +52,7 @@ import {
 import { formatProfileReadTime, userActionTypeLabel } from "./SearchScreen";
 import { AvatarWithFlair, OfficialBadgeIcon, SafeForumExcerptHtml, StatusEmojiIcon, trustLevelLabel } from "./sharedUi";
 import { ExternalLinkSafetyModal } from "./UpdateNotice";
+import { openExternalLinkWithChoice, resolveExternalLinkAction } from "../lib/externalLinks";
 
 export const PublicUserCardModal: React.FC<{
   username: string;
@@ -314,20 +315,21 @@ export const PublicUserCardModal: React.FC<{
       }
     }
     const assessment = classifyExternalUrl(href, anchorEl?.textContent);
-    if (assessment.tier === "BLOCKED") {
+    const action = resolveExternalLinkAction(assessment.tier);
+    if (action === "blocked") {
       setBlockedLinkNotice(assessment.riskReason || "已拦截不安全链接");
       return;
     }
-    if (assessment.tier === "INTERNAL") {
+    if (action === "internal") {
       if (onOpenInAppUrl) onOpenInAppUrl(assessment.normalizedUrl);
       else openUrl(assessment.normalizedUrl);
       return;
     }
-    if (assessment.tier === "TRUSTED") {
-      openUrl(assessment.normalizedUrl);
+    if (action === "prompt") {
+      setPendingExternalLink(assessment);
       return;
     }
-    setPendingExternalLink(assessment);
+    void openExternalLinkWithChoice(assessment.normalizedUrl, action);
   };
 
   const handleFollowClick = async () => {
@@ -1182,13 +1184,13 @@ export const PublicUserCardModal: React.FC<{
         <ExternalLinkSafetyModal
           assessment={pendingExternalLink}
           onCancel={() => setPendingExternalLink(null)}
-          onConfirm={(remember) => {
+          onConfirm={(remember, choice) => {
             const target = pendingExternalLink;
             setPendingExternalLink(null);
             if (remember && target.canRememberHost && target.hostname) {
               rememberTrustedExternalHost(target.hostname);
             }
-            openUrl(target.normalizedUrl);
+            void openExternalLinkWithChoice(target.normalizedUrl, choice);
           }}
         />
       )}

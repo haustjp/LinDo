@@ -102,6 +102,7 @@ import {
   normalizeColorSchemePreset,
   performSmoothThemeSwitch,
 } from "./lib/palette";
+import { normalizeExternalLinkOpenMode, setExternalLinkOpenMode } from "./lib/externalLinks";
 import {
   DEFAULT_GUEST_LOGIN_PROMPT,
   MESSAGES_GUEST_LOGIN_PROMPT,
@@ -1058,6 +1059,10 @@ export const App: React.FC = () => {
   useLayoutEffect(() => {
     document.documentElement.classList.toggle("lindo-reduce-motion", !effectiveAnimations);
   }, [effectiveAnimations]);
+
+  useEffect(() => {
+    setExternalLinkOpenMode(normalizeExternalLinkOpenMode(preferences.externalLinkOpenMode));
+  }, [preferences.externalLinkOpenMode]);
 
   useEffect(() => {
     const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
@@ -2409,16 +2414,19 @@ export const App: React.FC = () => {
     []
   );
 
-  const openAccountManagement = useCallback(() => {
-    if (resolveAccountManagementTarget(isAuthorized, savedAccounts.length) === "guest_guide") {
-      requestGuestLogin();
-      return;
-    }
-    setGuestPrompt(null);
-    setAuthStatusHint(null);
-    setAuthModalStartAdding(false);
-    setShowAuthModal(true);
-  }, [isAuthorized, savedAccounts.length, requestGuestLogin]);
+  const openAccountManagement = useCallback(
+    (startAdding = false) => {
+      if (resolveAccountManagementTarget(isAuthorized, savedAccounts.length) === "guest_guide") {
+        requestGuestLogin();
+        return;
+      }
+      setGuestPrompt(null);
+      setAuthStatusHint(null);
+      setAuthModalStartAdding(startAdding);
+      setShowAuthModal(true);
+    },
+    [isAuthorized, savedAccounts.length, requestGuestLogin]
+  );
 
   const openQrLoginRedeem = useCallback(() => {
     setGuestPrompt(null);
@@ -4960,7 +4968,7 @@ export const App: React.FC = () => {
           onPrimaryWebLogin={handlePrimaryWebLogin}
           onBrowserOneClickAuth={handleBrowserOneClickAuth}
           onOpenQrLogin={openQrLoginRedeem}
-          onOpenSavedAccounts={openAccountManagement}
+          onOpenSavedAccounts={() => openAccountManagement()}
           onGuestBrowse={(saved) => {
             setIsGuestMode(true);
             if (!saved) setGlobalNotice("本次可浏览，未能记住选择");
@@ -4999,8 +5007,10 @@ export const App: React.FC = () => {
           <SideRail
             collapsed={sidebarCollapsed}
             onOpenSearch={() => setShowGlobalSearch(true)}
+            onHomeAccountAction={(action) => openAccountManagement(action === "add")}
             navOrder={preferences.navOrder}
             currentTab={currentTab}
+            currentUser={isAuthorized ? currentUser : null}
             isDark={isDark}
             chatUnread={chatUnread}
             unreadCount={messageBadgeCount}
@@ -5198,7 +5208,7 @@ export const App: React.FC = () => {
                     PROFILE_GUEST_LOGIN_PROMPT.subtitle
                   )
                 }
-                onOpenAuthSheet={openAccountManagement}
+                onOpenAuthSheet={() => openAccountManagement()}
                 onOpenQrLoginSheet={() => {
                   setQrLoginInitialMode(isAuthorized ? "generate" : "redeem");
                   setShowQrLoginModal(true);
@@ -6328,7 +6338,7 @@ export const App: React.FC = () => {
           onPrimaryWebLogin={handlePrimaryWebLogin}
           onBrowserOneClickAuth={handleBrowserOneClickAuth}
           onOpenQrLogin={openQrLoginRedeem}
-          onOpenSavedAccounts={savedAccounts.length > 0 ? openAccountManagement : undefined}
+          onOpenSavedAccounts={savedAccounts.length > 0 ? () => openAccountManagement() : undefined}
           onDismiss={() => {guestTarget.current=undefined; setGuestPrompt(null);}}
         />
       )}

@@ -1,5 +1,6 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { getApiDarkTheme, openInAppForumPanel } from "./api";
+import { openInAppForumPanel } from "./bootstrap";
+import { getApiDarkTheme } from "./session/desktopSessionContext";
 import type { ExternalUrlSafetyTier } from "./cooked";
 import type { ExternalLinkOpenMode } from "./types";
 

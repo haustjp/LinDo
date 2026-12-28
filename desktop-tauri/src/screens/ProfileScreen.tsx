@@ -32,7 +32,7 @@ import {
   isCloudDraftSuppressedByDiscard,
   markCloudDraftDiscarded,
 } from "../lib/drafts/api";
-import { fetchPendingPosts, fetchReadHistoryTopics, fetchSiteBadges, fetchUserActions, fetchUserBadges, fetchUserBookmarksPage, fetchUserFollowList, refreshCurrentUserSession, toggleFollowUser, updateUserProfileInfo } from "../lib/topics/api";
+import { fetchPendingPosts, fetchPublicUserProfile, fetchReadHistoryTopics, fetchSiteBadges, fetchUserActions, fetchUserBadges, fetchUserBookmarksPage, fetchUserFollowList, refreshCurrentUserSession, toggleFollowUser, updateUserProfileInfo } from "../lib/topics/api";
 import { LINDO_AUTHOR_USERNAME } from "../lib/chat/api";
 import { searchCommunity } from "../lib/search/api";
 import {
@@ -60,8 +60,9 @@ isHolographicTitle,
 normalizeColorSchemePreset,
 resolveCategoryVisual
 } from "../lib/palette";
+import { normalizeExternalLinkOpenMode } from "../lib/externalLinks";
 import type {
-CloudDraftItem,ComposerLaunchRequest,DefaultFeedSortPref,DesktopUpdateInfo,FollowUserEntry,
+CloudDraftItem,ComposerLaunchRequest,DefaultFeedSortPref,DesktopUpdateInfo,ExternalLinkOpenMode,FollowUserEntry,
 GrantedBadge,
 LocalDraftRecord,
 LocalHistoryItem,PendingPostItem,ProfileWorkbenchSection,SavedAccountEntry,
@@ -291,6 +292,7 @@ export const ProfileSettingsView: React.FC<{
     | "multiTabMode"
     | "bookmarkMode"
     | "defaultFeedSort"
+    | "externalLinkOpenMode"
     | "shortcuts"
     | null
   >(null);
@@ -337,6 +339,37 @@ export const ProfileSettingsView: React.FC<{
   const [showClearCacheConfirm, setShowClearCacheConfirm] = useState(false);
   const [cacheClearedNotice, setCacheClearedNotice] = useState<string | null>(null);
   const [showArchiveConfirm, setShowArchiveConfirm] = useState(false);
+
+  // 「我的」页数据条：访问天数 / 已读帖子 / 获赞 / 发帖数，来自公开资料 summary。
+  const [myStats, setMyStats] = useState<{
+    daysVisited: number;
+    postsReadCount: number;
+    likesReceived: number;
+    postCount: number;
+  } | null>(null);
+  useEffect(() => {
+    if (!isAuthorized || !currentUser?.username) {
+      setMyStats(null);
+      return;
+    }
+    let cancelled = false;
+    fetchPublicUserProfile(currentUser.username)
+      .then((profile) => {
+        if (cancelled) return;
+        setMyStats({
+          daysVisited: profile.daysVisited,
+          postsReadCount: profile.postsReadCount,
+          likesReceived: profile.likesReceived,
+          postCount: profile.postCount,
+        });
+      })
+      .catch(() => {
+        if (!cancelled) setMyStats(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthorized, currentUser?.username]);
 
   useEffect(() => {
     if (
@@ -966,6 +999,35 @@ export const ProfileSettingsView: React.FC<{
                 ))}
               </div>
             </div>
+
+            {/* 数据条：访问天数 / 已读帖子 / 获赞 / 发帖数 */}
+            {isAuthorized && (
+              <div
+                role="group"
+                aria-label="我的社区数据"
+                className="mt-3 grid w-full grid-cols-4 rounded-2xl px-2 py-3"
+                style={{ backgroundColor: "var(--subtle-surface)" }}
+              >
+                {[
+                  { label: "访问天数", value: myStats?.daysVisited },
+                  { label: "已读帖子", value: myStats?.postsReadCount },
+                  { label: "获赞", value: myStats?.likesReceived },
+                  { label: "发帖数", value: myStats?.postCount },
+                ].map((item) => (
+                  <div key={item.label} className="flex min-w-0 flex-col items-center gap-0.5">
+                    <span
+                      className="text-[17px] font-bold leading-tight tabular-nums"
+                      style={{ color: "var(--ink-primary)" }}
+                    >
+                      {item.value == null ? "—" : formatCompactCount(item.value)}
+                    </span>
+                    <span className="text-[11.5px]" style={{ color: "var(--ink-tertiary)" }}>
+                      {item.label}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
 
             {/* 社区资产与成长快捷入口：Connect / Credit 积分 / CDK（复用既有内置链接，零后台请求） */}
             <div role="group" aria-label="社区资产入口" className="mt-3.5 grid w-full grid-cols-3 gap-2">
@@ -1612,6 +1674,38 @@ export const ProfileSettingsView: React.FC<{
                 selected={preferences.defaultFeedSort ?? "latest"}
                 onSelect={(defaultFeedSort) =>
                   onUpdatePreferences({ ...preferences, defaultFeedSort })
+                }
+              />
+            </ExpandableSetting>
+            <ExpandableSetting
+              icon={<LinDoIcons.Globe size={19} />}
+              title="外链打开方式"
+              value={
+                (
+                  {
+                    ask: "每次询问",
+                    inApp: "内置浏览器",
+                    system: "系统浏览器",
+                  } as Record<ExternalLinkOpenMode, string>
+                )[normalizeExternalLinkOpenMode(preferences.externalLinkOpenMode)]
+              }
+              info="外链确认弹窗默认每次让你选「系统浏览器」或「内置浏览器」（内置浏览器与 LinDo 共用 LINUX DO 登录态，可完成 OAuth 授权）。风险链接仍会弹窗确认。"
+              expanded={expandedRow === "externalLinkOpenMode"}
+              onToggle={() =>
+                setExpandedRow(
+                  expandedRow === "externalLinkOpenMode" ? null : "externalLinkOpenMode"
+                )
+              }
+            >
+              <SettingsSegmentedChoices
+                options={[
+                  { key: "ask" as ExternalLinkOpenMode, label: "每次询问" },
+                  { key: "inApp" as ExternalLinkOpenMode, label: "内置浏览器" },
+                  { key: "system" as ExternalLinkOpenMode, label: "系统浏览器" },
+                ]}
+                selected={normalizeExternalLinkOpenMode(preferences.externalLinkOpenMode)}
+                onSelect={(externalLinkOpenMode) =>
+                  onUpdatePreferences({ ...preferences, externalLinkOpenMode })
                 }
               />
             </ExpandableSetting>

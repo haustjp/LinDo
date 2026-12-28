@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 pub const COOKIE_OPERATION_SECS: u64 = 6;
 
-pub(crate) fn is_forum_origin_host(host: Option<&str>) -> bool {
+pub fn is_forum_origin_host(host: Option<&str>) -> bool {
     let Some(raw) = host else { return false };
     let lower = raw.trim().to_ascii_lowercase();
     lower == "linux.do" || lower.ends_with(".linux.do")
@@ -16,7 +16,7 @@ pub(crate) fn is_forum_origin_host(host: Option<&str>) -> bool {
 /// callbacks are only valid when initiated by a genuine forum document. Reject any
 /// external page attempting to forge these custom-scheme redirects.
 #[cfg(any(target_os = "windows", target_os = "linux", test))]
-pub(crate) fn is_auth_callback_allowed(url: &url::Url, current_page_host: Option<&str>) -> bool {
+pub fn is_auth_callback_allowed(url: &url::Url, current_page_host: Option<&str>) -> bool {
     matches!(url.scheme(), "discourse" | "lindo")
         && matches!(url.host_str(), Some("auth_redirect" | "qr-login"))
         && is_forum_origin_host(current_page_host)
@@ -27,7 +27,7 @@ pub(crate) fn is_auth_callback_allowed(url: &url::Url, current_page_host: Option
 /// - External-link in-app browser (`allow_external == true`): allows cross-site `https://` for
 ///   OAuth flows, while blocking `file://`, custom schemes, and `http://` downgrades to forum hosts.
 #[cfg(any(target_os = "windows", target_os = "linux", test))]
-pub(crate) fn is_browser_navigation_allowed(url: &url::Url, allow_external: bool) -> bool {
+pub fn is_browser_navigation_allowed(url: &url::Url, allow_external: bool) -> bool {
     if url.as_str() == "about:blank" {
         return true;
     }
