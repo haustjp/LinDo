@@ -513,6 +513,7 @@ export class TopicDetail {
 export class NotificationItem {
   id: number = 0;
   notificationType: number = 0;
+  isPrivateMessage: boolean = false;
   read: boolean = false;
   createdAtIso: string = '';
   topicId: number = 0;

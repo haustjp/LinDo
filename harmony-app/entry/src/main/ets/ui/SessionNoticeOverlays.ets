@@ -133,30 +133,80 @@ export struct SessionExpiredBannerPill {
   }
 }
 
+export function isPositiveLinDoToast(message: string): boolean {
+  const clean: string = message.trim();
+  if (
+    clean.includes('失败') ||
+    clean.includes('未成功') ||
+    clean.includes('未能') ||
+    clean.includes('无法') ||
+    clean.includes('错误')
+  ) {
+    return false;
+  }
+  return clean.startsWith('已复制') ||
+    clean.startsWith('已保存') ||
+    clean.startsWith('已导出') ||
+    clean.startsWith('已清理') ||
+    clean.startsWith('已切换') ||
+    clean.includes('已恢复') ||
+    clean.includes('已刷新') ||
+    clean.includes('成功');
+}
+
 /**
- * 1:1 复刻 Android 底部居中轻胶囊提示（subtle `cardSurface` + `hairline`）。
+ * 三端统一高对比悬浮轻胶囊提示（深炭/抬升石墨底 + 细微高光描边 + 正向无框对勾图标，绝不与白底/深色卡片同色融底）。
  */
 @Component
 export struct LinDoBottomToastPill {
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
   @Prop message: string = '';
-  @Prop bottomOffsetVp: number = 96;
+  @Prop bottomOffsetVp: number = 28;
+
+  private resolveToastSurfaceColor(): string {
+    if (this.palette.isLightweight) {
+      return this.palette.isDark ? '#2C3342' : '#222733';
+    }
+    return this.palette.isDark ? '#F22A313F' : '#EB1D222C';
+  }
+
+  private resolveToastBorderColor(): string {
+    return this.palette.isDark ? '#2EFFFFFF' : '#1FFFFFFF';
+  }
+
+  private resolveToastTextColor(): string {
+    return this.palette.isDark ? '#F4F6FA' : '#F8FAFC';
+  }
 
   build() {
     if (this.message.length > 0) {
-      Row() {
+      Row({ space: 7 }) {
+        if (isPositiveLinDoToast(this.message)) {
+          LinDoIcon({
+            name: 'Check',
+            sizeVp: 14,
+            color: '#34D399'
+          })
+        }
         Text(this.message)
           .fontSize(13)
-          .fontColor(this.palette.inkPrimary)
+          .fontWeight(FontWeight.Medium)
+          .lineHeight(18)
+          .fontColor(this.resolveToastTextColor())
           .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .flexShrink(1)
       }
-      .padding({ left: 16, right: 16, top: 9, bottom: 9 })
-      .borderRadius(this.palette.isLightweight ? 0 : 999)
-      .backgroundColor(this.palette.cardSurface)
-      .border({ width: 0.6, color: this.palette.hairline })
-      .shadow({ radius: 10, color: this.palette.isDark ? '#66000000' : '#26000000', offsetX: 0, offsetY: 3 })
-      .margin({ left: 20, right: 20, bottom: Math.max(14, this.bottomOffsetVp) })
+      .alignItems(VerticalAlign.Center)
+      .padding({ left: 15, right: 15, top: 8.5, bottom: 8.5 })
+      .constraintSize({ maxWidth: 360 })
+      .borderRadius(this.palette.isLightweight ? 4 : 999)
+      .backgroundColor(this.resolveToastSurfaceColor())
+      .border({ width: this.palette.isLightweight ? 1 : 0.6, color: this.resolveToastBorderColor() })
+      .shadow(this.palette.isLightweight
+        ? { radius: 0, color: '#00000000', offsetX: 0, offsetY: 0 }
+        : { radius: 18, color: this.palette.isDark ? '#75000000' : '#330F172A', offsetX: 0, offsetY: 6 })
+      .margin({ left: 20, right: 20, bottom: Math.max(16, this.bottomOffsetVp) })
     }
   }
 }

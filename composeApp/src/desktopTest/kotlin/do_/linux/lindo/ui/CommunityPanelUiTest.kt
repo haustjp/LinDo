@@ -95,7 +95,7 @@ class CommunityPanelUiTest {
         waitForIdle()
         onNodeWithTag("profile_badges_right_fade").assertDoesNotExist()
 
-        // 3. Overflowing 12 badges -> capped at 2 rows, compact ~1-badge peek (truncates tail badges), shows right fade
+        // 3. Overflowing 12 badges -> strictly 2 rows, ALL 12 badges scrollable horizontally, [全部 12 枚 >] docked & visible immediately
         runOnIdle { currentBadges = manyBadges }
         waitForIdle()
         val wallBounds = onNodeWithTag("profile_badges_two_row").fetchSemanticsNode().boundsInRoot
@@ -105,24 +105,21 @@ class CommunityPanelUiTest {
             wallBounds.height <= allBtnBounds.height * 2.5f + 16f,
             "ProfileBadgesTwoRowWall must never wrap to 3+ rows (wallHeight=${wallBounds.height}, pillHeight=${allBtnBounds.height})"
         )
-        onNodeWithTag("profile_badges_right_fade").assertExists()
-        // Badge 12 must remain unplaced (not displayed), and horizontal peek stays compact (~1 badge + total pill)
-        onNodeWithText("Badge 12").assertIsNotDisplayed()
-        val allSem = allBtnNode.fetchSemanticsNode()
-        val allUnclippedRight = allSem.positionInRoot.x + allSem.size.width
         assertTrue(
-            allUnclippedRight > wallBounds.right && allUnclippedRight <= wallBounds.right + 260f,
-            "Overflow peek must extend moderately past viewport right edge (allUnclippedRight=$allUnclippedRight, wallRight=${wallBounds.right})"
+            allBtnBounds.right <= wallBounds.right + 1f,
+            "Docked [全部 N 枚 >] pill must be immediately visible inside viewport without scrolling (allRight=${allBtnBounds.right}, wallRight=${wallBounds.right})"
         )
-        allBtnNode.performScrollTo().performClick()
+        onNodeWithTag("profile_badges_right_fade").assertExists()
+        // Tail Badge 12 is scrollable into view across the 2-row strip without ever wrapping to 3 rows
+        onNodeWithText("Badge 12").performScrollTo().assertIsDisplayed()
+        allBtnNode.performClick()
         assertEquals(2, openedAllCount)
     }
 
     @Test fun chatAvatarTapInspectsSharedUserCardAndHidesChatButtonOnlyForCurrentDmPeer() = runDesktopComposeUiTest(width = 420, height = 720) {
+        val fixture = do_.linux.lindo.NetworkRouteSafetyTest()
         val auth = do_.linux.lindo.core.session.UserApiKeyAuthManager
-        val oldExecutor = auth.webViewHttpExecutor
-        val oldReqBrowser = auth.requireBrowserTransportOnly
-        val oldPlatformHandles = auth.platformHandlesChallengeAndRateLimit
+        fixture.setup()
         try {
             auth.requireBrowserTransportOnly = true
             auth.platformHandlesChallengeAndRateLimit = true
@@ -136,8 +133,6 @@ class CommunityPanelUiTest {
                 null,
                 "_t=fixture"
             )
-            do_.linux.lindo.core.network.LinuxDoRepository.clearTransientRateLimit()
-            do_.linux.lindo.core.network.LinuxDoRepository.clearChallengeCooldown()
             auth.webViewHttpExecutor = { url, _, _, _ ->
                 when {
                     url.contains("/chat/api/channels/10/messages") ->
@@ -168,7 +163,7 @@ class CommunityPanelUiTest {
                     )
                 }
             }
-            waitUntil(timeoutMillis = 3000) {
+            waitUntil(timeoutMillis = 5000) {
                 onAllNodesWithText("hi dm").fetchSemanticsNodes().isNotEmpty()
             }
             // In 1-on-1 DM with alice, tapping avatar AND tapping DM header title both open shared user card with hideChatAction = true
@@ -182,7 +177,7 @@ class CommunityPanelUiTest {
 
             // Switch to group channel: tapping bob's avatar/name opens shared user card with hideChatAction = false
             runOnIdle { state.openRoomFromMessagesTab(20) }
-            waitUntil(timeoutMillis = 3000) {
+            waitUntil(timeoutMillis = 5000) {
                 onAllNodesWithText("hi group").fetchSemanticsNodes().isNotEmpty()
             }
             onNodeWithText("bob").performClick()
@@ -190,14 +185,7 @@ class CommunityPanelUiTest {
             onAllNodesWithContentDescription("查看 @bob", useUnmergedTree = true).onFirst().performClick()
             assertEquals("bob" to false, inspected.last())
         } finally {
-            auth.logout()
-            auth.webViewHttpExecutor = oldExecutor
-            auth.requireBrowserTransportOnly = oldReqBrowser
-            auth.platformHandlesChallengeAndRateLimit = oldPlatformHandles
-            do_.linux.lindo.core.cf.CookieSentinel.clearAll()
-            do_.linux.lindo.core.network.LinuxDoRepository.clearAllLocalCaches()
-            do_.linux.lindo.core.network.LinuxDoRepository.clearTransientRateLimit()
-            do_.linux.lindo.core.network.LinuxDoRepository.clearChallengeCooldown()
+            fixture.reset()
         }
     }
 

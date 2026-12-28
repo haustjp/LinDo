@@ -340,13 +340,18 @@ export class NotificationReadQueue {
     pageSizeLimit: number = 60
   ): number {
     const flags: string[] = [];
+    const pmFlags: string[] = [];
     for (let i = 0; i < pageZeroItems.length; i++) {
-      flags.push(pageZeroItems[i].read ? 'true' : 'false');
+      const it: NotificationItem = pageZeroItems[i];
+      flags.push(it.read ? 'true' : 'false');
+      const isPm: boolean = it.isPrivateMessage === true || it.notificationType === 6 || it.notificationType === 7;
+      pmFlags.push(isPm ? 'true' : 'false');
     }
     return Math.max(0, Math.floor(HarmonyRustSync.callNum(
       'notif_read_resolve_unread',
       NotificationReadQueue.scopedPayload(
         '"readFlags":[' + flags.join(',') + ']' +
+          ',"isPrivateMessageFlags":[' + pmFlags.join(',') + ']' +
           ',"previousCachedCount":' + HarmonyRustSync.encodeInt(previousCachedCount) +
           ',"pageSizeLimit":' + HarmonyRustSync.encodeInt(pageSizeLimit)
       ),

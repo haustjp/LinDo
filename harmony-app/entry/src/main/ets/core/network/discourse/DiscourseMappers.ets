@@ -135,7 +135,15 @@ export class DiscourseMappers {
 
   static discourseFailureToApiResult<T>(res: DiscourseCallResult, fallbackMsg: string = '请求失败，请稍后重试'): ApiResult<T> {
     const msg: string = res.errorMessageZh.trim().length > 0 ? res.errorMessageZh.trim() : fallbackMsg;
-    return new ApiResult<T>(false, null, res.status, msg, res.isChallenge, res.isUnauthenticated);
+    return new ApiResult<T>(
+      false,
+      null,
+      res.status,
+      msg,
+      res.isChallenge && res.localCooldown !== true,
+      res.isUnauthenticated,
+      res.localCooldown === true
+    );
   }
 
   static resolveCleanTopicTitle(rec: Record<string, Object> | null): string {

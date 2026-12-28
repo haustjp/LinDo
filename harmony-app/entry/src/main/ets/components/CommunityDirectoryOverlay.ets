@@ -676,6 +676,7 @@ export struct CommunityDirectoryOverlay {
         }
         .layoutWeight(1)
         .width('100%')
+        .align(Alignment.Top)
         .friction(HARMONY_LIST_FRICTION)
         .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
         .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
@@ -833,6 +834,7 @@ export struct CommunityDirectoryOverlay {
       }
       .layoutWeight(1)
       .width('100%')
+      .align(Alignment.Top)
       .friction(HARMONY_LIST_FRICTION)
       .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
       .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })

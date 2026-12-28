@@ -104,7 +104,7 @@ export struct SmartAvatar {
   @Prop flairColor: string = '';
   @Prop @Watch('resetThumbnail') sizeVp: number = 38;
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
-  onTap: () => void = () => {};
+  onTap?: () => void = undefined;
 
   aboutToAppear(): void {
     this.disposed = false;
@@ -285,97 +285,113 @@ export struct SmartAvatar {
     }
   }
 
-  build() {
-    Stack({ alignContent: Alignment.BottomEnd }) {
-      Stack() {
-        if (!this.showingMotion() && (this.decodedStatic.length === 0 || this.decodedStatic !== this.avatarUrl())) {
-          this.fallbackAvatar()
-        }
-        if (this.avatarUrl().length > 0) {
-          EchImage({
-            url: this.avatarUrl(),
-            staticAvatar: true,
-            imgWidth: this.sizeVp,
-            imgHeight: this.sizeVp,
-            radiusVp: this.resolveAvatarRadius(),
-            placeholderBg: '#00000000',
-            allowRecoveryAutoResume: true,
-            onLoadSuccess: () => { this.decodedStatic = this.avatarUrl(); this.failedStatic = ''; },
-            onLoadFailed: () => { this.decodedStatic = ''; this.failedStatic = this.avatarUrl(); }
-          })
-            .opacity(this.showingMotion() ? 0 : 1)
-        }
-        // The static layer stays mounted while motion is paused or decoding.
-        if (this.motionUrl().length > 0) {
-          SmartAnimatedAvatarLayer({
-            animatedUrl: this.motionUrl(),
-            sizeVp: this.sizeVp,
-            radiusVp: this.resolveAvatarRadius(),
-            visible: this.visible,
-            scrollScope: this.scrollScope,
-            onMotionDecoded: (url: string) => {
-              this.decodedMotion = url;
-            },
-            onMotionCleared: () => {
-              this.resetMotion();
-            }
-          })
-        }
+  @Builder
+  private avatarLayers() {
+    Stack() {
+      if (!this.showingMotion() && (this.decodedStatic.length === 0 || this.decodedStatic !== this.avatarUrl())) {
+        this.fallbackAvatar()
       }
-      .onVisibleAreaChange([0], (visible: boolean) => {
-        this.visible = visible;
-        if (!visible) {
-          this.resetMotion();
-        }
-      })
-      .width(this.sizeVp)
-      .height(this.sizeVp)
-      .borderRadius(this.resolveAvatarRadius())
-      .borderWidth(this.resolveRingColor().length > 0 ? 1 : 0.5)
-      .borderColor(this.resolveRingColor().length > 0
-        ? this.resolveRingColor()
-        : (this.palette.isDark ? '#1AFFFFFF' : '#12000000'))
-      .shadow(this.resolveRingColor().length > 0 ? {
-        radius: 7,
-        color: this.resolveRingColor() === '#00AEFF' ? '#5500AEFF' : '#55F5BF03',
-        offsetX: 0,
-        offsetY: 0
-      } : { radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 })
-
-      if (!this.palette.isLightweight && this.flairUrl.trim().length > 0 && this.sizeVp >= 28) {
-        Stack({ alignContent: Alignment.Center }) {
-          if (this.isFlairIconKey()) {
-            LinDoIcon({
-              name: UniversalBadgeEngine.resolveLocalBadgeIconKey(this.flairUrl.trim(), 0, ''),
-              sizeVp: Math.max(10, Math.round(this.resolveFlairSize() * 0.68)),
-              color: this.normalizeFlairHex(this.flairColor) || '#FFFFFF'
-            })
-          } else {
-            EchImage({
-              url: normalizeAbsoluteLinuxDoUrl(this.flairUrl),
-              imgWidth: this.normalizeFlairHex(this.flairBgColor).length > 0
-                ? Math.max(11, Math.round(this.resolveFlairSize() * 0.72))
-                : this.resolveFlairSize(),
-              imgHeight: this.normalizeFlairHex(this.flairBgColor).length > 0
-                ? Math.max(11, Math.round(this.resolveFlairSize() * 0.72))
-                : this.resolveFlairSize(),
-              placeholderBg: '#00000000',
-              allowRecoveryAutoResume: true,
-              fit: ImageFit.Contain
-            })
+      if (this.avatarUrl().length > 0) {
+        EchImage({
+          url: this.avatarUrl(),
+          staticAvatar: true,
+          imgWidth: this.sizeVp,
+          imgHeight: this.sizeVp,
+          radiusVp: this.resolveAvatarRadius(),
+          placeholderBg: '#00000000',
+          allowRecoveryAutoResume: true,
+          onLoadSuccess: () => { this.decodedStatic = this.avatarUrl(); this.failedStatic = ''; },
+          onLoadFailed: () => { this.decodedStatic = ''; this.failedStatic = this.avatarUrl(); }
+        })
+          .opacity(this.showingMotion() ? 0 : 1)
+      }
+      // The static layer stays mounted while motion is paused or decoding.
+      if (this.motionUrl().length > 0) {
+        SmartAnimatedAvatarLayer({
+          animatedUrl: this.motionUrl(),
+          sizeVp: this.sizeVp,
+          radiusVp: this.resolveAvatarRadius(),
+          visible: this.visible,
+          scrollScope: this.scrollScope,
+          onMotionDecoded: (url: string) => {
+            this.decodedMotion = url;
+          },
+          onMotionCleared: () => {
+            this.resetMotion();
           }
-        }
-        .width(this.resolveFlairSize())
-        .height(this.resolveFlairSize())
-        .borderRadius(this.resolveFlairSize() / 2)
-        .backgroundColor(this.normalizeFlairHex(this.flairBgColor) || Color.Transparent)
-        .translate({ x: this.sizeVp >= 50 ? 3 : 4, y: 2 })
+        })
       }
     }
+    .onVisibleAreaChange([0], (visible: boolean) => {
+      this.visible = visible;
+      if (!visible) {
+        this.resetMotion();
+      }
+    })
     .width(this.sizeVp)
     .height(this.sizeVp)
-    .onClick(() => {
-      this.onTap();
-    })
+    .borderRadius(this.resolveAvatarRadius())
+    .borderWidth(this.resolveRingColor().length > 0 ? 1 : 0.5)
+    .borderColor(this.resolveRingColor().length > 0
+      ? this.resolveRingColor()
+      : (this.palette.isDark ? '#1AFFFFFF' : '#12000000'))
+    .shadow(this.resolveRingColor().length > 0 ? {
+      radius: 7,
+      color: this.resolveRingColor() === '#00AEFF' ? '#5500AEFF' : '#55F5BF03',
+      offsetX: 0,
+      offsetY: 0
+    } : { radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 })
+
+    if (!this.palette.isLightweight && this.flairUrl.trim().length > 0 && this.sizeVp >= 28) {
+      Stack({ alignContent: Alignment.Center }) {
+        if (this.isFlairIconKey()) {
+          LinDoIcon({
+            name: UniversalBadgeEngine.resolveLocalBadgeIconKey(this.flairUrl.trim(), 0, ''),
+            sizeVp: Math.max(10, Math.round(this.resolveFlairSize() * 0.68)),
+            color: this.normalizeFlairHex(this.flairColor) || '#FFFFFF'
+          })
+        } else {
+          EchImage({
+            url: normalizeAbsoluteLinuxDoUrl(this.flairUrl),
+            imgWidth: this.normalizeFlairHex(this.flairBgColor).length > 0
+              ? Math.max(11, Math.round(this.resolveFlairSize() * 0.72))
+              : this.resolveFlairSize(),
+            imgHeight: this.normalizeFlairHex(this.flairBgColor).length > 0
+              ? Math.max(11, Math.round(this.resolveFlairSize() * 0.72))
+              : this.resolveFlairSize(),
+            placeholderBg: '#00000000',
+            allowRecoveryAutoResume: true,
+            fit: ImageFit.Contain
+          })
+        }
+      }
+      .width(this.resolveFlairSize())
+      .height(this.resolveFlairSize())
+      .borderRadius(this.resolveFlairSize() / 2)
+      .backgroundColor(this.normalizeFlairHex(this.flairBgColor) || Color.Transparent)
+      .translate({ x: this.sizeVp >= 50 ? 3 : 4, y: 2 })
+    }
+  }
+
+  build() {
+    if (this.onTap !== undefined) {
+      Stack({ alignContent: Alignment.BottomEnd }) {
+        this.avatarLayers()
+      }
+      .width(this.sizeVp)
+      .height(this.sizeVp)
+      .onClick(() => {
+        if (this.onTap !== undefined) {
+          this.onTap();
+        }
+      })
+    } else {
+      Stack({ alignContent: Alignment.BottomEnd }) {
+        this.avatarLayers()
+      }
+      .width(this.sizeVp)
+      .height(this.sizeVp)
+      .hitTestBehavior(HitTestMode.None)
+    }
   }
 }

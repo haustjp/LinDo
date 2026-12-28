@@ -1624,6 +1624,53 @@ __attribute__((visibility("default"))) void lindo_macos_set_notification_click_c
     });
 }
 
+static bool gNotifPermissionRequested = false;
+
+static bool lindo_macos_notification_status_allows_delivery(UNAuthorizationStatus status) {
+    if (status == UNAuthorizationStatusAuthorized) {
+        return true;
+    }
+    if (@available(macOS 11.0, *)) {
+        if (status == UNAuthorizationStatusProvisional) {
+            return true;
+        }
+    }
+    return false;
+}
+
+__attribute__((visibility("default"))) void lindo_macos_request_notification_permission(void) {
+    if (!lindo_macos_is_bundled_app()) {
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (gNotifPermissionRequested) {
+            return;
+        }
+        @try {
+            lindo_macos_ensure_notification_delegate_on_main();
+            UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
+            [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+                UNAuthorizationStatus status = settings.authorizationStatus;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (gNotifPermissionRequested) {
+                        return;
+                    }
+                    gNotifPermissionRequested = true;
+                    if (status == UNAuthorizationStatusNotDetermined) {
+                        [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge)
+                                              completionHandler:^(BOOL granted, NSError * _Nullable err) {
+                            (void)granted;
+                            (void)err;
+                        }];
+                    }
+                });
+            }];
+        } @catch (NSException * _Nullable ex) {
+            (void)ex;
+        }
+    });
+}
+
 __attribute__((visibility("default"))) bool lindo_macos_show_local_notification(
     const char * _Nullable title_utf8,
     const char * _Nullable body_utf8,
@@ -1650,21 +1697,28 @@ __attribute__((visibility("default"))) bool lindo_macos_show_local_notification(
                 content.sound = [UNNotificationSound defaultSound];
                 content.userInfo = @{ @"routeTab": routeTab };
                 NSString *reqId = [NSString stringWithFormat:@"lindo.msg.%@", routeTab];
+                // Remove any still-present delivered notification for this slot first so macOS Sequoia
+                // always presents a fresh banner + sound instead of silently updating in-list.
+                [center removeDeliveredNotificationsWithIdentifiers:@[reqId]];
                 UNNotificationRequest *req = [UNNotificationRequest requestWithIdentifier:reqId content:content trigger:nil];
                 [center addNotificationRequest:req withCompletionHandler:nil];
             };
             [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
-                if (settings.authorizationStatus == UNAuthorizationStatusAuthorized) {
-                    deliver();
-                } else if (settings.authorizationStatus == UNAuthorizationStatusNotDetermined) {
-                    [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge)
-                                          completionHandler:^(BOOL granted, NSError * _Nullable err) {
-                        (void)err;
-                        if (granted) {
-                            deliver();
-                        }
-                    }];
-                }
+                UNAuthorizationStatus status = settings.authorizationStatus;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    gNotifPermissionRequested = true;
+                    if (lindo_macos_notification_status_allows_delivery(status)) {
+                        deliver();
+                    } else if (status == UNAuthorizationStatusNotDetermined) {
+                        [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge)
+                                              completionHandler:^(BOOL granted, NSError * _Nullable err) {
+                            (void)err;
+                            if (granted) {
+                                dispatch_async(dispatch_get_main_queue(), deliver);
+                            }
+                        }];
+                    }
+                });
             }];
         } @catch (NSException * _Nullable ex) {
             (void)ex;

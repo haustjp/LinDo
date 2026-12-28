@@ -724,6 +724,42 @@ internal fun CommunityProfileScreen(
 }
 
 @Composable
+private fun ProfileBadgesAllPill(
+    totalCount: Int,
+    onOpenBadgesCenter: () -> Unit,
+    testTagName: String? = "profile_badges_all_btn"
+) {
+    val palette = LocalPalette.current
+    val pillShape = if (palette.isLightweight) androidx.compose.ui.graphics.RectangleShape else RoundedCornerShape(6.dp)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .let { base -> if (testTagName != null) base.testTag(testTagName) else base }
+            .clip(pillShape)
+            .background(palette.subtleSurface)
+            .border(0.5.dp, palette.hairline, pillShape)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(role = Role.Button, onClickLabel = "查看全部徽章") { onOpenBadgesCenter() }
+            .padding(horizontal = 8.dp, vertical = 5.dp)
+    ) {
+        Text(
+            text = if (totalCount > 0) LinDoMessagesCopy.ALL_BADGES_COUNT.format(totalCount) else "徽章",
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.inkSecondary,
+            maxLines = 1
+        )
+        Spacer(modifier = Modifier.width(2.dp))
+        Icon(
+            imageVector = LinDoIcons.ChevronRight,
+            contentDescription = null,
+            modifier = Modifier.size(12.dp),
+            tint = palette.inkTertiary
+        )
+    }
+}
+
+@Composable
 internal fun ProfileBadgesTwoRowWall(
     badges: List<GrantedBadge>,
     totalCount: Int,
@@ -731,8 +767,10 @@ internal fun ProfileBadgesTwoRowWall(
     onOpenBadgesCenter: () -> Unit
 ) {
     val palette = LocalPalette.current
-    val pillShape = if (palette.isLightweight) androidx.compose.ui.graphics.RectangleShape else RoundedCornerShape(6.dp)
     val scrollState = rememberScrollState()
+    val isOverflowing by remember(scrollState) {
+        derivedStateOf { scrollState.maxValue in 1 until Int.MAX_VALUE }
+    }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -753,32 +791,11 @@ internal fun ProfileBadgesTwoRowWall(
                             onClick = onInspectBadge
                         )
                     }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .testTag("profile_badges_all_btn")
-                            .clip(pillShape)
-                            .background(palette.subtleSurface)
-                            .border(0.5.dp, palette.hairline, pillShape)
-                            .pointerHoverIcon(PointerIcon.Hand)
-                            .clickable(role = Role.Button, onClickLabel = "查看全部徽章") { onOpenBadgesCenter() }
-                            .padding(horizontal = 8.dp, vertical = 5.dp)
-                    ) {
-                        Text(
-                            text = if (totalCount > 0) LinDoMessagesCopy.ALL_BADGES_COUNT.format(totalCount) else "徽章",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.inkSecondary,
-                            maxLines = 1
-                        )
-                        Spacer(modifier = Modifier.width(2.dp))
-                        Icon(
-                            imageVector = LinDoIcons.ChevronRight,
-                            contentDescription = null,
-                            modifier = Modifier.size(12.dp),
-                            tint = palette.inkTertiary
-                        )
-                    }
+                    ProfileBadgesAllPill(
+                        totalCount = totalCount,
+                        onOpenBadgesCenter = onOpenBadgesCenter,
+                        testTagName = if (isOverflowing) null else "profile_badges_all_btn"
+                    )
                 }
             ) { measurables, layoutConstraints ->
                 if (measurables.isEmpty()) {
@@ -786,6 +803,7 @@ internal fun ProfileBadgesTwoRowWall(
                 }
                 val hGap = 6.dp.roundToPx()
                 val vGap = 8.dp.roundToPx()
+                val dockClearancePad = 8.dp.roundToPx()
                 val maxItemWidth = viewportWidthPx.coerceAtLeast(1)
                 val childConstraints = layoutConstraints.copy(
                     minWidth = 0,
@@ -795,7 +813,7 @@ internal fun ProfileBadgesTwoRowWall(
                 val totalPlaceable = measurables.last().measure(childConstraints)
                 val badgePlaceables = measurables.dropLast(1).map { it.measure(childConstraints) }
 
-                // First test whether all badges + total pill fit statically in <= 2 rows within viewportWidthPx.
+                // 1. Check whether all badges + total pill fit statically in <= 2 rows within viewportWidthPx.
                 val staticRow0 = mutableListOf<Placeable>()
                 val staticRow1 = mutableListOf<Placeable>()
                 var sRow0W = 0
@@ -853,48 +871,56 @@ internal fun ProfileBadgesTwoRowWall(
                     row0Width = sRow0W
                     row1Width = sRow1W
                 } else {
-                    // Overflow mode: allow ~1 crossing badge past viewportWidthPx on Row 0 and Row 1
-                    // so there is no awkward right-side hole, while keeping scroll travel compact (~1 badge).
-                    val peekRow0 = mutableListOf<Placeable>()
-                    val peekRow1 = mutableListOf<Placeable>()
+                    // Overflow mode: pack ALL earned badges across 2 balanced rows while reserving trailing
+                    // clearance on Row 1 for the docked `[全部 N 枚 >]` pill at bottom-right.
+                    val fullRow0 = mutableListOf<Placeable>()
+                    val fullRow1 = mutableListOf<Placeable>()
                     var pRow0W = 0
                     var pRow1W = 0
                     var idx = 0
 
                     while (idx < badgePlaceables.size) {
                         val p = badgePlaceables[idx]
-                        val nextW = if (peekRow0.isEmpty()) p.width else pRow0W + hGap + p.width
-                        peekRow0.add(p)
-                        pRow0W = nextW
+                        pRow0W = if (fullRow0.isEmpty()) p.width else pRow0W + hGap + p.width
+                        fullRow0.add(p)
                         idx++
-                        if (pRow0W > viewportWidthPx) {
-                            break
-                        }
+                        if (pRow0W > viewportWidthPx) break
                     }
 
                     while (idx < badgePlaceables.size) {
                         val p = badgePlaceables[idx]
-                        val nextW = if (peekRow1.isEmpty()) p.width else pRow1W + hGap + p.width
-                        peekRow1.add(p)
-                        pRow1W = nextW
+                        pRow1W = if (fullRow1.isEmpty()) p.width else pRow1W + hGap + p.width
+                        fullRow1.add(p)
                         idx++
-                        if (pRow1W + hGap + totalPlaceable.width > viewportWidthPx) {
-                            break
-                        }
+                        if (pRow1W + hGap + totalPlaceable.width > viewportWidthPx) break
                     }
-                    peekRow1.add(totalPlaceable)
-                    pRow1W = if (peekRow1.size == 1) totalPlaceable.width else pRow1W + hGap + totalPlaceable.width
 
-                    row0 = peekRow0
-                    row1 = peekRow1
+                    while (idx < badgePlaceables.size) {
+                        val p = badgePlaceables[idx]
+                        if (pRow0W <= pRow1W + hGap + totalPlaceable.width) {
+                            pRow0W = if (fullRow0.isEmpty()) p.width else pRow0W + hGap + p.width
+                            fullRow0.add(p)
+                        } else {
+                            pRow1W = if (fullRow1.isEmpty()) p.width else pRow1W + hGap + p.width
+                            fullRow1.add(p)
+                        }
+                        idx++
+                    }
+
+                    row0 = fullRow0
+                    row1 = fullRow1
                     row0Width = pRow0W
-                    row1Width = pRow1W
+                    row1Width = pRow1W + totalPlaceable.width + dockClearancePad
                 }
 
-                val row0Height = row0.maxOfOrNull { it.height } ?: 0
-                val row1Height = row1.maxOfOrNull { it.height } ?: 0
+                val row0Height = row0.maxOfOrNull { it.height } ?: totalPlaceable.height
+                val row1Height = if (row1.isEmpty()) 0 else maxOf(row1.maxOf { it.height }, totalPlaceable.height)
                 val totalHeight = if (row1.isEmpty()) row0Height else row0Height + vGap + row1Height
-                val contentWidth = maxOf(viewportWidthPx, row0Width, row1Width)
+                val contentWidth = if (allFitStatic) {
+                    viewportWidthPx
+                } else {
+                    maxOf(viewportWidthPx + 1, row0Width, row1Width)
+                }
 
                 layout(contentWidth, totalHeight) {
                     var x = 0
@@ -922,6 +948,38 @@ internal fun ProfileBadgesTwoRowWall(
                         scrollState.value < scrollState.maxValue - 2
                 }
             }
+            if (isOverflowing) {
+                Row(
+                    modifier = Modifier.align(Alignment.BottomEnd),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (showRightFade) {
+                        Box(
+                            modifier = Modifier
+                                .width(28.dp)
+                                .height(28.dp)
+                                .background(
+                                    Brush.horizontalGradient(
+                                        0f to Color.Transparent,
+                                        0.62f to palette.cardSurface.copy(alpha = 0.84f),
+                                        1f to palette.cardSurface
+                                    )
+                                )
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .background(palette.cardSurface)
+                            .padding(start = 4.dp)
+                    ) {
+                        ProfileBadgesAllPill(
+                            totalCount = totalCount,
+                            onOpenBadgesCenter = onOpenBadgesCenter,
+                            testTagName = "profile_badges_all_btn"
+                        )
+                    }
+                }
+            }
             if (showLeftFade || showRightFade) {
                 Box(modifier = Modifier.matchParentSize()) {
                     if (showLeftFade) {
@@ -942,8 +1000,8 @@ internal fun ProfileBadgesTwoRowWall(
                     if (showRightFade) {
                         Box(
                             modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .fillMaxHeight()
+                                .align(if (isOverflowing) Alignment.TopEnd else Alignment.CenterEnd)
+                                .let { m -> if (isOverflowing) m.height(30.dp) else m.fillMaxHeight() }
                                 .width(36.dp)
                                 .testTag("profile_badges_right_fade")
                                 .background(

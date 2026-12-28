@@ -60,6 +60,7 @@ export class ApiResult<T> {
   errorMessage: string;
   challengeRequired: boolean;
   authRequired: boolean;
+  localCooldown: boolean;
 
   constructor(
     ok: boolean,
@@ -67,7 +68,8 @@ export class ApiResult<T> {
     status: number,
     errorMessage: string = '',
     challengeRequired: boolean = false,
-    authRequired: boolean = false
+    authRequired: boolean = false,
+    localCooldown: boolean = false
   ) {
     this.ok = ok;
     this.data = data;
@@ -75,6 +77,7 @@ export class ApiResult<T> {
     this.errorMessage = errorMessage;
     this.challengeRequired = challengeRequired;
     this.authRequired = authRequired;
+    this.localCooldown = localCooldown;
   }
 }
 

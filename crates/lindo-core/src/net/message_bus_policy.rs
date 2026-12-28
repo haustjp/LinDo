@@ -15,6 +15,9 @@ pub const MESSAGE_BUS_TRANSPORT_BACKOFF_STEPS_MS: [i64; 3] = [20_000, 60_000, 18
 pub const MESSAGE_BUS_CHALLENGE_SUSPEND_THRESHOLD: u32 = 3;
 pub const MESSAGE_BUS_TRANSPORT_SUSPEND_THRESHOLD: u32 = 3;
 pub const MESSAGE_BUS_DISCOVERY_COOLDOWN_MS: i64 = 30 * 60 * 1_000;
+pub const MESSAGE_BUS_DISCOVERY_RETRY_COOLDOWN_MS: i64 = 25_000;
+pub const MESSAGE_BUS_DISCOVERY_RETRY_STEPS_MS: [i64; 4] = [25_000, 60_000, 180_000, 30 * 60 * 1_000];
+pub const MESSAGE_BUS_DISCOVERY_CHALLENGE_COOLDOWN_MS: i64 = 120_000;
 pub const MESSAGE_BUS_AUTH_REFRESH_COOLDOWN_MS: i64 = 30 * 60 * 1_000;
 pub const MESSAGE_BUS_NOTIFICATION_ECHO_WINDOW_MS: i64 = 6_000;
 
@@ -376,6 +379,8 @@ pub struct MessageBusPolicyState {
     pub consecutive_transport_errors: u32,
     pub backoff_until_ms: i64,
     pub last_discovery_attempt_ms: i64,
+    last_discovery_cooldown_ms: i64,
+    discovery_transient_failures: u32,
     pub last_auth_refresh_ms: i64,
     last_local_notifications_activity_ms: i64,
     local_notifications_in_flight: u32,
@@ -432,6 +437,15 @@ impl MessageBusPolicyState {
                 changed = true;
             }
         }
+        let needs_cross_origin_key = self
+            .endpoint
+            .as_ref()
+            .is_some_and(|e| e.cross_origin)
+            && self.shared_session_key.is_none();
+        if self.endpoint.is_some() && !needs_cross_origin_key {
+            self.last_discovery_cooldown_ms = MESSAGE_BUS_DISCOVERY_COOLDOWN_MS;
+            self.discovery_transient_failures = 0;
+        }
         changed
     }
 
@@ -451,13 +465,42 @@ impl MessageBusPolicyState {
         if self.endpoint.is_some() && !needs_cross_origin_key {
             return false;
         }
+        let cooldown = if self.last_discovery_cooldown_ms > 0 {
+            self.last_discovery_cooldown_ms
+        } else {
+            MESSAGE_BUS_DISCOVERY_COOLDOWN_MS
+        };
         self.last_discovery_attempt_ms == 0
-            || now_ms.saturating_sub(self.last_discovery_attempt_ms)
-                >= MESSAGE_BUS_DISCOVERY_COOLDOWN_MS
+            || now_ms.saturating_sub(self.last_discovery_attempt_ms) >= cooldown
     }
 
     pub fn mark_discovery_attempted(&mut self, now_ms: i64) {
         self.last_discovery_attempt_ms = now_ms;
+        self.last_discovery_cooldown_ms = MESSAGE_BUS_DISCOVERY_COOLDOWN_MS;
+    }
+
+    /// Shortens the retry cooldown when an initial `/about` HTML discovery attempt fails transiently
+    /// (e.g., cold-start synthetic bridge timeout or navigation abort) so MessageBus self-heals
+    /// with escalating steps (`25s -> 60s -> 180s -> 30m`) instead of either locking out for 30 min
+    /// on a single cold-start blip or polling `/about` indefinitely every 25s.
+    /// If `/about` was challenged by Cloudflare, increments `consecutive_challenges`, backs off
+    /// `120s`, and suspends discovery after 3 consecutive challenges until `on_verify_passed()`.
+    pub fn note_discovery_incomplete(&mut self, challenged: bool, now_ms: i64) {
+        self.last_discovery_attempt_ms = now_ms;
+        if challenged {
+            self.consecutive_challenges = self.consecutive_challenges.saturating_add(1);
+            if self.consecutive_challenges >= MESSAGE_BUS_CHALLENGE_SUSPEND_THRESHOLD {
+                self.challenge_suspended = true;
+                self.backoff_until_ms =
+                    now_ms.saturating_add(MESSAGE_BUS_CHALLENGE_BACKOFF_STEPS_MS[2]);
+            }
+            self.last_discovery_cooldown_ms = MESSAGE_BUS_DISCOVERY_CHALLENGE_COOLDOWN_MS;
+        } else {
+            let step_idx = (self.discovery_transient_failures as usize)
+                .min(MESSAGE_BUS_DISCOVERY_RETRY_STEPS_MS.len() - 1);
+            self.discovery_transient_failures = self.discovery_transient_failures.saturating_add(1);
+            self.last_discovery_cooldown_ms = MESSAGE_BUS_DISCOVERY_RETRY_STEPS_MS[step_idx];
+        }
     }
 
     pub fn can_poll_now(&self, owner: &str, now_ms: i64) -> MessageBusDispatchDecision {
@@ -652,6 +695,11 @@ impl MessageBusPolicyState {
         self.challenge_suspended = false;
         self.consecutive_challenges = 0;
         self.backoff_until_ms = 0;
+        if self.endpoint.is_none() || self.shared_session_key.is_none() {
+            self.last_discovery_attempt_ms = 0;
+            self.last_discovery_cooldown_ms = 0;
+            self.discovery_transient_failures = 0;
+        }
     }
 
     pub fn on_network_changed(&mut self) -> bool {
@@ -662,6 +710,11 @@ impl MessageBusPolicyState {
         self.consecutive_transport_errors = 0;
         self.backoff_until_ms = 0;
         self.live_confirmed = false;
+        if self.endpoint.is_none() {
+            self.last_discovery_attempt_ms = 0;
+            self.last_discovery_cooldown_ms = 0;
+            self.discovery_transient_failures = 0;
+        }
         was_suspended
     }
 
@@ -677,6 +730,8 @@ impl MessageBusPolicyState {
         self.consecutive_transport_errors = 0;
         self.backoff_until_ms = 0;
         self.last_discovery_attempt_ms = 0;
+        self.last_discovery_cooldown_ms = 0;
+        self.discovery_transient_failures = 0;
         self.last_auth_refresh_ms = 0;
         self.last_local_notifications_activity_ms = 0;
         self.local_notifications_in_flight = 0;

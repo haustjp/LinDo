@@ -10,7 +10,80 @@ import { createPortal } from "react-dom";
 import { LinDoIcons } from "../LinDoIcons";
 import { extractTauriErrorMessage, markManualRetryIntent } from "../../lib/session/desktopSessionContext";
 import { switchNetworkModeAndRetrySiteWindow, switchToForceDirectAndRetrySiteWindow } from "../../lib/bootstrap";
+import { useUiVisualMode } from "../../lib/uiVisualMode";
 import type { SiteWindowRescueEvent, UserPreferences } from "../../lib/types";
+
+export function isPositiveLinDoToast(message: string): boolean {
+  const clean = message.trim();
+  if (
+    clean.includes("失败") ||
+    clean.includes("未成功") ||
+    clean.includes("未能") ||
+    clean.includes("无法") ||
+    clean.includes("错误")
+  ) {
+    return false;
+  }
+  return (
+    clean.startsWith("已复制") ||
+    clean.startsWith("已保存") ||
+    clean.startsWith("已导出") ||
+    clean.startsWith("已清理") ||
+    clean.startsWith("已切换") ||
+    clean.includes("已恢复") ||
+    clean.includes("已刷新") ||
+    clean.includes("成功")
+  );
+}
+
+export const LinDoToastPill: React.FC<{ message: string | null }> = React.memo(({ message }) => {
+  const { isDark, lightweight: isLightweight } = useUiVisualMode();
+  const dark = Boolean(isDark);
+  const clean = (message || "").trim();
+  if (!clean) return null;
+  const positive = isPositiveLinDoToast(clean);
+  const bg = isLightweight
+    ? dark
+      ? "#2C3342"
+      : "#222733"
+    : dark
+      ? "rgba(42, 49, 63, 0.95)"
+      : "rgba(29, 34, 44, 0.92)";
+  const border = dark ? "0.6px solid rgba(255, 255, 255, 0.18)" : "0.6px solid rgba(255, 255, 255, 0.12)";
+  const textColor = dark ? "#F4F6FA" : "#F8FAFC";
+  const boxShadow = isLightweight
+    ? "none"
+    : dark
+      ? "0 10px 26px rgba(0, 0, 0, 0.46)"
+      : "0 8px 22px rgba(15, 23, 42, 0.20)";
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      data-testid="lindo-floating-toast-pill"
+      className={`pointer-events-none fixed bottom-7 left-1/2 z-[140] flex w-max max-w-[min(88vw,380px)] -translate-x-1/2 items-center gap-[7px] px-[15px] py-[8.5px] text-[13px] font-medium leading-[18px] ${
+        isLightweight ? "rounded" : "rounded-full"
+      }`}
+      style={{
+        backgroundColor: bg,
+        border,
+        color: textColor,
+        boxShadow,
+        backdropFilter: isLightweight ? "none" : "blur(14px)",
+        WebkitBackdropFilter: isLightweight ? "none" : "blur(14px)",
+      }}
+    >
+      {positive && (
+        <span className="inline-flex shrink-0 items-center" style={{ color: "#34D399" }}>
+          <LinDoIcons.Check size={14} />
+        </span>
+      )}
+      <span className="min-w-0 line-clamp-2 break-words">{clean}</span>
+    </div>
+  );
+});
+LinDoToastPill.displayName = "LinDoToastPill";
 
 export interface ReadingSyncVerifyPillProps {
   inMainApp: boolean;
@@ -272,19 +345,8 @@ export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = React
           );
         })()}
 
-      {/* 全局通知 Toast */}
-      {globalNotice && (
-        <div
-          className="pointer-events-none fixed bottom-7 left-1/2 z-50 -translate-x-1/2 rounded-full px-4 py-1.5 text-[12.8px] font-medium shadow-xl"
-          style={{
-            backgroundColor: "var(--subtle-surface)",
-            border: "0.5px solid var(--hairline)",
-            color: "var(--ink-primary)",
-          }}
-        >
-          {globalNotice}
-        </div>
-      )}
+      {/* 全局通知 Toast（Portal 至 document.body，三端统一高对比悬浮轻胶囊） */}
+      <LinDoToastPill message={globalNotice} />
     </>
   );
 });

@@ -13,6 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -316,16 +317,28 @@ class SolvedAndConnectUiTest {
             }
 
             val openedUrls = CopyOnWriteArrayList<String>()
+            var copiedClipboardText: String? = null
+            val fakeClipboard = object : androidx.compose.ui.platform.ClipboardManager {
+                override fun setText(annotatedString: androidx.compose.ui.text.AnnotatedString) {
+                    copiedClipboardText = annotatedString.text
+                }
+                override fun getText(): androidx.compose.ui.text.AnnotatedString? =
+                    copiedClipboardText?.let { androidx.compose.ui.text.AnnotatedString(it) }
+            }
             setContent {
                 TestTheme {
-                    PublicUserCardSheet(
-                        username = "alice",
-                        currentUsername = "bob",
-                        onDismiss = {},
-                        onSendPrivateMessage = {},
-                        onSelectTopicId = { _, _, _ -> },
-                        onOpenWebUrl = { openedUrls.add(it) }
-                    )
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        androidx.compose.ui.platform.LocalClipboardManager provides fakeClipboard
+                    ) {
+                        PublicUserCardSheet(
+                            username = "alice",
+                            currentUsername = "bob",
+                            onDismiss = {},
+                            onSendPrivateMessage = {},
+                            onSelectTopicId = { _, _, _ -> },
+                            onOpenWebUrl = { openedUrls.add(it) }
+                        )
+                    }
                 }
             }
 
@@ -335,11 +348,16 @@ class SolvedAndConnectUiTest {
                 onNodeWithText("Lv.3", substring = true).assertIsDisplayed()
                 onNodeWithTag("public_user_status_row").assertIsDisplayed()
                 onNodeWithText("专注内核开发").assertIsDisplayed()
+                onNodeWithTag("public_user_handle_copy").assertIsDisplayed().performClick()
+                onNodeWithTag("public_user_handle_copy").assertTextEquals("@alice")
+                onNodeWithTag("lindo_floating_toast_pill").assertIsDisplayed()
+                onNodeWithText("已复制 @alice").assertIsDisplayed()
                 onNodeWithTag("public_user_website_link").assertIsDisplayed().performClick()
                 onAllNodesWithText("修改个人资料").fetchSemanticsNodes().also { nodes ->
                     assertTrue(nodes.isEmpty(), "Edit Profile must remain hidden per 1dfb19f")
                 }
             }
+            assertEquals("alice", copiedClipboardText)
             assertEquals(listOf("https://alice.dev"), openedUrls)
         }
 }

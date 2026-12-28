@@ -373,9 +373,9 @@ export default function networkPolicyAndBridgeTest(): void {
     });
 
     it('appUpdateManager_semverManifestAndSha256SumsSynthesis', 0, () => {
-      expect(AppUpdateManager.CURRENT_VERSION).assertEqual('1.2.0');
-      expect(AppUpdateManager.CURRENT_BUILD_NUMBER).assertEqual(247);
-      expect(AppUpdateManager.CURRENT_HARMONY_VERSION_CODE).assertEqual(1002247);
+      expect(AppUpdateManager.CURRENT_VERSION).assertEqual('1.2.0-beta.1');
+      expect(AppUpdateManager.CURRENT_BUILD_NUMBER).assertEqual(248);
+      expect(AppUpdateManager.CURRENT_HARMONY_VERSION_CODE).assertEqual(1002248);
       AppUpdateManager.resetPreviewStateForTest();
       expect(AppUpdateManager.previewCheckDue(1_000_000)).assertTrue();
       expect(AppUpdateManager.hasAvailableUpdate()).assertFalse();
@@ -387,7 +387,7 @@ export default function networkPolicyAndBridgeTest(): void {
       expect(AppUpdateManager.compareSemver('1.1.63', '1.1.64') < 0).assertTrue();
 
       const sameVersionManifest: string =
-        '{"stable":{"tag_name":"v1.2.0","prerelease":false,"draft":false,"body":"- 正式版基线发布","assets":[{"name":"lindo-1.2.0-build247-harmony-arm64-unsigned.hap","browser_download_url":"https://github.com/lucaslus/LinDo/releases/download/v1.2.0/lindo-1.2.0-build247-harmony-arm64-unsigned.hap"}]}}';
+        '{"stable":{"tag_name":"v1.1.76","prerelease":false,"draft":false,"body":"- 正式版基线发布","assets":[{"name":"lindo-1.1.76-build231-harmony-arm64-unsigned.hap","browser_download_url":"https://github.com/lucaslus/LinDo/releases/download/v1.1.76/lindo-1.1.76-build231-harmony-arm64-unsigned.hap"}]}}';
       const sameStable: UpdateCheckInfo | null = AppUpdateManager.parseStaticManifestChannel(sameVersionManifest, false);
       expect(sameStable !== null && !sameStable.hasUpdate).assertTrue();
 

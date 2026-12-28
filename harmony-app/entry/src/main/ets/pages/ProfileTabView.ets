@@ -1278,17 +1278,23 @@ export struct ProfileTabView {
     return Math.ceil(clampedTextW + countW + 44);
   }
 
+  private estimateTotalBadgePillWidthVp(): number {
+    const effectiveScale: number = Math.max(1.0, this.fontScale);
+    const totalLabel: string = this.userBadges.length > 0
+      ? ('全部 ' + this.userBadges.length.toString() + ' 枚')
+      : '徽章';
+    return Math.ceil((totalLabel.length * 10.2 * effectiveScale) + 34);
+  }
+
   private badgePreviewTwoRows(): [GrantedBadgeItem[], GrantedBadgeItem[], boolean, boolean] {
     if (this.userBadges.length === 0) {
       return [[], [], true, false];
     }
-    const effectiveScale: number = Math.max(1.0, this.fontScale);
     const maxWidth: number = this.badgeStripViewportW > 0
       ? Math.max(180, this.badgeStripViewportW)
       : Math.max(240, Math.min(this.windowWidthVp, 768) - 32);
     const gap: number = 6;
-    const totalLabel: string = '全部 ' + this.userBadges.length.toString() + ' 枚';
-    const totalPillW: number = Math.ceil((totalLabel.length * 10.2 * effectiveScale) + 34);
+    const totalPillW: number = this.estimateTotalBadgePillWidthVp();
 
     // 1. Check whether all badges + total pill fit statically in <= 2 rows.
     const sRow0: GrantedBadgeItem[] = [];
@@ -1328,7 +1334,7 @@ export struct ProfileTabView {
       return [sRow0, sRow1, false, false];
     }
 
-    // 2. Overflow mode: allow 1 crossing badge past maxWidth on Row 0 and Row 1 for compact ~1-badge glide.
+    // 2. Overflow mode: fill initial viewport of Row 0 and Row 1 in natural order, then balance ALL remaining badges.
     const row0: GrantedBadgeItem[] = [];
     const row1: GrantedBadgeItem[] = [];
     let row0W: number = 0;
@@ -1353,6 +1359,18 @@ export struct ProfileTabView {
       if (row1W + gap + totalPillW > maxWidth) {
         break;
       }
+    }
+    while (pIdx < this.userBadges.length) {
+      const b: GrantedBadgeItem = this.userBadges[pIdx];
+      const chipW: number = Math.min(maxWidth, this.estimateBadgeChipWidthVp(b.name, b.earnedCount));
+      if (row0W <= row1W + gap + totalPillW) {
+        row0W = row0.length === 0 ? chipW : row0W + gap + chipW;
+        row0.push(b);
+      } else {
+        row1W = row1.length === 0 ? chipW : row1W + gap + chipW;
+        row1.push(b);
+      }
+      pIdx += 1;
     }
     return [row0, row1, false, true];
   }
@@ -1445,7 +1463,7 @@ export struct ProfileTabView {
       if (this.shouldShowBadgeRightFade()) {
         Column()
           .width(36)
-          .height('100%')
+          .height(this.badgePreviewOverflows() ? 30 : '100%')
           .id('profile_badges_right_fade')
           .linearGradient({
             angle: 90,
@@ -1459,6 +1477,7 @@ export struct ProfileTabView {
     }
     .width('100%')
     .height('100%')
+    .alignItems(VerticalAlign.Top)
     .hitTestBehavior(HitTestMode.None)
   }
 
@@ -1563,29 +1582,11 @@ export struct ProfileTabView {
       if (this.userBadgesLoading && this.userBadges.length === 0) {
         this.profileBadgeTwoRowSkeleton()
       } else {
-      Scroll(this.badgeStripScroller) {
-        Column({ space: 8 }) {
-          Row({ space: 6 }) {
-            ForEach(this.badgePreviewRow0(), (b: GrantedBadgeItem) => {
-              UniversalBadgeChip({
-                badge: b,
-                palette: this.palette,
-                compact: true,
-                onTap: () => {
-                  this.openBadgeDetailWithFetch(b);
-                }
-              })
-            }, (b: GrantedBadgeItem) => 'strip_r0_' + b.id.toString())
-
-            if (this.badgePreviewTotalInRow0()) {
-              this.profileBadgeAllButton()
-            }
-          }
-          .alignItems(VerticalAlign.Center)
-
-          if (!this.badgePreviewTotalInRow0()) {
+      Stack({ alignContent: Alignment.BottomEnd }) {
+        Scroll(this.badgeStripScroller) {
+          Column({ space: 8 }) {
             Row({ space: 6 }) {
-              ForEach(this.badgePreviewRow1(), (b: GrantedBadgeItem) => {
+              ForEach(this.badgePreviewRow0(), (b: GrantedBadgeItem) => {
                 UniversalBadgeChip({
                   badge: b,
                   palette: this.palette,
@@ -1594,38 +1595,88 @@ export struct ProfileTabView {
                     this.openBadgeDetailWithFetch(b);
                   }
                 })
-              }, (b: GrantedBadgeItem) => 'strip_r1_' + b.id.toString())
+              }, (b: GrantedBadgeItem) => 'strip_r0_' + b.id.toString())
 
-              this.profileBadgeAllButton()
+              if (!this.badgePreviewOverflows() && this.badgePreviewTotalInRow0()) {
+                this.profileBadgeAllButton()
+              }
             }
             .alignItems(VerticalAlign.Center)
+
+            if (!this.badgePreviewTotalInRow0()) {
+              Row({ space: 6 }) {
+                ForEach(this.badgePreviewRow1(), (b: GrantedBadgeItem) => {
+                  UniversalBadgeChip({
+                    badge: b,
+                    palette: this.palette,
+                    compact: true,
+                    onTap: () => {
+                      this.openBadgeDetailWithFetch(b);
+                    }
+                  })
+                }, (b: GrantedBadgeItem) => 'strip_r1_' + b.id.toString())
+
+                if (this.badgePreviewOverflows()) {
+                  Row().width(this.estimateTotalBadgePillWidthVp() + 8).height(1)
+                } else {
+                  this.profileBadgeAllButton()
+                }
+              }
+              .alignItems(VerticalAlign.Center)
+            }
           }
+          .alignItems(HorizontalAlign.Start)
+          .onAreaChange((_oldArea: Area, newArea: Area) => {
+            const w: number = Number(newArea.width);
+            if (Number.isFinite(w) && w > 0) {
+              this.badgeStripContentW = w;
+              this.syncBadgeStripFades();
+            }
+          })
         }
-        .alignItems(HorizontalAlign.Start)
+        .width('100%')
+        .align(Alignment.Start)
+        .scrollable(ScrollDirection.Horizontal)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
         .onAreaChange((_oldArea: Area, newArea: Area) => {
           const w: number = Number(newArea.width);
           if (Number.isFinite(w) && w > 0) {
-            this.badgeStripContentW = w;
+            this.badgeStripViewportW = w;
             this.syncBadgeStripFades();
           }
         })
+        .onDidScroll(() => {
+          this.syncBadgeStripFades();
+        })
+        .overlay(this.badgeStripFadeOverlay(), { align: Alignment.Center })
+
+        if (this.badgePreviewOverflows()) {
+          Row({ space: 0 }) {
+            if (this.shouldShowBadgeRightFade()) {
+              Column()
+                .width(28)
+                .height(28)
+                .linearGradient({
+                  angle: 90,
+                  colors: [
+                    [Color.Transparent, 0.0],
+                    [withHexAlpha(this.palette.cardSurface, 'D6'), 0.62],
+                    [this.palette.cardSurface, 1.0]
+                  ]
+                })
+                .hitTestBehavior(HitTestMode.None)
+            }
+            Row() {
+              this.profileBadgeAllButton()
+            }
+            .padding({ left: 4 })
+            .backgroundColor(this.palette.cardSurface)
+          }
+          .alignItems(VerticalAlign.Center)
+        }
       }
       .width('100%')
-      .align(Alignment.Start)
-      .scrollable(ScrollDirection.Horizontal)
-      .scrollBar(BarState.Off)
-      .edgeEffect(EdgeEffect.Spring)
-      .onAreaChange((_oldArea: Area, newArea: Area) => {
-        const w: number = Number(newArea.width);
-        if (Number.isFinite(w) && w > 0) {
-          this.badgeStripViewportW = w;
-          this.syncBadgeStripFades();
-        }
-      })
-      .onDidScroll(() => {
-        this.syncBadgeStripFades();
-      })
-      .overlay(this.badgeStripFadeOverlay(), { align: Alignment.Center })
       }
     }
     .width('100%')
@@ -2781,6 +2832,7 @@ export struct ProfileTabView {
       }
       .layoutWeight(1)
       .width('100%')
+      .align(Alignment.Top)
       .friction(HARMONY_LIST_FRICTION)
       .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
       .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
@@ -3304,6 +3356,7 @@ export struct ProfileTabView {
         }
         .scrollable(ScrollDirection.Horizontal)
         .scrollBar(BarState.Off)
+        .align(Alignment.Start)
         .width('100%')
         .backgroundColor(this.palette.cardSurface)
         .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
@@ -4419,6 +4472,7 @@ export struct ProfileTabView {
       }
       .layoutWeight(1)
       .width('100%')
+      .align(Alignment.Top)
       .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
     }
     .width('100%')
@@ -4750,6 +4804,7 @@ export struct ProfileTabView {
         }
         .layoutWeight(1)
         .width('100%')
+        .align(Alignment.Top)
         .friction(HARMONY_LIST_FRICTION)
         .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
         .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })

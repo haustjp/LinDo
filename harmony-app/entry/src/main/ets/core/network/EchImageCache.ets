@@ -446,6 +446,14 @@ export class EchImageCache {
     return url;
   }
 
+  static peekMemoryUri(rawUrl: string): string {
+    const norm: string = EchImageCache.normalizeImageUrl(rawUrl);
+    if (norm.length === 0) {
+      return '';
+    }
+    return EchImageCache.memoryUriMap.get(norm) ?? '';
+  }
+
   private static touchMemoryLru(url: string): void {
     const existingUri: string | undefined = EchImageCache.memoryUriMap.get(url);
     if (existingUri !== undefined) {

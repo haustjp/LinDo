@@ -1,24 +1,25 @@
 // @contract
-// Owned state:    measured container width & horizontal edge-fade state for 2-row peek badge strip
+// Owned state:    measured container width, wheel/drag pan & horizontal edge-fade state for 2-row badge strip
 // Inputs/Events:  ProfileBadgesTwoRow (badges, onInspectBadge, onOpenAll)
 // Forbidden:      Tauri IPC calls, global singletons
 // Log tag:        [desktop.profile.badges_two_row]
 // Targeted test:  scripts/fast-verify.sh --desktop-ts-only
 
-import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { LinDoIcons } from "../../components/LinDoIcons";
 import type { GrantedBadge } from "../../lib/types";
 import { OfficialBadgeIcon } from "../sharedUi";
 
-function estimateBadgeChipWidthPx(name: string, fontScale = 1): number {
+function estimateBadgeChipWidthPx(name: string, count = 1, fontScale = 1): number {
   let textPx = 0;
   for (let i = 0; i < name.length; i++) {
     const code = name.charCodeAt(i);
-    if (code > 255) textPx += 12.2;
-    else if (code >= 65 && code <= 90) textPx += 8.2;
-    else textPx += 7.0;
+    if (code > 255) textPx += 11.5;
+    else if (code >= 65 && code <= 90) textPx += 7.8;
+    else textPx += 6.6;
   }
-  return Math.ceil(textPx * Math.max(1, fontScale) + 40);
+  const countExtra = count > 1 ? (`×${count}`.length * 6.8 + 4) : 0;
+  return Math.ceil((textPx + countExtra) * Math.max(1, fontScale) + 36);
 }
 
 export interface TwoRowBadgeLayout {
@@ -26,14 +27,16 @@ export interface TwoRowBadgeLayout {
   row1: GrantedBadge[];
   totalInRow0: boolean;
   overflows: boolean;
+  totalPillWidthPx: number;
 }
 
 /**
- * Packs badges into strictly <= 2 rows:
- * - If all badges + total pill fit statically in <= 2 rows within `containerWidthPx`, keep them static (no scroll/fade).
- * - If more badges exist than fit in 2 static rows, include 1 crossing badge past `containerWidthPx` on both Row 0
- *   and Row 1 (ending Row 1 with the total pill) so there is no awkward empty gap on the right and users can glide
- *   ~1 badge horizontally with a soft right-edge fade cue.
+ * Packs earned badges into strictly <= 2 rows:
+ * - If all badges + total pill fit statically in <= 2 rows within `containerWidthPx`, keep them static (no scroll/fade)
+ *   with `[全部 N 枚 >]` inline right after the last badge.
+ * - If more badges exist than fit in 2 static rows, include ALL badges across 2 width-balanced horizontal rows
+ *   (filling the initial viewport of Row 0 then Row 1 in natural reading order, then greedily balancing remaining
+ *   badges across both rows) while `[全部 N 枚 >]` docks cleanly at bottom-right with trailing clearance on Row 1.
  */
 export function splitTwoRowBadgesWithPeek(
   badges: GrantedBadge[],
@@ -41,15 +44,17 @@ export function splitTwoRowBadgesWithPeek(
   totalCount: number,
   fontScale = 1
 ): TwoRowBadgeLayout {
-  if (badges.length === 0) {
-    return { row0: [], row1: [], totalInRow0: true, overflows: false };
-  }
   const scale = Math.max(1, fontScale);
+  const totalLabel = totalCount > 0 ? `全部 ${totalCount} 枚` : "徽章";
+  const totalPillW = Math.ceil(totalLabel.length * 10.2 * scale + 32);
+  if (badges.length === 0) {
+    return { row0: [], row1: [], totalInRow0: true, overflows: false, totalPillWidthPx: totalPillW };
+  }
   const maxWidth = Math.max(220, containerWidthPx);
   const gap = 6;
-  const totalLabel = `全部 ${totalCount} 枚`;
-  const totalPillW = Math.ceil(totalLabel.length * 10.5 * scale + 36);
-  const widths = badges.map((b) => Math.min(maxWidth, estimateBadgeChipWidthPx(b.name || "", scale)));
+  const widths = badges.map((b) =>
+    Math.min(maxWidth, estimateBadgeChipWidthPx(b.name || "", b.count ?? 1, scale))
+  );
 
   // 1. Check whether everything fits statically within <= 2 rows.
   const sRow0: GrantedBadge[] = [];
@@ -75,6 +80,7 @@ export function splitTwoRowBadgesWithPeek(
       row1: [],
       totalInRow0: withTotal <= maxWidth,
       overflows: false,
+      totalPillWidthPx: totalPillW,
     };
   }
   while (idx < badges.length) {
@@ -89,10 +95,16 @@ export function splitTwoRowBadgesWithPeek(
     }
   }
   if (idx >= badges.length) {
-    return { row0: sRow0, row1: sRow1, totalInRow0: false, overflows: false };
+    return {
+      row0: sRow0,
+      row1: sRow1,
+      totalInRow0: false,
+      overflows: false,
+      totalPillWidthPx: totalPillW,
+    };
   }
 
-  // 2. Overflow mode: allow 1 crossing badge past maxWidth on Row 0 and Row 1.
+  // 2. Overflow mode: fill initial viewport of Row 0 then Row 1 in natural order, then balance ALL remaining badges.
   const row0: GrantedBadge[] = [];
   const row1: GrantedBadge[] = [];
   let row0W = 0;
@@ -112,7 +124,24 @@ export function splitTwoRowBadgesWithPeek(
     pIdx += 1;
     if (row1W + gap + totalPillW > maxWidth) break;
   }
-  return { row0, row1, totalInRow0: false, overflows: true };
+  while (pIdx < badges.length) {
+    const w = widths[pIdx];
+    if (row0W <= row1W + gap + totalPillW) {
+      row0W = row0.length === 0 ? w : row0W + gap + w;
+      row0.push(badges[pIdx]);
+    } else {
+      row1W = row1.length === 0 ? w : row1W + gap + w;
+      row1.push(badges[pIdx]);
+    }
+    pIdx += 1;
+  }
+  return {
+    row0,
+    row1,
+    totalInRow0: false,
+    overflows: true,
+    totalPillWidthPx: totalPillW,
+  };
 }
 
 export function pickTwoRowBadges(
@@ -143,11 +172,15 @@ export const ProfileBadgesTwoRow: React.FC<{
   onOpenAll: () => void;
 }> = ({ badges, loading = false, enableAnimations: _enableAnimations = false, onInspectBadge, onOpenAll }) => {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const dockedAllRef = useRef<HTMLDivElement | null>(null);
+  const suppressClickRef = useRef(false);
   const [containerWidth, setContainerWidth] = useState<number>(560);
+  const [dockedPillWidth, setDockedPillWidth] = useState<number>(0);
   const [fontScale, setFontScale] = useState<number>(() => readMetaFontScale());
   const [measured, setMeasured] = useState(false);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
 
   const totalCount = badges.length;
   const layout = useMemo(
@@ -160,6 +193,9 @@ export const ProfileBadgesTwoRow: React.FC<{
     if (!el) return;
     if (el.clientWidth > 0) {
       setMeasured(true);
+    }
+    if (dockedAllRef.current && dockedAllRef.current.offsetWidth > 0) {
+      setDockedPillWidth(dockedAllRef.current.offsetWidth);
     }
     const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
     setCanScrollLeft(el.scrollLeft > 2);
@@ -184,13 +220,140 @@ export const ProfileBadgesTwoRow: React.FC<{
 
   useLayoutEffect(() => {
     syncScrollFades();
-  }, [layout, syncScrollFades]);
+  }, [layout, dockedPillWidth, syncScrollFades]);
+
+  // Translate Desktop vertical mouse wheel (deltaY) into horizontal badge-strip scroll when scrollable.
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) return;
+      const maxScroll = el.scrollWidth - el.clientWidth;
+      if (maxScroll <= 2) return;
+      const unitScale = e.deltaMode === 1 ? 20 : e.deltaMode === 2 ? Math.max(120, el.clientWidth * 0.85) : 1;
+      const dx = e.deltaX * unitScale;
+      const dy = e.deltaY * unitScale;
+      // Only intercept predominantly vertical mouse-wheel ticks; native horizontal trackpad pan handles deltaX smoothly.
+      if (Math.abs(dy) <= Math.abs(dx) || Math.abs(dy) < 0.5) return;
+      const canConsumeRight = dy > 0 && el.scrollLeft < maxScroll - 1;
+      const canConsumeLeft = dy < 0 && el.scrollLeft > 1;
+      if (!canConsumeRight && !canConsumeLeft) return;
+      e.preventDefault();
+      el.scrollLeft = Math.min(maxScroll, Math.max(0, el.scrollLeft + dy));
+      syncScrollFades();
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [loading, badges.length, syncScrollFades]);
+
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    };
+  }, []);
+
+  const handleMouseDown = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return;
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+      suppressClickRef.current = false;
+      const el = scrollerRef.current;
+      if (!el || el.scrollWidth - el.clientWidth <= 2) return;
+      const startX = e.clientX;
+      const startScrollLeft = el.scrollLeft;
+      let dragged = false;
+      let suppressTimer: number | null = null;
+      let captureHandler: ((clickEv: MouseEvent) => void) | null = null;
+
+      const clearAll = () => {
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+        if (captureHandler) {
+          window.removeEventListener("click", captureHandler, true);
+          captureHandler = null;
+        }
+        if (suppressTimer !== null) {
+          window.clearTimeout(suppressTimer);
+          suppressTimer = null;
+        }
+        suppressClickRef.current = false;
+        if (dragCleanupRef.current === clearAll) {
+          dragCleanupRef.current = null;
+        }
+      };
+
+      const onMove = (ev: MouseEvent) => {
+        const dx = ev.clientX - startX;
+        if (!dragged && Math.abs(dx) > 5) {
+          dragged = true;
+          suppressClickRef.current = true;
+          setIsDragging(true);
+        }
+        if (dragged) {
+          ev.preventDefault();
+          el.scrollLeft = startScrollLeft - dx;
+          syncScrollFades();
+        }
+      };
+
+      const onUp = () => {
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+        if (dragged) {
+          setIsDragging(false);
+          const clearSuppress = () => {
+            clearAll();
+          };
+          captureHandler = (clickEv: MouseEvent) => {
+            clickEv.preventDefault();
+            clickEv.stopPropagation();
+            clearSuppress();
+          };
+          window.addEventListener("click", captureHandler, true);
+          suppressTimer = window.setTimeout(clearSuppress, 0);
+        } else {
+          clearAll();
+        }
+      };
+
+      dragCleanupRef.current = clearAll;
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    },
+    [syncScrollFades]
+  );
+
+  const handleKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      const el = scrollerRef.current;
+      if (!el || el.scrollWidth - el.clientWidth <= 2) return;
+      if (e.key === "ArrowRight") {
+        e.preventDefault();
+        el.scrollBy({ left: 180, behavior: "smooth" });
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        el.scrollBy({ left: -180, behavior: "smooth" });
+      }
+    },
+    []
+  );
 
   const renderBadgeButton = (badge: GrantedBadge) => (
     <button
       key={badge.id}
       type="button"
-      onClick={() => (onInspectBadge ? onInspectBadge(badge) : onOpenAll())}
+      onClick={(e) => {
+        if (suppressClickRef.current) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+        if (onInspectBadge) onInspectBadge(badge);
+        else onOpenAll();
+      }}
       className="lindo-interactive inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[6px] px-2 py-1.5 text-[11.5px] font-medium cursor-pointer"
       style={{
         backgroundColor: "var(--subtle-surface)",
@@ -209,7 +372,14 @@ export const ProfileBadgesTwoRow: React.FC<{
     <button
       type="button"
       data-testid="profile-badges-all-btn"
-      onClick={onOpenAll}
+      onClick={(e) => {
+        if (suppressClickRef.current) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+        onOpenAll();
+      }}
       className="lindo-interactive inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[6px] px-2 py-1.5 text-[11.5px] font-semibold cursor-pointer"
       style={{
         backgroundColor: "var(--subtle-surface)",
@@ -280,27 +450,62 @@ export const ProfileBadgesTwoRow: React.FC<{
   }
 
   const showRightEdge = measured ? canScrollRight : (canScrollRight || (layout.overflows && !canScrollLeft));
+  const row1DockReservePx = layout.overflows
+    ? Math.max(layout.totalPillWidthPx, dockedPillWidth) + 8
+    : 0;
 
   return (
     <div data-testid="profile-badges-two-row" className="relative mt-4">
       <div
         ref={scrollerRef}
         onScroll={syncScrollFades}
-        className="overflow-x-auto no-scrollbar"
+        onMouseDown={handleMouseDown}
+        onKeyDown={handleKeyDown}
+        className={`overflow-x-auto no-scrollbar ${isDragging ? "cursor-grabbing select-none" : ""}`}
       >
         <div className="flex w-max min-w-full flex-col gap-2">
           <div className="flex flex-nowrap items-center gap-1.5">
             {layout.row0.map(renderBadgeButton)}
-            {layout.totalInRow0 ? totalButton : null}
+            {!layout.overflows && layout.totalInRow0 ? totalButton : null}
           </div>
           {!layout.totalInRow0 ? (
             <div className="flex flex-nowrap items-center gap-1.5">
               {layout.row1.map(renderBadgeButton)}
-              {totalButton}
+              {layout.overflows ? (
+                <span
+                  aria-hidden="true"
+                  className="inline-block shrink-0"
+                  style={{ width: `${row1DockReservePx}px` }}
+                />
+              ) : (
+                totalButton
+              )}
             </div>
           ) : null}
         </div>
       </div>
+
+      {layout.overflows ? (
+        <div className="pointer-events-none absolute right-0 bottom-0 flex items-center">
+          {showRightEdge ? (
+            <span
+              aria-hidden="true"
+              className="inline-block h-full min-h-[28px] w-7"
+              style={{
+                background:
+                  "linear-gradient(to right, transparent, color-mix(in srgb, var(--card-surface) 84%, transparent) 62%, var(--card-surface))",
+              }}
+            />
+          ) : null}
+          <div
+            ref={dockedAllRef}
+            className="pointer-events-auto pl-1"
+            style={{ backgroundColor: "var(--card-surface)" }}
+          >
+            {totalButton}
+          </div>
+        </div>
+      ) : null}
 
       {canScrollLeft ? (
         <div
@@ -318,7 +523,7 @@ export const ProfileBadgesTwoRow: React.FC<{
         <div
           aria-hidden="true"
           data-testid="profile-badges-right-fade"
-          className="pointer-events-none absolute inset-y-0 right-0 w-9"
+          className={`pointer-events-none absolute top-0 right-0 w-9 ${layout.overflows ? "h-[30px]" : "inset-y-0"}`}
           style={{
             background:
               "linear-gradient(to right, transparent, color-mix(in srgb, var(--card-surface) 78%, transparent) 58%, var(--card-surface))",

@@ -196,6 +196,7 @@ struct ChatMarkBadge {
   @Prop avatarTemplate: string = '';
   @Prop sizeVp: number = 40;
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
+  onTap?: () => void = undefined;
 
   private resolvedAvatar(): string {
     if (this.isPublicChannel) {
@@ -215,34 +216,54 @@ struct ChatMarkBadge {
     return clean.charAt(0).toUpperCase();
   }
 
+  @Builder
+  private fallbackBadgeContent() {
+    if (this.isPublicChannel) {
+      LinDoIcon({
+        name: 'MessageCircle',
+        sizeVp: Math.round(this.sizeVp * 0.50),
+        color: this.palette.inkSecondary
+      })
+    } else {
+      Text(this.fallbackLetter())
+        .fontSize(Math.round(this.sizeVp * 0.40))
+        .fontWeight(600)
+        .fontColor(this.palette.inkPrimary)
+        .maxLines(1)
+    }
+  }
+
   build() {
-    if (!this.isPublicChannel && this.resolvedAvatar().length > 0) {
+    if (!this.isPublicChannel && (this.resolvedAvatar().length > 0 || this.title.trim().length > 0)) {
       SmartAvatar({
         avatarTemplate: this.resolvedAvatar(),
         username: this.title,
         sizeVp: this.sizeVp,
-        palette: this.palette
+        palette: this.palette,
+        onTap: this.onTap
       })
-    } else {
+    } else if (this.onTap !== undefined) {
       Stack({ alignContent: Alignment.Center }) {
-        if (this.isPublicChannel) {
-          LinDoIcon({
-            name: 'MessageCircle',
-            sizeVp: Math.round(this.sizeVp * 0.50),
-            color: this.palette.inkSecondary
-          })
-        } else {
-          Text(this.fallbackLetter())
-            .fontSize(Math.round(this.sizeVp * 0.40))
-            .fontWeight(600)
-            .fontColor(this.palette.inkPrimary)
-            .maxLines(1)
-        }
+        this.fallbackBadgeContent()
       }
       .width(this.sizeVp)
       .height(this.sizeVp)
       .borderRadius(this.sizeVp / 2)
       .backgroundColor(this.isPublicChannel ? this.palette.subtleSurface : this.palette.activeChipBg)
+      .onClick(() => {
+        if (this.onTap !== undefined) {
+          this.onTap();
+        }
+      })
+    } else {
+      Stack({ alignContent: Alignment.Center }) {
+        this.fallbackBadgeContent()
+      }
+      .width(this.sizeVp)
+      .height(this.sizeVp)
+      .borderRadius(this.sizeVp / 2)
+      .backgroundColor(this.isPublicChannel ? this.palette.subtleSurface : this.palette.activeChipBg)
+      .hitTestBehavior(HitTestMode.None)
     }
   }
 }
@@ -374,19 +395,15 @@ struct ChatMessageBubbleItem {
         Row({ space: 0 }) {
           if (!this.isSelf) {
             if (!this.grouped) {
-              Stack() {
-                ChatMarkBadge({
-                  title: this.message.author,
-                  isPublicChannel: false,
-                  avatarTemplate: this.resolvedAuthorAvatar(),
-                  sizeVp: 34,
-                  palette: this.palette
-                })
-              }
-              .width(34)
-              .height(34)
-              .onClick(() => {
-                this.onTapAuthor(this.message.author, this.resolvedAuthorAvatar());
+              ChatMarkBadge({
+                title: this.message.author,
+                isPublicChannel: false,
+                avatarTemplate: this.resolvedAuthorAvatar(),
+                sizeVp: 34,
+                palette: this.palette,
+                onTap: this.message.author.trim().length > 0 ? () => {
+                  this.onTapAuthor(this.message.author, this.resolvedAuthorAvatar());
+                } : undefined
               })
             } else {
               Column().width(34).height(1)
@@ -2218,22 +2235,18 @@ export struct ChatPanelOverlay {
           this.onChangeChannel(0);
         })
 
-        Stack() {
-          ChatMarkBadge({
-            title: this.roomPeerUsername().length > 0 ? this.roomPeerUsername() : this.roomTitle(),
-            isPublicChannel: this.currentRoomChannel() !== null && !this.currentRoomChannel()!.direct,
-            avatarTemplate: this.roomPeerAvatar(),
-            sizeVp: 34,
-            palette: this.palette
-          })
-        }
-        .width(34)
-        .height(34)
-        .onClick(() => {
-          const peer: string = this.roomPeerUsername();
-          if (peer.length > 0) {
-            this.inspectChatUser(peer);
-          }
+        ChatMarkBadge({
+          title: this.roomPeerUsername().length > 0 ? this.roomPeerUsername() : this.roomTitle(),
+          isPublicChannel: this.currentRoomChannel() !== null && !this.currentRoomChannel()!.direct,
+          avatarTemplate: this.roomPeerAvatar(),
+          sizeVp: 34,
+          palette: this.palette,
+          onTap: this.roomPeerUsername().length > 0 ? () => {
+            const peer: string = this.roomPeerUsername();
+            if (peer.length > 0) {
+              this.inspectChatUser(peer);
+            }
+          } : undefined
         })
 
         Column({ space: 1 }) {

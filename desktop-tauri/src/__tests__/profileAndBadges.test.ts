@@ -502,6 +502,24 @@ describe("P0-1: PublicUserCardModal full tabbed profile, safety guards, follow r
     expect(el.textContent).toContain("☕");
     expect(el.textContent).toContain("写代码中");
 
+    // Tap @username copies raw user ID without mutating inline handle text and shows portaled toast capsule
+    const writeTextSpy = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextSpy },
+    });
+    const copyHandleBtn = el.querySelector('[data-testid="public-user-handle-copy"]') as HTMLButtonElement | null;
+    expect(copyHandleBtn).toBeTruthy();
+    await act(async () => {
+      copyHandleBtn!.click();
+      await Promise.resolve();
+    });
+    expect(writeTextSpy).toHaveBeenCalledWith("alice");
+    expect(copyHandleBtn!.textContent).toBe("@alice");
+    const toastEl = el.querySelector('[data-testid="lindo-floating-toast-pill"]');
+    expect(toastEl).toBeTruthy();
+    expect(toastEl?.textContent).toContain("已复制 @alice");
+
     // 6 metadata items
     expect(el.textContent).toContain("加入于 2024-03-15");
     expect(el.textContent).toContain("最近活跃");
@@ -846,7 +864,7 @@ describe("我的页面", () => {
     }
   });
 
-  it("ProfileBadgesTwoRow keeps 0-badge fallback, truncates to 2 rows, and fires inspect/open-all callbacks", () => {
+  it("ProfileBadgesTwoRow keeps 0-badge fallback, scrolls all badges across 2 balanced rows via wheel/drag, and keeps open-all docked", async () => {
     const inspected: GrantedBadge[] = [];
     let openedAll = 0;
 
@@ -874,7 +892,7 @@ describe("我的页面", () => {
     expect(openedAll).toBe(1);
     unmountActive();
 
-    // 2. Pure 2-row peek layout checks (0 badges, 1-row static, 2-row static, overflow peek bound)
+    // 2. Pure 2-row layout checks (0 badges, 1-row static, 2-row static, full balanced 2-row overflow)
     const manyBadges: GrantedBadge[] = Array.from({ length: 12 }, (_, idx) => ({
       id: idx + 1,
       name: idx % 2 === 0 ? `社区荣誉徽章编号${idx + 1}` : `Badge ${idx + 1}`,
@@ -887,7 +905,7 @@ describe("我的页面", () => {
       grantedAt: "2026-01-01T00:00:00Z",
     }));
     const emptyLayout = splitTwoRowBadgesWithPeek([], 320, 0, 1);
-    expect(emptyLayout).toEqual({ row0: [], row1: [], totalInRow0: true, overflows: false });
+    expect(emptyLayout).toMatchObject({ row0: [], row1: [], totalInRow0: true, overflows: false });
 
     const oneRowStatic = splitTwoRowBadgesWithPeek(manyBadges.slice(0, 1), 420, 1, 1);
     expect(oneRowStatic.overflows).toBe(false);
@@ -904,11 +922,10 @@ describe("我的页面", () => {
     expect(overflowLayout.totalInRow0).toBe(false);
     expect(overflowLayout.row0.length).toBeGreaterThanOrEqual(1);
     expect(overflowLayout.row1.length).toBeGreaterThanOrEqual(1);
-    expect(overflowLayout.row0.length + overflowLayout.row1.length).toBeLessThan(manyBadges.length);
+    expect(overflowLayout.row0.length + overflowLayout.row1.length).toBe(manyBadges.length);
 
     const narrowPicked = pickTwoRowBadges(manyBadges, 240, manyBadges.length, 1.28);
-    expect(narrowPicked.length).toBeGreaterThanOrEqual(1);
-    expect(narrowPicked.length).toBeLessThan(manyBadges.length);
+    expect(narrowPicked.length).toBe(manyBadges.length);
 
     // 3. Static few badges DOM must NOT show right fade
     container = mountElement(
@@ -925,7 +942,7 @@ describe("我的页面", () => {
     ).toBeNull();
     unmountActive();
 
-    // 4. Render with overflowing badges -> right fade shown, scroll transitions left/right fade, measured non-overflow clears right fade
+    // 4. Overflowing badges -> all 12 badges rendered across 2 rows, vertical mouse wheel & drag scroll horizontally
     container = mountElement(
       React.createElement(ProfileBadgesTwoRow, {
         badges: manyBadges,
@@ -951,35 +968,52 @@ describe("我的页面", () => {
     expect(scroller).not.toBeNull();
     if (scroller) {
       Object.defineProperty(scroller, "clientWidth", { configurable: true, value: 300 });
-      Object.defineProperty(scroller, "scrollWidth", { configurable: true, value: 420 });
-      scroller.scrollLeft = 60;
+      Object.defineProperty(scroller, "scrollWidth", { configurable: true, value: 720 });
+      scroller.scrollLeft = 0;
+
+      // Vertical mouse wheel (deltaY > 0) translates directly into horizontal scrollLeft
       act(() => {
-        scroller.dispatchEvent(new Event("scroll"));
+        const wheelDown = new WheelEvent("wheel", { deltaY: 90, deltaX: 0, bubbles: true, cancelable: true });
+        scroller.dispatchEvent(wheelDown);
+        expect(wheelDown.defaultPrevented).toBe(true);
       });
+      expect(scroller.scrollLeft).toBe(90);
       expect(container.querySelector('[data-testid="profile-badges-left-fade"]')).not.toBeNull();
       expect(container.querySelector('[data-testid="profile-badges-right-fade"]')).not.toBeNull();
 
-      scroller.scrollLeft = 120;
+      // Mouse grab-and-drag pans scrollLeft and suppresses accidental click on release
       act(() => {
+        scroller.dispatchEvent(new MouseEvent("mousedown", { button: 0, clientX: 200, bubbles: true }));
+        window.dispatchEvent(new MouseEvent("mousemove", { clientX: 120, bubbles: true }));
+      });
+      expect(scroller.scrollLeft).toBe(170);
+
+      scroller.scrollLeft = 420;
+      act(() => {
+        window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
         scroller.dispatchEvent(new Event("scroll"));
       });
       expect(container.querySelector('[data-testid="profile-badges-left-fade"]')).not.toBeNull();
       expect(container.querySelector('[data-testid="profile-badges-right-fade"]')).toBeNull();
 
-      // Measured non-overflowing viewport clears right fade even when scrollLeft === 0
-      Object.defineProperty(scroller, "scrollWidth", { configurable: true, value: 290 });
-      scroller.scrollLeft = 0;
-      act(() => {
-        scroller.dispatchEvent(new Event("scroll"));
-      });
-      expect(container.querySelector('[data-testid="profile-badges-right-fade"]')).toBeNull();
+      // At right boundary (scrollLeft === maxScroll), wheel down releases to parent vertical page scroll
+      const boundaryWheel = new WheelEvent("wheel", { deltaY: 60, deltaX: 0, bubbles: true, cancelable: true });
+      scroller.dispatchEvent(boundaryWheel);
+      expect(boundaryWheel.defaultPrevented).toBe(false);
     }
 
     const badgeBtns = Array.from(container.querySelectorAll("button")).filter(
       (btn) => btn !== totalBtn,
     );
-    expect(badgeBtns.length).toBeGreaterThanOrEqual(1);
-    expect(badgeBtns.length).toBeLessThan(manyBadges.length);
+    expect(badgeBtns.length).toBe(manyBadges.length);
+
+    // Drag-end suppresses an immediate accidental click in the same gesture, then allows normal clicks on next tick
+    act(() => {
+      badgeBtns[0].click();
+    });
+    expect(inspected).toEqual([]);
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
 
     act(() => {
       badgeBtns[0].click();

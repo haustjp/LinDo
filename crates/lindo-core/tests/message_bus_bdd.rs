@@ -528,3 +528,46 @@ fn bdd_notification_unknown_payload_fails_open_outside_debounce_and_session_chan
         NotificationPushAction::Actionable
     );
 }
+
+#[test]
+fn bdd_transient_discovery_failure_recovers_in_25s_without_30m_lockout_and_respects_cf_backoff() {
+    use lindo_core::net::message_bus_policy::{
+        MessageBusPolicyState, MESSAGE_BUS_DISCOVERY_CHALLENGE_COOLDOWN_MS,
+        MESSAGE_BUS_DISCOVERY_RETRY_COOLDOWN_MS,
+    };
+
+    let mut policy = MessageBusPolicyState::default();
+    let t0: i64 = 1_770_500_000_000;
+
+    // Given: Cold start on synthetic bridge (`/about` discovery has not yet resolved an endpoint)
+    assert!(policy.can_attempt_discovery(t0));
+    policy.mark_discovery_attempted(t0);
+    assert!(!policy.can_attempt_discovery(t0 + 5_000));
+
+    // When: Initial `/about` HTML discovery times out transiently (no CF challenge)
+    policy.note_discovery_incomplete(false, t0 + 8_000);
+
+    // Then: Discovery retries calmly with escalating steps (25s -> 60s -> 180s -> 30m)
+    assert!(!policy.can_attempt_discovery(t0 + 8_000 + MESSAGE_BUS_DISCOVERY_RETRY_COOLDOWN_MS - 1));
+    assert!(policy.can_attempt_discovery(t0 + 8_000 + MESSAGE_BUS_DISCOVERY_RETRY_COOLDOWN_MS));
+    policy.note_discovery_incomplete(false, t0 + 40_000);
+    assert!(!policy.can_attempt_discovery(t0 + 40_000 + 59_999));
+    assert!(policy.can_attempt_discovery(t0 + 40_000 + 60_000));
+
+    // When: Discovery encounters a Cloudflare challenge on `/about`
+    policy.mark_discovery_attempted(t0 + 40_000);
+    policy.note_discovery_incomplete(true, t0 + 41_000);
+
+    // Then: Backs off for 120s (never storming CF), suspends after 3 CF hits, and `on_verify_passed()` unlocks immediately
+    assert!(!policy.can_attempt_discovery(t0 + 41_000 + 30_000));
+    assert!(policy.can_attempt_discovery(t0 + 41_000 + MESSAGE_BUS_DISCOVERY_CHALLENGE_COOLDOWN_MS));
+    policy.mark_discovery_attempted(t0 + 200_000);
+    policy.note_discovery_incomplete(true, t0 + 201_000);
+    policy.mark_discovery_attempted(t0 + 350_000);
+    policy.note_discovery_incomplete(true, t0 + 351_000);
+    assert!(policy.challenge_suspended, "3rd discovery CF challenge must suspend until verify passes");
+    assert!(!policy.can_attempt_discovery(t0 + 600_000));
+    policy.on_verify_passed();
+    assert!(!policy.challenge_suspended);
+    assert!(policy.can_attempt_discovery(t0 + 600_500));
+}

@@ -145,10 +145,16 @@ const MESSAGE_BUS_DISCOVERY_FETCH_JS: &str = r#"(() => new Promise((resolve) => 
                 signal: ctrl.signal
             });
             const cf = r.headers.get('cf-mitigated') || '';
-            const html = r.ok && !cf ? await r.text() : '';
-            resolve({ status: r.status, challenge: cf, html });
+            const ct = r.headers.get('content-type') || '';
+            let html = '';
+            if (r.ok && !cf) {
+                html = await r.text();
+            } else if (r.status === 403 || r.status === 429 || r.status === 503) {
+                html = (await r.text()).slice(0, 16384);
+            }
+            resolve({ status: r.status, challenge: cf, contentType: ct, html });
         } catch (_) {
-            resolve({ status: 0, html: '' });
+            resolve({ status: 0, challenge: '', contentType: '', html: '' });
         } finally {
             clearTimeout(timer);
         }
@@ -348,6 +354,11 @@ impl BridgeEngine {
         )
         .await
         else {
+            let mut rt = self.inner.lock().unwrap();
+            if self.session_generation.load(Ordering::Acquire) == session_gen_at_start {
+                rt.message_bus
+                    .note_discovery_incomplete(false, now_epoch_ms() as i64);
+            }
             return;
         };
         // Reject stale discovery results if session/account changed during the async HTML fetch.
@@ -361,25 +372,44 @@ impl BridgeEngine {
             .get("challenge")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        if status != 200 || !challenge.is_empty() {
-            return;
-        }
+        let content_type = res
+            .get("contentType")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         let html = res.get("html").and_then(Value::as_str).unwrap_or_default();
-        if html.is_empty() {
+        let challenged = !challenge.is_empty()
+            || status == 429
+            || crate::net::challenge_classify::is_bridge_cloudflare_challenge(
+                status as i32,
+                html,
+                challenge,
+            )
+            || (content_type.to_ascii_lowercase().contains("text/html")
+                && status >= 400
+                && crate::net::challenge_classify::looks_like_cloudflare_challenge(html));
+        if status != 200 || challenged || html.is_empty() {
+            let mut rt = self.inner.lock().unwrap();
+            if self.session_generation.load(Ordering::Acquire) == session_gen_at_start {
+                rt.message_bus
+                    .note_discovery_incomplete(challenged, now_epoch_ms() as i64);
+            }
             return;
         }
         let (base_url, shared_key) = parse_message_bus_config_from_html(html);
+        let mut rt = self.inner.lock().unwrap();
+        if self.session_generation.load(Ordering::Acquire) != session_gen_at_start {
+            return;
+        }
         if base_url.is_some() || shared_key.is_some() {
-            let mut rt = self.inner.lock().unwrap();
-            if self.session_generation.load(Ordering::Acquire) != session_gen_at_start {
-                return;
-            }
             rt.message_bus.apply_discovered_config(
                 base_url.as_deref(),
                 shared_key.as_deref(),
                 owner,
                 now_epoch_ms() as i64,
             );
+        } else {
+            rt.message_bus
+                .note_discovery_incomplete(false, now_epoch_ms() as i64);
         }
     }
 

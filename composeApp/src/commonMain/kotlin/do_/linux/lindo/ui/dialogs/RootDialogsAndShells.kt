@@ -42,6 +42,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.lazy.LazyListState
@@ -696,33 +697,6 @@ internal fun androidx.compose.foundation.layout.BoxScope.LinDoSessionNoticesOver
         }
     }
 
-    overlays.verificationFeedbackNotice?.let { noticeText ->
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .then(horizontalCutoutMod)
-                .imePadding()
-                .padding(bottom = dockClearanceBottom, start = 20.dp, end = 20.dp)
-                .shadow(
-                    elevation = 8.dp,
-                    shape = CircleShape,
-                    clip = false,
-                    ambientColor = Color.Black.copy(alpha = 0.30f),
-                    spotColor = Color.Black.copy(alpha = 0.42f)
-                )
-                .background(palette.cardSurface, CircleShape)
-                .border(0.6.dp, palette.hairline, CircleShape)
-                .padding(horizontal = 16.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = noticeText,
-                color = palette.inkPrimary,
-                fontSize = 13.sp
-            )
-        }
-    }
-
     if (activeExpiredUser != null) {
         Row(
             modifier = Modifier
@@ -1320,6 +1294,7 @@ internal fun LinDoDetailAndConfirmOverlays(
             browse = browse,
             username = uname,
             currentUsername = fullUserProfile?.username ?: currentUser?.username.orEmpty(),
+            onShowToast = overlays::showToast,
             onDismiss = {
                 overlays.clearUserCard()
                 if (overlays.returnToGlobalSearchAfterInspect) {
@@ -1718,5 +1693,109 @@ internal fun LinDoAuthAndWebOverlays(
         ) {
             LinDoLoadingIndicator(label = if (SavedAccounts.busy) "切换中" else "登录中")
         }
+    }
+    LinDoGlobalToastHost(
+        noticeText = overlays.verificationFeedbackNotice,
+        hasFullScreenOverlay = overlays.hasOpenOverlay(community.page != null) ||
+            overlays.showAppIconPage ||
+            overlays.activeWebLoginUrl != null
+    )
+}
+
+internal fun isPositiveLinDoToast(message: String): Boolean {
+    val clean = message.trim()
+    if (clean.contains("失败") || clean.contains("未成功") || clean.contains("未能") ||
+        clean.contains("无法") || clean.contains("错误")
+    ) {
+        return false
+    }
+    return clean.startsWith("已复制") ||
+        clean.startsWith("已保存") ||
+        clean.startsWith("已导出") ||
+        clean.startsWith("已清理") ||
+        clean.startsWith("已切换") ||
+        clean.contains("已恢复") ||
+        clean.contains("已刷新") ||
+        clean.contains("成功")
+}
+
+@Composable
+internal fun LinDoFloatingToastPill(
+    message: String,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalPalette.current
+    val shape = if (palette.isLightweight) RoundedCornerShape(4.dp) else CircleShape
+    val bgColor = when {
+        palette.isLightweight && palette.isDark -> Color(0xFF2C3342)
+        palette.isLightweight -> Color(0xFF222733)
+        palette.isDark -> Color(0xF22A313F)
+        else -> Color(0xEB1D222C)
+    }
+    val borderColor = if (palette.isDark) Color(0x2EFFFFFF) else Color(0x1FFFFFFF)
+    val textColor = if (palette.isDark) Color(0xFFF4F6FA) else Color(0xFFF8FAFC)
+    val shadowMod = if (palette.isLightweight) {
+        Modifier
+    } else {
+        Modifier.shadow(
+            elevation = 10.dp,
+            shape = shape,
+            clip = false,
+            ambientColor = Color.Black.copy(alpha = if (palette.isDark) 0.44f else 0.22f),
+            spotColor = Color.Black.copy(alpha = if (palette.isDark) 0.56f else 0.30f)
+        )
+    }
+    Row(
+        modifier = modifier
+            .testTag("lindo_floating_toast_pill")
+            .widthIn(max = 360.dp)
+            .then(shadowMod)
+            .background(bgColor, shape)
+            .border(if (palette.isLightweight) 1.dp else 0.6.dp, borderColor, shape)
+            .padding(horizontal = 15.dp, vertical = 8.5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        if (isPositiveLinDoToast(message)) {
+            Icon(
+                imageVector = LinDoIcons.Check,
+                contentDescription = null,
+                modifier = Modifier.size(14.dp),
+                tint = Color(0xFF34D399)
+            )
+        }
+        Text(
+            text = message,
+            color = textColor,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun LinDoGlobalToastHost(
+    noticeText: String?,
+    hasFullScreenOverlay: Boolean
+) {
+    val clean = noticeText?.trim()?.takeIf { it.isNotEmpty() } ?: return
+    val sysNavBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val bottomPad = if (hasFullScreenOverlay) {
+        sysNavBottom + 24.dp
+    } else {
+        sysNavBottom + FloatingNavClearance
+    }
+    Box(modifier = Modifier.fillMaxSize()) {
+        LinDoFloatingToastPill(
+            message = clean,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                .imePadding()
+                .padding(start = 20.dp, end = 20.dp, bottom = bottomPad)
+        )
     }
 }

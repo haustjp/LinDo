@@ -6,7 +6,9 @@ body:
     id: platform
     attributes:
       label: 涉及哪一端？
+      description: 请手动选择受影响的端（如果全端通用请选「全平台」）。
       options:
+        - 请选择（勿保持默认）
         - 全平台
         - 仅桌面端（macOS / Windows / Linux）
         - 仅 Android（手机 / 折叠屏 / 平板）

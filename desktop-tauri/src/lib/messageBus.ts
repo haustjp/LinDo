@@ -189,11 +189,6 @@ export class DiscourseMessageBusClient {
       return;
     }
     const isHidden = typeof document !== "undefined" && document.hidden;
-    // If hidden before MessageBus has ever been confirmed live, wait calmly instead of initiating discovery in background.
-    if (isHidden && !this.liveConfirmed) {
-      this.scheduleNext(30_000);
-      return;
-    }
 
     const gen = this.sessionGen;
     this.inFlight = true;

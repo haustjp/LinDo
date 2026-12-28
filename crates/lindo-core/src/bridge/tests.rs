@@ -2731,6 +2731,48 @@
         assert!(!should_defer_passive_poll_for_lazy_or_evicted_bridge(false, false, true, true, true));
         assert!(!should_defer_passive_poll_for_lazy_or_evicted_bridge(false, false, false, false, false));
 
+        // 3b. Authenticated sessions keep bridge alive for MessageBus & background Message Center sync
+        //     (never dying after 3 min without opening Messages tab), while guest & OS-backgrounded
+        //     mobile sessions still evict cleanly and wake on foreground message sync:
+        assert!(!crate::bridge::route_recycle::should_keep_bridge_alive_for_message_sync(false, false, true));
+        assert!(!crate::bridge::route_recycle::should_keep_bridge_alive_for_message_sync(false, true, true));
+        assert!(crate::bridge::route_recycle::should_keep_bridge_alive_for_message_sync(true, false, true));
+        assert!(crate::bridge::route_recycle::should_keep_bridge_alive_for_message_sync(true, false, false));
+        assert!(crate::bridge::route_recycle::should_keep_bridge_alive_for_message_sync(true, true, true));
+        assert!(!crate::bridge::route_recycle::should_keep_bridge_alive_for_message_sync(true, true, false));
+        assert!(crate::bridge::route_recycle::should_wake_evicted_bridge_for_message_sync(
+            true,
+            true,
+            true,
+            true,
+            "GET",
+            "https://linux.do/notifications.json?recent=true&limit=30&silent=true"
+        ));
+        assert!(crate::bridge::route_recycle::should_wake_evicted_bridge_for_message_sync(
+            true,
+            true,
+            false,
+            false,
+            "GET",
+            "https://linux.do/session/current.json"
+        ));
+        assert!(!crate::bridge::route_recycle::should_wake_evicted_bridge_for_message_sync(
+            true,
+            true,
+            true,
+            false,
+            "GET",
+            "https://linux.do/notifications.json"
+        ));
+        assert!(!crate::bridge::route_recycle::should_wake_evicted_bridge_for_message_sync(
+            true,
+            true,
+            false,
+            true,
+            "GET",
+            "https://linux.do/latest.json"
+        ));
+
         // 4. Idle-evicted passive deferral MUST NEVER impersonate server HTTP 429 ("请求较频繁"):
         let deferred = SiteHttpResponse::idle_bridge_deferred();
         assert_ne!(deferred.status, 429, "idle bridge deferral must never fake HTTP 429");
@@ -2748,6 +2790,138 @@
         );
         assert_ne!(err.code, "rate_limited");
         assert_eq!(err.code, "transient");
+    }
+
+    #[test]
+    fn bdd_authenticated_bridge_survives_3m_idle_and_discovery_403_html_suspends_then_recovers_on_verify() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        struct NoopTestHost;
+        impl crate::host::CoreHostBackend for NoopTestHost {
+            fn emit_json(&self, _event: &str, _payload: Value) {}
+            fn open_external_url(&self, _url: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn bridge_engine(&self) -> Option<Arc<BridgeEngine>> {
+                None
+            }
+        }
+        let host = CoreHostHandle::from_arc(Arc::new(NoopTestHost));
+        let engine = BridgeEngine::new(PersistedState::default());
+        engine.sync_host_session_auth(HostSessionAuthSync {
+            scope: Some("mb_idle_test".into()),
+            username: Some("lucas".into()),
+            user_id: Some(42),
+            is_logged_in: true,
+            session_generation: Some(1),
+            raw_cookies: Some("_t=tok".into()),
+            user_api_key: None,
+            user_api_client_id: None,
+            cf_clearance_updated_at_ms: None,
+            defer_browser_t_sweep: false,
+        });
+        {
+            let mut inner = engine.inner.lock().unwrap();
+            inner.initialized = true;
+            inner.origin_ready = true;
+        }
+        engine
+            .last_active_bridge_use_ms
+            .store(now_epoch_ms().saturating_sub(BRIDGE_IDLE_EVICT_MS + 60_000), Ordering::Release);
+
+        let nav_urls: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
+        let nav_ref = Arc::clone(&nav_urls);
+        let hook: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
+            Arc::new(move |method, params| match method {
+                "navigate" | "parkHiddenFrame" | "parkIdle" => {
+                    if let Some(u) = params.get("url").and_then(Value::as_str) {
+                        nav_ref.lock().unwrap().push(u.to_string());
+                    }
+                    Ok(json!({ "parked": true }))
+                }
+                "evaluate" => {
+                    // Simulate 403 Turnstile HTML on /about WITHOUT cf-mitigated header
+                    Ok(json!({
+                        "status": 403,
+                        "challenge": "",
+                        "contentType": "text/html; charset=UTF-8",
+                        "html": "<!DOCTYPE html><html><head><title>Just a moment...</title></head><body><div class=\"cf-turnstile\"></div></body></html>"
+                    }))
+                }
+                _ => Ok(json!({})),
+            });
+
+        // 1. Logged-in session MUST NOT evict its bridge after > 3 min idle
+        rt.block_on(TEST_NATIVE_CALL_HOOK.scope(hook.clone(), async {
+            assert!(!engine.try_evict_idle_bridge().await);
+        }));
+        assert!(!engine.inner.lock().unwrap().bridge_evicted_idle);
+        assert!(nav_urls.lock().unwrap().is_empty());
+
+        // 2. Three consecutive 403 HTML discovery challenges (even without cf-mitigated header)
+        //    must increment consecutive_challenges and suspend MessageBus on hit #3, then recover
+        //    via apply_verified_site_window_cooldown_reset(false, true).
+        for hit in 1..=3 {
+            {
+                let mut inner = engine.inner.lock().unwrap();
+                inner.message_bus.last_discovery_attempt_ms = 0;
+            }
+            let out = rt
+                .block_on(TEST_NATIVE_CALL_HOOK.scope(hook.clone(), async {
+                    engine
+                        .poll_message_bus_isolated(
+                            &host,
+                            json!({
+                                "clientId": "0123456789abcdef0123456789abcdef",
+                                "channels": { "/notification/42": -1 },
+                                "foreground": true
+                            }),
+                        )
+                        .await
+                }))
+                .unwrap();
+            let mb = &engine.inner.lock().unwrap().message_bus;
+            assert_eq!(mb.consecutive_challenges, hit);
+            if hit < 3 {
+                assert!(!mb.challenge_suspended);
+                assert_eq!(out["disabledReason"], "undiscovered");
+            } else {
+                assert!(mb.challenge_suspended);
+                assert_eq!(out["suspended"], true);
+                assert_eq!(out["disabledReason"], "challenge_suspended");
+            }
+        }
+
+        // Passing verification via `/challenge` 404 settle / close-time salvage resets suspension
+        engine.apply_verified_site_window_cooldown_reset(false, true);
+        {
+            let inner = engine.inner.lock().unwrap();
+            assert!(!inner.message_bus.challenge_suspended);
+            assert_eq!(inner.message_bus.consecutive_challenges, 0);
+        }
+
+        // 3. Guest session (`is_logged_in = false`) still evicts after 3 min idle
+        engine.sync_host_session_auth(HostSessionAuthSync {
+            scope: Some("mb_idle_test".into()),
+            username: None,
+            user_id: None,
+            is_logged_in: false,
+            session_generation: Some(2),
+            raw_cookies: Some(String::new()),
+            user_api_key: None,
+            user_api_client_id: None,
+            cf_clearance_updated_at_ms: None,
+            defer_browser_t_sweep: false,
+        });
+        engine
+            .last_active_bridge_use_ms
+            .store(now_epoch_ms().saturating_sub(BRIDGE_IDLE_EVICT_MS + 60_000), Ordering::Release);
+        rt.block_on(TEST_NATIVE_CALL_HOOK.scope(hook, async {
+            assert!(engine.try_evict_idle_bridge().await);
+        }));
+        assert!(engine.inner.lock().unwrap().bridge_evicted_idle);
     }
 
     #[cfg(any(target_os = "macos", target_os = "ios"))]

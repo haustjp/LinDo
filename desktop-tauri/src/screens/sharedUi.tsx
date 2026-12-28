@@ -896,8 +896,8 @@ export const AvatarWithFlair: React.FC<{
         <img
           src={displayImgSrc}
           alt={username}
-          loading="lazy"
-          decoding="async"
+          loading={sizePx > 64 ? "lazy" : "eager"}
+          decoding="sync"
           onError={handleStaticError}
           className={`relative z-[1] ${shapeAndGlow}`}
           style={{ backgroundColor: "var(--subtle-surface)" }}
@@ -947,8 +947,7 @@ export const AvatarWithFlair: React.FC<{
             <img
               src={flairImgSrc}
               alt={flairVis.name || ""}
-              loading="lazy"
-              decoding="async"
+              decoding="sync"
               style={{ width: innerSize, height: innerSize }}
               className="object-contain"
               onError={(e) => {

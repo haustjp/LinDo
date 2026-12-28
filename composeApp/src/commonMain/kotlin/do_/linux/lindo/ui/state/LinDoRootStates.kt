@@ -57,6 +57,13 @@ internal class LinDoOverlayState {
     var showSiteVerifySheet by mutableStateOf(false)
     var lastSiteVerifiedAtMs by mutableStateOf<Long?>(null)
     var verificationFeedbackNotice by mutableStateOf<String?>(null)
+    var verificationFeedbackNonce by mutableIntStateOf(0)
+    fun showToast(message: String) {
+        val clean = message.trim()
+        if (clean.isEmpty()) return
+        verificationFeedbackNotice = clean
+        verificationFeedbackNonce++
+    }
     var delayedVerifyPill by mutableStateOf(false)
     var showGlobalSearchSheet by mutableStateOf(false)
     var returnToGlobalSearchAfterInspect by mutableStateOf(false)

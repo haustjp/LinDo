@@ -193,8 +193,8 @@ def build_emblem_svg(
     fg_open = ""
     fg_close = ""
     if abs(art_scale - 1.0) > 1e-4:
-        # Center around optical center (50, 48.25) -> (50, 50)
-        fg_open = f'<g transform="translate(50 50) scale({art_scale:.4f}) translate(-50 -48.5)">'
+        # Center around optical center (50, 48.25) -> (50, 50), matching Android translateY=19.20 parity
+        fg_open = f'<g transform="translate(50 50) scale({art_scale:.4f}) translate(-50 -48.25)">'
         fg_close = "</g>"
 
     return f"""<svg width="{size}" height="{size}" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
@@ -253,30 +253,30 @@ def build_emblem_svg(
 """
 
 
-def build_background_only_svg(p: dict, size: int = 1024) -> str:
+def build_background_only_svg(p: dict, *, uid: str = "b", size: int = 1024) -> str:
     bloom_a0 = 0.30 if p["light"] else 0.48
     bloom_a1 = 0.10 if p["light"] else 0.16
     sheen_a0 = 0.55 if p["light"] else 0.09
     return f"""<svg width="{size}" height="{size}" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+    <linearGradient id="{uid}_bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="{p['bg'][0]}"/>
       <stop offset="56%" stop-color="{p['bg'][1]}"/>
       <stop offset="100%" stop-color="{p['bg'][2]}"/>
     </linearGradient>
-    <radialGradient id="bloom" cx="35%" cy="30%" r="64%">
+    <radialGradient id="{uid}_bloom" cx="35%" cy="30%" r="64%">
       <stop offset="0%" stop-color="{p['bloom']}" stop-opacity="{bloom_a0}"/>
       <stop offset="38%" stop-color="{p['bloom']}" stop-opacity="{bloom_a1}"/>
       <stop offset="100%" stop-color="{p['bloom']}" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+    <linearGradient id="{uid}_sheen" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0%" stop-color="#FFFFFF" stop-opacity="{sheen_a0}"/>
       <stop offset="34%" stop-color="#FFFFFF" stop-opacity="0"/>
     </linearGradient>
   </defs>
-  <rect width="100" height="100" fill="url(#bg)"/>
-  <rect width="100" height="100" fill="url(#bloom)"/>
-  <rect width="100" height="100" fill="url(#sheen)"/>
+  <rect width="100" height="100" fill="url(#{uid}_bg)"/>
+  <rect width="100" height="100" fill="url(#{uid}_bloom)"/>
+  <rect width="100" height="100" fill="url(#{uid}_sheen)"/>
 </svg>
 """
 
@@ -574,7 +574,91 @@ def mask_circle(img: Image.Image) -> Image.Image:
     return out
 
 
+HARMONY_LAYERED_FOREGROUND_SCALE = 0.94
+HARMONY_START_ICON_RADIUS = round(100.0 * 14.0 / 54.0, 2)  # 25.93% native HarmonyOS squircle
+
+
+def update_harmony_only() -> int:
+    """Regenerate only HarmonyOS layered foregrounds/backgrounds, start-window icons, and design-tokens.json."""
+    OUT.mkdir(parents=True, exist_ok=True)
+    hm_root = OUT / "harmonyos"
+    with tempfile.TemporaryDirectory(prefix="lindo-brand-v5-hm-") as td:
+        tmp = Path(td)
+        batch_items: list[tuple[str, str, int]] = []
+        for k, p in DAILY_PLATES.items():
+            batch_items.append((f"hm_bg_{k}", build_background_only_svg(p, uid=f"hb_{k}", size=1024), 1024))
+            batch_items.append(
+                (
+                    f"hm_fg_{k}",
+                    build_emblem_svg(
+                        p,
+                        uid=f"hf_{k}",
+                        size=1024,
+                        radius=0.0,
+                        include_bg=False,
+                        include_border=False,
+                        art_scale=HARMONY_LAYERED_FOREGROUND_SCALE,
+                    ),
+                    1024,
+                )
+            )
+            batch_items.append(
+                (
+                    f"hm_start_{k}",
+                    build_emblem_svg(
+                        p,
+                        uid=f"hs_{k}",
+                        size=512,
+                        radius=HARMONY_START_ICON_RADIUS,
+                        include_bg=True,
+                        include_border=False,
+                        art_scale=0.98,
+                    ),
+                    512,
+                )
+            )
+        imgs = render_svg_batch_chrome(batch_items, tmp)
+        for k in DAILY_PLATES:
+            d = hm_root / f"emblem-{k}"
+            d.mkdir(parents=True, exist_ok=True)
+            imgs[f"hm_bg_{k}"].convert("RGB").save(d / "background.png", optimize=True)
+            imgs[f"hm_fg_{k}"].convert("RGBA").save(d / "foreground.png", optimize=True)
+            imgs[f"hm_start_{k}"].convert("RGBA").save(d / "start-icon-512.png", optimize=True)
+            (d / "layered_image.json").write_text(
+                json.dumps(
+                    {
+                        "layered-image": {
+                            "background": f"$media:lindo_emblem_{k}_background",
+                            "foreground": f"$media:lindo_emblem_{k}_foreground",
+                        }
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+    tokens_path = OUT / "design-tokens.json"
+    if tokens_path.is_file():
+        tokens = json.loads(tokens_path.read_text(encoding="utf-8"))
+        tokens.setdefault("opticalScale", {})["harmonyLayeredForeground"] = HARMONY_LAYERED_FOREGROUND_SCALE
+        tokens_path.write_text(json.dumps(tokens, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    print(
+        f"Updated Brand v5 HarmonyOS layered assets (art_scale={HARMONY_LAYERED_FOREGROUND_SCALE}) at {hm_root}"
+    )
+    return 0
+
+
 def main() -> int:
+    if sys.argv[1:] == ["--harmony-only"]:
+        return update_harmony_only()
+
+    preserved_preview: bytes | None = None
+    existing_preview = OUT / "preview" / "sheet-overview.png"
+    if existing_preview.is_file():
+        preserved_preview = existing_preview.read_bytes()
+
     if OUT.exists():
         shutil.rmtree(OUT)
     OUT.mkdir(parents=True, exist_ok=True)
@@ -644,11 +728,40 @@ def main() -> int:
             batch_a_items.append((f"sq_{k}", build_emblem_svg(p, uid=f"sq_{k}", size=1024, radius=22.5, include_border=True, art_scale=1.0), 1024))
         imgs_a = render_svg_batch_chrome(batch_a_items, tmp)
 
-        # Batch B: HarmonyOS layered 1024px backgrounds & foregrounds
+        # Batch B: HarmonyOS layered 1024px backgrounds, foregrounds & borderless 512px start-window icons
         batch_b_items: list[tuple[str, str, int]] = []
         for k, p in DAILY_PLATES.items():
-            batch_b_items.append((f"hm_bg_{k}", build_background_only_svg(p, size=1024), 1024))
-            batch_b_items.append((f"hm_fg_{k}", build_emblem_svg(p, uid=f"hf_{k}", size=1024, radius=0.0, include_bg=False, include_border=False, art_scale=0.76), 1024))
+            batch_b_items.append((f"hm_bg_{k}", build_background_only_svg(p, uid=f"hb_{k}", size=1024), 1024))
+            batch_b_items.append(
+                (
+                    f"hm_fg_{k}",
+                    build_emblem_svg(
+                        p,
+                        uid=f"hf_{k}",
+                        size=1024,
+                        radius=0.0,
+                        include_bg=False,
+                        include_border=False,
+                        art_scale=HARMONY_LAYERED_FOREGROUND_SCALE,
+                    ),
+                    1024,
+                )
+            )
+            batch_b_items.append(
+                (
+                    f"hm_start_{k}",
+                    build_emblem_svg(
+                        p,
+                        uid=f"hs_{k}",
+                        size=512,
+                        radius=HARMONY_START_ICON_RADIUS,
+                        include_bg=True,
+                        include_border=False,
+                        art_scale=0.98,
+                    ),
+                    512,
+                )
+            )
         imgs_b = render_svg_batch_chrome(batch_b_items, tmp)
 
         # Batch C: Monochrome / Tray / iOS Tinted
@@ -673,6 +786,7 @@ def main() -> int:
             d.mkdir(parents=True, exist_ok=True)
             imgs_b[f"hm_bg_{k}"].convert("RGB").save(d / "background.png", optimize=True)
             imgs_b[f"hm_fg_{k}"].convert("RGBA").save(d / "foreground.png", optimize=True)
+            imgs_b[f"hm_start_{k}"].convert("RGBA").save(d / "start-icon-512.png", optimize=True)
             imgs_a[f"sq_{k}"].resize((256, 256), Image.Resampling.LANCZOS).save(d / "preview-256.png", optimize=True)
             (d / "layered_image.json").write_text(
                 json.dumps(
@@ -783,6 +897,8 @@ def main() -> int:
     src_preview = Path("/Users/lucas/.gemini/antigravity/brain/836a5e48-f9d9-40c3-9220-0598c4051d5d/lindo_book_candle_coffee_master_v12_preview.png")
     if src_preview.is_file():
         shutil.copyfile(src_preview, preview_dir / "sheet-overview.png")
+    elif preserved_preview is not None:
+        (preview_dir / "sheet-overview.png").write_bytes(preserved_preview)
 
     # 10. Write design-tokens.json SSOT
     tokens = {
@@ -795,7 +911,7 @@ def main() -> int:
             "androidAdaptiveSafeScale": 0.72,
             "androidAdaptiveCanvasDp": 108,
             "iosFullBleed": 0.92,
-            "harmonyLayeredForeground": 0.76,
+            "harmonyLayeredForeground": HARMONY_LAYERED_FOREGROUND_SCALE,
         },
         "defaults": {
             "dark": "emblem-amber",

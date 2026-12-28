@@ -5942,12 +5942,20 @@ object LinuxDoRepository {
     internal fun normalizeNotificationsLoadMoreUrl(raw: String?): String? =
         LindoDiscourseClient.normalizeNotificationsLoadMoreUrl(raw)
 
-    private suspend fun probeRecentNotificationsQuietly(
+    internal sealed interface UnreadRefreshOutcome {
+        data class Updated(val total: Int) : UnreadRefreshOutcome
+        data object LocalCooldown : UnreadRefreshOutcome
+        data object Failed : UnreadRefreshOutcome
+    }
+
+    internal val pendingForcedUnreadRefresh = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private suspend fun probeRecentNotificationsQuietlyOutcome(
         expectedUsername: String?,
         extraHeaders: Map<String, String>,
         expectedGeneration: Long = UserApiKeyAuthManager.sessionGeneration
-    ): List<UserNotificationItem>? {
-        if (isAuthFailureCooldownActive()) return null
+    ): Pair<List<UserNotificationItem>?, Boolean> {
+        if (isAuthFailureCooldownActive()) return null to false
         val dispatched = forumUnread.version
         val read = AuthCheck(authCheckKey())
         val isBg = extraHeaders["Discourse-Background"] == "true"
@@ -5957,22 +5965,31 @@ object LinuxDoRepository {
         )
         if (res.isFailure) {
             val f = res.exceptionOrNull() as? LindoDiscourseClient.DiscourseCallFailure
+            val wasLocalCd = f?.localCooldown == true
             if (f != null && !f.isChallenge && (f.status == 401 || f.isUnauthenticated)) {
                 if (expectedGeneration == UserApiKeyAuthManager.sessionGeneration && read.key == authCheckKey()) {
                     scheduleAuthVerificationIfNeeded(passive = isBg)
                 }
             }
-            return null
+            return null to wasLocalCd
         }
-        val data = res.getOrNull() as? JsonObject ?: return null
-        val parsedItems = mapDiscourseNotificationsData(data) ?: return null
+        val data = res.getOrNull() as? JsonObject ?: return null to false
+        val parsedItems = mapDiscourseNotificationsData(data) ?: return null to false
         val nextPageUrl = data["nextPageUrl"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull
-        return if (UserApiKeyAuthManager.isAuthorized() && UserApiKeyAuthManager.sessionGeneration == expectedGeneration) {
-            if (!notePrivateRead(read)) return null
-            if (dispatched != forumUnread.version) return getCachedRecentNotifications(expectedUsername)
+        val items = if (UserApiKeyAuthManager.isAuthorized() && UserApiKeyAuthManager.sessionGeneration == expectedGeneration) {
+            if (!notePrivateRead(read)) return null to false
+            if (dispatched != forumUnread.version) return getCachedRecentNotifications(expectedUsername) to false
             storeRecentNotificationsCache(expectedUsername, parsedItems, nextPageUrl).items
         } else null
+        return items to false
     }
+
+    private suspend fun probeRecentNotificationsQuietly(
+        expectedUsername: String?,
+        extraHeaders: Map<String, String>,
+        expectedGeneration: Long = UserApiKeyAuthManager.sessionGeneration
+    ): List<UserNotificationItem>? =
+        probeRecentNotificationsQuietlyOutcome(expectedUsername, extraHeaders, expectedGeneration).first
 
     private suspend fun <T> chatRequest(owner: String, channel: Int, block: suspend () -> T): T =
         withContext(Dispatchers.IO) {
@@ -6200,20 +6217,27 @@ object LinuxDoRepository {
         }
     }
 
-    suspend fun refreshUnreadNotifications(background: Boolean = true): Int? = withContext(Dispatchers.IO) {
+    internal suspend fun refreshUnreadNotificationsOutcome(background: Boolean = true): UnreadRefreshOutcome = withContext(Dispatchers.IO) {
         if (!UserApiKeyAuthManager.isAuthorized()) {
             UserApiKeyAuthManager.updateCachedUnreadNotifications(0)
-            return@withContext 0
+            return@withContext UnreadRefreshOutcome.Updated(0)
         }
         val startGen = UserApiKeyAuthManager.sessionGeneration
         val expectedUsername = UserApiKeyAuthManager.currentUser?.username
         val headers = if (background) mapOf("Discourse-Background" to "true") else emptyMap()
-        probeRecentNotificationsQuietly(expectedUsername, headers, startGen) ?: return@withContext null
-        if (!UserApiKeyAuthManager.isAuthorized() || UserApiKeyAuthManager.sessionGeneration != startGen) {
-            return@withContext null
+        val (items, wasLocalCd) = probeRecentNotificationsQuietlyOutcome(expectedUsername, headers, startGen)
+        if (items == null) {
+            return@withContext if (wasLocalCd) UnreadRefreshOutcome.LocalCooldown else UnreadRefreshOutcome.Failed
         }
-        forumUnread.counts.value?.total
+        if (!UserApiKeyAuthManager.isAuthorized() || UserApiKeyAuthManager.sessionGeneration != startGen) {
+            return@withContext UnreadRefreshOutcome.Failed
+        }
+        val total = forumUnread.counts.value?.total ?: return@withContext UnreadRefreshOutcome.Failed
+        UnreadRefreshOutcome.Updated(total)
     }
+
+    suspend fun refreshUnreadNotifications(background: Boolean = true): Int? =
+        (refreshUnreadNotificationsOutcome(background) as? UnreadRefreshOutcome.Updated)?.total
 
     /**
      * 拉取当前登录用户的通知列表（经统一 Rust `fetch_notifications_page`）

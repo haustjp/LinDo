@@ -8,7 +8,7 @@
     "androidAdaptiveSafeScale": 0.72,
     "androidAdaptiveCanvasDp": 108,
     "iosFullBleed": 0.92,
-    "harmonyLayeredForeground": 0.76
+    "harmonyLayeredForeground": 0.94
   },
   "defaults": {
     "dark": "emblem-amber",

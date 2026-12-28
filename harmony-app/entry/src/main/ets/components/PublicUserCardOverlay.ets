@@ -133,11 +133,14 @@ export struct PublicUserCardOverlay {
   }
 
   private copyHandle(handle: string): void {
-    const text: string = '@' + handle.replace(/^@+/, '').trim();
+    const clean: string = handle.replace(/^@+/, '').trim();
+    if (clean.length === 0) {
+      return;
+    }
     try {
-      const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+      const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, clean);
       pasteboard.getSystemPasteboard().setData(data).then(() => {
-        this.onToast('已复制 ' + text);
+        this.onToast('已复制 @' + clean);
       }).catch(() => {});
     } catch (_err) {
       // ignore
@@ -569,9 +572,11 @@ export struct PublicUserCardOverlay {
                   Text('@' + (this.card !== null ? this.card.username : this.username))
                     .fontSize(12.5)
                     .fontColor(this.palette.inkSecondary)
+                    .padding({ top: 2, bottom: 2 })
                     .maxLines(2)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .flexShrink(1)
+                    .accessibilityText('复制人员 ID')
                     .onClick(() => {
                       const target: string = this.card !== null ? this.card.username : this.username;
                       if (target.trim().length > 0) {
@@ -991,6 +996,7 @@ export struct PublicUserCardOverlay {
         }
         .layoutWeight(1)
         .width('100%')
+        .align(Alignment.Top)
         .friction(HARMONY_LIST_FRICTION)
         .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
         .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })

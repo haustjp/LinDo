@@ -22,6 +22,7 @@ const __filename = fileURLToPath(import.meta.url);
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const zlib = require('zlib');
 const { spawnSync } = require('child_process');
 
 const __dirname = path.dirname(__filename);
@@ -46,6 +47,128 @@ const FAULT_INJECT = process.env.LINDO_FAULT_INJECT || '';
 
 function assert(cond, msg) {
   if (!cond) throw new Error(msg);
+}
+
+function decodePngPixels(pngPath) {
+  const buf = fs.readFileSync(pngPath);
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  assert(buf.length > 33 && buf.subarray(0, 8).equals(sig), `Invalid PNG signature: ${pngPath}`);
+  let pos = 8;
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = 0;
+  const idatChunks = [];
+  while (pos + 8 <= buf.length) {
+    const len = buf.readUInt32BE(pos);
+    const type = buf.toString('ascii', pos + 4, pos + 8);
+    const data = buf.subarray(pos + 8, pos + 8 + len);
+    pos += 12 + len;
+    if (type === 'IHDR') {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      bitDepth = data[8];
+      colorType = data[9];
+    } else if (type === 'IDAT') {
+      idatChunks.push(data);
+    } else if (type === 'IEND') {
+      break;
+    }
+  }
+  assert(bitDepth === 8 && (colorType === 2 || colorType === 6), `Unsupported PNG format (depth=${bitDepth}, colorType=${colorType}) in ${pngPath}`);
+  const bpp = colorType === 6 ? 4 : 3;
+  const stride = width * bpp;
+  const raw = zlib.inflateSync(Buffer.concat(idatChunks));
+  assert(raw.length === height * (1 + stride), `Unexpected PNG raw buffer size in ${pngPath}`);
+
+  const pixels = Buffer.allocUnsafe(height * stride);
+  const paeth = (a, b, c) => {
+    const p = a + b - c;
+    const pa = Math.abs(p - a);
+    const pb = Math.abs(p - b);
+    const pc = Math.abs(p - c);
+    if (pa <= pb && pa <= pc) return a;
+    return pb <= pc ? b : c;
+  };
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (1 + stride)];
+    const srcOff = y * (1 + stride) + 1;
+    const dstOff = y * stride;
+    for (let i = 0; i < stride; i++) {
+      const x = raw[srcOff + i];
+      const left = i >= bpp ? pixels[dstOff + i - bpp] : 0;
+      const up = y > 0 ? pixels[dstOff - stride + i] : 0;
+      const upLeft = y > 0 && i >= bpp ? pixels[dstOff - stride + i - bpp] : 0;
+      let val = x;
+      if (filter === 1) val = (x + left) & 0xff;
+      else if (filter === 2) val = (x + up) & 0xff;
+      else if (filter === 3) val = (x + ((left + up) >> 1)) & 0xff;
+      else if (filter === 4) val = (x + paeth(left, up, upLeft)) & 0xff;
+      pixels[dstOff + i] = val;
+    }
+  }
+  return { width, height, bpp, pixels };
+}
+
+function auditHarmonyLayeredIconGeometry(appScopeMediaDir, darkAppScopeMediaDir) {
+  const lightBg = decodePngPixels(path.join(appScopeMediaDir, 'background.png'));
+  const darkBg = decodePngPixels(path.join(darkAppScopeMediaDir, 'background.png'));
+  assert(lightBg.width === 1024 && lightBg.height === 1024, 'Harmony light background.png must be 1024x1024');
+  assert(darkBg.width === 1024 && darkBg.height === 1024, 'Harmony dark background.png must be 1024x1024');
+
+  const sampleLuma = (img, x, y) => {
+    const idx = (y * img.width + x) * img.bpp;
+    return 0.299 * img.pixels[idx] + 0.587 * img.pixels[idx + 1] + 0.114 * img.pixels[idx + 2];
+  };
+  const lightCornerLuma = sampleLuma(lightBg, 900, 900);
+  const darkCornerLuma = sampleLuma(darkBg, 900, 900);
+  assert(
+    lightCornerLuma >= 200,
+    `Harmony light background.png must be ivory-light (corner luma=${lightCornerLuma.toFixed(1)}, expected >=200; check SVG gradient ID collision)`
+  );
+  assert(
+    darkCornerLuma <= 40,
+    `Harmony dark background.png must be dark-amber (corner luma=${darkCornerLuma.toFixed(1)}, expected <=40)`
+  );
+
+  for (const [label, fgPath] of [
+    ['base/foreground.png', path.join(appScopeMediaDir, 'foreground.png')],
+    ['dark/foreground.png', path.join(darkAppScopeMediaDir, 'foreground.png')],
+  ]) {
+    const fg = decodePngPixels(fgPath);
+    assert(fg.width === 1024 && fg.height === 1024 && fg.bpp === 4, `${label} must be 1024x1024 RGBA`);
+    let minX = fg.width;
+    let minY = fg.height;
+    let maxX = -1;
+    let maxY = -1;
+    for (let y = 0; y < fg.height; y++) {
+      const rowOff = y * fg.width * 4;
+      for (let x = 0; x < fg.width; x++) {
+        if (fg.pixels[rowOff + x * 4 + 3] >= 40) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    const solidW = maxX >= minX ? maxX - minX + 1 : 0;
+    const solidH = maxY >= minY ? maxY - minY + 1 : 0;
+    const widthRatio = solidW / fg.width;
+    const heightRatio = solidH / fg.height;
+    assert(
+      widthRatio >= 0.62 && widthRatio <= 0.72,
+      `Harmony ${label} solid logo width ratio ${(widthRatio * 100).toFixed(1)}% (${solidW}px) out of Android-parity range [62%, 72%]`
+    );
+    assert(
+      heightRatio >= 0.56 && heightRatio <= 0.68,
+      `Harmony ${label} solid logo height ratio ${(heightRatio * 100).toFixed(1)}% (${solidH}px) out of Android-parity range [56%, 68%]`
+    );
+    assert(
+      Math.abs(minX - (fg.width - 1 - maxX)) <= 8 && Math.abs(minY - (fg.height - 1 - maxY)) <= 12,
+      `Harmony ${label} optical centering drift: margins L=${minX} R=${fg.width - 1 - maxX} T=${minY} B=${fg.height - 1 - maxY}`
+    );
+  }
 }
 
 function listEtsFiles(dir, out = []) {
@@ -410,6 +533,8 @@ function verifySourceAndElfBinaries() {
       );
     }
   }
+
+  auditHarmonyLayeredIconGeometry(appScopeMediaDir, darkAppScopeMediaDir);
 
   // Verify LinDoIconCatalog includes split-pane sidebar icons required by HomeTabView/Index
   const catalogSrc = fs.readFileSync(

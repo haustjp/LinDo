@@ -38,7 +38,7 @@ test('macOS site panel keeps its tab and sends its own confirmed session on both
   try {
     const source = fileURLToPath(new URL('./fixtures/macos-reply-session.m', import.meta.url));
     const binary = join(tmp, 'handoff');
-    await run('xcrun', ['clang','-fobjc-arc','-Wno-deprecated-declarations',source,'-framework','Cocoa','-framework','WebKit','-framework','Security','-framework','Network','-framework','CFNetwork','-framework','SystemConfiguration','-o',binary]);
+    await run('xcrun', ['clang','-fobjc-arc','-Wno-deprecated-declarations',source,'-framework','Cocoa','-framework','WebKit','-framework','Security','-framework','Network','-framework','CFNetwork','-framework','SystemConfiguration','-framework','UserNotifications','-o',binary]);
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const origin = 'http://127.0.0.1:' + server.address().port;
     const rust = await readFile(new URL('../crates/lindo-core/src/bridge/js_transport.rs', import.meta.url), 'utf8');

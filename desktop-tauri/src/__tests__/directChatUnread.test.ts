@@ -606,3 +606,60 @@ it("chat timers stay silent in the open directory and preserve server Retry-Afte
     vi.unstubAllGlobals();
   }
 });
+
+it("wakes a background chat snapshot refresh and notifies when a live MessageBus /chat/*/new-messages event arrives while hidden", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  mockWindows("main");
+  let hidden = false;
+  let pendingUnread = 0;
+  let fetchHits = 0;
+  const visibility = vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
+  const { discourseMessageBus } = await import("../lib/messageBus");
+  discourseMessageBus.resetForSession();
+
+  mockIPC((cmd, args: any) => {
+    if (cmd === "discourse_call" && args?.op === "fetch_chat_channels") {
+      fetchHits += 1;
+      return { rawRoot: report(pendingUnread) };
+    }
+    if (cmd === "discourse_call" && args?.op === "poll_message_bus") {
+      return {
+        messages: pendingUnread > 0 ? [{ channel: "/chat/7/new-messages", message_id: 12, data: {} }] : [],
+        liveConfirmed: true,
+        nextDelayMs: 25_000,
+      };
+    }
+    return {};
+  }, { shouldMockEvents: true });
+
+  const el = document.createElement("div");
+  const root = createRoot(el);
+  const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const View = () => {
+    const { unreadCount } = useDirectChatUnread(42, "reader", false, 0, false, false);
+    return React.createElement("span", null, String(unreadCount));
+  };
+  try {
+    await act(async () => root.render(React.createElement(View)));
+    await tick(2_000);
+    expect(fetchHits).toBe(1);
+    expect(el.textContent).toBe("0");
+
+    // Window becomes hidden/minimized, then a live MessageBus DM push arrives
+    hidden = true;
+    document.dispatchEvent(new Event("visibilitychange"));
+    pendingUnread = 1;
+    await tick(10_000);
+    expect(fetchHits).toBe(2);
+    expect(el.textContent).toBe("1");
+  } finally {
+    discourseMessageBus.resetForSession();
+    discourseMessageBus.stop();
+    await act(async () => root.unmount());
+    visibility.mockRestore();
+    clearMocks();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});

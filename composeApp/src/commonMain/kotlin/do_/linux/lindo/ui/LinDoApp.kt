@@ -481,9 +481,11 @@ internal fun LinDoApp(
     val openAppIconPage: (() -> Unit)? = onApplyAppIcon?.let { { overlays.showAppIconPage = true } }
     val hasEmbeddedWebLogin = PlatformWebLoginHost.webLoginRenderer != null
     var otpExchangeInProgress by remember { mutableStateOf(UserApiKeyAuthManager.pendingOtpToken != null) }
-    LaunchedEffect(overlays.verificationFeedbackNotice) {
-        if (overlays.verificationFeedbackNotice != null) {
-            kotlinx.coroutines.delay(4_000L)
+    LaunchedEffect(overlays.verificationFeedbackNotice, overlays.verificationFeedbackNonce) {
+        val notice = overlays.verificationFeedbackNotice
+        if (notice != null) {
+            val durationMs = if (notice.startsWith("已复制") || notice.startsWith("已保存")) 2_200L else 3_200L
+            kotlinx.coroutines.delay(durationMs)
             overlays.verificationFeedbackNotice = null
         }
     }
@@ -1129,6 +1131,7 @@ internal fun LinDoApp(
         lastUnreadSyncedAtMs = 0L
         unreadSyncFailureStreak = 0
         unreadSyncBackoffUntilMs = 0L
+        LinuxDoRepository.pendingForcedUnreadRefresh.set(false)
         serverConfirmedTopicFloors.clear()
         if (resetScreenTrack) ScreenTrackEngine.resetSessionState()
         overlays.resetSessionOverlays()
@@ -1144,29 +1147,49 @@ internal fun LinDoApp(
         }
         if (background && homeReadySession != UserApiKeyAuthManager.sessionGeneration) return
         val now = System.currentTimeMillis()
-        if (!force && unreadSyncJob?.isActive == true) return
+        if (unreadSyncJob?.isActive == true) {
+            if (force && background) {
+                LinuxDoRepository.pendingForcedUnreadRefresh.set(true)
+                return
+            }
+            if (!force) return
+        }
         if (!force && background && now < unreadSyncBackoffUntilMs) return
         if (!force && background && now - lastUnreadSyncedAtMs in 1 until 8_000L) return
+        LinuxDoRepository.pendingForcedUnreadRefresh.set(false)
         unreadSyncJob?.cancel()
         val generation = UserApiKeyAuthManager.sessionGeneration
         unreadSyncJob = scope.launch {
             val prevUnread = liveUnreadNotificationCount
-            val refreshed = runCatching {
-                LinuxDoRepository.refreshUnreadNotifications(background = background)
-            }.getOrNull()
+            val outcome = runCatching {
+                LinuxDoRepository.refreshUnreadNotificationsOutcome(background = background)
+            }.getOrDefault(LinuxDoRepository.UnreadRefreshOutcome.Failed)
             if (!isActive || generation != UserApiKeyAuthManager.sessionGeneration) return@launch
-            if (refreshed != null) {
-                liveUnreadNotificationCount = refreshed
-                fullUserProfile = fullUserProfile?.copy(unreadNotifications = refreshed)
-                lastUnreadSyncedAtMs = System.currentTimeMillis()
-                unreadSyncFailureStreak = 0
-                unreadSyncBackoffUntilMs = 0L
-                if (refreshed > prevUnread) community.nudgePoll()
-            } else if (background) {
-                val streak = (unreadSyncFailureStreak + 1).coerceAtMost(4)
-                unreadSyncFailureStreak = streak
-                val backoffMs = (UNREAD_BACKOFF_BASE_MS shl (streak - 1)).coerceAtMost(UNREAD_BACKOFF_MAX_MS)
-                unreadSyncBackoffUntilMs = System.currentTimeMillis() + backoffMs
+            val hadPendingForce = LinuxDoRepository.pendingForcedUnreadRefresh.getAndSet(false)
+            when (outcome) {
+                is LinuxDoRepository.UnreadRefreshOutcome.Updated -> {
+                    val refreshed = outcome.total
+                    liveUnreadNotificationCount = refreshed
+                    fullUserProfile = fullUserProfile?.copy(unreadNotifications = refreshed)
+                    lastUnreadSyncedAtMs = System.currentTimeMillis()
+                    unreadSyncFailureStreak = 0
+                    unreadSyncBackoffUntilMs = 0L
+                    if (refreshed > prevUnread) community.nudgePoll()
+                    if (hadPendingForce && !LinuxDoRepository.hasActiveServerRateLimitWait()) {
+                        unreadSyncJob = null
+                        syncUnreadNotificationsNow(background = true, force = true)
+                    }
+                }
+                LinuxDoRepository.UnreadRefreshOutcome.LocalCooldown -> if (background) {
+                    unreadSyncBackoffUntilMs = System.currentTimeMillis() + 6_000L
+                    if (hadPendingForce) lastUnreadSyncedAtMs = 0L
+                }
+                LinuxDoRepository.UnreadRefreshOutcome.Failed -> if (background) {
+                    val streak = (unreadSyncFailureStreak + 1).coerceAtMost(4)
+                    unreadSyncFailureStreak = streak
+                    val backoffMs = (UNREAD_BACKOFF_BASE_MS shl (streak - 1)).coerceAtMost(UNREAD_BACKOFF_MAX_MS)
+                    unreadSyncBackoffUntilMs = System.currentTimeMillis() + backoffMs
+                }
             }
         }
     }
@@ -2598,8 +2621,11 @@ internal fun LinDoApp(
             val unsub = do_.linux.lindo.core.network.discourseMessageBus.subscribe(
                 channel = "/notification/$msgBusUserId"
             ) { _, _ ->
-                // Push aggregates cannot distinguish a stale read from a new row.
-                syncUnreadNotificationsNow(background = true, force = false)
+                // Push aggregates cannot distinguish a stale read from a new row; force immediate
+                // background verification unless an explicit server 429 Retry-After wait is active.
+                if (!LinuxDoRepository.hasActiveServerRateLimitWait()) {
+                    syncUnreadNotificationsNow(background = true, force = true)
+                }
             }
             onDispose { unsub() }
         }
@@ -3538,7 +3564,7 @@ internal fun LinDoApp(
 
                 val pauseLiveReplies = verificationActive || showVerificationStatus || authCompleting ||
                     overlays.showAuthSheet || overlays.activeWebLoginUrl != null || overlays.guestLoginPrompt != null
-                val showSessionNotices = showVerificationStatus || overlays.verificationFeedbackNotice != null || activeExpiredUser != null
+                val showSessionNotices = showVerificationStatus || activeExpiredUser != null
                 val sessionNotices: @Composable androidx.compose.foundation.layout.BoxScope.(
                     useWide: Boolean,
                     viewportWidth: Dp,

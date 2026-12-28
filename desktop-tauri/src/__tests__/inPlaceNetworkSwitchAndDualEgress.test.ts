@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { InPlaceNetworkSwitchBar } from "../components/InPlaceNetworkSwitchBar";
-import { DualEgressOAuthBanner } from "../screens/WelcomeLoginScreen";
+import { WelcomeLoginScreen } from "../screens/WelcomeLoginScreen";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -118,7 +118,7 @@ describe("Wave 2: LD-186 InPlaceNetworkSwitchBar & LD-187 DualEgressOAuthBanner"
     unmount();
   });
 
-  it("shows LD-187 dual-egress OAuth warning under ech_force_direct + proxyOrVpnActive and offers one-click switch", async () => {
+  it("does not render redundant proxy/VPN dual-egress warning banner on WelcomeLoginScreen", async () => {
     mockedInvoke.mockImplementation(async (cmd) => {
       if (cmd === "get_ech_status") {
         return { mode: "ech_force_direct", proxyOrVpnActive: true };
@@ -126,11 +126,12 @@ describe("Wave 2: LD-186 InPlaceNetworkSwitchBar & LD-187 DualEgressOAuthBanner"
       return null;
     });
 
-    const onSwitchContinue = vi.fn();
+    const onBrowserAuth = vi.fn();
     const { host, unmount } = mount(
-      React.createElement(DualEgressOAuthBanner, {
-        echRoutingMode: "ech_force_direct",
-        onSwitchToSmartAutoAndContinue: onSwitchContinue,
+      React.createElement(WelcomeLoginScreen, {
+        isDark: true,
+        onPrimaryWebLogin: vi.fn(),
+        onBrowserOneClickAuth: onBrowserAuth,
       })
     );
     await act(async () => {
@@ -138,14 +139,16 @@ describe("Wave 2: LD-186 InPlaceNetworkSwitchBar & LD-187 DualEgressOAuthBanner"
       await Promise.resolve();
     });
 
-    const warn = host.querySelector('[data-testid="dual-egress-oauth-warning"]');
-    expect(warn).not.toBeNull();
-    expect(warn?.textContent).toContain("切至代理优先并继续");
-    const btn = warn?.querySelector("button");
+    expect(host.querySelector('[data-testid="dual-egress-oauth-warning"]')).toBeNull();
+    expect(host.textContent).not.toContain("系统浏览器与内置直连出口不同");
+    const browserBtn = Array.from(host.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("系统浏览器授权")
+    );
+    expect(browserBtn).toBeDefined();
     act(() => {
-      btn?.click();
+      browserBtn?.click();
     });
-    expect(onSwitchContinue).toHaveBeenCalledTimes(1);
+    expect(onBrowserAuth).toHaveBeenCalledTimes(1);
     unmount();
   });
 });

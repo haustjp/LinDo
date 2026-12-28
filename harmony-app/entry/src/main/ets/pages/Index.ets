@@ -5,7 +5,6 @@
 // Log tag:        [harmony.index]
 // Targeted test:  node scripts/test-harmony-static-gates.mjs
 
-import { immersiveMaterial } from '../core/theme/ImmersiveGlass';
 import { KeyCode } from '@kit.InputKit';
 import { common, Want } from '@kit.AbilityKit';
 import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
@@ -423,6 +422,10 @@ struct Index {
   private chatPollNextAllowedMs: number = 0;
   private chatPollInFlight: boolean = false;
   private notifPollInFlight: boolean = false;
+  private pendingForcedNotifPoll: boolean = false;
+  private pendingPushedPmHint: number = -1;
+  private pendingForcedChatPoll: boolean = false;
+  private messageCenterReadySeq: number = -1;
   private lastChatUnreadPollMs: number = 0;
   private warmupTimerIds: number[] = [];
 
@@ -659,14 +662,46 @@ struct Index {
     AppStorage.setOrCreate<number>(APP_STORAGE_MEDIA_RECOVERY_EPOCH, this.mediaRecoveryEpochCounter);
   }
 
+  private ensureMessageCenterReadyForSession(): void {
+    if (!this.homeReadyForSession || this.currentUser === null || this.showWelcome) {
+      return;
+    }
+    if (this.appInForeground) {
+      HarmonyLocalNotificationBridge.requestPermissionIfNeeded();
+    }
+    if (this.messageCenterReadySeq !== this.accountSessionSeq) {
+      this.messageCenterReadySeq = this.accountSessionSeq;
+      HarmonyMessageBusClient.shared().syncAccount(this.currentUser.id, this.appInForeground);
+      this.evaluateLocalMessageNotifications();
+    }
+    if (this.pendingOpenMessagesTab.length > 0) {
+      this.onPendingOpenMessagesTabChanged();
+    }
+  }
+
   private startForegroundPollTimers(): void {
     this.stopForegroundPollTimers();
     HarmonyMessageBusClient.shared().bindCallbacks({
-      onNotificationEvent: () => {
-        this.refreshUnreadNotificationsQuietly();
+      onNotificationEvent: (pushedPmUnread: number) => {
+        if (pushedPmUnread >= 0 && this.currentUser !== null) {
+          const curPm: number = Math.max(0, this.currentUser.unreadPrivateMessages);
+          const canApplyPmHint: boolean = !this.pmInitialized || pushedPmUnread > curPm;
+          if (canApplyPmHint && pushedPmUnread !== curPm) {
+            const nonPm: number = Math.max(
+              0,
+              this.currentUser.unreadNotifications + Math.max(0, this.currentUser.unreadHighPriorityNotifications)
+            );
+            const nextUser: CurrentUserProfile = this.cloneCurrentUser(this.currentUser);
+            nextUser.unreadPrivateMessages = pushedPmUnread;
+            nextUser.allUnreadNotificationsCount = nonPm + pushedPmUnread;
+            this.currentUser = nextUser;
+            this.evaluateLocalMessageNotifications();
+          }
+        }
+        this.refreshUnreadNotificationsQuietly(true, pushedPmUnread);
       },
       onChatEvent: () => {
-        this.refreshDirectChatUnread();
+        this.refreshDirectChatUnread(true);
       },
       canPollNow: () => {
         return this.homeReadyForSession &&
@@ -754,6 +789,7 @@ struct Index {
       return;
     }
     if (this.currentUser !== null) {
+      HarmonyLocalNotificationBridge.requestPermissionIfNeeded();
       HarmonyMessageBusClient.shared().syncAccount(this.currentUser.id, true);
     }
     const mbLive: boolean = HarmonyMessageBusClient.shared().isLiveConnected;
@@ -1739,29 +1775,44 @@ struct Index {
     EntryAbility.syncSystemBarForDarkMode(isDark);
   }
 
+  private hasFullScreenOverlayCoveringDock(): boolean {
+    return this.inspectUsername.length > 0 ||
+      (this.showNativeChatPanel && !this.chatPausedForTopic) ||
+      (this.showGlobalSearch && !this.searchPausedForTopic) ||
+      this.showComposer ||
+      this.lightboxImages.length > 0 ||
+      this.isAnyWebModalActive() ||
+      this.showAccountSwitcher ||
+      this.showQrSheet ||
+      this.showAppIconPage;
+  }
+
+  private toastBottomOffsetVp(): number {
+    if (this.keyboardHeightVp > 0) {
+      return 16;
+    }
+    if (this.hasFullScreenOverlayCoveringDock() || !this.shouldShowFloatingBottomNav()) {
+      return Math.max(24, this.bottomAvoidVp + 20);
+    }
+    return floatingDockClearanceVp(this.bottomAvoidVp, this.palette.isLightweight) +
+      (this.sessionExpiredBannerUser.length > 0 && this.currentUser === null ? 60 : 10);
+  }
+
   private showToast(message: string): void {
+    const clean: string = message.trim();
+    if (clean.length === 0) {
+      return;
+    }
     if (this.toastTimerId >= 0) {
       clearTimeout(this.toastTimerId);
       this.toastTimerId = -1;
-      this.toastBanner = '';
     }
-    const material = immersiveMaterial(this.palette, 'popup');
-    if (material !== undefined) {
-      try {
-        this.getUIContext().getPromptAction().showToast({
-          message, duration: 2600, alignment: Alignment.Top, offset: { dx: 0, dy: this.topAvoidVp + 12 },
-          systemMaterial: material
-        });
-        return;
-      } catch (_) {
-        // The window may not have a prompt context yet. Keep the in-page banner.
-      }
-    }
-    this.toastBanner = message;
+    this.toastBanner = clean;
+    const durationMs: number = (clean.startsWith('已复制') || clean.startsWith('已保存')) ? 2200 : 2600;
     this.toastTimerId = setTimeout(() => {
       this.toastBanner = '';
       this.toastTimerId = -1;
-    }, 2600);
+    }, durationMs);
   }
 
   private syncPinnedTopicsOwner(forceReload: boolean = false): void {
@@ -2256,6 +2307,7 @@ struct Index {
       this.pendingHomeSessionSeq = sessSeq;
     }
     if (this.homeReadyForSession && this.pendingHomeSessionSeq !== sessSeq) {
+      this.ensureMessageCenterReadyForSession();
       this.schedulePostHomeWarmup(sessSeq);
     }
     if (this.currentUser !== null && this.pendingDirectChatRecipientAfterLogin.length > 0) {
@@ -2289,48 +2341,69 @@ struct Index {
     return copy;
   }
 
-  private refreshDirectChatUnread(): void {
+  private refreshDirectChatUnread(force: boolean = false): void {
     const nowMs: number = Date.now();
-    if (this.currentUser === null || this.chatPollInFlight || !this.appInForeground ||
+    if (this.currentUser === null || !this.appInForeground ||
       this.lastHiddenAtMs > 0 || this.showWelcome || this.isAnyWebModalActive()) {
       return;
     }
+    if (this.chatPollInFlight) {
+      if (force) {
+        this.pendingForcedChatPoll = true;
+      }
+      return;
+    }
     const uname: string = this.currentUser.username;
-    if (ChatRuntimeStore.hasFreshSnapshot(uname, 8000, nowMs)) {
+    if (!force && ChatRuntimeStore.hasFreshSnapshot(uname, 8000, nowMs)) {
       this.chatUnreadCount = ChatRuntimeStore.directUnreadCount();
       this.lastChatUnreadPollMs = ChatRuntimeStore.lastSnapshotAtMs;
       return;
     }
-    if (nowMs < this.chatPollNextAllowedMs || DiscourseClient.isDirectChatSnapshotLocallyDeferred(nowMs)) {
+    if ((!force && nowMs < this.chatPollNextAllowedMs) || DiscourseClient.isDirectChatSnapshotLocallyDeferred(nowMs)) {
       return;
     }
     const sessSeq: number = this.accountSessionSeq;
     const uid: number = this.currentUser.id;
+    this.pendingForcedChatPoll = false;
     this.chatPollInFlight = true;
     this.lastChatUnreadPollMs = nowMs;
-    DiscourseClient.fetchDirectChatUnread(uid, uname).catch((): null => null).then((unread: boolean | null) => {
-      if (sessSeq !== this.accountSessionSeq) {
-        return;
-      }
-      this.chatPollInFlight = false;
-      if (this.currentUser === null || this.currentUser.id !== uid) {
-        return;
-      }
-      if (unread === null) {
-        this.chatPollFailureStreak = Math.min(3, this.chatPollFailureStreak + 1);
-        this.chatPollNextAllowedMs = Date.now() + this.chatPollFailureStreak * 60000;
-        return;
-      }
-      if (ChatRuntimeStore.getOwner() === uname.trim().toLowerCase()) {
-        this.chatPollFailureStreak = 0;
-        this.chatPollNextAllowedMs = 0;
-        this.chatUnreadCount = ChatRuntimeStore.directUnreadCount();
-        this.evaluateLocalMessageNotifications();
-        if (this.isChatViewActive()) {
-          this.chatNudgeSignal += 1;
+    DiscourseClient.pollDirectChatUnreadBackground(uid, uname)
+      .catch((): 'failed' => 'failed')
+      .then((outcome: 'ok' | 'deferred' | 'failed') => {
+        if (sessSeq !== this.accountSessionSeq) {
+          return;
         }
-      }
-    });
+        this.chatPollInFlight = false;
+        const hadPendingForce: boolean = this.pendingForcedChatPoll;
+        this.pendingForcedChatPoll = false;
+        if (this.currentUser === null || this.currentUser.id !== uid) {
+          return;
+        }
+        if (outcome === 'deferred') {
+          this.chatPollNextAllowedMs = Date.now() + 6000;
+          if (hadPendingForce) {
+            this.lastChatUnreadPollMs = 0;
+          }
+          return;
+        }
+        if (outcome === 'failed') {
+          this.chatPollFailureStreak = Math.min(3, this.chatPollFailureStreak + 1);
+          this.chatPollNextAllowedMs = Date.now() + this.chatPollFailureStreak * 60000;
+          return;
+        }
+        if (ChatRuntimeStore.getOwner() === uname.trim().toLowerCase()) {
+          this.chatPollFailureStreak = 0;
+          this.chatPollNextAllowedMs = 0;
+          this.chatUnreadCount = ChatRuntimeStore.directUnreadCount();
+          this.evaluateLocalMessageNotifications();
+          if (this.isChatViewActive()) {
+            this.chatNudgeSignal += 1;
+          }
+        }
+        if (hadPendingForce && Date.now() >= this.chatPollNextAllowedMs) {
+          this.refreshDirectChatUnread(true);
+        }
+      });
   }
 
   private isChatViewActive(): boolean {
@@ -2351,37 +2424,49 @@ struct Index {
     return count;
   }
 
-  private reconcileUnreadFromNotifications(items: NotificationItem[]): void {
+  private reconcileUnreadFromNotifications(items: NotificationItem[], pushedPmHint: number = -1): void {
     if (this.currentUser === null) {
       return;
     }
     const prevEffective: number = this.currentUser.effectiveUnreadCount;
-    const notifUnread: number = DiscourseClient.resolveAuthoritativeUnreadCount(items, prevEffective, 60);
-    let unreadPmNotifs: number = 0;
+    const prevPm: number = Math.max(0, this.currentUser.unreadPrivateMessages);
+    const prevNonPm: number = Math.max(0, prevEffective - prevPm);
+    const nonPmUnread: number = DiscourseClient.resolveAuthoritativeUnreadCount(items, prevNonPm, 60);
+    const unreadPmTopics: Set<number> = new Set<number>();
+    let sawAnyReadRow: boolean = false;
     for (let i = 0; i < items.length; i++) {
       const it: NotificationItem = items[i];
-      if (!it.read && (it.notificationType === 6 || it.notificationType === 7 || it.notificationType === 16)) {
-        unreadPmNotifs += 1;
+      if (it.read) {
+        sawAnyReadRow = true;
+      }
+      if (it.isPrivateMessage === true || it.notificationType === 6 || it.notificationType === 7) {
+        if (!it.read) {
+          unreadPmTopics.add(it.topicId > 0 ? it.topicId : -it.id);
+        }
       }
     }
+    const unreadPmNotifs: number = unreadPmTopics.size;
+    const pageCoversAllUnread: boolean = items.length > 0 && (items.length < 60 || sawAnyReadRow);
     const inboxUnreadPm: number = this.countUnreadPmTopicsInInbox();
-    let resolvedPmUnread: number = this.currentUser.unreadPrivateMessages;
+    let resolvedPmUnread: number = prevPm;
     if (inboxUnreadPm >= 0) {
-      resolvedPmUnread = Math.max(unreadPmNotifs, inboxUnreadPm);
-    } else if (unreadPmNotifs > 0) {
+      resolvedPmUnread = Math.max(unreadPmNotifs, inboxUnreadPm, pushedPmHint >= 0 ? pushedPmHint : 0);
+    } else if (pushedPmHint >= 0) {
+      resolvedPmUnread = Math.max(unreadPmNotifs, pushedPmHint);
+    } else if (pageCoversAllUnread) {
       resolvedPmUnread = unreadPmNotifs;
-    } else if (notifUnread === 0 && items.length > 0 && this.currentUser.unreadPrivateMessages === 0) {
-      resolvedPmUnread = 0;
+    } else if (unreadPmNotifs > 0) {
+      resolvedPmUnread = Math.max(prevPm, unreadPmNotifs);
     }
-    const totalEffective: number = Math.max(notifUnread, resolvedPmUnread);
+    const totalEffective: number = nonPmUnread + resolvedPmUnread;
     if (
-      notifUnread !== this.currentUser.unreadNotifications ||
+      nonPmUnread !== this.currentUser.unreadNotifications ||
       this.currentUser.unreadHighPriorityNotifications !== 0 ||
       totalEffective !== this.currentUser.allUnreadNotificationsCount ||
       resolvedPmUnread !== this.currentUser.unreadPrivateMessages
     ) {
       const nextUser: CurrentUserProfile = this.cloneCurrentUser(this.currentUser);
-      nextUser.unreadNotifications = notifUnread;
+      nextUser.unreadNotifications = nonPmUnread;
       nextUser.unreadHighPriorityNotifications = 0;
       nextUser.allUnreadNotificationsCount = totalEffective;
       nextUser.unreadPrivateMessages = resolvedPmUnread;
@@ -2436,7 +2521,7 @@ struct Index {
     if (notifCount > 0) {
       for (let i = 0; i < this.notifications.length; i++) {
         const it: NotificationItem = this.notifications[i];
-        const isPm: boolean = it.notificationType === 6 || it.notificationType === 7 || it.notificationType === 16;
+        const isPm: boolean = it.isPrivateMessage === true || it.notificationType === 6 || it.notificationType === 7;
         if (!it.read && !isPm) {
           latestNotifId = it.id;
           latestActor = it.actorUsername;
@@ -2514,7 +2599,7 @@ struct Index {
     for (let i = 0; i < this.notifications.length; i++) {
       const item: NotificationItem = this.notifications[i];
       if (!item.read && item.topicId === topicId) {
-        const isPmNotif: boolean = item.notificationType === 6 || item.notificationType === 7;
+        const isPmNotif: boolean = item.isPrivateMessage === true || item.notificationType === 6 || item.notificationType === 7;
         const matchByFloor: boolean = confirmedFloor > 0 &&
           DiscourseClient.isNotificationAutoReadableByFloor(item) &&
           confirmedFloor >= item.postNumber;
@@ -2565,26 +2650,40 @@ struct Index {
     this.notificationsInitialized = true;
   }
 
-  private refreshUnreadNotificationsQuietly(): void {
+  private refreshUnreadNotificationsQuietly(force: boolean = false, pushedPmHint: number = -1): void {
     if (this.currentUser === null) {
+      return;
+    }
+    if (this.notifPollInFlight || this.notificationsLoading || this.notificationsLoadingMore) {
+      if (force) {
+        this.pendingForcedNotifPoll = true;
+        if (pushedPmHint >= 0) {
+          this.pendingPushedPmHint = pushedPmHint;
+        }
+      }
       return;
     }
     const now: number = Date.now();
     const sessSeq: number = this.accountSessionSeq;
     const reqSeq: number = this.notifRequestSeq;
-    if (this.notifPollInFlight || this.notificationsLoading || this.notificationsLoadingMore ||
-      (this.lastNotifPollMs > 0 && now >= this.lastNotifPollMs && (now - this.lastNotifPollMs) < 8000) ||
-      now < this.notifPollNextAllowedMs ||
-      DiscourseClient.isDirectChatSnapshotLocallyDeferred()) {
+    if (
+      (!force && this.lastNotifPollMs > 0 && now >= this.lastNotifPollMs && (now - this.lastNotifPollMs) < 8000) ||
+      (!force && now < this.notifPollNextAllowedMs) ||
+      DiscourseClient.isDirectChatSnapshotLocallyDeferred()
+    ) {
       return;
     }
+    this.pendingForcedNotifPoll = false;
+    this.pendingPushedPmHint = -1;
     this.notifPollInFlight = true;
     this.lastNotifPollMs = now;
+    let pollSucceeded: boolean = false;
     DiscourseClient.fetchNotificationsPage('', true).then((res: ApiResult<NotificationPageResult>) => {
       if (sessSeq !== this.accountSessionSeq || reqSeq !== this.notifRequestSeq || this.currentUser === null) {
         return;
       }
       if (res.ok && res.data !== null) {
+        pollSucceeded = true;
         this.notifPollFailureStreak = 0;
         this.notifPollNextAllowedMs = 0;
         const overlaid: NotificationItem[] = DiscourseClient.overlayNotificationReadStates(
@@ -2592,7 +2691,12 @@ struct Index {
           this.localReadFloors
         );
         this.mergeQuietNotificationsPageZero(overlaid, res.data.nextPageUrl);
-        this.reconcileUnreadFromNotifications(overlaid);
+        this.reconcileUnreadFromNotifications(overlaid, pushedPmHint);
+      } else if (res.localCooldown) {
+        this.notifPollNextAllowedMs = Date.now() + 6000;
+        if (this.pendingForcedNotifPoll) {
+          this.lastNotifPollMs = 0;
+        }
       } else {
         this.notifPollFailureStreak = Math.min(3, this.notifPollFailureStreak + 1);
         const backoffMs: number = Math.min(180_000, 60_000 * Math.pow(2, this.notifPollFailureStreak - 1));
@@ -2606,6 +2710,13 @@ struct Index {
     }).finally(() => {
       if (sessSeq === this.accountSessionSeq) {
         this.notifPollInFlight = false;
+        const hadPending: boolean = this.pendingForcedNotifPoll;
+        const followHint: number = this.pendingPushedPmHint;
+        this.pendingForcedNotifPoll = false;
+        this.pendingPushedPmHint = -1;
+        if (hadPending && pollSucceeded && Date.now() >= this.notifPollNextAllowedMs) {
+          this.refreshUnreadNotificationsQuietly(true, followHint);
+        }
       }
     });
   }
@@ -3585,11 +3696,7 @@ struct Index {
         const becameHomeReady: boolean = !this.homeReadyForSession;
         this.homeReadyForSession = true;
         if (becameHomeReady && this.currentUser !== null) {
-          HarmonyLocalNotificationBridge.requestPermissionIfNeeded();
-          this.evaluateLocalMessageNotifications();
-          if (this.pendingOpenMessagesTab.length > 0) {
-            this.onPendingOpenMessagesTabChanged();
-          }
+          this.ensureMessageCenterReadyForSession();
         }
         if (becameHomeReady && this.pendingHomeSessionSeq !== sessSeq && this.warmupTimerIds.length === 0) {
           this.schedulePostHomeWarmup(sessSeq);
@@ -4432,6 +4539,7 @@ struct Index {
     const copy: NotificationItem = new NotificationItem();
     copy.id = src.id;
     copy.notificationType = src.notificationType;
+    copy.isPrivateMessage = src.isPrivateMessage;
     copy.read = read;
     copy.createdAtIso = src.createdAtIso;
     copy.topicId = src.topicId;
@@ -4447,6 +4555,8 @@ struct Index {
     copy.badgeName = src.badgeName;
     copy.chatChannelId = src.chatChannelId;
     copy.chatMessageId = src.chatMessageId;
+    copy.groupName = src.groupName;
+    copy.customActionLabel = src.customActionLabel;
     return copy;
   }
 
@@ -5668,6 +5778,10 @@ struct Index {
     this.chatPollNextAllowedMs = 0;
     this.chatPollInFlight = false;
     this.notifPollInFlight = false;
+    this.pendingForcedNotifPoll = false;
+    this.pendingPushedPmHint = -1;
+    this.pendingForcedChatPoll = false;
+    this.messageCenterReadySeq = -1;
     this.lastNotifPollMs = 0;
     this.lastChatUnreadPollMs = 0;
     this.qrGeneratedUri = '';
@@ -8321,22 +8435,19 @@ struct Index {
         .zIndex(955)
       }
 
-      // 底部居中轻提示胶囊（1:1 对齐 Android subtle cardSurface + hairline 样式，避让底部导航与键盘）
+      // 底部居中高对比悬浮提示胶囊（三端统一样式，全屏浮层下自动回落至自然底距）
       if (this.toastBanner.length > 0) {
         Stack({ alignContent: Alignment.Bottom }) {
           LinDoBottomToastPill({
             palette: this.palette,
             message: this.toastBanner,
-            bottomOffsetVp: this.keyboardHeightVp > 0
-              ? 14
-              : floatingDockClearanceVp(this.bottomAvoidVp, this.palette.isLightweight) +
-                (this.sessionExpiredBannerUser.length > 0 && this.currentUser === null ? 60 : 8)
+            bottomOffsetVp: this.toastBottomOffsetVp()
           })
         }
         .width('100%')
         .height('100%')
         .hitTestBehavior(HitTestMode.None)
-        .zIndex(1050)
+        .zIndex(2000)
         .transition(this.opacityFadeTransition())
       }
     }

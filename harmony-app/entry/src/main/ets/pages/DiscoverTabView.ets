@@ -1114,6 +1114,7 @@ export struct DiscoverTabView {
         }
         .width('100%')
         .height('100%')
+        .align(Alignment.Top)
         .friction(HARMONY_LIST_FRICTION)
         .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
         .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })

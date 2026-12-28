@@ -8,6 +8,7 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import React,{ useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AutoLoadMoreSentinel } from "../components/AutoLoadMoreSentinel";
+import { LinDoToastPill } from "../components/overlays/ReadingSyncVerifyPill";
 import {
 LinDoCategoryBadge,
 LinDoIcons
@@ -66,6 +67,7 @@ export const PublicUserCardModal: React.FC<{
   onOpenSiteBadges?: () => void;
   onOpenInAppUrl?: (url: string) => void;
   onRequestGuestLogin?: (title: string, subtitle: string, target?: GuestTarget) => void;
+  onNotify?: (message: string) => void;
   onClose: () => void;
 }> = ({
   username,
@@ -81,6 +83,7 @@ export const PublicUserCardModal: React.FC<{
   onOpenSiteBadges,
   onOpenInAppUrl,
   onRequestGuestLogin,
+  onNotify,
   onClose,
 }) => {
   const [profile, setProfile] = useState<PublicUserProfile | null>(null);
@@ -116,6 +119,35 @@ export const PublicUserCardModal: React.FC<{
     null
   );
   const [blockedLinkNotice, setBlockedLinkNotice] = useState<string | null>(null);
+  const [localToast, setLocalToast] = useState<string | null>(null);
+  const localToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (localToastTimerRef.current) clearTimeout(localToastTimerRef.current);
+    };
+  }, []);
+
+  const handleCopyUserId = useCallback(
+    async (rawHandle: string) => {
+      const clean = (rawHandle || "").trim().replace(/^@+/, "").trim();
+      if (!clean) return;
+      const ok = await copyTextSafely(clean);
+      if (!ok) return;
+      const msg = `已复制 @${clean}`;
+      if (onNotify) {
+        onNotify(msg);
+      } else {
+        setLocalToast(msg);
+        if (localToastTimerRef.current) clearTimeout(localToastTimerRef.current);
+        localToastTimerRef.current = setTimeout(() => {
+          setLocalToast(null);
+          localToastTimerRef.current = null;
+        }, 2200);
+      }
+    },
+    [onNotify]
+  );
 
   const isSelf =
     Boolean(currentUsername) && currentUsername!.toLowerCase() === username.toLowerCase();
@@ -641,10 +673,21 @@ export const PublicUserCardModal: React.FC<{
                     </div>
 
                     <div
-                      className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12.2px]"
+                      className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12.2px]"
                       style={{ color: "var(--ink-secondary)" }}
                     >
-                      <span>@{profile.username} · {trustLevelLabel(profile.trustLevel)}</span>
+                      <button
+                        type="button"
+                        data-testid="public-user-handle-copy"
+                        title="点击复制人员 ID"
+                        aria-label={`复制人员 ID @${profile.username}`}
+                        onClick={() => void handleCopyUserId(profile.username)}
+                        className="lindo-interactive inline-flex max-w-full cursor-pointer items-center rounded px-0.5 -mx-0.5 text-left hover:underline"
+                        style={{ color: "var(--ink-secondary)" }}
+                      >
+                        <span className="truncate">@{profile.username}</span>
+                      </button>
+                      <span>{" · "}{trustLevelLabel(profile.trustLevel)}</span>
                       {profile.status && (profile.status.emoji || profile.status.description) && (
                         <span
                           className="inline-flex max-w-full items-center gap-1 text-[12px]"
@@ -1149,6 +1192,7 @@ export const PublicUserCardModal: React.FC<{
           }}
         />
       )}
+      <LinDoToastPill message={localToast} />
     </div>
   );
 };

@@ -484,7 +484,7 @@ export struct MessagesTabView {
     let n: number = 0;
     for (let i = 0; i < this.notifications.length; i++) {
       const it: NotificationItem = this.notifications[i];
-      if (!it.read && (it.notificationType === 6 || it.notificationType === 7 || it.notificationType === 16)) {
+      if (!it.read && (it.isPrivateMessage === true || it.notificationType === 6 || it.notificationType === 7)) {
         n += 1;
       }
     }
@@ -800,6 +800,7 @@ export struct MessagesTabView {
       .width('100%')
       .scrollable(ScrollDirection.Horizontal)
       .scrollBar(BarState.Off)
+      .align(Alignment.Start)
       .backgroundColor(this.palette.cardSurface)
       .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
 
@@ -1059,6 +1060,7 @@ export struct MessagesTabView {
       .width('100%')
       .scrollable(ScrollDirection.Horizontal)
       .scrollBar(BarState.Off)
+      .align(Alignment.Start)
       .backgroundColor(this.palette.cardSurface)
       .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
 
@@ -1255,6 +1257,7 @@ export struct MessagesTabView {
       .width('100%')
       .scrollable(ScrollDirection.Horizontal)
       .scrollBar(BarState.Off)
+      .align(Alignment.Start)
       .backgroundColor(this.palette.cardSurface)
       .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
 

@@ -48,6 +48,7 @@ pub(crate) fn take_pending_open_messages_tab_inner() -> Option<String> {
 #[cfg(target_os = "macos")]
 extern "C" {
     fn lindo_macos_set_notification_click_callback(cb: Option<extern "C" fn(*const c_char)>);
+    fn lindo_macos_request_notification_permission();
     fn lindo_macos_show_local_notification(
         title_utf8: *const c_char,
         body_utf8: *const c_char,
@@ -197,6 +198,19 @@ pub async fn evaluate_and_notify_messages(
     payload: Value,
 ) -> Result<Value, String> {
     let mut obj = payload.as_object().cloned().unwrap_or_default();
+    #[cfg(target_os = "macos")]
+    {
+        let has_owner = obj
+            .get("owner")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+        let enabled = obj.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+        if has_owner && enabled {
+            unsafe {
+                lindo_macos_request_notification_permission();
+            }
+        }
+    }
     obj.insert("scope".to_string(), json!("desktop"));
     let decision = lindo_core::net::command_dispatch::dispatch_sync_command(
         "ug_local_notify_evaluate",

@@ -224,14 +224,47 @@ const NAMED_CSS_COLORS: Map<string, string> = new Map<string, string>([
   ['black', '#111827']
 ]);
 
+const ATTR_DQ_RE_CACHE: Map<string, RegExp> = new Map<string, RegExp>();
+const ATTR_SQ_RE_CACHE: Map<string, RegExp> = new Map<string, RegExp>();
+const CLOSE_TAG_RE_CACHE: Map<string, RegExp> = new Map<string, RegExp>();
+
+function getAttrDqRegex(lowerAttr: string): RegExp {
+  const hit: RegExp | undefined = ATTR_DQ_RE_CACHE.get(lowerAttr);
+  if (hit !== undefined) {
+    return hit;
+  }
+  const compiled: RegExp = new RegExp('\\b' + lowerAttr + '\\s*=\\s*"([^"]*)"', 'i');
+  if (ATTR_DQ_RE_CACHE.size < 96) {
+    ATTR_DQ_RE_CACHE.set(lowerAttr, compiled);
+  }
+  return compiled;
+}
+
+function getAttrSqRegex(lowerAttr: string): RegExp {
+  const hit: RegExp | undefined = ATTR_SQ_RE_CACHE.get(lowerAttr);
+  if (hit !== undefined) {
+    return hit;
+  }
+  const compiled: RegExp = new RegExp('\\b' + lowerAttr + "\\s*=\\s*'([^']*)'", 'i');
+  if (ATTR_SQ_RE_CACHE.size < 96) {
+    ATTR_SQ_RE_CACHE.set(lowerAttr, compiled);
+  }
+  return compiled;
+}
+
 function readAttr(tagHtml: string, attrName: string): string {
-  const dq: RegExp = new RegExp('\\b' + attrName + '\\s*=\\s*"([^"]*)"', 'i');
-  const m1: RegExpExecArray | null = dq.exec(tagHtml);
+  if (tagHtml.indexOf('=') < 0) {
+    return '';
+  }
+  const lowerAttr: string = attrName.toLowerCase();
+  const m1: RegExpExecArray | null = getAttrDqRegex(lowerAttr).exec(tagHtml);
   if (m1 !== null) {
     return decodeHtmlEntities(m1[1] ?? '');
   }
-  const sq: RegExp = new RegExp('\\b' + attrName + "\\s*=\\s*'([^']*)'", 'i');
-  const m2: RegExpExecArray | null = sq.exec(tagHtml);
+  if (tagHtml.indexOf("'") < 0) {
+    return '';
+  }
+  const m2: RegExpExecArray | null = getAttrSqRegex(lowerAttr).exec(tagHtml);
   if (m2 !== null) {
     return decodeHtmlEntities(m2[1] ?? '');
   }
@@ -388,9 +421,21 @@ function isEmojiImgTag(tagHtml: string): boolean {
   return /\bemoji\b/i.test(cls) || src.includes('/images/emoji/') || src.includes('/emoji/') || src.includes('twemoji');
 }
 
+function getCloseTagRegex(lowerTag: string): RegExp {
+  const hit: RegExp | undefined = CLOSE_TAG_RE_CACHE.get(lowerTag);
+  if (hit !== undefined) {
+    return hit;
+  }
+  const compiled: RegExp = new RegExp('<(\\/?)' + lowerTag + '\\b[^>]*>', 'gi');
+  if (CLOSE_TAG_RE_CACHE.size < 64) {
+    CLOSE_TAG_RE_CACHE.set(lowerTag, compiled);
+  }
+  return compiled;
+}
+
 function findMatchingCloseTag(html: string, tagName: string, openTagStart: number, openTagEnd: number): BalancedBlockMatch {
   const lowerTag: string = tagName.toLowerCase();
-  const tagRe: RegExp = new RegExp('<(\\/?)' + lowerTag + '\\b[^>]*>', 'gi');
+  const tagRe: RegExp = getCloseTagRegex(lowerTag);
   tagRe.lastIndex = openTagEnd;
   let depth: number = 1;
   let m: RegExpExecArray | null = tagRe.exec(html);
@@ -508,6 +553,58 @@ function pushStyledTextWithEmojis(out: RichInlineSpan[], rawText: string, style:
   }
 }
 
+function isCoalesceableTextSpanKind(kind: RichInlineSpanKind): boolean {
+  return kind === 'text' ||
+    kind === 'bold' ||
+    kind === 'italic' ||
+    kind === 'strike' ||
+    kind === 'underline';
+}
+
+function canCoalesceInlineSpans(a: RichInlineSpan, b: RichInlineSpan): boolean {
+  if (!isCoalesceableTextSpanKind(a.kind) || !isCoalesceableTextSpanKind(b.kind)) {
+    return false;
+  }
+  if (a.url.length > 0 || b.url.length > 0 || a.code || b.code || a.largeEmoji || b.largeEmoji) {
+    return false;
+  }
+  return a.bold === b.bold &&
+    a.italic === b.italic &&
+    a.strike === b.strike &&
+    a.underline === b.underline &&
+    a.colorHex === b.colorHex &&
+    a.bgColorHex === b.bgColorHex &&
+    a.headingLevel === b.headingLevel &&
+    a.mutedSecondary === b.mutedSecondary;
+}
+
+export function coalesceInlineSpans(spans: RichInlineSpan[]): RichInlineSpan[] {
+  if (spans.length <= 1) {
+    return spans;
+  }
+  const out: RichInlineSpan[] = [];
+  for (let i = 0; i < spans.length; i++) {
+    const cur: RichInlineSpan = spans[i];
+    if (out.length > 0 && canCoalesceInlineSpans(out[out.length - 1], cur)) {
+      const prev: RichInlineSpan = out[out.length - 1];
+      const merged: RichInlineSpan = new RichInlineSpan(prev.kind, prev.text + cur.text, '');
+      merged.bold = prev.bold;
+      merged.italic = prev.italic;
+      merged.strike = prev.strike;
+      merged.underline = prev.underline;
+      merged.code = false;
+      merged.colorHex = prev.colorHex;
+      merged.bgColorHex = prev.bgColorHex;
+      merged.headingLevel = prev.headingLevel;
+      merged.mutedSecondary = prev.mutedSecondary;
+      out[out.length - 1] = merged;
+    } else {
+      out.push(cur);
+    }
+  }
+  return out;
+}
+
 function trimEdgeSpacesFromSpans(spans: RichInlineSpan[]): RichInlineSpan[] {
   const filtered: RichInlineSpan[] = [];
   for (let i = 0; i < spans.length; i++) {
@@ -542,7 +639,7 @@ function trimEdgeSpacesFromSpans(spans: RichInlineSpan[]): RichInlineSpan[] {
       break;
     }
   }
-  return filtered;
+  return coalesceInlineSpans(filtered);
 }
 
 export function parseInlineHtml(rawHtml: string): RichInlineSpan[] {
@@ -983,22 +1080,31 @@ function parseTableBlock(tableHtml: string, depth: number): RichBlockNode {
         hasTh = true;
       }
       const cellBody: string = cm[2] ?? '';
-      cells.push(stripHtmlToPlainText(cellBody, false));
-      const spans: RichInlineSpan[] = parseInlineHtml(cellBody);
-      richCells.push(spans.length > 0 ? spans : [new RichInlineSpan('text', stripHtmlToPlainText(cellBody, false))]);
-      if (hasTableCellBlockTags(cellBody)) {
-        const nestedRaw: RichBlockNode[] = depth < MAX_PARSE_DEPTH
-          ? parseDiscourseCookedDepth(cellBody, depth + 1)
-          : [];
-        const filteredNested: RichBlockNode[] = [];
-        for (let nb = 0; nb < nestedRaw.length; nb++) {
-          if (nestedRaw[nb].kind !== 'table') {
-            filteredNested.push(nestedRaw[nb]);
-          }
-        }
-        blockCells.push(filteredNested);
-      } else {
+      const hasMarkup: boolean = cellBody.includes('<') || cellBody.includes('&');
+      const plainCell: string = hasMarkup
+        ? stripHtmlToPlainText(cellBody, false)
+        : cellBody.replace(/[\t\r\n ]+/g, ' ').trim();
+      cells.push(plainCell);
+      if (!hasMarkup && !cellBody.includes(':')) {
+        richCells.push([new RichInlineSpan('text', plainCell)]);
         blockCells.push([]);
+      } else {
+        const spans: RichInlineSpan[] = parseInlineHtml(cellBody);
+        richCells.push(spans.length > 0 ? spans : [new RichInlineSpan('text', plainCell)]);
+        if (hasMarkup && hasTableCellBlockTags(cellBody)) {
+          const nestedRaw: RichBlockNode[] = depth < MAX_PARSE_DEPTH
+            ? parseDiscourseCookedDepth(cellBody, depth + 1)
+            : [];
+          const filteredNested: RichBlockNode[] = [];
+          for (let nb = 0; nb < nestedRaw.length; nb++) {
+            if (nestedRaw[nb].kind !== 'table') {
+              filteredNested.push(nestedRaw[nb]);
+            }
+          }
+          blockCells.push(filteredNested);
+        } else {
+          blockCells.push([]);
+        }
       }
       if (cellPattern.lastIndex === cm.index) {
         cellPattern.lastIndex += 1;
@@ -1901,7 +2007,7 @@ function parseInlineMarkdown(input: string): RichInlineSpan[] {
   if (cursor < input.length) {
     spans.push(new RichInlineSpan('text', input.slice(cursor)));
   }
-  return spans;
+  return coalesceInlineSpans(spans);
 }
 
 function parseMarkdownImageLine(trimmed: string): RichImageItem | null {
@@ -2602,7 +2708,7 @@ export function groupBlocksForContinuousSelection(
         }
       }
     }
-    runs.push(new RichSelectableRun(true, merged, null, i, count));
+    runs.push(new RichSelectableRun(true, coalesceInlineSpans(merged), null, i, count));
     i = end;
   }
   return runs;

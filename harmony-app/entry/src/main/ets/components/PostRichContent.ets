@@ -100,11 +100,18 @@ class CachedImageDims {
 
 class CachedParsedRichEntry {
   readonly blocks: RichBlockNode[];
+  readonly topLevelRuns: RichSelectableRun[];
   readonly galleryImages: RichImageItem[];
   readonly footnotes: Map<string, FootnoteDefinition>;
 
-  constructor(blocks: RichBlockNode[], galleryImages: RichImageItem[], footnotes: Map<string, FootnoteDefinition>) {
+  constructor(
+    blocks: RichBlockNode[],
+    topLevelRuns: RichSelectableRun[],
+    galleryImages: RichImageItem[],
+    footnotes: Map<string, FootnoteDefinition>
+  ) {
     this.blocks = blocks;
+    this.topLevelRuns = topLevelRuns;
     this.galleryImages = galleryImages;
     this.footnotes = footnotes;
   }
@@ -883,6 +890,7 @@ export struct PostRichContent {
   @State private toggledCalloutKeys: string[] = [];
   @State private revealedSpoilerKeys: string[] = [];
   @State private revealedSpoilerBlockKeys: string[] = [];
+  @State private expandedTableKeys: string[] = [];
   @State private mermaidSourceKeys: string[] = [];
   @State private copiedCodeKeys: string[] = [];
   @State private expandedQuoteBlocks: Map<string, RichBlockNode[]> = new Map<string, RichBlockNode[]>();
@@ -905,7 +913,9 @@ export struct PostRichContent {
   private expandedQuoteGalleries: Map<string, RichImageItem[]> = new Map<string, RichImageItem[]>();
   private memoSourceKey: string = '';
   private memoBlocks: RichBlockNode[] = [];
+  private memoTopLevelRuns: RichSelectableRun[] = [];
   private memoGalleryImages: RichImageItem[] = [];
+  private static readonly INITIAL_TABLE_ROW_CAP: number = 24;
   private memoFootnotes: Map<string, FootnoteDefinition> = new Map<string, FootnoteDefinition>();
   private memoMermaidCode: string = '';
   private memoMermaidModel: MermaidPreviewModel | null = null;
@@ -950,6 +960,7 @@ export struct PostRichContent {
       this.toggledCalloutKeys = [];
       this.revealedSpoilerKeys = [];
       this.revealedSpoilerBlockKeys = [];
+      this.expandedTableKeys = [];
       this.mermaidSourceKeys = [];
       this.copiedCodeKeys = [];
       this.expandedQuoteBlocks = new Map<string, RichBlockNode[]>();
@@ -999,7 +1010,7 @@ export struct PostRichContent {
           }
         }
       }
-      if (b.innerBlocks.length > 0) {
+      if (b.innerBlocks.length > 0 && b.kind !== 'details' && b.kind !== 'spoiler_block') {
         this.scanBlockListForEmojis(b.innerBlocks);
       }
     }
@@ -1012,6 +1023,11 @@ export struct PostRichContent {
         continue;
       }
       if (this.cachedEmojiUris.has(sp.url) || this.loadingEmojiUrls.has(sp.url)) {
+        continue;
+      }
+      const memUri: string = EchImageCache.peekMemoryUri(sp.url);
+      if (memUri.length > 0) {
+        this.cachedEmojiUris.set(sp.url, memUri);
         continue;
       }
       const targetUrl: string = sp.url;
@@ -1058,12 +1074,24 @@ export struct PostRichContent {
     this.revealedSpoilerKeys = this.toggleKeyInList(this.revealedSpoilerKeys, key);
   }
 
-  private toggleSpoilerBlock(key: string): void {
+  private toggleSpoilerBlock(key: string, innerBlocks?: RichBlockNode[]): void {
+    const expanding: boolean = !this.revealedSpoilerBlockKeys.includes(key);
     this.revealedSpoilerBlockKeys = this.toggleKeyInList(this.revealedSpoilerBlockKeys, key);
+    if (expanding && innerBlocks !== undefined && innerBlocks.length > 0) {
+      this.scanBlockListForEmojis(innerBlocks);
+    }
   }
 
-  private toggleDetails(key: string): void {
+  private toggleDetails(key: string, innerBlocks?: RichBlockNode[]): void {
+    const expanding: boolean = !this.expandedDetailsKeys.includes(key);
     this.expandedDetailsKeys = this.toggleKeyInList(this.expandedDetailsKeys, key);
+    if (expanding && innerBlocks !== undefined && innerBlocks.length > 0) {
+      this.scanBlockListForEmojis(innerBlocks);
+    }
+  }
+
+  private toggleTableExpanded(key: string): void {
+    this.expandedTableKeys = this.toggleKeyInList(this.expandedTableKeys, key);
   }
 
   private toggleCallout(key: string): void {
@@ -1337,7 +1365,9 @@ export struct PostRichContent {
         continue;
       }
       if (sp.kind === 'emoji') {
-        const uri: string = sp.url.length > 0 ? (this.cachedEmojiUris.get(sp.url) ?? '') : '';
+        const uri: string = sp.url.length > 0
+          ? ((this.cachedEmojiUris.get(sp.url) ?? '') || EchImageCache.peekMemoryUri(sp.url))
+          : '';
         const uni: string = LinuxDoEmojiCatalog.shortcodeToUnicode(sp.text);
         const isFailed: boolean = sp.url.length === 0 || this.failedEmojiUrls.has(sp.url);
         const fallback: string = uni.length > 0 ? uni : (isFailed ? sp.text : '\u3000');
@@ -1753,10 +1783,14 @@ export struct PostRichContent {
             })
             .textBackgroundStyle({ color: this.resolveSpanBgColor(sp), radius: 3 })
         }
-      }, (_sp: DisplayRichSpan, idx: number) =>
-        blockKey + '_' + idx.toString() + '_' + allImgs.length.toString() + '_' + this.searchKeyword +
-          '_' + this.emojiRefreshTick.toString() + '_' + this.revealedSpoilerKeys.length.toString() +
-          '_' + this.bodyFontFamily + '_' + this.bodyFontDeltaFp.toString())
+      }, (sp: DisplayRichSpan, idx: number) =>
+        blockKey + '_' + idx.toString() + '_' + sp.kind + '_' +
+          (sp.kind === 'emoji'
+            ? (sp.emojiUri + '|' + sp.emojiFallback)
+            : (sp.kind === 'spoiler'
+              ? (sp.spoilerRevealed ? '1' : '0')
+              : (this.searchKeyword.length > 0 ? (sp.text.length.toString() + ':' + this.searchKeyword) : ''))) +
+          '_' + (sp.matched ? 'm' : '') + '_' + this.bodyFontFamily + '_' + this.bodyFontDeltaFp.toString())
     }
     .fontFamily(this.bodyFontFamily.length > 0 ? this.bodyFontFamily : 'HarmonyOS Sans')
     .lineHeight(this.effLineHeight(lineHeightVp))
@@ -2061,100 +2095,139 @@ export struct PostRichContent {
     return colIdx < row.length ? row[colIdx] : [];
   }
 
+  private visibleTableRowsRich(block: RichBlockNode, key: string): Array<Array<RichInlineSpan[]>> {
+    if (block.tableRowsRich.length <= PostRichContent.INITIAL_TABLE_ROW_CAP || this.expandedTableKeys.includes(key)) {
+      return block.tableRowsRich;
+    }
+    return block.tableRowsRich.slice(0, PostRichContent.INITIAL_TABLE_ROW_CAP);
+  }
+
+  private visibleTableRowsPlain(block: RichBlockNode, key: string): string[][] {
+    if (block.tableRows.length <= PostRichContent.INITIAL_TABLE_ROW_CAP || this.expandedTableKeys.includes(key)) {
+      return block.tableRows;
+    }
+    return block.tableRows.slice(0, PostRichContent.INITIAL_TABLE_ROW_CAP);
+  }
+
+  private totalTableRowCount(block: RichBlockNode): number {
+    return block.tableRowsRich.length > 0 ? block.tableRowsRich.length : block.tableRows.length;
+  }
+
   @Builder
   private renderTableBlock(block: RichBlockNode, key: string, allImgs: RichImageItem[]) {
-    Scroll() {
-      Column() {
-        if (block.tableHeaderRich.length > 0) {
-          Flex({ direction: FlexDirection.Row, alignItems: ItemAlign.Stretch }) {
-            ForEach(block.tableHeaderRich, (thSpans: RichInlineSpan[], ti: number) => {
-              Column({ space: 4 }) {
-                if (this.tableHeaderCellBlocks(block, ti).length > 0) {
-                  ForEach(this.tableHeaderCellBlocks(block, ti), (nested: RichBlockNode, nbi: number) => {
-                    this.renderLeafBlock(nested, key + '_thb_' + ti.toString() + '_' + nbi.toString(), allImgs, this.palette.inkPrimary, true)
-                  }, (_nb: RichBlockNode, nbi: number) => key + '_thb_' + ti.toString() + '_' + nbi.toString())
-                } else {
-                  this.renderRichInlineContent(thSpans, 12.5 * this.fontScale, 19 * this.fontScale, this.palette.inkPrimary, allImgs, key + '_thr_' + ti.toString(), true, false, true)
-                }
-              }
-              .width(160)
-              .padding(8)
-              .alignItems(HorizontalAlign.Start)
-              .border({ width: { left: ti > 0 ? 0.5 : 0 }, color: this.palette.hairline })
-            }, (_th: RichInlineSpan[], ti: number) => key + '_thr_' + ti.toString())
-          }
-          .backgroundColor(this.palette.subtleSurface)
-          .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
-        } else if (block.tableHeaders.length > 0) {
-          Flex({ direction: FlexDirection.Row, alignItems: ItemAlign.Stretch }) {
-            ForEach(block.tableHeaders, (th: string, ti: number) => {
-              Column() {
-                Text(th)
-                  .fontSize(12.5 * this.fontScale)
-                  .fontWeight(600)
-                  .fontColor(this.palette.inkPrimary)
-              }
-              .width(160)
-              .padding(8)
-              .alignItems(HorizontalAlign.Start)
-              .border({ width: { left: ti > 0 ? 0.5 : 0 }, color: this.palette.hairline })
-            }, (_th: string, ti: number) => key + '_th_' + ti.toString())
-          }
-          .backgroundColor(this.palette.subtleSurface)
-          .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
-        }
-
-        if (block.tableRowsRich.length > 0) {
-          ForEach(block.tableRowsRich, (tr: Array<RichInlineSpan[]>, ri: number) => {
+    Column({ space: 6 }) {
+      Scroll() {
+        Column() {
+          if (block.tableHeaderRich.length > 0) {
             Flex({ direction: FlexDirection.Row, alignItems: ItemAlign.Stretch }) {
-              ForEach(tr, (tdSpans: RichInlineSpan[], ci: number) => {
+              ForEach(block.tableHeaderRich, (thSpans: RichInlineSpan[], ti: number) => {
                 Column({ space: 4 }) {
-                  if (this.tableBodyCellBlocks(block, ri, ci).length > 0) {
-                    ForEach(this.tableBodyCellBlocks(block, ri, ci), (nested: RichBlockNode, nbi: number) => {
-                      this.renderLeafBlock(nested, key + '_tdb_' + ri.toString() + '_' + ci.toString() + '_' + nbi.toString(), allImgs, this.palette.inkBody, true)
-                    }, (_nb: RichBlockNode, nbi: number) => key + '_tdb_' + ri.toString() + '_' + ci.toString() + '_' + nbi.toString())
+                  if (this.tableHeaderCellBlocks(block, ti).length > 0) {
+                    ForEach(this.tableHeaderCellBlocks(block, ti), (nested: RichBlockNode, nbi: number) => {
+                      this.renderLeafBlock(nested, key + '_thb_' + ti.toString() + '_' + nbi.toString(), allImgs, this.palette.inkPrimary, true)
+                    }, (_nb: RichBlockNode, nbi: number) => key + '_thb_' + ti.toString() + '_' + nbi.toString())
                   } else {
-                    this.renderRichInlineContent(tdSpans, 12.5 * this.fontScale, 19 * this.fontScale, this.palette.inkBody, allImgs, key + '_tdr_' + ri.toString() + '_' + ci.toString(), false, false, true)
+                    this.renderRichInlineContent(thSpans, 12.5 * this.fontScale, 19 * this.fontScale, this.palette.inkPrimary, allImgs, key + '_thr_' + ti.toString(), true, false, true)
                   }
                 }
                 .width(160)
                 .padding(8)
                 .alignItems(HorizontalAlign.Start)
-                .border({ width: { left: ci > 0 ? 0.5 : 0 }, color: this.palette.hairline })
-              }, (_td: RichInlineSpan[], ci: number) => key + '_tdr_' + ri.toString() + '_' + ci.toString())
+                .border({ width: { left: ti > 0 ? 0.5 : 0 }, color: this.palette.hairline })
+              }, (_th: RichInlineSpan[], ti: number) => key + '_thr_' + ti.toString())
             }
-            .backgroundColor(this.palette.cardSurface)
-            .border({ width: { bottom: ri < block.tableRowsRich.length - 1 ? 0.5 : 0 }, color: this.palette.hairline })
-          }, (_tr: Array<RichInlineSpan[]>, ri: number) => key + '_trr_' + ri.toString())
-        } else {
-          ForEach(block.tableRows, (tr: string[], ri: number) => {
+            .backgroundColor(this.palette.subtleSurface)
+            .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
+          } else if (block.tableHeaders.length > 0) {
             Flex({ direction: FlexDirection.Row, alignItems: ItemAlign.Stretch }) {
-              ForEach(tr, (td: string, ci: number) => {
+              ForEach(block.tableHeaders, (th: string, ti: number) => {
                 Column() {
-                  Text(td)
+                  Text(th)
                     .fontSize(12.5 * this.fontScale)
-                    .fontColor(this.palette.inkBody)
+                    .fontWeight(600)
+                    .fontColor(this.palette.inkPrimary)
                 }
                 .width(160)
                 .padding(8)
                 .alignItems(HorizontalAlign.Start)
-                .border({ width: { left: ci > 0 ? 0.5 : 0 }, color: this.palette.hairline })
-              }, (_td: string, ci: number) => key + '_td_' + ri.toString() + '_' + ci.toString())
+                .border({ width: { left: ti > 0 ? 0.5 : 0 }, color: this.palette.hairline })
+              }, (_th: string, ti: number) => key + '_th_' + ti.toString())
             }
-            .backgroundColor(this.palette.cardSurface)
-            .border({ width: { bottom: ri < block.tableRows.length - 1 ? 0.5 : 0 }, color: this.palette.hairline })
-          }, (_tr: string[], ri: number) => key + '_tr_' + ri.toString())
+            .backgroundColor(this.palette.subtleSurface)
+            .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
+          }
+
+          if (block.tableRowsRich.length > 0) {
+            ForEach(this.visibleTableRowsRich(block, key), (tr: Array<RichInlineSpan[]>, ri: number) => {
+              Flex({ direction: FlexDirection.Row, alignItems: ItemAlign.Stretch }) {
+                ForEach(tr, (tdSpans: RichInlineSpan[], ci: number) => {
+                  Column({ space: 4 }) {
+                    if (this.tableBodyCellBlocks(block, ri, ci).length > 0) {
+                      ForEach(this.tableBodyCellBlocks(block, ri, ci), (nested: RichBlockNode, nbi: number) => {
+                        this.renderLeafBlock(nested, key + '_tdb_' + ri.toString() + '_' + ci.toString() + '_' + nbi.toString(), allImgs, this.palette.inkBody, true)
+                      }, (_nb: RichBlockNode, nbi: number) => key + '_tdb_' + ri.toString() + '_' + ci.toString() + '_' + nbi.toString())
+                    } else {
+                      this.renderRichInlineContent(tdSpans, 12.5 * this.fontScale, 19 * this.fontScale, this.palette.inkBody, allImgs, key + '_tdr_' + ri.toString() + '_' + ci.toString(), false, false, true)
+                    }
+                  }
+                  .width(160)
+                  .padding(8)
+                  .alignItems(HorizontalAlign.Start)
+                  .border({ width: { left: ci > 0 ? 0.5 : 0 }, color: this.palette.hairline })
+                }, (_td: RichInlineSpan[], ci: number) => key + '_tdr_' + ri.toString() + '_' + ci.toString())
+              }
+              .backgroundColor(this.palette.cardSurface)
+              .border({ width: { bottom: ri < this.visibleTableRowsRich(block, key).length - 1 ? 0.5 : 0 }, color: this.palette.hairline })
+            }, (_tr: Array<RichInlineSpan[]>, ri: number) => key + '_trr_' + ri.toString())
+          } else {
+            ForEach(this.visibleTableRowsPlain(block, key), (tr: string[], ri: number) => {
+              Flex({ direction: FlexDirection.Row, alignItems: ItemAlign.Stretch }) {
+                ForEach(tr, (td: string, ci: number) => {
+                  Column() {
+                    Text(td)
+                      .fontSize(12.5 * this.fontScale)
+                      .fontColor(this.palette.inkBody)
+                  }
+                  .width(160)
+                  .padding(8)
+                  .alignItems(HorizontalAlign.Start)
+                  .border({ width: { left: ci > 0 ? 0.5 : 0 }, color: this.palette.hairline })
+                }, (_td: string, ci: number) => key + '_td_' + ri.toString() + '_' + ci.toString())
+              }
+              .backgroundColor(this.palette.cardSurface)
+              .border({ width: { bottom: ri < this.visibleTableRowsPlain(block, key).length - 1 ? 0.5 : 0 }, color: this.palette.hairline })
+            }, (_tr: string[], ri: number) => key + '_tr_' + ri.toString())
+          }
         }
+        .border({ width: 0.5, color: this.palette.hairline })
+        .borderRadius(8)
+        .clip(true)
       }
-      .border({ width: 0.5, color: this.palette.hairline })
-      .borderRadius(8)
-      .clip(true)
+      .scrollable(ScrollDirection.Horizontal)
+      .friction(HARMONY_LIST_FRICTION)
+      .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
+      .edgeEffect(EdgeEffect.Spring)
+      .width('100%')
+
+      if (this.totalTableRowCount(block) > PostRichContent.INITIAL_TABLE_ROW_CAP) {
+        Text(
+          this.expandedTableKeys.includes(key)
+            ? '收起表格'
+            : ('展开全部 ' + this.totalTableRowCount(block).toString() + ' 行表格')
+        )
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.activeChipText)
+          .padding({ left: 12, right: 12, top: 5, bottom: 5 })
+          .borderRadius(999)
+          .backgroundColor(this.palette.activeChipBg)
+          .onClick(() => {
+            this.toggleTableExpanded(key);
+          })
+      }
     }
-    .scrollable(ScrollDirection.Horizontal)
-    .friction(HARMONY_LIST_FRICTION)
-    .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
-    .edgeEffect(EdgeEffect.Spring)
     .width('100%')
+    .alignItems(HorizontalAlign.Start)
   }
 
   @Builder
@@ -2471,7 +2544,7 @@ export struct PostRichContent {
         }
         .width('100%')
         .onClick(() => {
-          this.toggleDetails(key);
+          this.toggleDetails(key, block.innerBlocks);
         })
 
         if (this.expandedDetailsKeys.includes(key)) {
@@ -2490,7 +2563,7 @@ export struct PostRichContent {
           .fontWeight(600)
           .fontColor(this.palette.brandGold)
           .onClick(() => {
-            this.toggleSpoilerBlock(key);
+            this.toggleSpoilerBlock(key, block.innerBlocks);
           })
         if (this.revealedSpoilerBlockKeys.includes(key)) {
           this.renderNestedBlockList(block.innerBlocks, key + '_ns', allImgs, bodyColor, inQuote)
@@ -2536,6 +2609,7 @@ export struct PostRichContent {
     if (cached !== undefined) {
       this.memoSourceKey = cacheKey;
       this.memoBlocks = cached.blocks;
+      this.memoTopLevelRuns = cached.topLevelRuns;
       this.memoGalleryImages = cached.galleryImages;
       this.memoFootnotes = cached.footnotes;
       return cached.blocks;
@@ -2557,18 +2631,25 @@ export struct PostRichContent {
         parsed = [fbNode];
       }
     }
+    const topRuns: RichSelectableRun[] = groupBlocksForContinuousSelection(parsed, false);
     const gallery: RichImageItem[] = extractAllGalleryImages(parsed);
     const footnotes: Map<string, FootnoteDefinition> = this.cookedHtml.trim().length > 0
       ? extractFootnotesFromHtml(this.cookedHtml)
       : new Map<string, FootnoteDefinition>();
     this.memoSourceKey = cacheKey;
     this.memoBlocks = parsed;
+    this.memoTopLevelRuns = topRuns;
     this.memoGalleryImages = gallery;
     this.memoFootnotes = footnotes;
     if (rawSource.length > 0) {
-      ParsedRichContentCache.put(cacheKey, new CachedParsedRichEntry(parsed, gallery, footnotes));
+      ParsedRichContentCache.put(cacheKey, new CachedParsedRichEntry(parsed, topRuns, gallery, footnotes));
     }
     return parsed;
+  }
+
+  private computeTopLevelRuns(): RichSelectableRun[] {
+    this.computeRichBlocks();
+    return this.memoTopLevelRuns;
   }
 
   private computeAllGalleryImages(): RichImageItem[] {
@@ -2776,7 +2857,7 @@ export struct PostRichContent {
         }
         .width('100%')
         .onClick(() => {
-          this.toggleDetails('d_' + idx.toString());
+          this.toggleDetails('d_' + idx.toString(), block.innerBlocks);
         })
 
         if (this.expandedDetailsKeys.includes('d_' + idx.toString())) {
@@ -2815,7 +2896,7 @@ export struct PostRichContent {
         .width('100%')
         .alignItems(VerticalAlign.Center)
         .onClick(() => {
-          this.toggleSpoilerBlock('sb_' + idx.toString());
+          this.toggleSpoilerBlock('sb_' + idx.toString(), block.innerBlocks);
         })
 
         if (this.revealedSpoilerBlockKeys.includes('sb_' + idx.toString())) {
@@ -2904,7 +2985,7 @@ export struct PostRichContent {
   @Builder
   private renderRichRoot() {
     Column({ space: 9 }) {
-      ForEach(groupBlocksForContinuousSelection(this.computeRichBlocks(), false), (run: RichSelectableRun) => {
+      ForEach(this.computeTopLevelRuns(), (run: RichSelectableRun) => {
         if (run.isMergedText) {
           this.renderSpanText(
             run.mergedSpans,

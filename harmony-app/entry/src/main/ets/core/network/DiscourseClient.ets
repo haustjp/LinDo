@@ -66,6 +66,7 @@ import {
   UserActivityRow
 } from '../model/LinuxDoModels';
 import { ArkWebApiBridge } from './ArkWebApiBridge';
+import { HarmonyMessageBusClient } from './HarmonyMessageBusClient';
 import { NetworkPolicyEngine } from './NetworkPolicyEngine';
 import {
   BridgeHttpResponse,
@@ -3039,6 +3040,23 @@ export class DiscourseClient {
     return ChatRuntimeStore.getOwner() === username.trim().toLowerCase() ? ChatRuntimeStore.hasUnreadDirect() : null;
   }
 
+  static async pollDirectChatUnreadBackground(
+    userId: number,
+    username: string = ''
+  ): Promise<'ok' | 'deferred' | 'failed'> {
+    if (userId <= 0 || DiscourseClient.isDirectChatSnapshotLocallyDeferred()) {
+      return 'deferred';
+    }
+    const result: ApiResult<DirectChatSnapshot> = await DiscourseClient.fetchDirectChatSnapshot(userId, username, false);
+    if (result.ok && result.data !== null) {
+      return 'ok';
+    }
+    if (result.localCooldown) {
+      return 'deferred';
+    }
+    return 'failed';
+  }
+
   static isDirectChatSnapshotLocallyDeferred(nowMs: number = Date.now()): boolean {
     return DiscourseClient.getServerRateLimitUntilMs() > nowMs ||
       NetworkPolicyEngine.shouldBlockBackgroundForRateLimit(nowMs) ||
@@ -3078,7 +3096,7 @@ export class DiscourseClient {
       return new ApiResult<DirectChatSnapshot>(false, null, 401, '请先登录后使用聊天', false, true);
     }
     if (!interactive && DiscourseClient.isDirectChatSnapshotLocallyDeferred()) {
-      return new ApiResult<DirectChatSnapshot>(false, null, 429, '请求较频繁，请稍后再试');
+      return new ApiResult<DirectChatSnapshot>(false, null, 503, '后台连接暂缓，稍后自动恢复', false, false, true);
     }
     const startGen: number = ArkWebApiBridge.shared().getSessionGen();
     const params: Record<string, Object> = {};
@@ -3088,6 +3106,9 @@ export class DiscourseClient {
       return new ApiResult<DirectChatSnapshot>(false, null, 401, '账号已切换', false, true);
     }
     if (!res.ok) {
+      if (res.localCooldown === true) {
+        return new ApiResult<DirectChatSnapshot>(false, null, res.status, res.errorMessageZh, false, false, true);
+      }
       if (res.isChallenge) {
         return new ApiResult<DirectChatSnapshot>(false, null, res.status, '需要完成站点验证后重新加载', true, false);
       }
@@ -3123,6 +3144,7 @@ export class DiscourseClient {
     if (username.trim().length > 0) {
       ChatRuntimeStore.applySnapshot(username, snapshot);
     }
+    HarmonyMessageBusClient.shared().syncChatChannelCursors(snapshot.cursors);
     return new ApiResult<DirectChatSnapshot>(true, snapshot, res.status);
   }
 

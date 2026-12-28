@@ -581,8 +581,14 @@ def main() -> int:
     generate_launcher_icons()
     entry_dark_media = ENTRY_MEDIA.parent.parent / "dark/media"
     entry_dark_media.mkdir(parents=True, exist_ok=True)
-    resize_png(BRAND_V5_DIR / "desktop/macos/emblem-ceramic-1024.png", ENTRY_MEDIA / "startIcon.png", 512)
-    resize_png(BRAND_V5_DIR / "desktop/macos/emblem-amber-1024.png", entry_dark_media / "startIcon.png", 512)
+    v5_light_start = BRAND_V5_DIR / "harmonyos/emblem-ceramic/start-icon-512.png"
+    v5_dark_start = BRAND_V5_DIR / "harmonyos/emblem-amber/start-icon-512.png"
+    if v5_light_start.is_file() and v5_dark_start.is_file():
+        shutil.copyfile(v5_light_start, ENTRY_MEDIA / "startIcon.png")
+        shutil.copyfile(v5_dark_start, entry_dark_media / "startIcon.png")
+    else:
+        resize_png(BRAND_V5_DIR / "desktop/macos/emblem-ceramic-1024.png", ENTRY_MEDIA / "startIcon.png", 512)
+        resize_png(BRAND_V5_DIR / "desktop/macos/emblem-amber-1024.png", entry_dark_media / "startIcon.png", 512)
 
     print(
         f"Generated LinDoIconCatalog.ets ({len(icons)} icons: {len(base_icons)}+{len(EXTRA_ICONS)} base + {len(badge_icons)} badges), "

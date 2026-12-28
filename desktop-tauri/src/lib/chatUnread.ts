@@ -199,6 +199,7 @@ export function useDirectChatUnread(
     let pendingInteractive = false;
     let failures = 0;
     let dirty = false;
+    let dirtyAllowHidden = false;
     let serverProtectedUntil = serverQuiet.current.owner === owner ? serverQuiet.current.until : 0;
     let nextAllowed = serverProtectedUntil;
     let protectedUntil = serverProtectedUntil;
@@ -211,20 +212,27 @@ export function useDirectChatUnread(
         ? CHAT_SNAPSHOT_INTERVAL_MS
         : CHAT_SNAPSHOT_LIVE_INTERVAL_MS;
     }
-    function schedule(delay = 300) {
+    function schedule(delay = 300, allowHidden = false) {
       clearTimeout(timer);
-      if (disposed || document.hidden) return;
-      if (reading) { dirty = true; return; }
+      if (disposed || (!allowHidden && document.hidden)) return;
+      if (reading) {
+        dirty = true;
+        if (allowHidden) dirtyAllowHidden = true;
+        return;
+      }
       const now = Date.now();
       scheduledAt = Math.max(now + delay, nextAllowed);
-      timer = setTimeout(() => void read(false), scheduledAt - now);
+      timer = setTimeout(() => void read(false, allowHidden), scheduledAt - now);
     }
-    async function read(interactive = false) {
+    async function read(interactive = false, allowHidden = false) {
       scheduledAt = Infinity;
-      if (disposed || document.hidden) return;
+      if (disposed || (!allowHidden && document.hidden)) return;
       if (reading) {
         if (interactive) pendingInteractive = true;
-        else dirty = true;
+        else {
+          dirty = true;
+          if (allowHidden) dirtyAllowHidden = true;
+        }
         return;
       }
       clearTimeout(timer);
@@ -232,7 +240,9 @@ export function useDirectChatUnread(
       reading = true;
       if (interactive) setLoadingOwner(owner);
       transportFailed = false;
+      const runDirtyHidden = dirtyAllowHidden;
       dirty = false;
+      dirtyAllowHidden = false;
       let cooldown = Math.min(60_000 * 2 ** Math.min(failures, 2), 180_000);
       let localDeferMs = 0;
       try {
@@ -272,7 +282,8 @@ export function useDirectChatUnread(
                   if (row) listener.handler(row, seq, previous);
                 }
               }
-              schedule();
+              const isHidden = typeof document !== "undefined" && document.hidden;
+              schedule(isHidden ? 800 : 300, true);
             }, cursor));
           }
         }
@@ -323,10 +334,11 @@ export function useDirectChatUnread(
           void read(true);
         } else if (localDeferMs > 0) {
           nextAllowed = Date.now() + localDeferMs;
-          schedule(localDeferMs);
+          schedule(localDeferMs, allowHidden || runDirtyHidden || dirtyAllowHidden);
         } else {
           nextAllowed = Date.now() + cooldown;
-          schedule(dirty ? 300 : effectiveSteadyIntervalMs());
+          const allowHiddenFollowup = dirty && dirtyAllowHidden;
+          schedule(dirty ? 300 : effectiveSteadyIntervalMs(), allowHiddenFollowup);
         }
       }
     }

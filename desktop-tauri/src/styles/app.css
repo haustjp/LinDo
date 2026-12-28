@@ -494,10 +494,10 @@ html.lindo-reduce-motion .lindo-avatar-halo {
   }
 }
 
-/* Skip layout/paint & GPU tile allocation for far-offscreen floors across all desktop platforms (macOS WKWebView, Windows WebView2, Linux WebKitGTK) */
+/* Stable floor article marker class (intentionally omits content-visibility: auto so macOS WKWebView
+   never drops/re-rasterizes floor tiles or flashes blank frames during fast up/down trackpad scrolling) */
 .lindo-offscreen-floor {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 220px;
+  overflow-anchor: auto;
 }
 
 /* Atomic zero-lag theme switch: suppresses per-element hover transitions (`transition-colors`, `.lindo-interactive`)
@@ -538,7 +538,6 @@ html.lindo-theme-switching *::after {
   overflow-y: auto;
   overscroll-behavior-y: auto;
   -webkit-overflow-scrolling: touch;
-  will-change: scroll-position;
 }
 
 .lindo-reader-scroll {
@@ -3189,8 +3188,6 @@ html.lindo-theme-lightweight :is(.lindo-feature-row,.lindo-feature-icon,.lindo-f
   max-height: 68px;
   overflow: hidden;
   contain: layout paint style;
-  content-visibility: auto;
-  contain-intrinsic-size: auto 36px;
   border-top: 0.5px solid var(--hairline-soft);
   color: var(--ink-tertiary);
   font-size: 12px;

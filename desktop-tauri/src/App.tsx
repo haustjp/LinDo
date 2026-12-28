@@ -248,9 +248,19 @@ export const App: React.FC = () => {
   const [discoverRefreshState, setDiscoverRefreshState] = useState({ loading: false, failed: false });
   const [messagesRefreshState, setMessagesRefreshState] = useState({ loading: false, failed: false });
   const unreadSyncInFlightRef = useRef(false);
+  const pendingForcedUnreadSyncRef = useRef(false);
   const lastUnreadSyncAtRef = useRef(0);
   const unreadSyncConsecutiveFailuresRef = useRef(0);
   const unreadSyncRetryAtRef = useRef(0);
+  const unreadSyncServerRetryAtRef = useRef(0);
+  const unreadSyncServerRetryOwnerRef = useRef("");
+  const lastMessageBusUserIdRef = useRef<number | null>(null);
+  const latestPushNotifRef = useRef<{
+    owner: string;
+    id: number;
+    actor: string;
+    title: string;
+  } | null>(null);
 
   // Layout & navigation
   const [currentTab, setCurrentTab] = useState<MainTab>("HOME");
@@ -566,7 +576,12 @@ export const App: React.FC = () => {
     title?: string;
     nonce: number;
   } | null>(null);
-  const [globalNotice, setGlobalNotice] = useState<string | null>(null);
+  const [globalNotice, setGlobalNoticeState] = useState<string | null>(null);
+  const [globalNoticeNonce, setGlobalNoticeNonce] = useState(0);
+  const setGlobalNotice = useCallback((next: React.SetStateAction<string | null>) => {
+    setGlobalNoticeState(next);
+    setGlobalNoticeNonce((n) => n + 1);
+  }, []);
   const [pendingReviewNotice, setPendingReviewNotice] = useState<{
     action: "NEW_TOPIC" | "REPLY";
   } | null>(null);
@@ -742,6 +757,8 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!isAuthorized || !currentUser?.username) {
       setRequestedMessagesSubTab(null);
+      latestPushNotifRef.current = null;
+      lastMessageBusUserIdRef.current = null;
       if (localNotifyOwnerRef.current) {
         localNotifyOwnerRef.current = "";
         void resetLocalNotificationState();
@@ -750,6 +767,13 @@ export const App: React.FC = () => {
     }
     if (!homeReady || switchingBusy) return;
     const owner = currentUser.username;
+    const ownerLower = owner.trim().toLowerCase();
+    if (
+      latestPushNotifRef.current &&
+      (latestPushNotifRef.current.owner !== ownerLower || notifications <= 0)
+    ) {
+      latestPushNotifRef.current = null;
+    }
     localNotifyOwnerRef.current = owner;
     const ctx = localNotifyContextRef.current;
     const activeSurface: "messages_notifications" | "messages_pm" | "messages_chat" | "other" =
@@ -760,7 +784,17 @@ export const App: React.FC = () => {
           : ctx.messagesActiveSubTab === "PM"
             ? "messages_pm"
             : "messages_notifications";
-    const latestNotif = notifications > 0 ? getLatestCachedUnreadNotification() : null;
+    const cachedNotif = notifications > 0 ? getLatestCachedUnreadNotification() : null;
+    const pushNotif =
+      notifications > 0 && latestPushNotifRef.current?.owner === ownerLower
+        ? latestPushNotifRef.current
+        : null;
+    const latestNotif =
+      cachedNotif && pushNotif
+        ? pushNotif.id > cachedNotif.id
+          ? pushNotif
+          : cachedNotif
+        : cachedNotif ?? pushNotif;
     void evaluateAndNotifyMessages({
       owner,
       notifications,
@@ -1098,9 +1132,11 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (!globalNotice) return;
-    const t = setTimeout(() => setGlobalNotice(null), 3200);
+    const durationMs =
+      globalNotice.startsWith("已复制") || globalNotice.startsWith("已保存") ? 2200 : 3200;
+    const t = setTimeout(() => setGlobalNoticeState(null), durationMs);
     return () => clearTimeout(t);
-  }, [globalNotice]);
+  }, [globalNotice, globalNoticeNonce]);
 
   const browserLoginUntil = useRef(0);
   const initialSessionSyncedAccountRef = useRef<string | null>(null);
@@ -3150,40 +3186,78 @@ export const App: React.FC = () => {
       const owner = messageSyncOwner.current;
       if (!owner || !inMainApp || !feedPollCtxRef.current.isAuthorized) return;
       if (!opts?.allowHidden && typeof document !== "undefined" && document.hidden) return;
-      if (unreadSyncInFlightRef.current) return;
+      if (unreadSyncInFlightRef.current) {
+        if (opts?.force) {
+          pendingForcedUnreadSyncRef.current = true;
+        }
+        return;
+      }
       const minIntervalMs = opts?.minIntervalMs ?? DESKTOP_UNREAD_FOCUS_MIN_INTERVAL_MS;
       const now = Date.now();
-      if (unreadSyncRetryAtRef.current > now) {
+      if (unreadSyncServerRetryAtRef.current > now) {
+        return;
+      }
+      if (!opts?.force && unreadSyncRetryAtRef.current > now) {
         return;
       }
       if (!opts?.force && lastUnreadSyncAtRef.current > 0 && now - lastUnreadSyncAtRef.current < minIntervalMs) {
         return;
       }
       unreadSyncInFlightRef.current = true;
+      let syncSucceeded = false;
       try {
         const prevUnread = getForumBadges().notifications;
         const me = await refreshCurrentUserSession(() => owner === messageSyncOwner.current);
         if (owner !== messageSyncOwner.current) return;
+        syncSucceeded = true;
         lastUnreadSyncAtRef.current = Date.now();
         unreadSyncConsecutiveFailuresRef.current = 0;
         unreadSyncRetryAtRef.current = 0;
+        unreadSyncServerRetryAtRef.current = 0;
         if (me.profile) {
           signalUnreadNotificationsRefresh(prevUnread, getForumBadges().notifications);
         }
       } catch (err) {
         if (owner !== messageSyncOwner.current) return;
         const failedAt = Date.now();
-        lastUnreadSyncAtRef.current = failedAt;
-        const failures = Math.min(unreadSyncConsecutiveFailuresRef.current + 1, 4);
-        unreadSyncConsecutiveFailuresRef.current = failures;
-        const expBackoff = Math.min(
-          DESKTOP_UNREAD_BACKOFF_MAX_MS,
-          DESKTOP_UNREAD_BACKOFF_BASE_MS * 2 ** (failures - 1)
-        );
-        const serverRetryMs = err instanceof SiteError && err.retryAfterMs > 0 ? err.retryAfterMs : 0;
-        unreadSyncRetryAtRef.current = failedAt + Math.max(expBackoff, serverRetryMs);
+        if (err instanceof SiteError && err.isLocalCooldown) {
+          // Local post-verify quiet window or passive bridge deferral is NOT a server error:
+          // reschedule calmly right after the local window instead of locking out for 60-300s.
+          const localDeferMs = Math.min(Math.max(err.localCooldownMs || 3_000, 1_500), 31_000) + 200;
+          unreadSyncRetryAtRef.current = failedAt + localDeferMs;
+          unreadSyncServerRetryAtRef.current = 0;
+        } else {
+          lastUnreadSyncAtRef.current = failedAt;
+          const failures = Math.min(unreadSyncConsecutiveFailuresRef.current + 1, 4);
+          unreadSyncConsecutiveFailuresRef.current = failures;
+          const expBackoff = Math.min(
+            DESKTOP_UNREAD_BACKOFF_MAX_MS,
+            DESKTOP_UNREAD_BACKOFF_BASE_MS * 2 ** (failures - 1)
+          );
+          const serverRetryMs = err instanceof SiteError && err.retryAfterMs > 0 ? err.retryAfterMs : 0;
+          const retryUntil = failedAt + Math.max(expBackoff, serverRetryMs);
+          unreadSyncRetryAtRef.current = retryUntil;
+          if (
+            err instanceof SiteError &&
+            (err.status === 429 || err.retryAfterMs > 0 || err.isChallenge429)
+          ) {
+            unreadSyncServerRetryAtRef.current = retryUntil;
+          }
+        }
       } finally {
         unreadSyncInFlightRef.current = false;
+        if (pendingForcedUnreadSyncRef.current) {
+          pendingForcedUnreadSyncRef.current = false;
+          const nowAfter = Date.now();
+          if (
+            syncSucceeded &&
+            owner === messageSyncOwner.current &&
+            unreadSyncRetryAtRef.current <= nowAfter &&
+            unreadSyncServerRetryAtRef.current <= nowAfter
+          ) {
+            void syncUnreadNotificationsSilently({ force: true, allowHidden: true });
+          }
+        }
       }
     },
     [inMainApp, signalUnreadNotificationsRefresh]
@@ -3196,8 +3270,13 @@ export const App: React.FC = () => {
   // - 1.5s-deferred window focus/visibility check (10s dedupe) to catch fresh messages promptly without bursts
   useEffect(() => {
     if (!inMainApp || !isAuthorized || !homeReady) return;
+    const ownerNorm = (currentUser?.username || "").trim().toLowerCase();
     unreadSyncConsecutiveFailuresRef.current = 0;
     unreadSyncRetryAtRef.current = 0;
+    if (unreadSyncServerRetryOwnerRef.current !== ownerNorm) {
+      unreadSyncServerRetryOwnerRef.current = ownerNorm;
+      unreadSyncServerRetryAtRef.current = 0;
+    }
     let focusDelayTimer: ReturnType<typeof setTimeout> | null = null;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
@@ -3247,10 +3326,56 @@ export const App: React.FC = () => {
   // Disciplined Discourse MessageBus live subscription for near-real-time notifications & active topic updates
   useEffect(() => {
     if (!inMainApp || !isAuthorized || !homeReady || !currentUser?.userId) return;
-    discourseMessageBus.resetForSession();
+    if (lastMessageBusUserIdRef.current !== currentUser.userId) {
+      lastMessageBusUserIdRef.current = currentUser.userId;
+      discourseMessageBus.resetForSession();
+    }
+    const ownerLower = (currentUser.username || "").trim().toLowerCase();
     const unsubNotif = discourseMessageBus.subscribe(
       `/notification/${currentUser.userId}`,
-      () => {
+      (payload: any) => {
+        const rawLast = payload?.last_notification?.notification ?? payload?.last_notification;
+        if (rawLast && typeof rawLast === "object") {
+          const nId = Number(rawLast.id ?? 0);
+          if (rawLast.read === true) {
+            if (
+              latestPushNotifRef.current?.owner === ownerLower &&
+              latestPushNotifRef.current.id === nId
+            ) {
+              latestPushNotifRef.current = null;
+            }
+          } else if (rawLast.read === false && Number.isSafeInteger(nId) && nId > 0 && ownerLower) {
+            const nType = Number(rawLast.notification_type ?? 0);
+            const isPmRow =
+              rawLast.is_private_message === true ||
+              rawLast.topic_archetype === "private_message" ||
+              nType === 6 ||
+              nType === 7;
+            const cur = latestPushNotifRef.current;
+            if (!isPmRow && (!cur || cur.owner !== ownerLower || nId >= cur.id)) {
+              const decodePlain = (s: string) =>
+                s
+                  .replace(/<[^>]+>/g, "")
+                  .replace(/&quot;/g, '"')
+                  .replace(/&#34;/g, '"')
+                  .replace(/&apos;/g, "'")
+                  .replace(/&#39;/g, "'")
+                  .replace(/&#x27;/gi, "'")
+                  .replace(/&lt;/g, "<")
+                  .replace(/&gt;/g, ">")
+                  .replace(/&amp;/g, "&")
+                  .trim();
+              const d = rawLast.data && typeof rawLast.data === "object" ? rawLast.data : {};
+              const actor = String(
+                d.display_username || d.original_username || rawLast.acting_user_name || ""
+              ).trim();
+              const plainTopic = decodePlain(String(d.topic_title || ""));
+              const plainFancy = decodePlain(String(rawLast.fancy_title || ""));
+              const title = plainTopic || plainFancy;
+              latestPushNotifRef.current = { owner: ownerLower, id: nId, actor, title };
+            }
+          }
+        }
         // Push totals can describe a read we have already applied locally.
         invalidateNotificationShortCache();
         void syncUnreadNotificationsSilently({ force: true, allowHidden: true });
@@ -3259,7 +3384,7 @@ export const App: React.FC = () => {
     return () => {
       unsubNotif();
     };
-  }, [inMainApp, isAuthorized, homeReady, currentUser?.userId, syncUnreadNotificationsSilently]);
+  }, [inMainApp, isAuthorized, homeReady, currentUser?.userId, currentUser?.username, syncUnreadNotificationsSilently]);
 
   // Leave the first seconds after resume to visible reads. A simultaneous
   // interval or HOME event goes through the same freshness and retry checks.
@@ -4082,12 +4207,6 @@ export const App: React.FC = () => {
     [updatePreferences]
   );
 
-  const handleSwitchToSmartAutoAndBrowserAuth = useCallback(async () => {
-    updatePreferences({ ...preferencesRef.current, echRoutingMode: "smart_auto" });
-    setGlobalNotice("已切换至代理优先，正在打开浏览器授权…");
-    await handleBrowserOneClickAuth();
-  }, [updatePreferences, handleBrowserOneClickAuth]);
-
   const handleSelectAppIcon = useCallback(
     async (nextIconKey: string) => {
       const normalized = normalizeDesktopAppIcon(nextIconKey);
@@ -4807,10 +4926,8 @@ export const App: React.FC = () => {
           isMacos={platform === "macos"}
           statusMessage={authStatusHint}
           hasSavedAccounts={savedAccounts.length > 0}
-          echRoutingMode={preferences.echRoutingMode}
           onPrimaryWebLogin={handlePrimaryWebLogin}
           onBrowserOneClickAuth={handleBrowserOneClickAuth}
-          onSwitchToSmartAutoAndBrowserAuth={() => void handleSwitchToSmartAutoAndBrowserAuth()}
           onOpenQrLogin={openQrLoginRedeem}
           onOpenSavedAccounts={openAccountManagement}
           onGuestBrowse={(saved) => {
@@ -6177,10 +6294,8 @@ export const App: React.FC = () => {
           subtitle={guestPrompt.subtitle}
           dismissLabel={isAuthorized ? "稍后再说" : undefined}
           hasSavedAccounts={savedAccounts.length > 0}
-          echRoutingMode={preferences.echRoutingMode}
           onPrimaryWebLogin={handlePrimaryWebLogin}
           onBrowserOneClickAuth={handleBrowserOneClickAuth}
-          onSwitchToSmartAutoAndBrowserAuth={() => void handleSwitchToSmartAutoAndBrowserAuth()}
           onOpenQrLogin={openQrLoginRedeem}
           onOpenSavedAccounts={savedAccounts.length > 0 ? openAccountManagement : undefined}
           onDismiss={() => {guestTarget.current=undefined; setGuestPrompt(null);}}
@@ -6196,11 +6311,9 @@ export const App: React.FC = () => {
           savedAccounts={savedAccounts}
           statusHint={authStatusHint}
           initialAdding={authModalStartAdding}
-          echRoutingMode={preferences.echRoutingMode}
           onWebLogin={handlePrimaryWebLogin}
           onAddAccountWebLogin={handleAddAccountWebLogin}
           onBrowserOneClick={handleBrowserOneClickAuth}
-          onSwitchToSmartAutoAndBrowserAuth={() => void handleSwitchToSmartAutoAndBrowserAuth()}
           onOpenQrLogin={openQrLoginRedeem}
           onOpenQrGenerate={
             isAuthorized
@@ -6375,6 +6488,7 @@ export const App: React.FC = () => {
             setInspectedUsername(null);
             requestGuestLogin(title, subtitle, target);
           }}
+          onNotify={(msg) => setGlobalNotice(msg)}
           onClose={() => setInspectedUsername(null)}
         />
       )}

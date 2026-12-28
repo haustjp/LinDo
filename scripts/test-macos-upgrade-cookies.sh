@@ -24,7 +24,7 @@ trap cleanup EXIT
 xcrun clang -fobjc-arc -Wno-deprecated-declarations -Wno-nullability-completeness \
   scripts/fixtures/macos/upgrade-cookies.m \
   -framework Cocoa -framework WebKit -framework Security -framework Network -framework CFNetwork \
-  -framework SystemConfiguration -o "$fixture"
+  -framework SystemConfiguration -framework UserNotifications -o "$fixture"
 for phase in seed upgrade restart account; do
   "$fixture" "$profile" "$phase"
 done

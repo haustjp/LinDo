@@ -338,6 +338,7 @@ async function runMacOsWkWebViewTurnstileTest(edgeOrigin) {
       "-framework", "Network",
       "-framework", "CFNetwork",
       "-framework", "SystemConfiguration",
+      "-framework", "UserNotifications",
       "-o", binPath,
     ]);
     const { stdout } = await execFileAsync(binPath, [`${edgeOrigin}/__turnstile_subframes__`], {

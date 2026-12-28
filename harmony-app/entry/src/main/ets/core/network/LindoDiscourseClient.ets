@@ -53,6 +53,7 @@ export interface DiscourseCallResult {
   retryable: boolean;
   isChallenge: boolean;
   isUnauthenticated: boolean;
+  localCooldown?: boolean;
   rateLimitedMs?: number;
 }
 
@@ -877,6 +878,7 @@ export class LindoDiscourseClient {
       retryable: readBool(err, 'retryable', false),
       isChallenge: readBool(err, 'isChallenge', false),
       isUnauthenticated: readBool(err, 'isUnauthenticated', false),
+      localCooldown: readBool(err, 'localCooldown', false),
       rateLimitedMs: rateLimitedRaw > 0 ? rateLimitedRaw : undefined,
     };
   }

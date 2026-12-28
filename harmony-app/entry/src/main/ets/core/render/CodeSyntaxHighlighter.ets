@@ -91,9 +91,30 @@ const DASH_COMMENT_LANGS: Set<string> = new Set<string>(['sql', 'lua', 'haskell'
  * 120Hz 安全零依赖代码语法高亮分词器（1:1 对齐 Android `CodeSyntaxHighlighter.kt`）。
  */
 export class CodeSyntaxHighlighter {
-  static readonly MAX_HIGHLIGHT_CHARS: number = 20000;
+  static readonly MAX_HIGHLIGHT_CHARS: number = 14000;
+  static readonly MAX_HIGHLIGHT_SPANS: number = 480;
   private static readonly MAX_TOKEN_CACHE: number = 64;
   private static tokenCache: Map<string, HighlightSpan[]> = new Map<string, HighlightSpan[]>();
+
+  private static appendSpan(
+    out: HighlightSpan[],
+    text: string,
+    colorHex: string = '',
+    bold: boolean = false,
+    italic: boolean = false
+  ): void {
+    if (text.length === 0) {
+      return;
+    }
+    if (out.length > 0) {
+      const prev: HighlightSpan = out[out.length - 1];
+      if (prev.colorHex === colorHex && prev.bold === bold && prev.italic === italic) {
+        prev.text += text;
+        return;
+      }
+    }
+    out.push(new HighlightSpan(text, colorHex, bold, italic));
+  }
 
   private static fastCodeHash(raw: string): number {
     let h: number = 2166136261;
@@ -192,16 +213,20 @@ export class CodeSyntaxHighlighter {
     const spans: HighlightSpan[] = [];
     const lines: string[] = code.split('\n');
     for (let i = 0; i < lines.length; i++) {
+      if (spans.length >= CodeSyntaxHighlighter.MAX_HIGHLIGHT_SPANS - 1) {
+        CodeSyntaxHighlighter.appendSpan(spans, lines.slice(i).join('\n'));
+        break;
+      }
       const line: string = lines[i];
       const suffix: string = i < lines.length - 1 ? '\n' : '';
       if (line.startsWith('@@') || line.startsWith('diff ')) {
-        spans.push(new HighlightSpan(line + suffix, colors.diffMeta, true, false));
+        CodeSyntaxHighlighter.appendSpan(spans, line + suffix, colors.diffMeta, true, false);
       } else if (line.startsWith('+') && !line.startsWith('+++')) {
-        spans.push(new HighlightSpan(line + suffix, colors.diffAdd, false, false));
+        CodeSyntaxHighlighter.appendSpan(spans, line + suffix, colors.diffAdd, false, false);
       } else if (line.startsWith('-') && !line.startsWith('---')) {
-        spans.push(new HighlightSpan(line + suffix, colors.diffDel, false, false));
+        CodeSyntaxHighlighter.appendSpan(spans, line + suffix, colors.diffDel, false, false);
       } else {
-        spans.push(new HighlightSpan(line + suffix));
+        CodeSyntaxHighlighter.appendSpan(spans, line + suffix);
       }
     }
     return spans;
@@ -213,30 +238,33 @@ export class CodeSyntaxHighlighter {
     let cursor: number = 0;
     let m: RegExpExecArray | null = re.exec(code);
     while (m !== null) {
+      if (spans.length >= CodeSyntaxHighlighter.MAX_HIGHLIGHT_SPANS - 2) {
+        break;
+      }
       if (m.index > cursor) {
-        spans.push(new HighlightSpan(code.slice(cursor, m.index)));
+        CodeSyntaxHighlighter.appendSpan(spans, code.slice(cursor, m.index));
       }
       if (m[1] !== undefined) {
         const g1: string = m[1] ?? '';
-        spans.push(new HighlightSpan(g1, colors.prop, false, false));
+        CodeSyntaxHighlighter.appendSpan(spans, g1, colors.prop, false, false);
         cursor = m.index + g1.length;
         // preserve any whitespace between key and colon
         const fullEnd: number = m.index + m[0].length;
         if (fullEnd > cursor) {
-          spans.push(new HighlightSpan(code.slice(cursor, fullEnd)));
+          CodeSyntaxHighlighter.appendSpan(spans, code.slice(cursor, fullEnd));
           cursor = fullEnd;
         }
       } else if (m[2] !== undefined) {
-        spans.push(new HighlightSpan(m[2] ?? '', colors.str, false, false));
+        CodeSyntaxHighlighter.appendSpan(spans, m[2] ?? '', colors.str, false, false);
         cursor = m.index + m[0].length;
       } else if (m[3] !== undefined) {
-        spans.push(new HighlightSpan(m[3] ?? '', colors.literal, true, false));
+        CodeSyntaxHighlighter.appendSpan(spans, m[3] ?? '', colors.literal, true, false);
         cursor = m.index + m[0].length;
       } else if (m[4] !== undefined) {
-        spans.push(new HighlightSpan(m[4] ?? '', colors.num, false, false));
+        CodeSyntaxHighlighter.appendSpan(spans, m[4] ?? '', colors.num, false, false);
         cursor = m.index + m[0].length;
       } else {
-        spans.push(new HighlightSpan(m[0]));
+        CodeSyntaxHighlighter.appendSpan(spans, m[0]);
         cursor = m.index + m[0].length;
       }
       if (re.lastIndex === m.index) {
@@ -245,7 +273,7 @@ export class CodeSyntaxHighlighter {
       m = re.exec(code);
     }
     if (cursor < code.length) {
-      spans.push(new HighlightSpan(code.slice(cursor)));
+      CodeSyntaxHighlighter.appendSpan(spans, code.slice(cursor));
     }
     return spans;
   }
@@ -258,8 +286,11 @@ export class CodeSyntaxHighlighter {
     let cursor: number = 0;
     let m: RegExpExecArray | null = re.exec(code);
     while (m !== null) {
+      if (spans.length >= CodeSyntaxHighlighter.MAX_HIGHLIGHT_SPANS - 2) {
+        break;
+      }
       if (m.index > cursor) {
-        spans.push(new HighlightSpan(code.slice(cursor, m.index)));
+        CodeSyntaxHighlighter.appendSpan(spans, code.slice(cursor, m.index));
       }
       if (m[1] !== undefined) {
         const text: string = m[1] ?? '';
@@ -267,26 +298,26 @@ export class CodeSyntaxHighlighter {
           (text.startsWith('#') && allowHash) ||
           (text.startsWith('--') && allowDash);
         if (valid) {
-          spans.push(new HighlightSpan(text, colors.comment, false, true));
+          CodeSyntaxHighlighter.appendSpan(spans, text, colors.comment, false, true);
         } else {
-          spans.push(new HighlightSpan(text));
+          CodeSyntaxHighlighter.appendSpan(spans, text);
         }
       } else if (m[2] !== undefined) {
-        spans.push(new HighlightSpan(m[2] ?? '', colors.str, false, false));
+        CodeSyntaxHighlighter.appendSpan(spans, m[2] ?? '', colors.str, false, false);
       } else if (m[3] !== undefined) {
-        spans.push(new HighlightSpan(m[3] ?? '', colors.num, false, false));
+        CodeSyntaxHighlighter.appendSpan(spans, m[3] ?? '', colors.num, false, false);
       } else if (m[4] !== undefined) {
         const ident: string = m[4] ?? '';
         const word: string = ident.toLowerCase();
         if (COMMON_KEYWORDS.has(word)) {
-          spans.push(new HighlightSpan(ident, colors.keyword, true, false));
+          CodeSyntaxHighlighter.appendSpan(spans, ident, colors.keyword, true, false);
         } else if (COMMON_LITERALS.has(word)) {
-          spans.push(new HighlightSpan(ident, colors.literal, true, false));
+          CodeSyntaxHighlighter.appendSpan(spans, ident, colors.literal, true, false);
         } else {
-          spans.push(new HighlightSpan(ident));
+          CodeSyntaxHighlighter.appendSpan(spans, ident);
         }
       } else {
-        spans.push(new HighlightSpan(m[0]));
+        CodeSyntaxHighlighter.appendSpan(spans, m[0]);
       }
       cursor = m.index + m[0].length;
       if (re.lastIndex === m.index) {
@@ -295,7 +326,7 @@ export class CodeSyntaxHighlighter {
       m = re.exec(code);
     }
     if (cursor < code.length) {
-      spans.push(new HighlightSpan(code.slice(cursor)));
+      CodeSyntaxHighlighter.appendSpan(spans, code.slice(cursor));
     }
     return spans;
   }

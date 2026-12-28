@@ -13,7 +13,11 @@ const lib = {
   NotificationItem:class {}, GrantedBadgeItem:class {},
   asRecord:x=>x, asArray:x=>Array.isArray(x)?x:[], readNum:(o,k,d)=>o?.[k]??d, readStr:(o,k,d)=>o?.[k]??d, readBool:(o,k,d)=>Boolean(o?.[k]??d)
 }
-const singletonModules = new Set(['core/network/LindoCoreSyncDispatcher'])
+const singletonModules = new Set([
+  'core/network/LindoCoreSyncDispatcher',
+  'core/network/HarmonyMessageBusClient',
+  'core/notify/HarmonyLocalNotificationBridge',
+])
 const singletonModuleCache = new Map()
 function load(name) {
   if (singletonModules.has(name) && singletonModuleCache.has(name)) {
@@ -67,6 +71,8 @@ load('core/network/WebBridgeContract')
 load('core/network/NetworkHistory')
 load('core/network/PostLoginSettlePolicy')
 load('core/network/DirectChatUnread')
+load('core/network/HarmonyMessageBusClient')
+load('core/notify/HarmonyLocalNotificationBridge')
 load('core/network/HarmonyLindoWebViewHost')
 load('core/network/bridge/CookieJarGateway')
 load('core/network/bridge/ChallengeLoopHint')
@@ -2232,6 +2238,7 @@ async function repro(){
   await verifyPreviewUpdates()
   await verifyProtectedStorage()
   await verifySessionStabilityAndCoreGovernance()
+  load('core/network/HarmonyMessageBusClient').HarmonyMessageBusClient.shared().resetForSession()
   assert.equal(B.isActiveSessionInvalidationProbe('auth-denial'), true)
   assert.equal(B.isActiveSessionInvalidationProbe('confirm'), true)
   assert.equal(B.isActiveSessionInvalidationProbe('fallback'), true)
@@ -3988,8 +3995,8 @@ async function verifySessionStabilityAndCoreGovernance() {
         })
         const picked = pv.badgePreviewStrip()
         const [row0, row1, totalInRow0, overflows] = pv.badgePreviewTwoRows()
-        assert.ok(picked.length >= 1 && picked.length < badges.length, `expected 2-row truncation, got ${picked.length}`)
-        assert.equal(overflows, true, 'badgePreviewTwoRows must signal horizontal peek overflow when badges exceed 2 rows')
+        assert.equal(picked.length, badges.length, `expected all ${badges.length} badges across 2 scrollable rows, got ${picked.length}`)
+        assert.equal(overflows, true, 'badgePreviewTwoRows must signal horizontal scroll overflow when badges exceed 2 static rows')
         assert.equal(totalInRow0, false, 'multi-row badges must keep total chip on row 1')
         assert.ok(row0.length >= 1 && row1.length >= 1)
         assert.ok(
@@ -4518,6 +4525,7 @@ async function verifySessionStabilityAndCoreGovernance() {
       // 10. MessageBus /notification/{uid} lindoSuppressedEcho cursor progression + suppressed callback & Index 8,000ms refreshUnreadNotificationsQuietly throttle
       {
         const { HarmonyMessageBusClient } = load('core/network/HarmonyMessageBusClient')
+        HarmonyMessageBusClient.shared().resetForSession()
         const mb = new HarmonyMessageBusClient()
         let notifEvents = 0
         let chatEvents = 0
@@ -5326,6 +5334,239 @@ async function verifySessionStabilityAndCoreGovernance() {
           lib.EchGatewayBridge = prevEchBridge
           resetActiveEchDirectKeepalive('harmony')
         }
+      }
+    }
+
+    // Unified user ID copy, chat user jump & high-contrast floating toast capsule contracts
+    {
+      const { PublicUserCardOverlay } = load('components/PublicUserCardOverlay')
+      const { ChatPanelOverlay } = load('components/ChatPanelOverlay')
+      const { LinDoBottomToastPill, isPositiveLinDoToast } = load('ui/SessionNoticeOverlays')
+      const { Index: IndexPage } = load('pages/Index')
+
+      let pastedPayload = null
+      const prevPasteboard = lib.pasteboard
+      lib.pasteboard = {
+        MIMETYPE_TEXT_PLAIN: 'text/plain',
+        createData: (_mime, text) => ({ text }),
+        getSystemPasteboard: () => ({
+          setData: async (d) => { pastedPayload = d.text },
+        }),
+      }
+      try {
+        const toasts = []
+        const userCard = Object.assign(new PublicUserCardOverlay(), {
+          onToast: (msg) => toasts.push(msg),
+        })
+        userCard.copyHandle('@alice')
+        await tick()
+        assert.equal(pastedPayload, 'alice', 'copyHandle must copy clean user ID without leading @')
+        assert.deepEqual(toasts, ['已复制 @alice'])
+      } finally {
+        lib.pasteboard = prevPasteboard
+      }
+
+      const inspected = []
+      const dmChat = Object.assign(new ChatPanelOverlay(), {
+        activeChannelId: 77,
+        channels: [{ id: 77, direct: true, peer: 'bob', title: 'Bob', avatar: '' }],
+        peerHintUsername: '',
+        onInspectUser: (u, hideChat) => inspected.push([u, hideChat]),
+      })
+      dmChat.inspectChatUser('bob')
+      const roomChat = Object.assign(new ChatPanelOverlay(), {
+        activeChannelId: 88,
+        channels: [{ id: 88, direct: false, peer: '', title: 'General', avatar: '' }],
+        peerHintUsername: '',
+        onInspectUser: (u, hideChat) => inspected.push([u, hideChat]),
+      })
+      roomChat.inspectChatUser('carol')
+      assert.deepEqual(inspected, [['bob', true], ['carol', false]])
+
+      assert.equal(isPositiveLinDoToast('已复制 @alice'), true)
+      assert.equal(isPositiveLinDoToast('网络连接超时'), false)
+      for (const isDark of [false, true]) {
+        for (const isLightweight of [false, true]) {
+          const pal = lib.buildLinDoPalette(isDark, lib.BRAND_THEMES[0].key, isLightweight)
+          const pill = Object.assign(new LinDoBottomToastPill(), { palette: pal, message: '已复制 @alice' })
+          assert.notEqual(pill.resolveToastSurfaceColor(), pal.cardSurface, 'toast pill must never blend into cardSurface')
+        }
+      }
+
+      const baseShell = {
+        windowWidthVp: 390,
+        windowHeightVp: 844,
+        leftAvoidVp: 0,
+        rightAvoidVp: 0,
+        bottomAvoidVp: 16,
+        keyboardHeightVp: 0,
+        activeTab: 'home',
+        mobileShowingDetail: false,
+        activeTopicId: 0,
+        profileSubOverlayActive: false,
+        messagesSubOverlayActive: false,
+        readerModalOverlayActive: false,
+        showPinnedTopicsSheet: false,
+        communityDirectoryMode: 'none',
+        inspectUsername: '',
+        showNativeChatPanel: false,
+        chatPausedForTopic: false,
+        showGlobalSearch: false,
+        searchPausedForTopic: false,
+        showComposer: false,
+        lightboxImages: [],
+        webModalMode: 'none',
+        bridgeModalVisible: false,
+        showAccountSwitcher: false,
+        showQrSheet: false,
+        showAppIconPage: false,
+        sessionExpiredBannerUser: '',
+        currentUser: { username: 'lucas' },
+        palette: { isLightweight: false },
+      }
+      const rootShell = Object.assign(new IndexPage(), baseShell)
+      assert.ok(rootShell.toastBottomOffsetVp() >= 80, 'root tab toast must clear floating bottom dock')
+      const overlayShell = Object.assign(new IndexPage(), { ...baseShell, inspectUsername: 'alice' })
+      assert.equal(overlayShell.toastBottomOffsetVp(), 36, 'full-screen user card toast must drop to natural bottom clearance')
+
+      // Heavy-post parsing & ArkUI node-budget guardrails (prevents main-thread jank on tag/code/table/emoji-heavy posts)
+      const { parseDiscourseCooked, parseInlineHtml } = load('core/render/DiscourseRichParser')
+      const { CodeSyntaxHighlighter } = load('core/render/CodeSyntaxHighlighter')
+      const { PostRichContent } = load('components/PostRichContent')
+
+      const fragmentedHtml = Array.from({ length: 40 }, (_, i) => `<span>片段${i}</span>`).join(' ')
+      const coalescedSpans = parseInlineHtml(fragmentedHtml)
+      assert.equal(coalescedSpans.length, 1, 'adjacent identical-style text spans must coalesce into 1 ArkUI Span node')
+
+      const largeCode = Array.from({ length: 220 }, (_, i) => `const metricValue_${i} = computeScore(alpha_${i}, beta_${i}) + ${i};`).join('\n')
+      const codeSpans = CodeSyntaxHighlighter.tokenize(largeCode, 'ts', true)
+      assert.ok(codeSpans.length <= CodeSyntaxHighlighter.MAX_HIGHLIGHT_SPANS, 'code syntax spans must stay within ArkUI Span budget')
+      assert.equal(codeSpans.map((s) => s.text).join(''), largeCode, 'bounded syntax highlighting must preserve 100% of code text')
+
+      const bigTableRows = Array.from({ length: 60 }, (_, r) => `<tr><td>行${r}</td><td>数据${r}</td></tr>`).join('')
+      const parsedHeavy = parseDiscourseCooked(
+        `<table><tr><th>列1</th><th>列2</th></tr>${bigTableRows}</table>` +
+        `<details><summary>折叠详情</summary><p><img class="emoji" src="https://linux.do/images/emoji/twemoji/fire.png?v=12" alt=":fire:"></p></details>`
+      )
+      assert.equal(parsedHeavy.length, 2)
+      const richView = Object.assign(new PostRichContent(), {
+        expandedTableKeys: [],
+        expandedDetailsKeys: [],
+        cachedEmojiUris: new Map(),
+        loadingEmojiUrls: new Map(),
+      })
+      assert.equal(richView.visibleTableRowsRich(parsedHeavy[0], 'blk_0').length, 24, 'large tables must cap initial mounted rows to 24')
+      richView.toggleTableExpanded('blk_0')
+      assert.equal(richView.visibleTableRowsRich(parsedHeavy[0], 'blk_0').length, 60, 'tapping expand table must mount all rows')
+      richView.scanBlockListForEmojis(parsedHeavy)
+      assert.equal(richView.loadingEmojiUrls.size, 0, 'collapsed <details> blocks must not eagerly prefetch hidden emojis on scroll')
+
+      // Message Center background reception, non-PM + PM unread separation & cold-start permission/MessageBus readiness
+      const { HarmonyLocalNotificationBridge } = load('core/notify/HarmonyLocalNotificationBridge')
+      const { HarmonyMessageBusClient } = load('core/network/HarmonyMessageBusClient')
+      const { CurrentUserProfile, NotificationItem } = load('core/model/LinuxDoModels')
+      HarmonyLocalNotificationBridge.reset('harmony')
+      const deliveredAlerts = []
+      HarmonyLocalNotificationBridge.setCustomDeliverHook((title, body, routeTab) => {
+        deliveredAlerts.push({ title, body, routeTab })
+      })
+      try {
+        let permRequested = 0
+        const origReqPerm = HarmonyLocalNotificationBridge.requestPermissionIfNeeded
+        HarmonyLocalNotificationBridge.requestPermissionIfNeeded = () => { permRequested += 1 }
+        try {
+          const initialUser = Object.assign(new CurrentUserProfile(), {
+            id: 42,
+            username: 'lucas',
+            unreadNotifications: 0,
+            unreadPrivateMessages: 2,
+            allUnreadNotificationsCount: 2,
+          })
+          const msgCenterPage = Object.assign(new IndexPage(), {
+            accountSessionSeq: 7,
+            messageCenterReadySeq: -1,
+            homeReadyForSession: true,
+            showWelcome: false,
+            appInForeground: true,
+            activeTab: 'home',
+            messagesSubTab: 'notifications',
+            showNativeChatPanel: false,
+            currentUser: initialUser,
+            notifications: [],
+            pmBox: 'inbox',
+            pmInitialized: false,
+            pmTopics: [],
+            chatUnreadCount: 0,
+            pendingOpenMessagesTab: '',
+          })
+          // Cold-start readiness seeds baseline (0 notifications, 2 existing unread PMs) & requests OS permission
+          msgCenterPage.ensureMessageCenterReadyForSession()
+          assert.equal(permRequested, 1, 'cold-start session confirmation after homeReady must request notification permission')
+          assert.equal(HarmonyMessageBusClient.shared().getCursorForChannel('/notification/42'), -1)
+          assert.equal(deliveredAlerts.length, 0, 'cold-start baseline seed must not fire historical unread alert')
+
+          // Syncing DirectChatSnapshot cursors subscribes /chat/{channelId}/new-messages, upgrades -1 -> >=0, and prunes stale channels
+          HarmonyMessageBusClient.shared().syncChatChannelCursors(new Map([['/chat/88/new-messages', -1], ['/chat/77/new-messages', 4]]))
+          assert.equal(HarmonyMessageBusClient.shared().getCursorForChannel('/chat/88/new-messages'), -1)
+          assert.equal(HarmonyMessageBusClient.shared().getCursorForChannel('/chat/77/new-messages'), 4)
+          HarmonyMessageBusClient.shared().syncChatChannelCursors(new Map([['/chat/88/new-messages', 15]]))
+          assert.equal(HarmonyMessageBusClient.shared().getCursorForChannel('/chat/88/new-messages'), 15)
+          assert.equal(HarmonyMessageBusClient.shared().getCursorForChannel('/chat/77/new-messages'), -1, 'stale DM channel cursor must be pruned')
+
+          // Reconciling mixed [unread reply (isPrivateMessage=false) + 2 unread PMs (isPrivateMessage=true)]
+          // must separate non-PM unread (1) from PM unread (2) via Rust isPrivateMessageFlags and emit notification
+          const newReply = Object.assign(new NotificationItem(), {
+            id: 9901,
+            notificationType: 2,
+            isPrivateMessage: false,
+            read: false,
+            topicId: 3001,
+            postNumber: 4,
+            actorUsername: 'alice',
+            fancyTitle: '消息中心后台接收回归验证',
+          })
+          const pmRow1 = Object.assign(new NotificationItem(), {
+            id: 9900,
+            notificationType: 6,
+            isPrivateMessage: true,
+            read: false,
+            topicId: 4001,
+            postNumber: 1,
+            actorUsername: 'bob',
+            fancyTitle: '私信一',
+          })
+          const pmRow2 = Object.assign(new NotificationItem(), {
+            id: 9899,
+            notificationType: 6,
+            isPrivateMessage: true,
+            read: false,
+            topicId: 4002,
+            postNumber: 1,
+            actorUsername: 'carol',
+            fancyTitle: '私信二',
+          })
+          msgCenterPage.notifications = [newReply, pmRow1, pmRow2]
+          msgCenterPage.reconcileUnreadFromNotifications([newReply, pmRow1, pmRow2])
+          assert.equal(msgCenterPage.currentUser.unreadNotifications, 1, 'non-PM unread count must exclude PM items via isPrivateMessageFlags')
+          assert.equal(msgCenterPage.currentUser.unreadPrivateMessages, 2)
+          assert.equal(msgCenterPage.currentUser.effectiveUnreadCount, 3, 'effectiveUnreadCount must sum non-PM notifications and PMs')
+          assert.equal(deliveredAlerts.length, 1, 'new reply notification on Home tab must trigger local notification even when PMs > 0')
+          assert.equal(deliveredAlerts[0].routeTab, 'notifications')
+          assert.ok(deliveredAlerts[0].body.includes('@alice'))
+
+          // Reading 1 of the 2 PMs while pmInitialized === false must decrement unreadPrivateMessages from 2 to 1
+          const pmRow1Read = Object.assign(new NotificationItem(), { ...pmRow1, read: true })
+          msgCenterPage.notifications = [newReply, pmRow1Read, pmRow2]
+          msgCenterPage.reconcileUnreadFromNotifications([newReply, pmRow1Read, pmRow2])
+          assert.equal(msgCenterPage.currentUser.unreadPrivateMessages, 1, 'reading 1 PM must decrement PM unread badge even before visiting PM inbox')
+          assert.equal(msgCenterPage.currentUser.effectiveUnreadCount, 2)
+        } finally {
+          HarmonyLocalNotificationBridge.requestPermissionIfNeeded = origReqPerm
+          HarmonyMessageBusClient.shared().resetForSession()
+        }
+      } finally {
+        HarmonyLocalNotificationBridge.setCustomDeliverHook(null)
+        HarmonyLocalNotificationBridge.reset('harmony')
       }
     }
 

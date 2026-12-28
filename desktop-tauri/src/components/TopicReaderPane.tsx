@@ -3254,7 +3254,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         className="lindo-reader-header-track flex items-center justify-between gap-2 overflow-x-clip px-3 py-1.5"
         style={{ maxWidth: "940px" }}
       >
-        <div className={`lindo-glass-pill flex min-h-9 min-w-0 ${onCloseTopic || headlineAboveToolbar ? "flex-1 " : "max-w-full "}items-center gap-2 px-3`} style={{ borderRadius: 18 }}>
+        <div className="lindo-glass-pill flex min-h-9 min-w-0 flex-1 items-center gap-2 px-3" style={{ borderRadius: 18 }}>
           {onToggleFeedCollapse && (
             <button
               type="button"

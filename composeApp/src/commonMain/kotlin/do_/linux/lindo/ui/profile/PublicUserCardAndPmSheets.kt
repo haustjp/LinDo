@@ -17,6 +17,7 @@ package do_.linux.lindo.ui.profile
 import do_.linux.lindo.ui.*
 import do_.linux.lindo.ui.components.*
 import do_.linux.lindo.ui.home.*
+import do_.linux.lindo.ui.dialogs.LinDoFloatingToastPill
 import do_.linux.lindo.ui.navigation.*
 import do_.linux.lindo.ui.overlays.*
 import do_.linux.lindo.ui.reader.*
@@ -596,6 +597,7 @@ internal fun PublicUserCardSheet(
     username: String,
     browse: ProfileActivityList = remember(username) { ProfileActivityList() },
     currentUsername: String = "",
+    onShowToast: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
     onSendPrivateMessage: (String) -> Unit,
     onStartDirectChat: (suspend (String) -> Result<Unit>)? = null,
@@ -809,10 +811,21 @@ internal fun PublicUserCardSheet(
         }
     }
 
+    var localToastMessage by remember(username) { mutableStateOf<String?>(null) }
+    var localToastNonce by remember(username) { mutableIntStateOf(0) }
+    LaunchedEffect(localToastMessage, localToastNonce) {
+        if (localToastMessage != null) {
+            delay(2_200L)
+            localToastMessage = null
+        }
+    }
+
     LinDoFullScreenPage(
         onBack = onDismiss,
         containerColor = palette.cardSurface
     ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Column(modifier = Modifier.fillMaxSize()) {
         val p = cardProfile
         val requestGuestLogin = LocalRequestGuestLogin.current
         var isTogglingFollow by remember(username) { mutableStateOf(false) }
@@ -858,13 +871,6 @@ internal fun PublicUserCardSheet(
                 val distinctHandle = !displayName.equals(username, ignoreCase = true)
                 var isStartingChat by remember(username) { mutableStateOf(false) }
                 val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
-                var copiedHandleNotice by remember(username) { mutableStateOf(false) }
-                LaunchedEffect(copiedHandleNotice) {
-                    if (copiedHandleNotice) {
-                        kotlinx.coroutines.delay(1400L)
-                        copiedHandleNotice = false
-                    }
-                }
 
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
@@ -909,19 +915,30 @@ internal fun PublicUserCardSheet(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    if (copiedHandleNotice) "已复制 @$username" else LinDoCommonCopy.AT_USERNAME.format(username),
+                                    LinDoCommonCopy.AT_USERNAME.format(username),
                                     fontSize = 12.6.sp,
                                     lineHeight = 16.sp,
-                                    color = if (copiedHandleNotice) palette.activeChipText else palette.inkSecondary,
+                                    color = palette.inkSecondary,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier
                                         .weight(1f, fill = false)
+                                        .testTag("public_user_handle_copy")
                                         .clip(RoundedCornerShape(4.dp))
-                                        .clickable(onClickLabel = "复制用户名 @$username") {
-                                            clipboard.setText(androidx.compose.ui.text.AnnotatedString(username))
-                                            copiedHandleNotice = true
+                                        .clickable(onClickLabel = "复制人员 ID @$username") {
+                                            val cleanHandle = username.trim().removePrefix("@").trim()
+                                            if (cleanHandle.isNotEmpty()) {
+                                                clipboard.setText(androidx.compose.ui.text.AnnotatedString(cleanHandle))
+                                                val toastText = "已复制 @$cleanHandle"
+                                                if (onShowToast != null) {
+                                                    onShowToast(toastText)
+                                                } else {
+                                                    localToastMessage = toastText
+                                                    localToastNonce++
+                                                }
+                                            }
                                         }
+                                        .padding(vertical = 1.dp)
                                 )
                                 p?.takeIf { it.trustLevel != null }?.let { profile ->
                                     Text(
@@ -1420,6 +1437,16 @@ internal fun PublicUserCardSheet(
                         }
                     }
                 }
+            }
+        }
+            }
+            localToastMessage?.let { msg ->
+                LinDoFloatingToastPill(
+                    message = msg,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 20.dp, vertical = 24.dp)
+                )
             }
         }
     }

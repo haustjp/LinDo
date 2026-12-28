@@ -48,6 +48,54 @@ pub(crate) fn should_defer_passive_poll_for_lazy_or_evicted_bridge(
     passive_poll && !in_verification && (bridge_evicted_idle || (!initialized && !is_logged_in))
 }
 
+/// Authenticated sessions must keep the hidden bridge origin alive so Discourse `MessageBus`
+/// long-polling and background Message Center sync (`notifications.json`, `session/current.json`,
+/// `chat/api/me/channels`) continue receiving messages & firing OS notifications without requiring
+/// the user to manually open the Message Center tab.
+/// - Desktop (`!host_managed_mobile`): keep alive whenever logged in (including hidden/minimized windows).
+/// - Mobile (`host_managed_mobile`): keep alive while logged in and app is in foreground (`window_active`);
+///   OS-backgrounded mobile sessions may still park after 3 minutes and wake on foreground resume.
+pub(crate) fn should_keep_bridge_alive_for_message_sync(
+    is_logged_in: bool,
+    host_managed_mobile: bool,
+    window_active: bool,
+) -> bool {
+    is_logged_in && (!host_managed_mobile || window_active)
+}
+
+pub(crate) fn is_authenticated_message_sync_url(method: &str, url: &str) -> bool {
+    if !method.trim().eq_ignore_ascii_case("GET") {
+        return false;
+    }
+    let clean = url.trim().split(['?', '#']).next().unwrap_or("");
+    let Some(path) = clean
+        .strip_prefix("https://linux.do/")
+        .or_else(|| clean.strip_prefix("https://www.linux.do/"))
+    else {
+        return false;
+    };
+    matches!(
+        path,
+        "session/current.json"
+            | "notifications.json"
+            | "chat/api/me/channels"
+            | "chat/api/me/channels.json"
+    )
+}
+
+pub(crate) fn should_wake_evicted_bridge_for_message_sync(
+    is_logged_in: bool,
+    bridge_evicted_idle: bool,
+    host_managed_mobile: bool,
+    window_active: bool,
+    method: &str,
+    url: &str,
+) -> bool {
+    bridge_evicted_idle
+        && should_keep_bridge_alive_for_message_sync(is_logged_in, host_managed_mobile, window_active)
+        && is_authenticated_message_sync_url(method, url)
+}
+
 pub(super) static MAIN_WINDOW_ACTIVE: AtomicBool = AtomicBool::new(true);
 pub(super) static DOCK_BADGE_EPOCH: AtomicU64 = AtomicU64::new(0);
 pub(super) static DOCK_BADGE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -66,6 +114,21 @@ pub fn set_main_window_active(active: bool) {
     let prev = MAIN_WINDOW_ACTIVE.swap(active, Ordering::AcqRel);
     if active && !prev {
         net_env_wake().notify_one();
+        if let Some(eng) = global_core_host().and_then(|h| h.bridge_engine()) {
+            let has_persisted_user = eng.state.lock().unwrap().current_user.is_some();
+            let should_wake = {
+                let rt = eng.inner.lock().unwrap();
+                let is_logged_in = has_persisted_user || rt.host_user_api_key.is_some();
+                is_logged_in && rt.bridge_evicted_idle && !rt.verifying && !rt.login_window_open
+            };
+            if should_wake {
+                eng.last_active_bridge_use_ms
+                    .store(now_epoch_ms(), Ordering::Release);
+                spawn_async(async move {
+                    let _ = eng.ensure_ready(false).await;
+                });
+            }
+        }
     }
 }
 
@@ -342,6 +405,15 @@ impl BridgeEngine {
         let Ok(_verify) = self.verify_lock.try_lock() else {
             return false;
         };
+        let has_logged_in_user = self.state.lock().unwrap().current_user.is_some()
+            || self.inner.lock().unwrap().host_user_api_key.is_some();
+        if should_keep_bridge_alive_for_message_sync(
+            has_logged_in_user,
+            crate::ech_desktop::is_host_managed(),
+            MAIN_WINDOW_ACTIVE.load(Ordering::Acquire),
+        ) {
+            return false;
+        }
         let Ok(_acct) = self.account_lock.try_read() else {
             return false;
         };

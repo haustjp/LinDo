@@ -22,7 +22,7 @@ function generateHarmonyMessageBusClientId(): string {
 }
 
 export interface HarmonyMessageBusCallbacks {
-  onNotificationEvent: () => void;
+  onNotificationEvent: (pushedPmUnread: number) => void;
   onChatEvent: () => void;
   canPollNow: () => boolean;
 }
@@ -82,6 +82,41 @@ export class HarmonyMessageBusClient {
       this.ensureRunning(MB_INITIAL_DELAY_MS);
     } else if (!this.foreground) {
       this.pauseLoop();
+    }
+  }
+
+  /**
+   * Synchronizes per-channel Direct Chat MessageBus cursors (`/chat/{channelId}/new-messages`
+   * and tracking channels) from `DirectChatSnapshot.cursors` so incoming DMs in existing
+   * conversations trigger real-time `onChatEvent()` notifications 1:1 with Desktop & Android.
+   */
+  syncChatChannelCursors(channelCursors: Map<string, number>): void {
+    if (this.userId <= 0) {
+      return;
+    }
+    const staleKeys: string[] = [];
+    this.cursors.forEach((_cur: number, ch: string) => {
+      if (ch.startsWith('/chat/') && ch.endsWith('/new-messages') && !channelCursors.has(ch)) {
+        staleKeys.push(ch);
+      }
+    });
+    for (let i: number = 0; i < staleKeys.length; i++) {
+      this.cursors.delete(staleKeys[i]);
+    }
+    channelCursors.forEach((incomingCur: number, ch: string) => {
+      if (!ch.startsWith('/chat/')) {
+        return;
+      }
+      const cleanCur: number = Number.isFinite(incomingCur) && incomingCur >= 0 ? Math.floor(incomingCur) : -1;
+      const existing: number | undefined = this.cursors.get(ch);
+      if (existing === undefined) {
+        this.cursors.set(ch, cleanCur);
+      } else if (existing < 0 && cleanCur >= 0) {
+        this.cursors.set(ch, cleanCur);
+      }
+    });
+    if (this.foreground && !this.endpointUnsupported && !this.suspended) {
+      this.ensureRunning(MB_MIN_GAP_MS);
     }
   }
 
@@ -232,6 +267,7 @@ export class HarmonyMessageBusClient {
       }
       const rawMessages: Object | undefined = dataRec['messages'];
       let notifyTriggered: boolean = false;
+      let pushedPmUnread: number = -1;
       let chatTriggered: boolean = false;
       if (Array.isArray(rawMessages)) {
         const list: Object[] = rawMessages as Object[];
@@ -268,6 +304,14 @@ export class HarmonyMessageBusClient {
           if (ch.startsWith('/notification/')) {
             if (msgRec['lindoSuppressedEcho'] !== true) {
               notifyTriggered = true;
+              const payloadObj: Object | undefined = msgRec['data'];
+              if (payloadObj !== null && typeof payloadObj === 'object') {
+                const payloadRec: Record<string, Object> = payloadObj as Record<string, Object>;
+                const pmRaw: Object | undefined = payloadRec['unread_private_messages'];
+                if (typeof pmRaw === 'number' && Number.isFinite(pmRaw) && pmRaw >= 0) {
+                  pushedPmUnread = Math.floor(pmRaw);
+                }
+              }
             }
           } else if (ch.startsWith('/chat/')) {
             chatTriggered = true;
@@ -276,7 +320,7 @@ export class HarmonyMessageBusClient {
       }
       if (this.callbacks !== null) {
         if (notifyTriggered) {
-          this.callbacks.onNotificationEvent();
+          this.callbacks.onNotificationEvent(pushedPmUnread);
         }
         if (chatTriggered) {
           this.callbacks.onChatEvent();

@@ -53,6 +53,9 @@ export class NotificationService {
     }
     const res: DiscourseCallResult = await callDiscourse('fetch_notifications_page', params);
     if (!res.ok) {
+      if (res.localCooldown === true) {
+        return new ApiResult<NotificationPageResult>(false, null, res.status, res.errorMessageZh, false, false, true);
+      }
       if (res.isChallenge) {
         return new ApiResult<NotificationPageResult>(false, null, res.status, '需要完成站点安全验证', true, false);
       }
@@ -88,6 +91,11 @@ export class NotificationService {
       const item: NotificationItem = new NotificationItem();
       item.id = id;
       item.notificationType = readNum(nRec, 'notificationType', 0);
+      item.isPrivateMessage = readBool(
+        nRec,
+        'isPrivateMessage',
+        item.notificationType === 6 || item.notificationType === 7
+      );
       item.read = readBool(nRec, 'read', true);
       item.createdAtIso = readStr(nRec, 'createdAt', '');
       item.topicId = readNum(nRec, 'topicId', 0);

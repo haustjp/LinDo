@@ -70,7 +70,8 @@ object LindoDiscourseClient {
         val isUnauthenticated: Boolean,
         val rateLimitedMs: Long? = null,
         val rawError: String? = null,
-        val isChallenge429: Boolean = false
+        val isChallenge429: Boolean = false,
+        val localCooldown: Boolean = false
     ) : Exception(messageZh)
 
     /**
@@ -454,6 +455,7 @@ object LindoDiscourseClient {
         isUnauthenticated = obj?.get("isUnauthenticated")?.jsonPrimitive?.booleanOrNull == true,
         rateLimitedMs = obj?.get("rateLimitedMs")?.takeUnless { it is JsonNull }?.jsonPrimitive?.longOrNull,
         rawError = obj?.get("rawError")?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull,
-        isChallenge429 = obj?.get("isChallenge429")?.jsonPrimitive?.booleanOrNull == true
+        isChallenge429 = obj?.get("isChallenge429")?.jsonPrimitive?.booleanOrNull == true,
+        localCooldown = obj?.get("localCooldown")?.jsonPrimitive?.booleanOrNull == true
     )
 }

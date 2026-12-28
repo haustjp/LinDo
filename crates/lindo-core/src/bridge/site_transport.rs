@@ -639,6 +639,9 @@ impl BridgeEngine {
             rt.post_verify_bg_quiet_until =
                 Some(rt.post_verify_bg_quiet_until.map_or(until, |old| old.max(until)));
             rt.last_near_expiry_refresh_at = None;
+            if saw_challenge {
+                rt.message_bus.on_verify_passed();
+            }
         }
         if !needs_user {
             self.challenge_loop_detector
@@ -1229,10 +1232,23 @@ impl BridgeEngine {
             !in_verification && !connection_probe && (method_upper == "GET" || method_upper == "HEAD");
         let mut wait_for_verify_cleanup = false;
         {
-            let rt = self.inner.lock().unwrap();
+            let mut rt = self.inner.lock().unwrap();
             if !in_verification {
                 if rt.login_window_open { return Err("正在确认登录账号，请稍后再试".into()); }
-                if should_defer_passive_poll_for_lazy_or_evicted_bridge(
+                let wake_for_message_sync = !rt.verifying
+                    && crate::bridge::route_recycle::should_wake_evicted_bridge_for_message_sync(
+                        is_logged_in,
+                        rt.bridge_evicted_idle,
+                        crate::ech_desktop::is_host_managed(),
+                        crate::bridge::route_recycle::MAIN_WINDOW_ACTIVE.load(Ordering::Acquire),
+                        &method_upper,
+                        url,
+                    );
+                if wake_for_message_sync {
+                    rt.bridge_evicted_idle = false;
+                    self.last_active_bridge_use_ms
+                        .store(now_epoch_ms(), Ordering::Release);
+                } else if should_defer_passive_poll_for_lazy_or_evicted_bridge(
                     passive_poll,
                     in_verification,
                     rt.initialized,
