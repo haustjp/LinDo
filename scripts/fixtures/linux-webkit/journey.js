@@ -335,9 +335,8 @@
 
   async function checkCustomization() {
     button("我的", document.querySelector("aside")).click();
-    const edit = await until("navigation order", () => document.querySelector('button[aria-label="主导航栏排序"]'));
+    const assetGroup = await until("profile asset quick row", () => document.querySelector('[role="group"][aria-label="社区资产入口"]'));
     check(!document.body.innerText.includes("Connect 保级与成长"), "duplicate Connect 保级与成长 row should not render");
-    const assetGroup = document.querySelector('[role="group"][aria-label="社区资产入口"]');
     const profileContainer = document.querySelector('[data-profile-container="1"]');
     check(assetGroup && profileContainer, "missing Profile asset quick row");
     const gr = assetGroup.getBoundingClientRect();
@@ -361,6 +360,9 @@
         check(br.left >= prevR.right - 1.5, "adjacent asset buttons overlap");
       }
     }
+    const navGroupBtn = await until("navigation settings group", () => document.querySelector('[data-testid="settings-group-toggle-navigation"]'));
+    navGroupBtn.click();
+    const edit = await until("navigation order", () => document.querySelector('button[aria-label="主导航栏排序"]'));
     check(edit.textContent.includes("首页 · 发现 · 发布"), "missing navigation preview");
     edit.click();
     const publish = await until("publish sort row", () => document.querySelector('[data-nav-item="PUBLISH"] button'));
