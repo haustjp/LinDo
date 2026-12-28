@@ -46,6 +46,7 @@ export interface SiteWindowRescueEvent {
   mode?: "verification" | "login" | "browser_callback" | "account";
   reason?: "widget_blocked" | "challenge_loop";
   canForceDirect?: boolean;
+  recommendedMode?: EchRoutingModePref | null;
   vpnYielded?: boolean;
   proxyOrVpnActive?: boolean;
   tunActive?: boolean;
@@ -102,6 +103,9 @@ export interface UserPreferences {
   echRoutingMode?: EchRoutingModePref | "smart_bypass" | "direct_only" | "ech_priority";
   echDefaultDirectV71Migrated?: boolean;
   appIcon?: string;
+  appIconV4Migrated?: boolean;
+  appIconV5Migrated?: boolean;
+  appIconV5FullResetMigrated?: boolean;
 }
 
 export interface LocalDraftRecord {
@@ -154,15 +158,23 @@ export interface BootstrapState {
   savedAccounts: SavedAccountEntry[];
   preferences: UserPreferences;
   readFloors: Record<string, number>;
+  lastViewedFloorsByOwner?: Record<string, string>;
   drafts: Record<string, LocalDraftRecord>;
   pinnedTopics?: PinnedTopicRecord[];
 }
 
 export interface BootstrapPayload {
   recentBrowserLoginMs?: number;
+  sessionGeneration?: number;
   isAuthorized: boolean;
   state: BootstrapState;
   platform: "macos" | "windows" | "linux";
+  pendingQrDeeplink?: {
+    uri: string;
+    username?: string;
+    expiresAtEpochMs?: number;
+  } | null;
+  pendingQrDeeplinkError?: string | null;
 }
 
 export interface SiteHttpDiag {
@@ -208,6 +220,57 @@ export interface EchDesktopSnapshot {
   lastEchAccepted: boolean;
   statusSubtitle: string;
   diagLine: string;
+}
+
+export interface NetworkPathProbeSummary {
+  forumOk: boolean;
+  forumRttMs?: number | null;
+  forumColo?: string | null;
+  forumLoc?: string | null;
+  forumErr?: string | null;
+  forumTlsReset: boolean;
+  echAccepted: boolean;
+  challengeOk: boolean;
+  challengeRttMs?: number | null;
+  challengeColo?: string | null;
+  challengeErr?: string | null;
+  challengeTlsReset: boolean;
+  githubOk: boolean;
+  githubRttMs?: number | null;
+  egressIpMatch?: boolean | null;
+  dualStackMismatch: boolean;
+  coloMatch?: boolean | null;
+}
+
+export interface NetworkModeRecommendation {
+  recommendedMode: EchRoutingModePref;
+  recommendedLabel: string;
+  currentMode: EchRoutingModePref;
+  alreadyOptimal: boolean;
+  confidence: "high" | "medium" | "low";
+  reasonCode: string;
+  titleZh: string;
+  detailZh: string;
+  actionLabelZh: string;
+  restartRequired: boolean;
+  needsProxyGlobalRule: boolean;
+  egressSplitDetected: boolean;
+  tlsResetDetected: boolean;
+  elapsedMs?: number;
+  directEch?: NetworkPathProbeSummary;
+  systemRoute?: NetworkPathProbeSummary;
+}
+
+export interface InPlaceNetworkSwitchDecision {
+  show: boolean;
+  reason: string;
+  currentMode: string;
+  recommendedMode: string;
+  title: string;
+  subtitle: string;
+  primaryActionLabel: string;
+  availableModes: string[];
+  suppressReason: string;
 }
 
 export interface VpnClientEntry {
@@ -351,6 +414,7 @@ export interface TopicPoster {
 export interface TopicSummary {
   id: number;
   title: string;
+  fancyTitle?: string;
   slug: string;
   excerpt?: string;
   postsCount: number;
@@ -571,6 +635,7 @@ export interface TopicMapInfo {
 export interface TopicDetailModel {
   id: number;
   title: string;
+  fancyTitle?: string;
   archetype?: string;
   categoryId?: number;
   categoryName?: string;
@@ -672,6 +737,7 @@ export interface TagChoiceResult {
   requiredGroup?: string | null;
   forbiddenMessage?: string | null;
   canCreateTag?: boolean;
+  maxTagsPerTopic?: number;
 }
 
 export interface MentionUserCandidate {

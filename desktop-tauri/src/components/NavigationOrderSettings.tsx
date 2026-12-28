@@ -79,7 +79,7 @@ function SortableOrderSettings<T extends string>({
       aria-expanded={expanded}
       onClick={() => { setDrag(null); setExpanded(!expanded); }}
     >
-      <span className="flex items-center gap-3.5 text-[14.5px]" style={{ color: "var(--ink-primary)" }}>
+      <span className="flex items-center gap-3.5 text-[14.5px] font-normal" style={{ color: "var(--ink-primary)" }}>
         <span className="inline-flex shrink-0" style={{ color: "var(--ink-secondary)" }}>{icon}</span>
         <span>{title}</span>
       </span>

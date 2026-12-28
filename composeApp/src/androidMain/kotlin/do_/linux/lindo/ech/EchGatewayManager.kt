@@ -1,3 +1,10 @@
+// @contract
+// Owned state:    active gateway lifecycle & Android CA/proxy binding
+// Inputs/Events:  start/stop/rotate/network-change
+// Forbidden:      duplicating DoH/ECH TLS logic outside native-ech
+// Log tag:        [ech.android_manager]
+// Targeted test:  scripts/fast-verify.sh --compose-only
+
 package do_.linux.lindo.ech
 
 import android.content.Context
@@ -16,6 +23,7 @@ import androidx.core.content.ContextCompat
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
 import androidx.webkit.WebViewFeature
+import do_.linux.lindo.core.NativeLindoCoreBridge
 import do_.linux.lindo.core.diagnostics.DiagnosticCategory
 import do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger
 import do_.linux.lindo.core.network.EchRoutingMode
@@ -30,6 +38,8 @@ import do_.linux.lindo.core.network.SystemDnsClassification
 import do_.linux.lindo.core.network.decideEchGatewayRoute
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.json.JSONObject
 import java.io.File
 import java.net.Inet4Address
@@ -122,7 +132,7 @@ object EchGatewayManager {
     private val dnsProbeExecutor = Executors.newFixedThreadPool(2) { r ->
         Thread(r, "lindo-ech-dns-probe").apply { isDaemon = true }
     }
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private val stateLock = Any()
     private val reconcileLock = Any()
 
@@ -141,6 +151,14 @@ object EchGatewayManager {
     private var lastAppliedMode: EchRoutingMode? = null
     private var vpnActive: Boolean = false
     private var vpnLockdownYielded: Boolean = false
+    private var runtimeBindYieldHandle: Long = -1L
+    private var runtimeBindYieldUntilMs: Long = 0L
+    private var transientBindErrnoHandle: Long = -1L
+    private var transientBindErrnoHits: Int = 0
+    private var transientBindRetryScheduled: Boolean = false
+    private var hadTransientKeepaliveHold: Boolean = false
+    private const val TRANSIENT_BIND_RETRY_DELAY_MS = 700L
+    private const val TRANSIENT_BIND_YIELD_TTL_MS = 15_000L
     private var upstreamFakeIpDetected: Boolean = false
     private var lastFakeIpProbeAtMs: Long = 0L
     private var dnsNetworkKey: String? = null
@@ -234,19 +252,21 @@ object EchGatewayManager {
         routeChangedListener = onRouteChanged
 
         if (!NativeEchBridge.loaded) {
+            val combinedErr = NativeEchBridge.loadError.ifBlank { "native library load failed" }
             LinDoDiagnosticLogger.error(
                 DiagnosticCategory.SYSTEM,
                 "EchGateway",
-                "Failed to load liblindo_ech.so: ${NativeEchBridge.loadError}"
+                "Failed to load liblindo_ech.so: $combinedErr"
             )
             EchRoutingPolicy.publishSnapshot(
                 EchRuntimeSnapshot(
                     supported = true,
                     active = false,
                     mode = EchRoutingMode.SYSTEM_DEFAULT,
-                    lastError = NativeEchBridge.loadError.ifBlank { "native library load failed" }
+                    lastError = combinedErr
                 )
             )
+            initialized.set(false)
             return
         }
 
@@ -436,11 +456,22 @@ object EchGatewayManager {
                 false
             } else {
                 currentMode = nextMode
+                if (nextMode != EchRoutingMode.FORCE_DIRECT) {
+                    runtimeBindYieldHandle = -1L
+                    runtimeBindYieldUntilMs = 0L
+                    transientBindErrnoHandle = -1L
+                    transientBindErrnoHits = 0
+                    transientBindRetryScheduled = false
+                    hadTransientKeepaliveHold = false
+                }
                 resetDnsProbeLocked(null)
                 true
             }
         }
         if (changed) {
+            if (nextMode != EchRoutingMode.FORCE_DIRECT) {
+                do_.linux.lindo.core.network.resetActiveEchDirectKeepaliveInCore("android")
+            }
             LinDoDiagnosticLogger.info(
                 DiagnosticCategory.NETWORK,
                 "EchGateway",
@@ -667,9 +698,14 @@ object EchGatewayManager {
 
     internal fun isSystemHttpProxySet(host: String = "linux.do"): Boolean {
         val proxy = activeProxy()
+        val exclusions = proxy?.exclusionList.orEmpty()
+            .flatMap { it.split(',', '|') }
+            .map(String::trim)
+            .filter(String::isNotEmpty)
+            .joinToString("|")
         return ForumProxy.configured(
             host, !proxy?.host.isNullOrBlank(), !proxy?.pacFileUrl?.toString().isNullOrBlank(),
-            proxy?.exclusionList?.joinToString("|").orEmpty()
+            exclusions
         )
     }
 
@@ -679,11 +715,7 @@ object EchGatewayManager {
         return parts.all { part -> part.isNotEmpty() && part.all(Char::isDigit) && part.toIntOrNull()?.let { it in 0..255 } == true }
     }
 
-    private fun isStrictNumericIp(host: String): Boolean {
-        if (host.isEmpty()) return false
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            return android.net.InetAddresses.isNumericAddress(host)
-        }
+    private fun isPureNumericIpFallback(host: String): Boolean {
         if (isIpv4Literal(host)) return true
         if (!host.contains(':') || host.contains(":::")) return false
         val doubleColons = host.split("::")
@@ -696,16 +728,35 @@ object EchGatewayManager {
         return groups.all { g -> g.length in 1..4 && g.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' } }
     }
 
-    private fun nonProxyHostsBypassesForumTargets(): Boolean {
-        val raw = System.getProperty("http.nonProxyHosts")?.trim().orEmpty()
-        if (raw.isEmpty()) return false
+    private fun isStrictNumericIp(host: String): Boolean {
+        if (host.isEmpty()) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching { android.net.InetAddresses.isNumericAddress(host) }.getOrNull()?.let { return it }
+        }
+        return isPureNumericIpFallback(host)
+    }
+
+    internal fun bypassesForumTargets(combinedBypass: String): Boolean {
+        if (combinedBypass.isBlank()) return false
         val targets = listOf("linux.do", "cdn.ldstatic.com", "ldstatic.com")
-        val patterns = raw.split('|').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+        if (NativeLindoCoreBridge.loaded) {
+            return targets.any { target ->
+                !ForumProxy.applies(
+                    host = target,
+                    http = true,
+                    socks = false,
+                    pac = false,
+                    bypass = combinedBypass
+                )
+            }
+        }
+        val patterns = combinedBypass.split('|', ',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
         for (pattern in patterns) {
             for (target in targets) {
                 val matched = when {
                     pattern == "*" -> true
-                    pattern.startsWith("*.") -> target == pattern.removePrefix("*.") || target.endsWith(pattern.removePrefix("*"))
+                    pattern.startsWith("*.") -> target == pattern.removePrefix("*.") || target.endsWith("." + pattern.removePrefix("*."))
+                    pattern.startsWith(".") -> target == pattern.removePrefix(".") || target.endsWith(pattern)
                     pattern.startsWith("*") -> target.endsWith(pattern.removePrefix("*"))
                     pattern.endsWith("*") -> target.startsWith(pattern.removeSuffix("*"))
                     else -> target == pattern
@@ -718,30 +769,84 @@ object EchGatewayManager {
 
     /**
      * Resolves an explicit Android system HTTP proxy (`https.proxyHost:https.proxyPort`, falling back
-     * as a paired tuple to `http.proxyHost:http.proxyPort`) when it is a strict numeric IP or `localhost`
-     * without proxy credentials or forum-target bypass rules.
+     * as a paired tuple to `http.proxyHost:http.proxyPort`, and then to `ConnectivityManager.defaultProxy`
+     * `proxy.host:proxy.port`) when it is a strict numeric IP or `localhost` without proxy credentials,
+     * PAC/SOCKS, or exclusion rules that actually bypass forum targets (`linux.do` / `ldstatic.com`).
+     * Standard LAN exclusion lists (`localhost,127.*,10.*,192.168.*`) are accepted.
      */
     private fun resolveSystemHttpProxyEndpoint(): Pair<String, Int>? {
-        if (!System.getProperty("https.proxyUser").isNullOrBlank() ||
-            !System.getProperty("http.proxyUser").isNullOrBlank()
-        ) {
-            return null
-        }
         val proxy = activeProxy()
-        if (!proxy?.pacFileUrl?.toString().isNullOrBlank() || !proxy?.exclusionList.isNullOrEmpty() ||
-            !System.getProperty("socksProxyHost").isNullOrBlank() || nonProxyHostsBypassesForumTargets()) {
+        val selfPorts = synchronized(stateLock) { setOf(activeGatewayPort, activeOkHttpBridgePort) }
+        return resolveSystemHttpProxyEndpointFromConfig(
+            httpsProxyHost = System.getProperty("https.proxyHost"),
+            httpsProxyPort = System.getProperty("https.proxyPort"),
+            httpProxyHost = System.getProperty("http.proxyHost"),
+            httpProxyPort = System.getProperty("http.proxyPort"),
+            httpsProxyUser = System.getProperty("https.proxyUser"),
+            httpProxyUser = System.getProperty("http.proxyUser"),
+            socksProxyHost = System.getProperty("socksProxyHost"),
+            httpNonProxyHosts = System.getProperty("http.nonProxyHosts"),
+            httpsNonProxyHosts = System.getProperty("https.nonProxyHosts"),
+            platformProxyHost = proxy?.host,
+            platformProxyPort = proxy?.port ?: -1,
+            pacFileUrl = proxy?.pacFileUrl?.toString(),
+            exclusionList = proxy?.exclusionList?.toList().orEmpty(),
+            selfPorts = selfPorts
+        )
+    }
+
+    internal fun resolveSystemHttpProxyEndpointFromConfig(
+        httpsProxyHost: String? = null,
+        httpsProxyPort: String? = null,
+        httpProxyHost: String? = null,
+        httpProxyPort: String? = null,
+        httpsProxyUser: String? = null,
+        httpProxyUser: String? = null,
+        socksProxyHost: String? = null,
+        httpNonProxyHosts: String? = null,
+        httpsNonProxyHosts: String? = null,
+        platformProxyHost: String? = null,
+        platformProxyPort: Int = -1,
+        pacFileUrl: String? = null,
+        exclusionList: List<String> = emptyList(),
+        selfPorts: Set<Int> = emptySet()
+    ): Pair<String, Int>? {
+        if (!httpsProxyUser.isNullOrBlank() || !httpProxyUser.isNullOrBlank()) {
             return null
         }
-        val httpsHost = System.getProperty("https.proxyHost")?.trim()?.takeIf { it.isNotEmpty() }
-        val (rawHost, rawPort) = if (httpsHost != null) {
-            httpsHost to System.getProperty("https.proxyPort")?.trim()?.toIntOrNull()
-        } else {
-            val httpHost = System.getProperty("http.proxyHost")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-            httpHost to System.getProperty("http.proxyPort")?.trim()?.toIntOrNull()
+        if (!pacFileUrl.isNullOrBlank() || !socksProxyHost.isNullOrBlank()) {
+            return null
         }
-        if (rawPort == null || rawPort !in 1..65535) return null
+        val normalizedExclusions = exclusionList
+            .flatMap { it.split(',', '|') }
+            .map(String::trim)
+            .filter(String::isNotEmpty)
+        val combinedBypass = buildList {
+            if (normalizedExclusions.isNotEmpty()) add(normalizedExclusions.joinToString("|"))
+            httpNonProxyHosts?.trim()?.takeIf(String::isNotEmpty)?.let(::add)
+            httpsNonProxyHosts?.trim()?.takeIf(String::isNotEmpty)?.let(::add)
+        }.joinToString("|")
+        if (combinedBypass.isNotEmpty() && bypassesForumTargets(combinedBypass)) {
+            return null
+        }
+        val cleanHttpsHost = httpsProxyHost?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanHttpHost = httpProxyHost?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanPlatformHost = platformProxyHost?.trim()?.takeIf { it.isNotEmpty() }
+        val httpsCandidate = cleanHttpsHost?.let { host ->
+            httpsProxyPort?.trim()?.toIntOrNull()?.takeIf { it in 1..65535 }?.let { host to it }
+        }
+        val httpCandidate = cleanHttpHost?.let { host ->
+            httpProxyPort?.trim()?.toIntOrNull()?.takeIf { it in 1..65535 }?.let { host to it }
+        }
+        val platformCandidate = cleanPlatformHost?.let { host ->
+            platformProxyPort.takeIf { it in 1..65535 }?.let { host to it }
+        }
+        val (rawHost, rawPort) = when {
+            cleanHttpsHost != null -> httpsCandidate ?: return null
+            cleanHttpHost != null -> httpCandidate ?: platformCandidate ?: return null
+            else -> platformCandidate ?: return null
+        }
         val cleanHost = rawHost.removePrefix("[").removeSuffix("]")
-        val selfPorts = synchronized(stateLock) { setOf(activeGatewayPort, activeOkHttpBridgePort) }
         val isLoopback = cleanHost.equals("localhost", ignoreCase = true) ||
             cleanHost == "127.0.0.1" ||
             cleanHost == "::1"
@@ -814,6 +919,7 @@ object EchGatewayManager {
         dnsNetworkKey = nextKey
         dnsProbe = null
         waitedForDnsStartup = false
+        fakeIpHistory.close()
         fakeIpHistory = FakeIpProbeHistory()
         lastFakeIpProbeAtMs = 0L
         pendingDnsAdjustment = false
@@ -824,6 +930,7 @@ object EchGatewayManager {
             if (network.key != dnsNetworkKey) {
                 resetDnsProbeLocked(network.key)
                 historyKey = network.stableIdentity?.let { identity -> runCatching { history.key(identity) }.getOrNull() }
+                fakeIpHistory.close()
                 fakeIpHistory = FakeIpProbeHistory(historyKey?.let { history.hint(it, System.currentTimeMillis()) } == true)
             }
             if (!fakeIpHistory.confirmed && historyKey?.let { history.hint(it, System.currentTimeMillis()) } != true) {
@@ -860,40 +967,48 @@ object EchGatewayManager {
     }
 
     private fun runDnsProbe(network: DnsNetwork, dnsGenerationAtStart: Long): Boolean {
-        val answer = runCatching { network.network.getAllByName("linux.do").toList() }.getOrNull().orEmpty()
-        val classification = SystemDnsClassification.classify(answer)
-        val isCurrentNetwork = readDnsNetwork()?.key == network.key && !isSystemHttpProxySet()
-        val (detected, changed) = synchronized(stateLock) {
-            if (dnsGenerationAtStart != dnsGeneration || dnsNetworkKey != network.key) return false
-            dnsProbe = null
-            if (!isCurrentNetwork || currentMode != EchRoutingMode.SMART_AUTO || vpnActive) return false
-            val wasDetected = fakeIpHistory.detected
-            fakeIpHistory.observe(classification)
-            if (classification != SystemDnsClassification.UNKNOWN && !fakeIpHistory.awaitingSecondPublic) {
-                historyKey?.let { history.record(it, fakeIpHistory.detected, System.currentTimeMillis()) }
+        try {
+            val answer = runCatching { network.network.getAllByName("linux.do").toList() }.getOrNull().orEmpty()
+            val classification = SystemDnsClassification.classify(answer)
+            val isCurrentNetwork = readDnsNetwork()?.key == network.key && !isSystemHttpProxySet()
+            val (detected, changed) = synchronized(stateLock) {
+                if (dnsGenerationAtStart != dnsGeneration || dnsNetworkKey != network.key) return false
+                dnsProbe = null
+                if (!isCurrentNetwork || currentMode != EchRoutingMode.SMART_AUTO || vpnActive) return false
+                val wasDetected = fakeIpHistory.detected
+                fakeIpHistory.observe(classification)
+                if (classification != SystemDnsClassification.UNKNOWN && !fakeIpHistory.awaitingSecondPublic) {
+                    historyKey?.let { history.record(it, fakeIpHistory.detected, System.currentTimeMillis()) }
+                }
+                lastFakeIpProbeAtMs = android.os.SystemClock.elapsedRealtime()
+                val changed = wasDetected != fakeIpHistory.detected
+                if (changed) pendingDnsAdjustment = true
+                fakeIpHistory.detected to changed
             }
-            lastFakeIpProbeAtMs = android.os.SystemClock.elapsedRealtime()
-            val changed = wasDetected != fakeIpHistory.detected
-            if (changed) pendingDnsAdjustment = true
-            fakeIpHistory.detected to changed
+            LinDoDiagnosticLogger.info(
+                DiagnosticCategory.NETWORK,
+                "EchGateway",
+                "System DNS classified (result=${classification.name}, fakeIp=$detected, privateDns=${network.privateDnsActive})"
+            )
+            if (changed) reconcileAsyncIfChanged()
+            // A single negative or unresolved startup hint needs a fresh DNS round even on an idle link.
+            val needsFollowUp = synchronized(stateLock) { fakeIpHistory.awaitingSecondPublic || !fakeIpHistory.confirmed }
+            if (needsFollowUp) mainHandler.postDelayed({
+                if (synchronized(stateLock) { dnsGenerationAtStart == dnsGeneration }) reconcileAsyncIfChanged()
+            }, NETWORK_DNS_TTL_MS + 50L)
+            return detected
+        } finally {
+            synchronized(stateLock) {
+                if (dnsGenerationAtStart == dnsGeneration && dnsNetworkKey == network.key) {
+                    dnsProbe = null
+                }
+            }
         }
-        LinDoDiagnosticLogger.info(
-            DiagnosticCategory.NETWORK,
-            "EchGateway",
-            "System DNS classified (result=${classification.name}, fakeIp=$detected, privateDns=${network.privateDnsActive})"
-        )
-        if (changed) reconcileAsyncIfChanged()
-        // A single negative or unresolved startup hint needs a fresh DNS round even on an idle link.
-        val needsFollowUp = synchronized(stateLock) { fakeIpHistory.awaitingSecondPublic || !fakeIpHistory.confirmed }
-        if (needsFollowUp) mainHandler.postDelayed({
-            if (synchronized(stateLock) { dnsGenerationAtStart == dnsGeneration }) reconcileAsyncIfChanged()
-        }, NETWORK_DNS_TTL_MS + 50L)
-        return detected
     }
 
     private fun reconcileInternal(forceModeRefresh: Boolean = false) = synchronized(reconcileLock) {
-        val hasSysProxy = isSystemHttpProxySet()
-        val (mode, vpnNow, bestPhys, netSig) = synchronized(stateLock) {
+        var hasSysProxy = isSystemHttpProxySet()
+        var (mode, vpnNow, bestPhys, netSig) = synchronized(stateLock) {
             val sig = buildNetworkProbeSignatureLocked(vpnActive, hasSysProxy)
             arrayOf(currentMode, vpnActive, bestPhysicalLocked(), sig)
         }.let { arr ->
@@ -904,6 +1019,22 @@ object EchGatewayManager {
                 arr[2] as PhysicalNetInfo?,
                 arr[3] as String
             )
+        }
+        var echDirectAlreadyActive = synchronized(stateLock) { activeGatewayPort > 0 }
+        if (mode == EchRoutingMode.FORCE_DIRECT && vpnNow && bestPhys == null && echDirectAlreadyActive) {
+            // Doze wake / cell <-> wifi transition (`onLost(rmnet_data0)` arriving before `wlan0` callback):
+            // refresh network snapshot synchronously first to pick up an already-online physical NIC immediately.
+            seedInitialNetworkSnapshot()
+            hasSysProxy = isSystemHttpProxySet()
+            val refreshed = synchronized(stateLock) {
+                val sig = buildNetworkProbeSignatureLocked(vpnActive, hasSysProxy)
+                arrayOf(currentMode, vpnActive, bestPhysicalLocked(), sig, activeGatewayPort > 0)
+            }
+            mode = refreshed[0] as EchRoutingMode
+            vpnNow = refreshed[1] as Boolean
+            bestPhys = refreshed[2] as PhysicalNetInfo?
+            netSig = refreshed[3] as String
+            echDirectAlreadyActive = refreshed[4] as Boolean
         }
         val network = readDnsNetwork()
         val probeAllowed = mode == EchRoutingMode.SMART_AUTO && !vpnNow && !hasSysProxy &&
@@ -931,14 +1062,106 @@ object EchGatewayManager {
             }
         }
         val physHandle = bestPhys?.handle ?: 0L
-        val canBindPhys = vpnNow && physHandle != 0L && NativeEchBridge.loaded &&
+        val nowMs = System.currentTimeMillis()
+        val runtimeBindYielded = synchronized(stateLock) {
+            transientBindRetryScheduled = false
+            if (!vpnNow ||
+                mode != EchRoutingMode.FORCE_DIRECT ||
+                physHandle == 0L ||
+                (runtimeBindYieldHandle != -1L && runtimeBindYieldHandle != physHandle) ||
+                (runtimeBindYieldUntilMs > 0L && nowMs >= runtimeBindYieldUntilMs)
+            ) {
+                runtimeBindYieldHandle = -1L
+                runtimeBindYieldUntilMs = 0L
+                false
+            } else {
+                runtimeBindYieldHandle == physHandle
+            }
+        }
+        val rawCanBindPhys = !runtimeBindYielded && vpnNow && physHandle != 0L && NativeEchBridge.loaded &&
             runCatching { NativeEchBridge.nativeCanBindNetwork(physHandle) }.getOrDefault(false)
+        val probeErrno = if (!runtimeBindYielded && vpnNow && physHandle != 0L && !rawCanBindPhys && NativeEchBridge.loaded) {
+            runCatching {
+                org.json.JSONObject(NativeEchBridge.nativeGetStatusJson()).optInt("lastBindErrno", 0)
+            }.getOrDefault(0)
+        } else {
+            0
+        }
+        val hasIpv4Route = network?.hasIpv4Route != false
+        val effectiveBindErrno = when {
+            rawCanBindPhys || physHandle == 0L -> 0
+            runtimeBindYielded -> 1
+            else -> probeErrno
+        }
+        val keepaliveDecision = do_.linux.lindo.core.network.evaluateActiveEchDirectKeepaliveFromCore(
+            mode = mode,
+            vpnNow = vpnNow,
+            echDirectAlreadyActive = echDirectAlreadyActive && !runtimeBindYielded,
+            physHandle = physHandle,
+            canBindPhys = rawCanBindPhys,
+            bindErrno = effectiveBindErrno,
+            hasIpv4Route = hasIpv4Route,
+            scope = "android"
+        )
+        if (keepaliveDecision.keepActive && synchronized(stateLock) { activeGatewayPort > 0 }) {
+            val retryDelayMs = keepaliveDecision.retryAfterMs.coerceAtLeast(TRANSIENT_BIND_RETRY_DELAY_MS)
+            val shouldSchedule = synchronized(stateLock) {
+                hadTransientKeepaliveHold = true
+                if (!transientBindRetryScheduled) {
+                    transientBindRetryScheduled = true
+                    true
+                } else {
+                    false
+                }
+            }
+            LinDoDiagnosticLogger.warn(
+                DiagnosticCategory.NETWORK,
+                "EchGateway",
+                "Keeping active EchDirect gateway alive during VPN wake/switch transition " +
+                    "(reason=${keepaliveDecision.reason}, attempt=${keepaliveDecision.consecutiveTransientHits}, " +
+                    "physHandle=$physHandle, bindErrno=$effectiveBindErrno, iface=${bestPhys?.ifaceName.orEmpty().ifBlank { "none" }}); " +
+                    "re-probing in ${retryDelayMs}ms"
+            )
+            if (shouldSchedule) {
+                mainHandler.postDelayed(::reconcileAsyncIfChanged, retryDelayMs)
+            }
+            return@synchronized
+        }
+        if (rawCanBindPhys) {
+            synchronized(stateLock) {
+                if (transientBindErrnoHandle == physHandle) {
+                    transientBindErrnoHandle = -1L
+                    transientBindErrnoHits = 0
+                }
+            }
+        } else if (!runtimeBindYielded && vpnNow && physHandle != 0L) {
+            if (isPermanentLockdownBindErrno(probeErrno)) {
+                synchronized(stateLock) {
+                    runtimeBindYieldHandle = physHandle
+                    runtimeBindYieldUntilMs = 0L
+                }
+            } else if (keepaliveDecision.shouldYield && isTransientRadioWakeBindErrno(probeErrno)) {
+                var scheduleFollowUp = false
+                synchronized(stateLock) {
+                    if (runtimeBindYieldHandle != physHandle || runtimeBindYieldUntilMs in 1L..nowMs) {
+                        runtimeBindYieldHandle = physHandle
+                        runtimeBindYieldUntilMs = nowMs + TRANSIENT_BIND_YIELD_TTL_MS
+                        transientBindErrnoHits = 0
+                        scheduleFollowUp = true
+                    }
+                }
+                if (scheduleFollowUp) {
+                    mainHandler.postDelayed(::reconcileAsyncIfChanged, TRANSIENT_BIND_YIELD_TTL_MS + 200L)
+                }
+            }
+        }
+        val canBindPhys = rawCanBindPhys
         val routeDecision = decideEchGatewayRoute(
             mode = mode,
             vpnNow = vpnNow,
             hasSysProxy = hasSysProxy,
             upstreamFakeIpDetected = fakeIpDetected,
-            hasIpv4Route = network?.hasIpv4Route != false,
+            hasIpv4Route = hasIpv4Route,
             canBindPhys = canBindPhys
         )
         synchronized(stateLock) {
@@ -988,7 +1211,7 @@ object EchGatewayManager {
                     )
                     scheduleDelayedStatusRefresh()
                 } else {
-                    NativeEchBridge.nativeStopGateway()
+                    stopNativeGatewayPreservingEvidence()
                     synchronized(stateLock) {
                         activeOkHttpBridgePort = 0
                         lastAppliedBridgeProxyKey = ""
@@ -1061,10 +1284,13 @@ object EchGatewayManager {
                 }
             } else {
                 val (needNetUpdate, bypassChanged) = synchronized(stateLock) {
+                    val recoveredFromKeepalive = hadTransientKeepaliveHold
+                    hadTransientKeepaliveHold = false
                     val bChanged = lastAppliedBypass != bypassVpn
                     if (lastAppliedHandle != physHandle ||
                         bChanged ||
-                        lastAppliedVpn != vpnNow
+                        lastAppliedVpn != vpnNow ||
+                        recoveredFromKeepalive
                     ) {
                         lastAppliedHandle = physHandle
                         lastAppliedBypass = bypassVpn
@@ -1079,9 +1305,6 @@ object EchGatewayManager {
                 }
                 if (needNetUpdate) {
                     NativeEchBridge.nativeUpdateNetwork(physHandle, bypassVpn)
-                }
-                if (modeChanged) {
-                    NativeEchBridge.nativeRotateStickyIp()
                 }
                 publishStatusFromNative()
                 val portNow = synchronized(stateLock) { activeGatewayPort }
@@ -1159,15 +1382,17 @@ object EchGatewayManager {
                                 lastAppliedHandle = -1L
                                 lastAppliedBypass = false
                                 lastAppliedVpn = vpnNow
+                                hadTransientKeepaliveHold = false
                             }
                             if (proxyOverrideActive) {
+                                recordSessionEvidence()
                                 publishStatusFromNative()
                                 clearWebViewProxyOverride(
                                     stopGatewayAfterClear = true,
                                     notifyRouteChanged = initDone
                                 )
                             } else {
-                                NativeEchBridge.nativeStopGateway()
+                                stopNativeGatewayPreservingEvidence()
                                 publishStatusFromNative()
                                 if (initDone) {
                                     dispatchRouteChangedWhenProxySettled()
@@ -1256,13 +1481,12 @@ object EchGatewayManager {
                     lastAppliedHandle = -1L
                     lastAppliedBypass = false
                     lastAppliedVpn = vpnNow
+                    hadTransientKeepaliveHold = false
                     ech to bridge
                 }
                 val wasAnyRunning = wasEchRunning || wasBridgeRunning
-                if (wasEchRunning || modeChanged) {
-                    NativeEchBridge.nativeRotateStickyIp()
-                }
                 if (wasAnyRunning) {
+                    recordSessionEvidence()
                     LinDoDiagnosticLogger.info(
                         DiagnosticCategory.NETWORK,
                         "EchGateway",
@@ -1277,7 +1501,7 @@ object EchGatewayManager {
                     )
                 } else {
                     if (wasAnyRunning) {
-                        NativeEchBridge.nativeStopGateway()
+                        stopNativeGatewayPreservingEvidence()
                     }
                     publishStatusFromNative()
                     if (initDone && (wasEchRunning || modeChanged)) {
@@ -1407,7 +1631,7 @@ object EchGatewayManager {
     ) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
             if (stopGatewayAfterClear) {
-                NativeEchBridge.nativeStopGateway()
+                stopNativeGatewayPreservingEvidence()
                 publishStatusFromNative()
             }
             if (notifyRouteChanged) {
@@ -1439,7 +1663,7 @@ object EchGatewayManager {
                         mainHandler.postDelayed({
                             reconcileExecutor.execute {
                                 if (synchronized(stateLock) { activeGatewayPort == 0 && activeOkHttpBridgePort == 0 }) {
-                                    NativeEchBridge.nativeStopGateway()
+                                    stopNativeGatewayPreservingEvidence()
                                     publishStatusFromNative()
                                 }
                             }
@@ -1455,13 +1679,18 @@ object EchGatewayManager {
                 if (stopGatewayAfterClear) {
                     reconcileExecutor.execute {
                         if (synchronized(stateLock) { activeGatewayPort == 0 && activeOkHttpBridgePort == 0 }) {
-                            NativeEchBridge.nativeStopGateway()
+                            stopNativeGatewayPreservingEvidence()
                             publishStatusFromNative()
                         }
                     }
                 }
             }
         }
+    }
+
+    private fun stopNativeGatewayPreservingEvidence() {
+        runCatching { recordSessionEvidence() }
+        NativeEchBridge.nativeStopGateway()
     }
 
     // Read only pre-filtered evidence. A missing native sample (including VPN
@@ -1481,6 +1710,11 @@ object EchGatewayManager {
     fun proxyOverrideDiagnosticTag(): String {
         val port = lastAppliedPort
         return if (proxyOverrideActive && port > 0) "active:$port" else "cleared"
+    }
+
+    /** Cold-start sync helper invoked right after Rust `BridgeEngine` registers its host executor. */
+    fun syncCurrentSnapshotToRustCore() {
+        runCatching { publishStatusFromNative() }
     }
 
     private fun publishStatusFromNative() {
@@ -1522,12 +1756,188 @@ object EchGatewayManager {
         )
         val prevActiveCount = if (EchRoutingPolicy.snapshot.active) EchRoutingPolicy.snapshot.echHandshakeCount else 0L
         EchRoutingPolicy.publishSnapshot(snap)
+        if (NativeLindoCoreBridge.loaded) {
+            runCatching {
+                val syncRes = NativeLindoCoreBridge.callSync(
+                    "ug_sync_host_ech_snapshot",
+                    buildJsonObject {
+                        put("supported", snap.supported)
+                        put("active", snap.active)
+                        put("mode", snap.mode.prefValue)
+                        put("listenPort", snap.listenPort)
+                        put("stickyIp", snap.stickyIp)
+                        put("echHandshakeCount", snap.echHandshakeCount)
+                        put("lastEchAccepted", snap.lastEchAccepted)
+                        put("bypassVpnRequested", snap.bypassVpnRequested)
+                        put("bypassVpnBound", snap.bypassVpnBound)
+                        put("systemProxyDetected", isSystemHttpProxySet())
+                        put("tunActive", vpnNow)
+                        put("vpnActive", snap.vpnActive)
+                        put("vpnYielded", snap.vpnLockdownYielded)
+                        put("lastBindErrno", snap.lastBindErrno)
+                        put("routeIface", snap.physicalIface)
+                        put("upstreamFakeIpDetected", snap.upstreamFakeIpDetected)
+                        put("lastError", snap.lastError)
+                    }
+                )
+                if (syncRes == null) {
+                    LinDoDiagnosticLogger.warn(
+                        DiagnosticCategory.NETWORK,
+                        "EchGateway",
+                        "ug_sync_host_ech_snapshot returned null"
+                    )
+                }
+            }
+        }
         if (snap.active && snap.stickyIp.isNotBlank() && prevActiveCount == 0L && snap.echHandshakeCount > 0L) {
             LinDoDiagnosticLogger.info(
                 DiagnosticCategory.NETWORK,
                 "EchGateway",
                 "Live ECH active: ${EchRoutingPolicy.toDiagnosticLine()}"
             )
+        }
+        // M5: Distinguish permanent OS VPN Lockdown (`EPERM=1`, `EACCES=13`) from transient
+        // Doze UID-idle / radio-wake errors (`ENONET=64`, `ENETUNREACH=101`):
+        // waking after long Doze sleep briefly returns `ENONET(64)` from `netd` for ~200-800ms
+        // before Android lifts the UID firewall, so retry twice at +700ms before any bounded 15s yield.
+        if (snap.active && snap.bypassVpnRequested && !snap.bypassVpnBound && isRuntimeBindYieldErrno(snap.lastBindErrno)) {
+            val failedHandle = phys?.handle ?: synchronized(stateLock) { lastAppliedHandle }
+            if (failedHandle > 0L) {
+                handleBindErrnoFailure(
+                    failedHandle = failedHandle,
+                    errno = snap.lastBindErrno,
+                    ifaceName = snap.physicalIface,
+                    nowMs = System.currentTimeMillis(),
+                    triggerReconcileOnYield = true,
+                )
+            }
+        }
+    }
+
+    /**
+     * Applies single-track `ug_classify_runtime_bind_errno` state transitions for physical NIC
+     * socket bind failures (`ENONET=64`, `ENETUNREACH=101`, `EPERM=1`, `EACCES=13`).
+     * Returns `true` when in `RETRY_TRANSIENT` (caller should keep an already-active `EchDirect`
+     * gateway alive while waiting for the `+700ms` re-probe).
+     */
+    private fun handleBindErrnoFailure(
+        failedHandle: Long,
+        errno: Int,
+        ifaceName: String,
+        nowMs: Long,
+        triggerReconcileOnYield: Boolean,
+    ): Boolean {
+        var scheduleDelayedRetryMs = 0L
+        var logLine: String? = null
+        var reconcileNow = false
+        var retryingTransient = false
+        synchronized(stateLock) {
+            val hits = if (isTransientRadioWakeBindErrno(errno)) {
+                if (transientBindErrnoHandle == failedHandle) {
+                    transientBindErrnoHits + 1
+                } else {
+                    transientBindErrnoHandle = failedHandle
+                    1
+                }
+            } else {
+                0
+            }
+            if (hits > 0) {
+                transientBindErrnoHits = hits
+            }
+            when (classifyRuntimeBindErrno(errno, hits)) {
+                RuntimeBindErrnoDisposition.RETRY_TRANSIENT -> {
+                    retryingTransient = true
+                    if (!transientBindRetryScheduled) {
+                        transientBindRetryScheduled = true
+                        scheduleDelayedRetryMs = TRANSIENT_BIND_RETRY_DELAY_MS
+                        logLine = "Transient physical socket bind error after Doze/wake (bindErrno=$errno, attempt=$hits, iface=$ifaceName); scheduling ${TRANSIENT_BIND_RETRY_DELAY_MS}ms re-probe"
+                    }
+                }
+                RuntimeBindErrnoDisposition.YIELD_TEMPORARY -> {
+                    if (runtimeBindYieldHandle != failedHandle || (runtimeBindYieldUntilMs in 1L..nowMs)) {
+                        runtimeBindYieldHandle = failedHandle
+                        runtimeBindYieldUntilMs = nowMs + TRANSIENT_BIND_YIELD_TTL_MS
+                        transientBindErrnoHits = 0
+                        reconcileNow = triggerReconcileOnYield
+                        scheduleDelayedRetryMs = TRANSIENT_BIND_YIELD_TTL_MS + 200L
+                        logLine = "Repeated physical socket bind failures (bindErrno=$errno, iface=$ifaceName); temporarily yielding bypass_vpn for ${TRANSIENT_BIND_YIELD_TTL_MS / 1000}s"
+                    }
+                }
+                RuntimeBindErrnoDisposition.YIELD_LOCKDOWN -> {
+                    if (runtimeBindYieldHandle != failedHandle || runtimeBindYieldUntilMs != 0L) {
+                        runtimeBindYieldHandle = failedHandle
+                        runtimeBindYieldUntilMs = 0L
+                        reconcileNow = triggerReconcileOnYield
+                        logLine = "Runtime physical socket bind denied by VPN lockdown (bindErrno=$errno, iface=$ifaceName); yielding bypass_vpn to SystemTlsBridge"
+                    }
+                }
+                RuntimeBindErrnoDisposition.IGNORE -> {}
+            }
+        }
+        logLine?.let {
+            LinDoDiagnosticLogger.warn(DiagnosticCategory.NETWORK, "EchGateway", it)
+        }
+        if (reconcileNow) {
+            reconcileExecutor.execute {
+                runCatching { reconcileInternal() }
+            }
+        }
+        if (scheduleDelayedRetryMs > 0L) {
+            mainHandler.postDelayed(::reconcileAsyncIfChanged, scheduleDelayedRetryMs)
+        }
+        return retryingTransient
+    }
+
+    internal enum class RuntimeBindErrnoDisposition {
+        IGNORE,
+        RETRY_TRANSIENT,
+        YIELD_TEMPORARY,
+        YIELD_LOCKDOWN,
+    }
+
+    internal fun isPermanentLockdownBindErrno(errno: Int): Boolean =
+        errno == 1 || errno == 13
+
+    internal fun isTransientRadioWakeBindErrno(errno: Int): Boolean =
+        errno == 64 || errno == 101
+
+    internal fun isRuntimeBindYieldErrno(errno: Int): Boolean =
+        isPermanentLockdownBindErrno(errno) || isTransientRadioWakeBindErrno(errno)
+
+    internal fun classifyRuntimeBindErrno(
+        errno: Int,
+        consecutiveTransientHits: Int,
+    ): RuntimeBindErrnoDisposition {
+        val coreRes = if (NativeLindoCoreBridge.loaded) {
+            runCatching {
+                (NativeLindoCoreBridge.callSync(
+                    "ug_classify_runtime_bind_errno",
+                    buildJsonObject {
+                        put("errno", errno)
+                        put("consecutiveTransientHits", consecutiveTransientHits)
+                    }
+                ) as? kotlinx.serialization.json.JsonPrimitive)?.content
+            }.getOrNull()
+        } else {
+            null
+        }
+        return when (coreRes) {
+            "YIELD_LOCKDOWN" -> RuntimeBindErrnoDisposition.YIELD_LOCKDOWN
+            "RETRY_TRANSIENT" -> RuntimeBindErrnoDisposition.RETRY_TRANSIENT
+            "YIELD_TEMPORARY" -> RuntimeBindErrnoDisposition.YIELD_TEMPORARY
+            "IGNORE" -> RuntimeBindErrnoDisposition.IGNORE
+            else -> when {
+                isPermanentLockdownBindErrno(errno) -> RuntimeBindErrnoDisposition.YIELD_LOCKDOWN
+                isTransientRadioWakeBindErrno(errno) -> {
+                    if (consecutiveTransientHits <= 2) {
+                        RuntimeBindErrnoDisposition.RETRY_TRANSIENT
+                    } else {
+                        RuntimeBindErrnoDisposition.YIELD_TEMPORARY
+                    }
+                }
+                else -> RuntimeBindErrnoDisposition.IGNORE
+            }
         }
     }
 }

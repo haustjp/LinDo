@@ -5,13 +5,8 @@ import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { listen } from "@tauri-apps/api/event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
-import {
-  SiteError,
-  downloadAndOpenSiteAttachment,
-  extractTauriErrorMessage,
-  isSiteAttachmentUrl,
-  normalizeSiteAttachmentUrl,
-} from "../lib/api";
+import { SiteError, extractTauriErrorMessage } from "../lib/session/desktopSessionContext";
+import { downloadAndOpenSiteAttachment, isSiteAttachmentUrl, normalizeSiteAttachmentUrl } from "../lib/bootstrap";
 import type { DesktopUpdateInfo, UserPreferences } from "../lib/types";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -160,9 +155,12 @@ describe("Windows update error surfacing & authenticated PDF/site-attachment flo
       activeRoot!.render(React.createElement(App));
     });
 
-    // Navigate to 我的 -> 检查更新 -> 下载更新 -> verify exact raw Rust string is surfaced!
+    // Navigate to 我的 -> 网络与系统 -> 检查更新 -> 下载更新 -> verify exact raw Rust string is surfaced!
     await act(async () => {
       findExactButton(activeContainer!, "我的")!.click();
+    });
+    await act(async () => {
+      activeContainer!.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-network"]')!.click();
     });
     await act(async () => {
       findButton(activeContainer!, "检查更新")!.click();
@@ -319,36 +317,34 @@ describe("Windows update error surfacing & authenticated PDF/site-attachment flo
       opened: true,
     };
 
-    const topicPayload = {
+    const topicDetailDto = {
       id: 9001,
       title: "PDF 附件测试话题",
       slug: "pdf-attachment-test",
-      posts_count: 1,
-      highest_post_number: 1,
+      postsCount: 1,
+      highestPostNumber: 1,
       views: 42,
-      like_count: 3,
-      category_id: 4,
-      created_at: "2026-12-11T00:00:00Z",
-      last_posted_at: "2026-12-11T00:00:00Z",
-      post_stream: {
-        stream: [90011],
-        posts: [
-          {
-            id: 90011,
-            post_number: 1,
-            username: "author",
-            name: "Author",
-            avatar_template: "/user_avatar/linux.do/author/{size}/1.png",
-            created_at: "2026-12-11T00:00:00Z",
-            cooked:
-              '<p><a class="attachment" href="/uploads/short-url/guide123.pdf">指南.pdf</a></p>' +
-              '<p><a class="attachment" href="/uploads/short-url/archive123.zip">归档.zip</a></p>' +
-              '<p><a href="https://credit.linux.do/redenvelope/r1">领取红包</a></p>',
-            yours: false,
-            actions_summary: [],
-          },
-        ],
-      },
+      likeCount: 3,
+      categoryId: 4,
+      createdAt: "2026-12-11T00:00:00Z",
+      lastPostedAt: "2026-12-11T00:00:00Z",
+      stream: [90011],
+      posts: [
+        {
+          id: 90011,
+          topicId: 9001,
+          postNumber: 1,
+          username: "author",
+          name: "Author",
+          avatarTemplate: "/user_avatar/linux.do/author/{size}/1.png",
+          createdAt: "2026-12-11T00:00:00Z",
+          cooked:
+            '<p><a class="attachment" href="/uploads/short-url/guide123.pdf">指南.pdf</a></p>' +
+            '<p><a class="attachment" href="/uploads/short-url/archive123.zip">归档.zip</a></p>' +
+            '<p><a href="https://credit.linux.do/redenvelope/r1">领取红包</a></p>',
+          yours: false,
+        },
+      ],
     };
 
     mockWindows("main");
@@ -365,35 +361,39 @@ describe("Windows update error surfacing & authenticated PDF/site-attachment flo
             },
           };
         }
-        if (command === "site_request") {
-          const url = String(args?.url || "");
-          if (url.includes("/t/9001")) {
-            return { status: 200, body: JSON.stringify(topicPayload) };
+        if (command === "discourse_call") {
+          const p = args?.params ?? {};
+          if (args?.op === "fetch_topic_detail" && Number(p.topicId) === 9001) {
+            return topicDetailDto;
           }
-          if (url.includes("/latest.json")) {
+          if (args?.op === "fetch_topic_feed") {
             return {
-              status: 200,
-              body: JSON.stringify({
-                users: [{ id: 1, username: "author", avatar_template: "" }],
-                topic_list: {
-                  topics: [
-                    {
-                      id: 9001,
-                      title: "PDF 附件测试话题",
-                      slug: "pdf-attachment-test",
-                      posts_count: 1,
-                      views: 42,
-                      like_count: 3,
-                      category_id: 4,
-                      created_at: "2026-12-11T00:00:00Z",
-                      last_posted_at: "2026-12-11T00:00:00Z",
-                      posters: [{ user_id: 1, description: "Original Poster" }],
-                    },
-                  ],
+              topics: [
+                {
+                  id: 9001,
+                  title: "PDF 附件测试话题",
+                  slug: "pdf-attachment-test",
+                  postsCount: 1,
+                  views: 42,
+                  likeCount: 3,
+                  categoryId: 4,
+                  createdAt: "2026-12-11T00:00:00Z",
+                  lastPostedAt: "2026-12-11T00:00:00Z",
+                  originalPoster: { userId: 1, username: "author", avatarTemplate: "" },
                 },
-              }),
+              ],
+              hasMore: false,
             };
           }
+          if (args?.op === "fetch_site_categories") {
+            return { source: "site", canCreateTag: false, categories: [], rawRoot: {} };
+          }
+          if (args?.op === "fetch_notifications_page") {
+            return { items: [], nextPageUrl: null, avatarWarmups: [] };
+          }
+          return {};
+        }
+        if (command === "site_request") {
           return { status: 200, body: JSON.stringify({}) };
         }
         if (command === "download_and_open_site_attachment") {

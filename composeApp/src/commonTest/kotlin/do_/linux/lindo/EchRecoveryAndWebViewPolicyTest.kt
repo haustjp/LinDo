@@ -3,9 +3,11 @@ package do_.linux.lindo
 import do_.linux.lindo.core.network.ApiFailureKind
 import do_.linux.lindo.core.network.ApiReadException
 import do_.linux.lindo.core.network.ApiWebViewRecyclePolicy
+import do_.linux.lindo.core.network.SmartDohDns
 import do_.linux.lindo.core.network.checkedApiBody
 import do_.linux.lindo.core.network.isLocalGatewayTransportFailure502
 import do_.linux.lindo.core.network.requiresExternalStickyRotateForLocal502
+import do_.linux.lindo.core.policy.BackgroundChallengeTracker
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -61,14 +63,25 @@ class EchRecoveryAndWebViewPolicyTest {
                 "upstream tcp connect 104.18.11.118:443: connection refused"
             )
         )
-        // DoH bootstrap failure & dead pooled H2 sends still benefit from external sticky rotation.
-        assertTrue(
+        // Offline/DNS-down DoH failures indicate local network outage, NOT a bad Cloudflare edge:
+        // external sticky rotation MUST stay false so transient offline drops never burn healthy `/16` IPs.
+        assertFalse(
             requiresExternalStickyRotateForLocal502(
                 502,
                 "DoH unavailable and OS DNS failed for linux.do: offline"
             )
         )
         assertTrue(requiresExternalStickyRotateForLocal502(502, "pooled h2 send timeout"))
+        assertTrue(requiresExternalStickyRotateForLocal502(502, "h2 send: connection reset"))
+        assertTrue(requiresExternalStickyRotateForLocal502(502, "http1 send: broken pipe"))
+
+        // M3: SmartDohDns blocks Surge/Loon TEST-NET-2 (`198.51.100.2`) and sing-box IPv6 ULA (`fdfe:dcba:9876::2`)
+        assertTrue(SmartDohDns.isFakeIpV4(java.net.InetAddress.getByName("198.51.100.2")))
+        assertTrue(SmartDohDns.isFakeIpV4(java.net.InetAddress.getByName("fdfe:dcba:9876::2")))
+        assertTrue(SmartDohDns.isPoisonedDirectIp(java.net.InetAddress.getByName("198.51.100.2")))
+        assertTrue(SmartDohDns.isPoisonedDirectIp(java.net.InetAddress.getByName("fdfe:dcba:9876::2")))
+        assertFalse(SmartDohDns.isPoisonedDirectIp(java.net.InetAddress.getByName("104.18.10.118")))
+        assertFalse(SmartDohDns.isPoisonedDirectIp(java.net.InetAddress.getByName("2606:4700:4700::1111")))
     }
 
     @Test
@@ -146,5 +159,30 @@ class EchRecoveryAndWebViewPolicyTest {
                 nowMs = firstRebuildAt + 6_000L
             )
         )
+    }
+
+    @Test
+    fun backgroundChallengeTrackerDelegatesTelemetryUrlAndCooldownPolicyToCore() {
+        BackgroundChallengeTracker().use { tracker ->
+            val now = 1_798_200_000_000L
+            val tel = tracker.onBackgroundChallenge(
+                isWrite = true,
+                hasHealthyClearance = true,
+                nowMs = now,
+                url = "https://linux.do/message-bus/abc/poll"
+            )
+            assertTrue(tel.isTelemetryPoll)
+            assertFalse(tel.rotateEchStickyIp)
+            assertEquals(0L, tel.cooldownMs)
+
+            val querySearch = tracker.onBackgroundChallenge(
+                isWrite = false,
+                hasHealthyClearance = true,
+                nowMs = now + 2_000L,
+                url = "https://linux.do/search.json?q=/message-bus/"
+            )
+            assertFalse(querySearch.isTelemetryPoll)
+            assertEquals(30_000L, querySearch.cooldownMs)
+        }
     }
 }

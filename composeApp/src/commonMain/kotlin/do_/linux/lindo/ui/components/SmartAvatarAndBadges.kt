@@ -10,7 +10,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,7 +20,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -49,11 +47,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
-import do_.linux.lindo.ui.LocalLinDoAnimations
-import do_.linux.lindo.ui.LocalLinDoDarkTheme
-import do_.linux.lindo.ui.LocalPalette
+import do_.linux.lindo.ui.LocalLinDoHeavyEffects
+import do_.linux.lindo.ui.theme.LocalPalette
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -137,6 +133,9 @@ fun SmartAvatar(
         if (effectiveTemplate.isBlank() && allowLookup) {
             val clean = username.trim().removePrefix("@")
             if (clean.isNotEmpty() && clean != "L" && !clean.startsWith("user_")) {
+                if (LinuxDoRepository.isPostVerifyBackgroundQuietActive()) {
+                    kotlinx.coroutines.delay(1_800L)
+                }
                 val resolved = LinuxDoRepository.resolveUserAvatarTemplate(clean)
                 cachedVisual = LinuxDoRepository.getCachedUserVisualMeta(clean)
                 if (!resolved.isNullOrBlank()) {
@@ -170,7 +169,7 @@ fun SmartAvatar(
     val glowPreset = remember(glowColor) { AvatarGlowPreset.fromColor(glowColor) }
     val baseMotionAllowed = !isLightweight &&
         enableAnimations &&
-        LocalLinDoAnimations.current &&
+        LocalLinDoHeavyEffects.current &&
         LocalWindowInfo.current.isWindowFocused
     // 仅在头像存在动态帧（GIF/WebP）时订阅滚动状态，光晕采用零闲置开销的静态柔和描边光环
     val motionEnabled = if (baseMotionAllowed && hasAnimated) {
@@ -178,6 +177,11 @@ fun SmartAvatar(
     } else {
         false
     }
+    // Two-Tier Motion: 头像加载骨架屏属于基础功能态加载反馈，默认开启脉冲动效（仅轻量主题、系统减动效或高速滚动时静止）
+    val skeletonMotionAllowed = !isLightweight &&
+        do_.linux.lindo.ui.LocalLinDoAnimations.current &&
+        LocalWindowInfo.current.isWindowFocused &&
+        !LocalLinDoListScrolling.current
 
     val platformContext = LocalPlatformContext.current
     // Scrolling pauses the animated layer, not the static image's lifetime.
@@ -349,7 +353,7 @@ fun SmartAvatar(
                     AvatarSkeletonPlaceholder(
                         isDark = palette.isDark,
                         baseTint = palette.inkSecondary,
-                        animate = motionEnabled && failedAttempt < 2,
+                        animate = skeletonMotionAllowed && failedAttempt < 2,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -594,13 +598,14 @@ fun UniversalBadgeChip(
             )
             .padding(
                 horizontal = if (compact) 7.dp else 9.dp,
-                vertical = if (compact) 3.5.dp else 4.5.dp
+                vertical = if (compact) 5.dp else 5.5.dp
             )
     ) {
         PostGrantedBadgeIcon(badge = badge)
         Spacer(modifier = Modifier.width(4.dp))
         Text(
             text = badge.name,
+            modifier = if (badge.count > 1) Modifier.weight(1f, fill = false) else Modifier,
             color = palette.inkPrimary,
             fontSize = if (compact) 11.sp else 12.sp,
             fontWeight = FontWeight.Medium,

@@ -9,25 +9,33 @@ Produces a clean, native Apple-HIG drag-to-install macOS disk image containing:
   - Pixel-accurate Finder window frame accounting for macOS's 29pt titlebar
   - ULMO (LZMA level 9) high-ratio disk image compression (macOS 10.15+)
 
-Build the current checkout first: ./gradlew :composeApp:createReleaseDistributable
+Build the current desktop-tauri .app bundle first (tauri build --bundles app).
 This script only packages the supplied .app; it does not compile source code.
 
 Usage (via uv, zero osascript / TCC permissions required):
   uv run --with dmgbuild,pillow python3 scripts/build_macos_dmg.py \
-      --app composeApp/build/compose/binaries/main-release/app/Lindo.app \
-      --icon composeApp/src/desktopMain/resources/icon.icns \
-      --out composeApp/build/compose/binaries/main-release/dmg/Lindo.dmg \
+      --app desktop-tauri/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Lindo.app \
+      --icon desktop-tauri/src-tauri/icons/icon.icns \
+      --out build/Lindo-macos-arm64.dmg \
       --preview-out build/dmg_installer_preview.png
 """
 
 from __future__ import annotations
 
 import argparse
+import bz2
+import fcntl
 import glob
+import hashlib
+import lzma
 import os
+import plistlib
 import shutil
+import struct
 import subprocess
 import tempfile
+import warnings
+import zlib
 from pathlib import Path
 from typing import Optional
 
@@ -256,6 +264,166 @@ def render_dmg_preview(
     canvas.convert("RGB").save(preview_out, format="PNG", optimize=True)
 
 
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while True:
+            buf = f.read(1024 * 1024)
+            if not buf:
+                break
+            h.update(buf)
+    return h.hexdigest()
+
+
+def verify_udif_blocks(dmg_path: Path) -> None:
+    """Decompress and validate every compressed UDIF blkx block (ULMO/LZMA, UDZO/zlib, UDBZ/bzip2)."""
+    data = dmg_path.read_bytes()
+    if len(data) < 512 or data[-512:-508] != b"koly":
+        raise RuntimeError(f"Invalid UDIF DMG trailer (missing 'koly' signature): {dmg_path}")
+
+    xml_offset, xml_length = struct.unpack(">QQ", data[-512 + 216 : -512 + 232])
+    if xml_offset + xml_length > len(data) - 512 or xml_length == 0:
+        raise RuntimeError(f"Corrupt UDIF XML plist range ({xml_offset}, {xml_length}) in {dmg_path}")
+
+    plist = plistlib.loads(data[xml_offset : xml_offset + xml_length])
+    blkx_list = plist.get("resource-fork", {}).get("blkx", [])
+    if not blkx_list:
+        raise RuntimeError(f"Missing UDIF blkx partition table in {dmg_path}")
+
+    checked_Compressed = 0
+    for part_idx, part in enumerate(blkx_list):
+        blkx = part["Data"]
+        if len(blkx) < 204:
+            raise RuntimeError(f"Truncated blkx header in partition {part_idx} of {dmg_path}")
+        num_blocks = struct.unpack(">I", blkx[200:204])[0]
+        for idx in range(num_blocks):
+            off = 204 + idx * 40
+            btype, _comment, sec_start, sec_cnt, comp_off, comp_len = struct.unpack(
+                ">IIQQQQ", blkx[off : off + 40]
+            )
+            expected_bytes = sec_cnt * 512
+            chunk = data[comp_off : comp_off + comp_len]
+            if btype in (0x80000008, 0x80000005, 0x80000006) and len(chunk) != comp_len:
+                raise RuntimeError(
+                    f"Truncated compressed block [{part_idx}:{idx}] at offset {comp_off} in {dmg_path}"
+                )
+            try:
+                if btype == 0x80000008:  # ULMO (LZMA / XZ)
+                    dec = lzma.decompress(chunk)
+                elif btype == 0x80000005:  # UDZO (zlib)
+                    dec = zlib.decompress(chunk)
+                elif btype == 0x80000006:  # UDBZ (bzip2)
+                    dec = bz2.decompress(chunk)
+                else:
+                    continue
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Corrupt compressed block [{part_idx}:{idx}] (btype=0x{btype:08X}, "
+                    f"sectors={sec_start}+{sec_cnt}, offset={comp_off}, len={comp_len}) in {dmg_path}: {exc}"
+                ) from exc
+            if len(dec) != expected_bytes:
+                raise RuntimeError(
+                    f"Decompressed size mismatch in block [{part_idx}:{idx}] of {dmg_path}: "
+                    f"got {len(dec)} bytes, expected {expected_bytes}"
+                )
+            checked_Compressed += 1
+
+    if checked_Compressed == 0:
+        raise RuntimeError(f"No verifiable compressed blocks found in {dmg_path}")
+
+
+def verify_dmg_integrity(dmg_path: Path, source_app_path: Optional[Path] = None) -> None:
+    """
+    Fail-closed 3-layer macOS DMG integrity verification (prevents Finder Error code -36 / ioErr):
+      1. Pure UDIF `koly` + `blkx` stream decompression check across every compressed block.
+      2. `hdiutil verify` whole-disk & UDIF checksum verification.
+      3. Read-only mount + full byte read of every Mach-O executable in `Contents/MacOS/`
+         (matching SHA-256 against `source_app_path` when provided) + `codesign --verify`.
+    """
+    if not dmg_path.is_file() or dmg_path.stat().st_size < 1024:
+        raise RuntimeError(f"DMG file missing or empty: {dmg_path}")
+
+    verify_udif_blocks(dmg_path)
+
+    res = subprocess.run(
+        ["/usr/bin/hdiutil", "verify", "-quiet", str(dmg_path)],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        detail = (res.stderr or res.stdout or "").strip()
+        raise RuntimeError(f"hdiutil verify failed for {dmg_path} (exit {res.returncode}): {detail}")
+
+    with tempfile.TemporaryDirectory(prefix="lindo_dmg_verify_") as mnt_tmp:
+        mnt_dir = Path(mnt_tmp) / "mnt"
+        mnt_dir.mkdir(parents=True, exist_ok=True)
+        attach = subprocess.run(
+            [
+                "/usr/bin/hdiutil",
+                "attach",
+                "-readonly",
+                "-nobrowse",
+                "-noverify",
+                "-noautoopen",
+                "-mountpoint",
+                str(mnt_dir),
+                str(dmg_path),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if attach.returncode != 0:
+            detail = (attach.stderr or attach.stdout or "").strip()
+            raise RuntimeError(f"Failed to mount {dmg_path} for payload read verification: {detail}")
+
+        try:
+            app_name = source_app_path.name if source_app_path is not None else "Lindo.app"
+            mounted_app = mnt_dir / app_name
+            if not mounted_app.is_dir():
+                candidates = list(mnt_dir.glob("*.app"))
+                if not candidates:
+                    raise RuntimeError(f"No .app bundle found inside mounted DMG {dmg_path}")
+                mounted_app = candidates[0]
+
+            macos_bin_dir = mounted_app / "Contents" / "MacOS"
+            bins = [p for p in macos_bin_dir.iterdir() if p.is_file()] if macos_bin_dir.is_dir() else []
+            if not bins:
+                raise RuntimeError(f"Missing Contents/MacOS executable inside {mounted_app}")
+
+            for mounted_bin in bins:
+                mounted_digest = _sha256_file(mounted_bin)
+                if source_app_path is not None:
+                    src_bin = source_app_path / "Contents" / "MacOS" / mounted_bin.name
+                    if src_bin.is_file():
+                        src_digest = _sha256_file(src_bin)
+                        if mounted_digest != src_digest:
+                            raise RuntimeError(
+                                f"Mounted binary SHA-256 mismatch for {mounted_bin.name}: "
+                                f"dmg={mounted_digest} != app={src_digest}"
+                            )
+
+            cs = subprocess.run(
+                ["/usr/bin/codesign", "--verify", "--deep", "--strict", str(mounted_app)],
+                capture_output=True,
+                text=True,
+            )
+            if cs.returncode != 0:
+                detail = (cs.stderr or cs.stdout or "").strip()
+                raise RuntimeError(f"codesign verification failed inside mounted DMG {dmg_path}: {detail}")
+        finally:
+            detach = subprocess.run(
+                ["/usr/bin/hdiutil", "detach", "-quiet", str(mnt_dir)],
+                capture_output=True,
+                text=True,
+            )
+            if detach.returncode != 0:
+                subprocess.run(
+                    ["/usr/bin/hdiutil", "detach", "-force", "-quiet", str(mnt_dir)],
+                    capture_output=True,
+                    text=True,
+                )
+
+
 def build_dmg(
     app_path: Path,
     icon_path: Path,
@@ -264,6 +432,7 @@ def build_dmg(
     mark_path: Optional[Path] = None,
     preview_out: Optional[Path] = None,
     dmg_format: str = "ULMO",
+    max_attempts: int = 2,
 ) -> None:
     import dmgbuild
 
@@ -271,83 +440,130 @@ def build_dmg(
         raise FileNotFoundError(f"App bundle not found: {app_path}")
 
     out_dmg.parent.mkdir(parents=True, exist_ok=True)
-    if out_dmg.exists():
-        out_dmg.unlink()
 
-    with tempfile.TemporaryDirectory(prefix="lindo_dmg_") as tmp:
-        tmp_dir = Path(tmp)
-        bg_1x = render_dmg_background(scale=1, mark_path=mark_path)
-        bg_2x = render_dmg_background(scale=2, mark_path=mark_path)
+    lock_path = Path(tempfile.gettempdir()) / "lindo_build_macos_dmg.lock"
+    with lock_path.open("a") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        last_error: Optional[Exception] = None
 
-        bg_1x_path = tmp_dir / "background.png"
-        bg_2x_path = tmp_dir / "background@2x.png"
-        bg_tiff_path = tmp_dir / "background.tiff"
+        for attempt in range(1, max_attempts + 1):
+            with tempfile.TemporaryDirectory(prefix="lindo_dmg_") as tmp:
+                tmp_dir = Path(tmp)
+                staged_dmg = out_dmg.parent / f".{out_dmg.stem}.{os.getpid()}.{attempt}.part.dmg"
+                if staged_dmg.exists():
+                    staged_dmg.unlink()
 
-        bg_1x.save(bg_1x_path, format="PNG", dpi=(72, 72))
-        bg_2x.save(bg_2x_path, format="PNG", dpi=(144, 144))
+                bg_1x = render_dmg_background(scale=1, mark_path=mark_path)
+                bg_2x = render_dmg_background(scale=2, mark_path=mark_path)
 
-        tiffutil = shutil.which("tiffutil")
-        bg_asset_path = bg_1x_path
-        if tiffutil:
-            res = subprocess.run(
-                [tiffutil, "-cathidpicheck", str(bg_1x_path), str(bg_2x_path), "-out", str(bg_tiff_path)],
-                capture_output=True,
-                text=True,
-            )
-            if res.returncode == 0 and bg_tiff_path.exists():
-                bg_asset_path = bg_tiff_path
+                bg_1x_path = tmp_dir / "background.png"
+                bg_2x_path = tmp_dir / "background@2x.png"
+                bg_tiff_path = tmp_dir / "background.tiff"
 
-        if preview_out is not None:
-            render_dmg_preview(bg_2x=bg_2x, app_icns=icon_path, preview_out=preview_out)
+                bg_1x.save(bg_1x_path, format="PNG", dpi=(72, 72))
+                bg_2x.save(bg_2x_path, format="PNG", dpi=(144, 144))
 
-        settings = {
-            "filename": str(out_dmg),
-            "volume_name": volume_name,
-            "format": dmg_format,
-            "compression_level": 9,
-            "files": [str(app_path)],
-            "symlinks": {"Applications": "/Applications"},
-            "badge_icon": str(icon_path) if icon_path.exists() else None,
-            "background": str(bg_asset_path),
-            "window_rect": ((260, 180), (CONTENT_W_PT, CONTENT_H_PT + FINDER_TITLEBAR_PT)),
-            "icon_size": ICON_SIZE_PT,
-            "text_size": 13,
-            "icon_locations": {
-                app_path.name: APP_ICON_POS,
-                "Applications": APPLICATIONS_POS,
-            },
-            "show_status_bar": False,
-            "show_tab_view": False,
-            "show_toolbar": False,
-            "show_pathbar": False,
-            "show_sidebar": False,
-            "sidebar_width": 180,
-        }
-        if settings["badge_icon"] is None:
-            del settings["badge_icon"]
+                tiffutil = shutil.which("tiffutil")
+                bg_asset_path = bg_1x_path
+                if tiffutil:
+                    res = subprocess.run(
+                        [tiffutil, "-cathidpicheck", str(bg_1x_path), str(bg_2x_path), "-out", str(bg_tiff_path)],
+                        capture_output=True,
+                        text=True,
+                    )
+                    if res.returncode == 0 and bg_tiff_path.exists():
+                        bg_asset_path = bg_tiff_path
 
-        dmgbuild.build_dmg(
-            filename=str(out_dmg),
-            volume_name=volume_name,
-            settings=settings,
-        )
+                if preview_out is not None and attempt == 1:
+                    render_dmg_preview(bg_2x=bg_2x, app_icns=icon_path, preview_out=preview_out)
+
+                settings = {
+                    "filename": str(staged_dmg),
+                    "volume_name": volume_name,
+                    "format": dmg_format,
+                    "files": [str(app_path)],
+                    "symlinks": {"Applications": "/Applications"},
+                    "badge_icon": str(icon_path) if icon_path.exists() else None,
+                    "background": str(bg_asset_path),
+                    "window_rect": ((260, 180), (CONTENT_W_PT, CONTENT_H_PT + FINDER_TITLEBAR_PT)),
+                    "icon_size": ICON_SIZE_PT,
+                    "text_size": 13,
+                    "icon_locations": {
+                        app_path.name: APP_ICON_POS,
+                        "Applications": APPLICATIONS_POS,
+                    },
+                    "show_status_bar": False,
+                    "show_tab_view": False,
+                    "show_toolbar": False,
+                    "show_pathbar": False,
+                    "show_sidebar": False,
+                    "sidebar_width": 180,
+                }
+                if dmg_format == "UDZO":
+                    settings["compression_level"] = 9
+                if settings["badge_icon"] is None:
+                    del settings["badge_icon"]
+
+                try:
+                    with warnings.catch_warnings():
+                        warnings.filterwarnings(
+                            "ignore",
+                            message=".*compression_level.*",
+                            category=FutureWarning,
+                        )
+                        dmgbuild.build_dmg(
+                            filename=str(staged_dmg),
+                            volume_name=volume_name,
+                            settings=settings,
+                        )
+                    verify_dmg_integrity(staged_dmg, source_app_path=app_path)
+                    os.replace(staged_dmg, out_dmg)
+                    return
+                except Exception as exc:
+                    last_error = exc
+                    print(
+                        f"[WARN] DMG build/verify attempt {attempt}/{max_attempts} failed: {exc}",
+                        flush=True,
+                    )
+                finally:
+                    if staged_dmg.exists():
+                        try:
+                            staged_dmg.unlink()
+                        except OSError:
+                            pass
+
+        raise RuntimeError(f"Failed to produce a verified macOS DMG after {max_attempts} attempts: {last_error}")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build best-practice macOS DMG for Lindo")
-    parser.add_argument("--app", required=True, type=Path, help="Path to Lindo.app")
-    parser.add_argument("--icon", required=True, type=Path, help="Path to icon.icns")
-    parser.add_argument("--out", required=True, type=Path, help="Output .dmg path")
+    parser.add_argument("--verify-only", default=None, type=Path, help="Verify an existing .dmg file and exit")
+    parser.add_argument("--app", required=False, type=Path, help="Path to Lindo.app")
+    parser.add_argument("--icon", required=False, type=Path, help="Path to icon.icns")
+    parser.add_argument("--out", required=False, type=Path, help="Output .dmg path")
     parser.add_argument("--volume-name", default="Lindo", help="Mounted volume name")
     parser.add_argument("--mark", default=None, type=Path, help="Optional brand mark PNG")
     parser.add_argument("--preview-out", default=None, type=Path, help="Optional PNG preview output")
     parser.add_argument(
         "--format",
         default="ULMO",
-        choices=["ULMO", "ULFO", "UDBZ", "UDZO"],
+        choices=["ULMO", "UDBZ", "UDZO"],
         help="macOS disk image compression format (default: ULMO / LZMA for macOS 10.15+)",
     )
     args = parser.parse_args()
+
+    if args.verify_only is not None:
+        dmg_target = args.verify_only.resolve()
+        src_app = args.app.resolve() if args.app else None
+        verify_dmg_integrity(dmg_target, source_app_path=src_app)
+        print(
+            f"Verified macOS DMG OK: {dmg_target} "
+            f"({dmg_target.stat().st_size / (1024 * 1024):.1f} MB, sha256={_sha256_file(dmg_target)})"
+        )
+        return
+
+    if not args.app or not args.icon or not args.out:
+        parser.error("--app, --icon, and --out are required unless --verify-only is used")
 
     build_dmg(
         app_path=args.app.resolve(),
@@ -358,7 +574,11 @@ def main() -> None:
         preview_out=args.preview_out.resolve() if args.preview_out else None,
         dmg_format=args.format,
     )
-    print(f"Built macOS DMG: {args.out.resolve()} ({args.out.stat().st_size / (1024 * 1024):.1f} MB)")
+    out_resolved = args.out.resolve()
+    print(
+        f"Built & verified macOS DMG: {out_resolved} "
+        f"({out_resolved.stat().st_size / (1024 * 1024):.1f} MB, sha256={_sha256_file(out_resolved)})"
+    )
 
 
 if __name__ == "__main__":

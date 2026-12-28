@@ -1,5 +1,7 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.components.*
+import do_.linux.lindo.ui.navigation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -12,6 +14,7 @@ import do_.linux.lindo.core.network.*
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import do_.linux.lindo.core.discourse.UserAccountPreferencesSnapshot
 
 private val chatRoute = Regex("""https://linux\.do/chat(?:/c/[^/]+/(\d+))?/?""")
 private val appLink = Regex("""https://linux\.do/apps/([a-zA-Z0-9_-]{1,100})/?(?:[?#].*)?""")
@@ -261,12 +264,29 @@ internal class CommunityPanelState(val owner: String) {
         }
     }
     var writing by mutableStateOf(false)
+    private var returnToMessagesOnClose by mutableStateOf(false)
     fun back() {
         if (writing) return
-        if (channel != null) channel = null else page = null
+        if (channel != null) {
+            channel = null
+            if (returnToMessagesOnClose) {
+                returnToMessagesOnClose = false
+                page = null
+            }
+        } else {
+            returnToMessagesOnClose = false
+            page = null
+        }
+    }
+
+    fun openRoomFromMessagesTab(channelId: Int) {
+        returnToMessagesOnClose = true
+        channel = channelId
+        page = CommunityPage.CHAT
     }
 
     fun openDirectChannel(row: ChatChannel) {
+        returnToMessagesOnClose = true
         val existing = channels.orEmpty()
         channels = listOf(row) + existing.filterNot { it.id == row.id }
         channel = row.id
@@ -281,6 +301,7 @@ internal class CommunityPanelState(val owner: String) {
             url == CommunityPage.WIKI.web -> CommunityPage.WIKI
             else -> return false
         }
+        returnToMessagesOnClose = false
         channel = chat?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
         page = target
         return true
@@ -288,10 +309,14 @@ internal class CommunityPanelState(val owner: String) {
 }
 
 @Composable
-internal fun CommunityPanel(state: CommunityPanelState, web: (String) -> Unit) {
+internal fun CommunityPanel(
+    state: CommunityPanelState,
+    onInspectUser: ((username: String, hideChatAction: Boolean) -> Unit)? = null,
+    web: (String) -> Unit
+) {
     val page = state.page ?: return
     if (page == CommunityPage.CHAT) {
-        key(state.owner) { ChatPanel(state, web) }
+        key(state.owner) { ChatPanel(state, onInspectUser, web) }
         return
     }
     if (page == CommunityPage.APPS) {

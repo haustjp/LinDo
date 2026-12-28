@@ -1,5 +1,7 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.reader.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
@@ -24,7 +26,7 @@ import do_.linux.lindo.core.model.PostItemModel
 import do_.linux.lindo.core.model.TopicDetailModel
 import do_.linux.lindo.core.model.TopicSummary
 import do_.linux.lindo.core.model.TopicUser
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -37,22 +39,18 @@ class ImmersiveQuickToggleAndVerticalFloorNavUiTest {
 
     private var savedCustomization = CommunityCustomization.preferences
     private var savedOnPersist = CommunityCustomization.onPersist
-    private var savedAndroidOverride: Boolean? = null
 
     @BeforeTest
     fun setUp() {
         savedCustomization = CommunityCustomization.preferences
         savedOnPersist = CommunityCustomization.onPersist
-        savedAndroidOverride = isAndroidRuntimeOverrideForTest
         CommunityCustomization.onPersist = null
         CommunityCustomization.restore(showMotto = false, keepTopics = false, order = null)
         UserApiKeyAuthManager.uiEnableAnimations = false
-        isAndroidRuntimeOverrideForTest = true
     }
 
     @AfterTest
     fun tearDown() {
-        isAndroidRuntimeOverrideForTest = savedAndroidOverride
         CommunityCustomization.onPersist = null
         CommunityCustomization.update(savedCustomization)
         CommunityCustomization.onPersist = savedOnPersist
@@ -144,12 +142,15 @@ class ImmersiveQuickToggleAndVerticalFloorNavUiTest {
             onAllNodesWithTag("immersive_reader_active_bar").assertCountEquals(0)
             onNodeWithTag("reader_quick_reply_btn").assertIsDisplayed()
 
-            // Turn OFF "快捷沉浸阅读" in ReadingPreferencesSwitchesSection
+            // Switch "沉浸阅读模式" -> "菜单开启" in ReadingPreferencesSwitchesSection
             showSettings.value = true
             waitForIdle()
-            onNodeWithText("快捷沉浸阅读").performClick()
+            onNodeWithText("沉浸阅读模式").performClick()
+            waitForIdle()
+            onNodeWithText("菜单开启").performClick()
             waitForIdle()
             assertFalse(CommunityCustomization.preferences.quickImmersiveReader)
+            assertFalse(CommunityCustomization.preferences.defaultImmersiveReader)
 
             // Return to reader: bottom shortcut is hidden, More menu entry remains
             showSettings.value = false
@@ -199,9 +200,12 @@ class ImmersiveQuickToggleAndVerticalFloorNavUiTest {
             }
 
             waitForIdle()
-            onNodeWithText("默认沉浸阅读").performClick()
+            onNodeWithText("沉浸阅读模式").performClick()
+            waitForIdle()
+            onNodeWithText("默认开启").performClick()
             waitForIdle()
             assertTrue(CommunityCustomization.preferences.defaultImmersiveReader)
+            assertTrue(CommunityCustomization.preferences.quickImmersiveReader)
 
             // Open topic -> immediately starts in Immersive Reader Mode
             showSettings.value = false

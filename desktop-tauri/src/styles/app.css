@@ -26,11 +26,9 @@
   --headline-tracking: 0.005em;
 
   --canvas: #161a23;
-  --grouped-canvas: #161a23;
   --card-surface: #161a23;
   --feed-surface: #11141b;
   --selected-card-bg: #1c212e;
-  --selected-card-border: rgba(252, 211, 77, 0.22);
   --subtle-surface: #1b202b;
   --code-bg: #1b202b;
   --nav-bar-surface: #0c0e13;
@@ -316,17 +314,17 @@ select:disabled {
 .lindo-split-pane--dragging .lindo-split-pane-inner,
 .lindo-split-pane--dragging .lindo-feed-centered-track,
 .lindo-split-pane--dragging .lindo-reader-header-track,
-html.lindo-reduce-motion .lindo-split-pane,
-html.lindo-reduce-motion .lindo-split-pane-inner,
-html.lindo-reduce-motion .lindo-side-rail-shell,
-html.lindo-reduce-motion .lindo-side-rail-inner,
-html.lindo-reduce-motion .lindo-sidebar-toggle-btn,
-html.lindo-reduce-motion .lindo-topbar-inset,
-html.lindo-reduce-motion .lindo-feed-topbar-row,
-html.lindo-reduce-motion .lindo-open-topics-topbar-inset,
-html.lindo-reduce-motion .lindo-right-pane-topbar-inset,
-html.lindo-reduce-motion .lindo-feed-centered-track,
-html.lindo-reduce-motion .lindo-reader-header-track {
+html.lindo-theme-lightweight .lindo-split-pane,
+html.lindo-theme-lightweight .lindo-split-pane-inner,
+html.lindo-theme-lightweight .lindo-side-rail-shell,
+html.lindo-theme-lightweight .lindo-side-rail-inner,
+html.lindo-theme-lightweight .lindo-sidebar-toggle-btn,
+html.lindo-theme-lightweight .lindo-topbar-inset,
+html.lindo-theme-lightweight .lindo-feed-topbar-row,
+html.lindo-theme-lightweight .lindo-open-topics-topbar-inset,
+html.lindo-theme-lightweight .lindo-right-pane-topbar-inset,
+html.lindo-theme-lightweight .lindo-feed-centered-track,
+html.lindo-theme-lightweight .lindo-reader-header-track {
   transition: none !important;
 }
 @media (prefers-reduced-motion: reduce) {
@@ -393,14 +391,13 @@ html.lindo-reduce-motion .lindo-reader-header-track {
   position: absolute;
   inset: 0;
   background: linear-gradient(
-    90deg,
-    transparent 0%,
-    color-mix(in srgb, var(--tonal-pill) 78%, transparent) 50%,
-    transparent 100%
+    105deg,
+    transparent 12%,
+    color-mix(in srgb, var(--ink-primary) 11%, transparent) 50%,
+    transparent 88%
   );
   will-change: transform;
-  /* Cap infinite skeleton shimmer to ~29fps so 120/144Hz monitors reserve GPU bandwidth for scrolling/pointer */
-  animation: lindo-shimmer-sweep 1.65s steps(48, end) infinite;
+  animation: lindo-shimmer-sweep 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 /* Linux.do exclusive site visual rules (@neo square avatar, blue/gold breathing glow, official text-clipped holographic title) */
@@ -462,27 +459,22 @@ html.lindo-scrolling .lindo-avatar-halo,
 html.lindo-pane-animating .lindo-avatar-halo,
 html.lindo-page-hidden .lindo-avatar-halo,
 html.lindo-page-hidden .lindo-shimmer::after,
-html.lindo-page-hidden .lindo-spin-concentric {
+html.lindo-page-hidden .lindo-spin-concentric,
+html.lindo-page-hidden .lindo-std-spinner,
+html.lindo-page-hidden .lindo-logo-loader-orbit,
+html.lindo-page-hidden .lindo-logo-loader-arc,
+html.lindo-page-hidden .lindo-logo-loader-core {
   animation-play-state: paused;
 }
+/* Pause decorative background animations when composer/modal is open or window unfocused,
+   while keeping active functional loading feedback (.lindo-shimmer, .lindo-std-spinner,
+   .lindo-spin-concentric, .lindo-logo-loader-orbit) alive so modal/split-view loading never appears frozen. */
 html.lindo-composer-open .lindo-avatar-halo,
-html.lindo-composer-open .lindo-shimmer::after,
 html.lindo-composer-open .lindo-cooked img.lindo-img-loading,
-html.lindo-composer-open .lindo-spin-concentric,
-html.lindo-composer-open .lindo-std-spinner,
-html.lindo-composer-open .lindo-mascot-sway,
 html.lindo-modal-motion-paused .lindo-avatar-halo,
-html.lindo-modal-motion-paused .lindo-shimmer::after,
 html.lindo-modal-motion-paused .lindo-cooked img.lindo-img-loading,
-html.lindo-modal-motion-paused .lindo-spin-concentric,
-html.lindo-modal-motion-paused .lindo-std-spinner,
-html.lindo-modal-motion-paused .lindo-mascot-sway,
 html.lindo-window-inactive .lindo-avatar-halo,
-html.lindo-window-inactive .lindo-shimmer::after,
-html.lindo-window-inactive .lindo-cooked img.lindo-img-loading,
-html.lindo-window-inactive .lindo-spin-concentric,
-html.lindo-window-inactive .lindo-std-spinner,
-html.lindo-window-inactive .lindo-mascot-sway {
+html.lindo-window-inactive .lindo-cooked img.lindo-img-loading {
   animation: none !important;
 }
 html.lindo-reduce-motion .lindo-avatar-halo {
@@ -496,13 +488,16 @@ html.lindo-reduce-motion .lindo-avatar-halo {
     opacity: 0.72;
     transform: none;
   }
+  .lindo-shimmer::after {
+    animation: none !important;
+    display: none !important;
+  }
 }
 
-/* Skip layout/paint & GPU tile allocation for far-offscreen floors on Windows WebView2 and during split-pane transitions */
-html.lindo-pane-animating .lindo-offscreen-floor,
-html[data-platform="windows"] .lindo-offscreen-floor {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 220px;
+/* Stable floor article marker class (intentionally omits content-visibility: auto so macOS WKWebView
+   never drops/re-rasterizes floor tiles or flashes blank frames during fast up/down trackpad scrolling) */
+.lindo-offscreen-floor {
+  overflow-anchor: auto;
 }
 
 /* Atomic zero-lag theme switch: suppresses per-element hover transitions (`transition-colors`, `.lindo-interactive`)
@@ -543,7 +538,6 @@ html.lindo-theme-switching *::after {
   overflow-y: auto;
   overscroll-behavior-y: auto;
   -webkit-overflow-scrolling: touch;
-  will-change: scroll-position;
 }
 
 .lindo-reader-scroll {
@@ -588,22 +582,28 @@ html.lindo-theme-switching *::after {
 }
 
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  /* SideRail sits over solid chrome (nothing scrolls behind it): avoid wasted 120Hz GPU backdrop readback */
   .lindo-glass-rail {
-    background-color: color-mix(in srgb, var(--nav-bar-surface) 74%, transparent);
-    -webkit-backdrop-filter: blur(16px);
-    backdrop-filter: blur(16px);
+    background-color: var(--nav-bar-surface);
   }
+  /* Single-pass 8px blur (no secondary saturate() color-matrix pass) cuts 2x Retina macOS WKWebView GPU cost by >60% while keeping crisp frosted glass */
   .lindo-feed-header {
-    background-color: color-mix(in srgb, var(--feed-surface) 77%, transparent);
-    -webkit-backdrop-filter: blur(16px) saturate(115%);
-    backdrop-filter: blur(16px) saturate(115%);
+    background-color: color-mix(in srgb, var(--feed-surface) 84%, transparent);
+    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(8px);
   }
   .lindo-glass-pill,
   .lindo-reader-glass,
   .lindo-floating-refresh-btn {
-    background-color: color-mix(in srgb, var(--card-surface) 74%, transparent);
-    -webkit-backdrop-filter: blur(14px) saturate(125%);
-    backdrop-filter: blur(14px) saturate(125%);
+    background-color: color-mix(in srgb, var(--card-surface) 82%, transparent);
+    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(8px);
+  }
+  /* Open topic tabs sit inside their own solid top bar (nothing scrolls behind them): skip redundant backdrop readbacks */
+  .lindo-topic-tab.lindo-glass-pill {
+    background-color: var(--card-surface);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 }
 
@@ -769,15 +769,8 @@ a:focus-visible,
   user-select: none;
 }
 
-/* Eliminate stationary-cursor :hover transition repaint churn during active 144Hz scrolling */
-html.lindo-scrolling .lindo-interactive,
-html.lindo-scrolling .lindo-feed-card {
-  transition: none !important;
-}
-html.lindo-scrolling .lindo-interactive:hover:not(:active),
-html.lindo-scrolling .lindo-feed-card[data-selected="false"]:hover:not(:active) {
-  background-color: transparent;
-}
+/* Avoid broad `html.lindo-scrolling .lindo-interactive/.lindo-feed-card` selectors that force
+   3,000+ node full-document style recalculations on scroll start/stop in macOS WKWebView. */
 
 /*Mathematically concentric GPU rotation (zero eccentric wobble on Retina displays) */
 @keyframes lindo-concentric-spin {
@@ -812,8 +805,64 @@ html.lindo-scrolling .lindo-feed-card[data-selected="false"]:hover:not(:active) 
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  html:not(.lindo-reduce-motion) .lindo-refresh-done-pop {
+  html:not(.lindo-theme-lightweight) .lindo-refresh-done-pop {
     animation: lindo-refresh-done-pop 240ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+}
+
+/* Crisp L1 <-> L2 settings sub-page transition & tactile chevron feedback (default ON;
+   uses `backwards` fill so no persistent `transform` remains on idle containers) */
+@keyframes lindo-subpage-enter-forward {
+  0% {
+    opacity: 0;
+    transform: translate3d(14px, 0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+@keyframes lindo-subpage-enter-back {
+  0% {
+    opacity: 0;
+    transform: translate3d(-12px, 0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+.lindo-subpage-enter-forward {
+  animation: lindo-subpage-enter-forward 210ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+.lindo-subpage-enter-back {
+  animation: lindo-subpage-enter-back 190ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+.lindo-menu-entry-row .lindo-menu-chevron {
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), color 120ms ease;
+}
+.lindo-menu-entry-row:hover .lindo-menu-chevron {
+  transform: translate3d(2px, 0, 0);
+}
+.lindo-menu-entry-row:active .lindo-menu-chevron {
+  transform: translate3d(3.5px, 0, 0);
+}
+html.lindo-theme-lightweight .lindo-subpage-enter-forward,
+html.lindo-theme-lightweight .lindo-subpage-enter-back {
+  animation: none;
+}
+html.lindo-theme-lightweight .lindo-menu-entry-row .lindo-menu-chevron {
+  transition: none;
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .lindo-subpage-enter-forward,
+  .lindo-subpage-enter-back {
+    animation: none !important;
+  }
+  .lindo-menu-entry-row .lindo-menu-chevron {
+    transition: none !important;
+    transform: none !important;
   }
 }
 
@@ -1304,12 +1353,12 @@ html:not(.dark) .lindo-cooked img.lindo-img-loading {
   display: none !important;
 }
 
-html.lindo-reduce-motion .lindo-cooked img.lindo-img-loading {
+html.lindo-theme-lightweight .lindo-cooked img.lindo-img-loading {
   animation: none;
   background-position: -100% 0;
   opacity: 1;
 }
-html.lindo-reduce-motion .lindo-cooked img.lindo-img-loaded {
+html.lindo-theme-lightweight .lindo-cooked img.lindo-img-loaded {
   animation: none;
 }
 @media (prefers-reduced-motion: reduce) {
@@ -1362,9 +1411,7 @@ html.lindo-reduce-motion .lindo-cooked img.lindo-img-loaded {
   line-height: 1.3;
   letter-spacing: 0.01em;
   color: #f8fafc;
-  background: rgba(15, 23, 42, 0.72);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: rgba(15, 23, 42, 0.84);
   border: 0.5px solid rgba(255, 255, 255, 0.18);
   pointer-events: none;
   opacity: 0;
@@ -2536,7 +2583,8 @@ html.lindo-reduce-motion .lindo-enhanced-flash {
   content: ""; position: absolute; top: -1px; right: 12px; width: 10px; height: 20px;
   background: color-mix(in srgb, var(--brand-gold) 64%, var(--canvas)); clip-path: polygon(0 0,100% 0,100% 100%,50% 78%,0 100%);
 }
-.lindo-reader-pages img { position: relative; width: 132px; height: 132px; pointer-events: none; }
+.lindo-reader-pages > img { position: relative; width: 132px; height: 132px; pointer-events: none; }
+.lindo-reader-pages > [data-brand-mark] { position: relative; z-index: 2; pointer-events: none; }
 .lindo-reader-still-life p { color: var(--ink-secondary); font-size: 1rem; font-weight: 500; line-height: 1.55; }
 @media (max-height: 360px) { .lindo-reader-pages { height: 94px; zoom: .8; } }
 
@@ -2569,7 +2617,7 @@ html.lindo-reduce-motion .lindo-enhanced-flash {
 @media (prefers-reduced-motion: reduce) {
   .lindo-sort-list > li, .lindo-sort-row { transition: none; }
 }
-.lindo-reduce-motion .lindo-sort-list > li, .lindo-reduce-motion .lindo-sort-row { transition: none; }
+html.lindo-theme-lightweight .lindo-sort-list > li, html.lindo-theme-lightweight .lindo-sort-row { transition: none; }
 
 .lindo-topic-tabs { display: flex; align-items: center; flex: none; min-width: 0; border-bottom: 1px solid var(--hairline); }
 .lindo-tab-viewport { flex: 1; min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; }
@@ -2592,35 +2640,62 @@ html.lindo-reduce-motion .lindo-enhanced-flash {
     transform: rotate(360deg);
   }
 }
-@keyframes lindo-mascot-sway {
+@keyframes lindo-logo-comet-dash {
   0% {
-    transform: rotate(-10deg) translateY(0);
+    stroke-dasharray: 24 140;
+    stroke-dashoffset: 0;
+  }
+  50% {
+    stroke-dasharray: 74 140;
+    stroke-dashoffset: -28;
   }
   100% {
-    transform: rotate(10deg) translateY(-1.5px);
+    stroke-dasharray: 24 140;
+    stroke-dashoffset: -157;
   }
+}
+@keyframes lindo-logo-core-breathe {
+  0% {
+    transform: scale(0.96);
+    opacity: 0.88;
+  }
+  100% {
+    transform: scale(1.03);
+    opacity: 1;
+  }
+}
+.lindo-logo-loader-orbit {
+  transform-origin: 50% 50%;
+  animation: lindo-std-spin 1.35s linear infinite;
+}
+.lindo-logo-loader-arc {
+  animation: lindo-logo-comet-dash 1.35s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+.lindo-logo-loader-core {
+  animation: lindo-logo-core-breathe 1.4s ease-in-out infinite alternate;
 }
 .lindo-std-spinner {
   animation: lindo-std-spin 0.85s linear infinite;
 }
-img.lindo-mascot-sway {
-  transform-origin: 50% 85%;
-  /* Cap mascot idle sway to ~30fps to reduce decorative compositor churn on 120/144Hz panels */
-  animation: lindo-mascot-sway 0.52s steps(16, end) infinite alternate;
-}
-html.lindo-reduce-motion .lindo-std-spinner,
 html.lindo-page-hidden .lindo-std-spinner,
-html.lindo-reduce-motion img.lindo-mascot-sway,
-html.lindo-page-hidden img.lindo-mascot-sway {
+html.lindo-theme-lightweight .lindo-logo-loader-orbit,
+html.lindo-theme-lightweight .lindo-logo-loader-arc,
+html.lindo-theme-lightweight .lindo-logo-loader-core,
+html.lindo-page-hidden .lindo-logo-loader-orbit,
+html.lindo-page-hidden .lindo-logo-loader-arc,
+html.lindo-page-hidden .lindo-logo-loader-core {
   animation: none;
 }
-/* Keep functional minimal spinner alive in Lightweight Theme while foreground & active (still obeys OS reduced-motion) */
-html.lindo-theme-lightweight:not(.lindo-page-hidden):not(.lindo-window-inactive) .lindo-std-spinner {
+/* Keep functional minimal spinner alive in Lightweight Theme while visible (still obeys OS reduced-motion) */
+html.lindo-theme-lightweight:not(.lindo-page-hidden) .lindo-std-spinner {
   animation: lindo-std-spin 0.9s linear infinite !important;
 }
 @media (prefers-reduced-motion: reduce) {
-  html.lindo-theme-lightweight .lindo-std-spinner,
-  img.lindo-mascot-sway {
+  .lindo-std-spinner,
+  .lindo-spin-concentric,
+  .lindo-logo-loader-orbit,
+  .lindo-logo-loader-arc,
+  .lindo-logo-loader-core {
     animation: none !important;
   }
 }
@@ -3113,8 +3188,6 @@ html.lindo-theme-lightweight :is(.lindo-feature-row,.lindo-feature-icon,.lindo-f
   max-height: 68px;
   overflow: hidden;
   contain: layout paint style;
-  content-visibility: auto;
-  contain-intrinsic-size: auto 36px;
   border-top: 0.5px solid var(--hairline-soft);
   color: var(--ink-tertiary);
   font-size: 12px;
@@ -3144,8 +3217,6 @@ html.lindo-theme-lightweight :is(.lindo-feature-row,.lindo-feature-icon,.lindo-f
   object-fit: contain;
   display: inline-block;
   vertical-align: middle;
-  transform: translateZ(0);
-  backface-visibility: hidden;
 }
 .lindo-post-signature img.emoji {
   width: 15px;
@@ -3157,11 +3228,8 @@ html.lindo-theme-lightweight :is(.lindo-feature-row,.lindo-feature-icon,.lindo-f
   max-height: 58px;
   max-width: 100%;
   height: auto;
-  transform: translateZ(0);
-  backface-visibility: hidden;
 }
 html.lindo-window-inactive .lindo-post-signature *,
-html.lindo-scrolling .lindo-post-signature *,
 .lindo-post-signature[data-sig-offscreen="1"] *,
 .lindo-post-signature--static,
 .lindo-post-signature--static * {

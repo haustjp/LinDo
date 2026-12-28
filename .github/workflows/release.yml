@@ -15,19 +15,106 @@ on:
         required: false
         default: false
         type: boolean
+      skip_regression:
+        description: "Skip cloud regression gate (formal releases still default to verifying a green regression run)"
+        required: false
+        default: false
+        type: boolean
+      include_macos:
+        description: "Build macOS on GitHub hosted runner (default false: build macOS locally via scripts/release-local-macos.sh for zero queue)"
+        required: false
+        default: false
+        type: boolean
+      macos_runner:
+        description: "macOS runner label when include_macos=true (switch to macos-15-intel or macos-26 if macos-15 arm64 pool is congested)"
+        required: false
+        default: "macos-15"
+        type: choice
+        options:
+          - macos-15
+          - macos-15-intel
+          - macos-26
 
 permissions:
   contents: write
 
 jobs:
+  release-gate:
+    name: Decide regression gate (reuse green run / Beta fast path)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      run_regression: ${{ steps.decide.outputs.run_regression }}
+      reason: ${{ steps.decide.outputs.reason }}
+    steps:
+      - name: Determine whether 4-OS cloud regression must run
+        id: decide
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ github.event.inputs.release_tag }}
+          INPUT_PRE: ${{ github.event.inputs.prerelease }}
+          INPUT_SKIP: ${{ github.event.inputs.skip_regression }}
+        run: |
+          TARGET_TAG="${INPUT_TAG:-$REF_NAME}"
+          IS_PRERELEASE="false"
+          if [ "$INPUT_PRE" = "true" ] || [[ "$TARGET_TAG" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
+
+          RUN_REG="true"
+          REASON="formal-release-requires-4os-regression"
+
+          if [ "$INPUT_SKIP" = "true" ]; then
+            RUN_REG="false"
+            REASON="manual-skip-regression"
+          elif [ "$IS_PRERELEASE" = "true" ]; then
+            # Beta/RC releases compile all 5 platform release targets + Android D8 bytecode check
+            # directly in this workflow and run local pre-release-check.sh before tagging.
+            # Skipping redundant cloud regression avoids double macos-15 runner queue contention.
+            RUN_REG="false"
+            REASON="prerelease-fast-path"
+          else
+            # Formal release: reuse an already-green regression.yml run on this exact commit SHA.
+            GREEN_ID=$(gh api \
+              "repos/${REPO}/actions/workflows/regression.yml/runs?head_sha=${SHA}&status=completed&per_page=20" \
+              --jq '[.workflow_runs[] | select(.conclusion == "success")][0].id // empty' 2>/dev/null || true)
+            if [ -n "$GREEN_ID" ]; then
+              RUN_REG="false"
+              REASON="reused-green-regression-run-${GREEN_ID}"
+            fi
+          fi
+
+          echo "run_regression=${RUN_REG}" >> "$GITHUB_OUTPUT"
+          echo "reason=${REASON}" >> "$GITHUB_OUTPUT"
+          echo "Release gate decision for ${TARGET_TAG} (${SHA:0:8}): run_regression=${RUN_REG} (${REASON})"
+          {
+            echo "### Release Regression Gate"
+            echo "- Target: \`${TARGET_TAG}\` (\`${SHA:0:8}\`, prerelease=\`${IS_PRERELEASE}\`)"
+            echo "- Run cloud 4-OS regression: \`${RUN_REG}\` (\`${REASON}\`)"
+            if [ "${{ github.event.inputs.include_macos }}" = "true" ]; then
+              echo "- macOS build mode: \`cloud (${{ github.event.inputs.macos_runner || 'macos-15' }})\`"
+            else
+              echo "- macOS build mode: \`local-hybrid\` — run \`./scripts/release-local-macos.sh ${TARGET_TAG}\` on Mac to build macOS arm64+x64 (~4 min, zero queue) and publish the complete 18-asset Release."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
   regression:
+    needs: release-gate
+    if: needs.release-gate.outputs.run_regression == 'true'
     uses: ./.github/workflows/regression.yml
     permissions:
       contents: read
 
   build-macos:
     name: macOS Tauri (arm64 + x64)
-    runs-on: macos-15
+    if: github.event.inputs.include_macos == 'true'
+    runs-on: ${{ github.event.inputs.macos_runner || 'macos-15' }}
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
@@ -48,34 +135,34 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "desktop-tauri/src-tauri -> target"
-          key: macos-dual
+          workspaces: |
+            crates/lindo-core -> target
+            desktop-tauri/src-tauri -> target
+            native-ech -> target
+          key: macos-dual-${{ github.event.inputs.macos_runner || 'macos-15' }}
 
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: false
 
-      - name: Install frontend dependencies & verify TypeScript
+      - name: Install frontend dependencies
         working-directory: desktop-tauri
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm tsc --noEmit
+        run: pnpm install --frozen-lockfile
 
-      - name: Run Rust unit tests (arm64 host)
-        working-directory: desktop-tauri/src-tauri
-        run: cargo test --locked --lib
-
-      - name: Build & package macOS arm64 + x64 (.zip & .dmg)
+      - name: Build frontend once & package macOS arm64 + x64 (.zip & .dmg)
         working-directory: desktop-tauri
         run: |
           VER=$(node -p "require('./package.json').version")
           mkdir -p dist-release
+          echo "::group::Build desktop frontend dist once"
+          pnpm build
+          echo "::endgroup::"
 
           for pair in "arm64:aarch64-apple-darwin" "x64:x86_64-apple-darwin"; do
             ARCH="${pair%%:*}"
             TARGET="${pair#*:}"
             echo "::group::Build Lindo.app (${ARCH} / ${TARGET})"
-            pnpm tauri build --target "$TARGET" --bundles app -- --locked
+            pnpm tauri build --target "$TARGET" --bundles app --config '{"build":{"beforeBuildCommand":null}}' -- --locked
             APP_PATH="src-tauri/target/${TARGET}/release/bundle/macos/Lindo.app"
             codesign --force --deep --sign - "$APP_PATH"
 
@@ -85,7 +172,6 @@ jobs:
             uv run --with dmgbuild,pillow python3 ../scripts/build_macos_dmg.py \
               --app "$APP_PATH" \
               --icon src-tauri/icons/icon.icns \
-              --mark ../design/brand-v3/sources/mark-transparent.png \
               --out "$DMG_OUT"
             echo "::endgroup::"
           done
@@ -132,14 +218,15 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "desktop-tauri/src-tauri -> target"
+          workspaces: |
+            crates/lindo-core -> target
+            desktop-tauri/src-tauri -> target
+            native-ech -> target
           key: windows-${{ matrix.arch }}
 
-      - name: Install frontend dependencies & verify TypeScript
+      - name: Install frontend dependencies
         working-directory: desktop-tauri
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm tsc --noEmit
+        run: pnpm install --frozen-lockfile
 
       - name: Configure Windows x64 BoringSSL toolchain (NASM)
         if: matrix.arch == 'x64'
@@ -292,17 +379,11 @@ jobs:
           "CMAKE_TOOLCHAIN_FILE=$toolchainNorm" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Get-Content $toolchainPath
 
-      - name: Run Windows Rust unit tests (RSA + Release Asset Parser)
-        working-directory: desktop-tauri/src-tauri
-        shell: pwsh
-        run: |
-          rustc -Vv
-          cargo test --locked --lib --target ${{ matrix.target }}
-
       - name: Build Windows NSIS (-setup.exe) & MSI installers
         working-directory: desktop-tauri
         shell: pwsh
         run: |
+          rustc -Vv
           $ver = (Get-Content package.json | ConvertFrom-Json).version
           if ($ver -like '*-*') {
             # WiX MSI only allows numeric-only pre-release identifiers (<= 65535), and using X.Y.Z.1
@@ -440,20 +521,15 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "desktop-tauri/src-tauri -> target"
+          workspaces: |
+            crates/lindo-core -> target
+            desktop-tauri/src-tauri -> target
+            native-ech -> target
           key: linux-${{ matrix.arch }}
 
-      - name: Install frontend dependencies & verify TypeScript
+      - name: Install frontend dependencies
         working-directory: desktop-tauri
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm tsc --noEmit
-
-      - name: Run Linux Rust unit tests (Bridge + Release Asset Parser)
-        working-directory: desktop-tauri/src-tauri
-        run: |
-          rustc -Vv
-          cargo test --locked --lib --target ${{ matrix.target }}
+        run: pnpm install --frozen-lockfile
 
       - name: Build Linux DEB, RPM & AppImage bundles
         working-directory: desktop-tauri
@@ -461,6 +537,7 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: "1"
           NO_STRIP: "true"
         run: |
+          rustc -Vv
           VER=$(node -p "require('./package.json').version")
           if [[ "$VER" == *-* ]]; then
             # RPM forbids '-' in Version; follow Fedora pre-release convention: Version=X.Y.Z, Release=0.<pre> (< 1)
@@ -537,14 +614,15 @@ jobs:
           PKG_VER=$(python3 -c "import json; print(json.load(open('desktop-tauri/package.json'))['version'])")
           TAURI_VER=$(python3 -c "import json; print(json.load(open('desktop-tauri/src-tauri/tauri.conf.json'))['version'])")
           CARGO_VER=$(grep -E '^version = "' desktop-tauri/src-tauri/Cargo.toml | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          CORE_VER=$(grep -E '^version = "' crates/lindo-core/Cargo.toml | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
           DIAG_VER=$(grep -E 'DESKTOP_APP_VERSION = "' desktop-tauri/src/lib/diagnostics.ts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
           GRADLE_VER=$(grep -E 'versionName = "' composeApp/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
           GRADLE_CODE=$(grep -E 'versionCode = ' composeApp/build.gradle.kts | head -n1 | sed -E 's/.*= *([0-9]+).*/\1/')
           KT_VER=$(grep -E 'DEFAULT_APP_VERSION_NAME: String = "' composeApp/src/commonMain/kotlin/do_/linux/lindo/core/diagnostics/LinDoDiagnosticLogger.kt | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
           KT_CODE=$(grep -E 'DEFAULT_APP_BUILD: Int = ' composeApp/src/commonMain/kotlin/do_/linux/lindo/core/diagnostics/LinDoDiagnosticLogger.kt | head -n1 | sed -E 's/.*= *([0-9]+).*/\1/')
 
-          echo "Manifest versions: pkg=$PKG_VER tauri=$TAURI_VER cargo=$CARGO_VER diag=$DIAG_VER gradle=$GRADLE_VER(code=$GRADLE_CODE) kt=$KT_VER(code=$KT_CODE)"
-          for v in "$TAURI_VER" "$CARGO_VER" "$DIAG_VER" "$GRADLE_VER" "$KT_VER"; do
+          echo "Manifest versions: pkg=$PKG_VER tauri=$TAURI_VER cargo=$CARGO_VER core=$CORE_VER diag=$DIAG_VER gradle=$GRADLE_VER(code=$GRADLE_CODE) kt=$KT_VER(code=$KT_CODE)"
+          for v in "$TAURI_VER" "$CARGO_VER" "$CORE_VER" "$DIAG_VER" "$GRADLE_VER" "$KT_VER"; do
             if [ "$v" != "$PKG_VER" ]; then
               echo "ERROR: Version mismatch detected across manifests ($v != $PKG_VER)" >&2
               exit 1
@@ -576,23 +654,57 @@ jobs:
           java-version: "21"
       - uses: ./.github/actions/gradle-dependencies
 
-      - name: Ensure Ninja & CMake for BoringSSL Android NDK build
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - name: Compute exact content fingerprint for Android liblindo_ech.so (arm64-v8a + x86_64)
+        id: ech_fp
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
+          NDK_DIR="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
+          if [ -z "$NDK_DIR" ] && [ -d "$SDK_DIR/ndk" ]; then
+            NDK_DIR="$(ls -1d "$SDK_DIR/ndk"/* 2>/dev/null | sort -V | tail -n1 || true)"
+          fi
+          NDK_VER="$(basename "${NDK_DIR:-unknown}")"
+          RUSTC_VER="$(rustc -V)"
+          echo "Fingerprint inputs: rustc=$RUSTC_VER ndk=$NDK_VER"
+          python3 scripts/ci_rust_native_fingerprint.py \
+            --abi arm64-v8a,x86_64 \
+            --rustc-version "$RUSTC_VER" \
+            --ndk-version "$NDK_VER"
+
+      - name: Restore exact-match cached Android liblindo_ech.so (arm64-v8a + x86_64)
+        id: ech_so_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            composeApp/src/androidMain/jniLibs/arm64-v8a
+            composeApp/src/androidMain/jniLibs/x86_64
+          key: android-ech-so-dual-v1-${{ steps.ech_fp.outputs.hash }}
+
+      - name: Ensure Ninja & CMake for BoringSSL Android NDK build (cache miss)
+        if: steps.ech_so_cache.outputs.cache-hit != 'true'
         run: |
           if ! command -v ninja >/dev/null 2>&1 || ! command -v cmake >/dev/null 2>&1; then
             sudo apt-get update && sudo apt-get install -y ninja-build cmake
           fi
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android
-
       - uses: Swatinem/rust-cache@v2
+        if: steps.ech_so_cache.outputs.cache-hit != 'true'
         with:
-          workspaces: "native-ech -> target"
-          key: android-ech-arm64
+          workspaces: |
+            crates/lindo-core -> target
+            native-ech -> target
+          key: android-ech-dual
 
-      - name: Build Android ECH native library (arm64-v8a) from Rust source
-        run: ./scripts/build_android_ech.sh --arm64-only
+      - name: Build Android ECH native library (arm64-v8a + x86_64) from Rust source (cache miss)
+        if: steps.ech_so_cache.outputs.cache-hit != 'true'
+        run: ./scripts/build_android_ech.sh
+
+      - name: Verify cached Android ECH native library ELF & exported symbols (cache hit)
+        if: steps.ech_so_cache.outputs.cache-hit == 'true'
+        run: ./scripts/build_android_ech.sh --verify-only
 
       - name: Restore consistent debug/release keystore
         env:
@@ -667,10 +779,87 @@ jobs:
           name: release-android-apk
           path: dist-android/*.apk
 
+  stage-cloud-draft:
+    name: Stage Win/Linux/Android Draft Release (datacenter upload for local-hybrid macOS)
+    needs: [release-gate, regression, build-windows, build-linux, build-android]
+    if: >-
+      always()
+      && github.event.inputs.include_macos != 'true'
+      && (startsWith(github.ref, 'refs/tags/v') || github.event.inputs.release_tag != '')
+      && needs.release-gate.result == 'success'
+      && (needs.regression.result == 'success' || needs.regression.result == 'skipped')
+      && needs.build-windows.result == 'success'
+      && needs.build-linux.result == 'success'
+      && needs.build-android.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: cloud-assets
+          merge-multiple: true
+
+      - name: Compute cloud-assets-meta.json & upload cloud binaries to Draft Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          INPUT_TAG: ${{ github.event.inputs.release_tag }}
+          REF_NAME: ${{ github.ref_name }}
+          IS_PRE: ${{ github.event.inputs.prerelease }}
+        run: |
+          TARGET_TAG="${INPUT_TAG:-$REF_NAME}"
+          IS_PRERELEASE="false"
+          if [ "$IS_PRE" = "true" ] || [[ "$TARGET_TAG" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
+          python3 - <<'PY'
+          import hashlib, json, pathlib
+          p = pathlib.Path("cloud-assets")
+          entries = []
+          for f in sorted(p.iterdir(), key=lambda x: x.name):
+              if f.is_file() and f.name != "cloud-assets-meta.json":
+                  entries.append({
+                      "name": f.name,
+                      "size": f.stat().st_size,
+                      "sha256": hashlib.sha256(f.read_bytes()).hexdigest(),
+                  })
+          (p / "cloud-assets-meta.json").write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8")
+          print(f"Prepared cloud-assets-meta.json for {len(entries)} cloud assets")
+          PY
+
+          PRE_FLAG=""
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            PRE_FLAG="--prerelease"
+          fi
+          if ! gh release view "$TARGET_TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release create "$TARGET_TAG" cloud-assets/* \
+              --repo "$REPO" \
+              --target "$GITHUB_SHA" \
+              --title "Lindo ${TARGET_TAG}" \
+              --notes "Staging Win/Linux/Android cloud artifacts; awaiting local macOS merge via scripts/release-local-macos.sh." \
+              --draft \
+              $PRE_FLAG
+          else
+            gh release upload "$TARGET_TAG" cloud-assets/* --repo "$REPO" --clobber
+          fi
+          {
+            echo "### Cloud Draft Staged (Zero Local Re-Upload)"
+            echo "- Uploaded Win/Linux/Android binaries + \`cloud-assets-meta.json\` to Draft Release \`${TARGET_TAG}\` at datacenter speed."
+            echo "- Next: run \`./scripts/release-local-macos.sh ${TARGET_TAG}\` on Mac to upload ONLY the 4 macOS packages (~48 MB) and publish atomically."
+          } >> "$GITHUB_STEP_SUMMARY"
+
   publish-release:
     name: Publish GitHub Release
-    needs: [regression, build-macos, build-windows, build-linux, build-android]
-    if: ${{ startsWith(github.ref, 'refs/tags/v') || github.event.inputs.release_tag != '' }}
+    needs: [release-gate, regression, build-macos, build-windows, build-linux, build-android]
+    if: >-
+      always()
+      && (startsWith(github.ref, 'refs/tags/v') || github.event.inputs.release_tag != '')
+      && needs.release-gate.result == 'success'
+      && (needs.regression.result == 'success' || needs.regression.result == 'skipped')
+      && needs.build-macos.result == 'success'
+      && needs.build-windows.result == 'success'
+      && needs.build-linux.result == 'success'
+      && needs.build-android.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

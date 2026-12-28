@@ -1,20 +1,19 @@
 import React, { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { AutoLoadMoreSentinel } from "./AutoLoadMoreSentinel";
+import { TopicTitleText } from "./TopicTitleText";
+import { clearLocalTopicHistory, findCategoryMeta, getLocalTopicHistory } from "../lib/cache/topicDetailCache";
+import { clearReadHistoryInRust, deleteLocalDraftInRust, handleTitlebarMouseDown } from "../lib/bootstrap";
+import { deleteBookmarkById } from "../lib/posts/api";
 import {
-  clearLocalTopicHistory,
-  clearReadHistoryInRust,
-  deleteBookmarkById,
+  clearCloudDraftDiscardTombstone,
   deleteCloudDraft,
-  deleteLocalDraftInRust,
   fetchCloudDrafts,
-  fetchPendingPosts,
-  fetchReadHistoryTopics,
-  fetchUserActions,
-  fetchUserBookmarksPage,
-  findCategoryMeta,
-  getLocalTopicHistory,
-  handleTitlebarMouseDown,
-  searchCommunity,
-} from "../lib/api";
+  isCloudDraftSuppressedByDiscard,
+  markCloudDraftDiscarded,
+} from "../lib/drafts/api";
+import { fetchPendingPosts, fetchReadHistoryTopics, fetchUserActions, fetchUserBookmarksPage } from "../lib/topics/api";
+import { markManualRetryIntent } from "../lib/session/desktopSessionContext";
+import { searchCommunity } from "../lib/search/api";
 import { ingestBookmarkNamesIntoHistory, parseBookmarkName } from "../lib/bookmarkTags";
 import {
   buildSeenHistorySearchQuery,
@@ -40,17 +39,10 @@ import type {
 import { LinDoCategoryBadge, LinDoIcons, LinDoTopicTagChip } from "./LinDoIcons";
 import { MascotIllustration } from "./MascotIllustration";
 import { BookmarkReminderModal } from "./ReaderEnhancements";
-import {
-  AvatarWithFlair,
-  classifyVerifyRecoveryError,
-  ConfirmDialog,
-  historyCloudSearchCache,
-  PanelRightToggleIcon,
-  resolveVerifyRecoveryLabel,
-  SafeForumExcerptHtml,
-  SmoothRefreshIcon,
-  type SubLoadErrorState,
-} from "./SecondaryScreens";
+import { AvatarWithFlair, SafeForumExcerptHtml, SmoothRefreshIcon } from "../screens/sharedUi";
+import { classifyVerifyRecoveryError, PanelRightToggleIcon, resolveVerifyRecoveryLabel, type SubLoadErrorState } from "../screens/screenSharedPrimitives";
+import { ConfirmDialog } from "../screens/AuthModals";
+import { historyCloudSearchCache } from "../screens/SearchScreen";
 
 export type ActivitySubFilter = "1,4,5" | "4" | "5" | "1" | "pending";
 
@@ -282,7 +274,7 @@ export const ProfileDraftPreviewPane: React.FC<{
       {confirmDelete && (
         <ConfirmDialog
           title="删除这篇草稿？"
-          detail="将永久删除该草稿的本地与云端记录，此操作不可撤销。"
+          detail="将永久删除该草稿，此操作不可撤销。"
           confirmLabel="删除草稿"
           destructive
           onCancel={() => setConfirmDelete(false)}
@@ -396,6 +388,7 @@ export const ProfileWorkbenchPane: React.FC<{
   const [loadingMoreMyTopics, setLoadingMoreMyTopics] = useState(false);
   const [myTopicsError, setMyTopicsError] = useState<SubLoadErrorState | null>(null);
   const [myTopicsRetryNonce, setMyTopicsRetryNonce] = useState(0);
+  const lastHandledMyTopicsRetryRef = useRef(0);
 
   // 1. Bookmarks state (preserved across item clicks & tab switches!)
   const [bookmarks, setBookmarks] = useState<any[]>([]);
@@ -408,6 +401,7 @@ export const ProfileWorkbenchPane: React.FC<{
   const [bookmarkTagFilter, setBookmarkTagFilter] = useState<string | null>(null);
   const [editingBookmarkRow, setEditingBookmarkRow] = useState<any | null>(null);
   const [bookmarksRetryNonce, setBookmarksRetryNonce] = useState(0);
+  const lastHandledBookmarksRetryRef = useRef(0);
 
   // 2. History state (preserved across item clicks & tab switches!)
   const [localHistory, setLocalHistory] = useState<LocalHistoryItem[]>(() =>
@@ -421,6 +415,7 @@ export const ProfileWorkbenchPane: React.FC<{
   const [loadingMoreHistory, setLoadingMoreHistory] = useState(false);
   const [historyError, setHistoryError] = useState<SubLoadErrorState | null>(null);
   const [historyRetryNonce, setHistoryRetryNonce] = useState(0);
+  const lastHandledHistoryRetryRef = useRef(0);
   const historySearchInput = useImeSearchInput("");
   const historySearchQuery = historySearchInput.committedValue;
   const deferredHistorySearchQuery = useDeferredValue(historySearchQuery);
@@ -436,6 +431,7 @@ export const ProfileWorkbenchPane: React.FC<{
   const [draftsLoading, setDraftsLoading] = useState(false);
   const [draftsError, setDraftsError] = useState<SubLoadErrorState | null>(null);
   const [draftsRetryNonce, setDraftsRetryNonce] = useState(0);
+  const lastHandledDraftsRetryRef = useRef(0);
   const [showClearAllDraftsConfirm, setShowClearAllDraftsConfirm] = useState(false);
 
   useEffect(() => {
@@ -464,6 +460,7 @@ export const ProfileWorkbenchPane: React.FC<{
   const [loadingMoreActivity, setLoadingMoreActivity] = useState(false);
   const [activityError, setActivityError] = useState<SubLoadErrorState | null>(null);
   const [activityRetryNonce, setActivityRetryNonce] = useState(0);
+  const lastHandledActivityRetryRef = useRef(0);
 
   const ownerKey = isAuthorized && currentUser?.username ? currentUser.username : "__guest__";
 
@@ -494,12 +491,14 @@ export const ProfileWorkbenchPane: React.FC<{
     }
   }, [section, selectedTopicId]);
 
-  // Load My Topics once per session (or on explicit retry)
+  // Load My Topics once per session (or on explicit refresh / retry)
   useEffect(() => {
     if (section !== "topics" || !isAuthorized || !currentUser?.username) return;
-    if (myTopicsLoadedOwner === ownerKey && myTopicsRetryNonce === 0) return;
+    const forceReload = myTopicsRetryNonce !== lastHandledMyTopicsRetryRef.current;
+    if (!forceReload && myTopicsLoadedOwner === ownerKey) return;
+    lastHandledMyTopicsRetryRef.current = myTopicsRetryNonce;
     let cancelled = false;
-    setMyTopicsLoading(myTopics.length === 0);
+    setMyTopicsLoading(forceReload || myTopics.length === 0);
     setMyTopicsError(null);
     fetchUserActions(currentUser.username, "4", 0)
       .then((list) => {
@@ -521,12 +520,14 @@ export const ProfileWorkbenchPane: React.FC<{
     };
   }, [section, isAuthorized, currentUser?.username, ownerKey, myTopicsRetryNonce]);
 
-  // Load Bookmarks once per session (or on explicit retry)
+  // Load Bookmarks once per session (or on explicit refresh / retry)
   useEffect(() => {
     if (section !== "bookmarks" || !isAuthorized || !currentUser?.username) return;
-    if (bookmarksLoadedOwner === ownerKey && bookmarksRetryNonce === 0) return;
+    const forceReload = bookmarksRetryNonce !== lastHandledBookmarksRetryRef.current;
+    if (!forceReload && bookmarksLoadedOwner === ownerKey) return;
+    lastHandledBookmarksRetryRef.current = bookmarksRetryNonce;
     let cancelled = false;
-    setBookmarksLoading(bookmarks.length === 0);
+    setBookmarksLoading(forceReload || bookmarks.length === 0);
     setBookmarksError(null);
     setBookmarksPage(0);
     fetchUserBookmarksPage(currentUser.username, 0)
@@ -552,7 +553,7 @@ export const ProfileWorkbenchPane: React.FC<{
     };
   }, [section, isAuthorized, currentUser?.username, ownerKey, bookmarksRetryNonce]);
 
-  // Load Cloud History once per session (or on explicit retry)
+  // Load Cloud History once per session (or on explicit refresh / retry)
   useEffect(() => {
     if (section !== "history") return;
     const localSnap = getLocalTopicHistory();
@@ -563,9 +564,11 @@ export const ProfileWorkbenchPane: React.FC<{
       setHistoryLoading(false);
       return;
     }
-    if (historyLoadedOwner === ownerKey && historyRetryNonce === 0) return;
+    const forceReload = historyRetryNonce !== lastHandledHistoryRetryRef.current;
+    if (!forceReload && historyLoadedOwner === ownerKey) return;
+    lastHandledHistoryRetryRef.current = historyRetryNonce;
     let cancelled = false;
-    setHistoryLoading(localSnap.length === 0 && historyTopics.length === 0);
+    setHistoryLoading(forceReload || (localSnap.length === 0 && historyTopics.length === 0));
     setHistoryError(null);
     setHistoryPage(0);
     fetchReadHistoryTopics(0)
@@ -653,12 +656,14 @@ export const ProfileWorkbenchPane: React.FC<{
     };
   }, [section, isAuthorized, historySearchQuery]);
 
-  // Load Cloud Drafts once per session (or on explicit retry)
+  // Load Cloud Drafts once per session (or on explicit refresh / retry)
   useEffect(() => {
     if (section !== "drafts" || !isAuthorized) return;
-    if (draftsLoadedOwner === ownerKey && draftsRetryNonce === 0) return;
+    const forceReload = draftsRetryNonce !== lastHandledDraftsRetryRef.current;
+    if (!forceReload && draftsLoadedOwner === ownerKey) return;
+    lastHandledDraftsRetryRef.current = draftsRetryNonce;
     let cancelled = false;
-    setDraftsLoading(cloudDrafts.length === 0 && Object.keys(drafts).length === 0);
+    setDraftsLoading(forceReload || (cloudDrafts.length === 0 && Object.keys(drafts).length === 0));
     setDraftsError(null);
     fetchCloudDrafts()
       .then((list) => {
@@ -669,7 +674,7 @@ export const ProfileWorkbenchPane: React.FC<{
       })
       .catch((err: any) => {
         if (cancelled) return;
-        setDraftsError(classifyVerifyRecoveryError(err, "云端草稿加载失败，请重试"));
+        setDraftsError(classifyVerifyRecoveryError(err, "草稿加载失败，请重试"));
       })
       .finally(() => {
         if (!cancelled) setDraftsLoading(false);
@@ -686,10 +691,12 @@ export const ProfileWorkbenchPane: React.FC<{
     const alreadyLoaded = isPending
       ? pendingLoaded
       : Array.isArray(activitiesByFilter[activityFilter]);
-    if (alreadyLoaded && activityRetryNonce === 0) return;
+    const forceReload = activityRetryNonce !== lastHandledActivityRetryRef.current;
+    if (!forceReload && alreadyLoaded) return;
+    lastHandledActivityRetryRef.current = activityRetryNonce;
 
     let cancelled = false;
-    setActivityLoading(!alreadyLoaded);
+    setActivityLoading(forceReload || !alreadyLoaded);
     setActivityError(null);
     if (isPending) {
       fetchPendingPosts(currentUser.username)
@@ -804,6 +811,90 @@ export const ProfileWorkbenchPane: React.FC<{
   const currentActivities = activitiesByFilter[activityFilter] ?? [];
   const currentActivityHasMore = Boolean(activityHasMoreByFilter[activityFilter]);
 
+  const activeSectionLoading =
+    section === "topics"
+      ? myTopicsLoading
+      : section === "bookmarks"
+        ? bookmarksLoading
+        : section === "history"
+          ? historyLoading
+          : section === "drafts"
+            ? draftsLoading
+            : activityLoading;
+
+  const activeSectionError =
+    section === "topics"
+      ? myTopicsError
+      : section === "bookmarks"
+        ? bookmarksError
+        : section === "history"
+          ? historyError
+          : section === "drafts"
+            ? draftsError
+            : activityError;
+
+  const triggerActiveSectionRefresh = () => {
+    if (!isAuthorized || activeSectionLoading) return;
+    markManualRetryIntent();
+    if (section === "topics") setMyTopicsRetryNonce((n) => n + 1);
+    else if (section === "bookmarks") setBookmarksRetryNonce((n) => n + 1);
+    else if (section === "history") setHistoryRetryNonce((n) => n + 1);
+    else if (section === "drafts") setDraftsRetryNonce((n) => n + 1);
+    else if (section === "activity") setActivityRetryNonce((n) => n + 1);
+  };
+
+  const renderWorkbenchErrorRecovery = (
+    errorState: SubLoadErrorState,
+    onRetry: () => void
+  ) => {
+    const verifyLabel = resolveVerifyRecoveryLabel(errorState);
+    const showVerifyBtn = Boolean(verifyLabel && onTriggerVerify);
+    return (
+      <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
+        <p className="text-[13px]" style={{ color: "var(--ink-secondary)" }}>
+          {errorState.message}
+        </p>
+        <div className="mt-3 flex items-center gap-2">
+          {showVerifyBtn && (
+            <button
+              type="button"
+              onClick={onTriggerVerify}
+              className="rounded-full px-4 py-1 text-[12px] font-semibold cursor-pointer"
+              style={{
+                backgroundColor: "var(--publish-btn-bg)",
+                color: "var(--publish-btn-fg)",
+              }}
+            >
+              {verifyLabel}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              markManualRetryIntent();
+              onRetry();
+            }}
+            className="rounded-full px-4 py-1 text-[12px] font-semibold cursor-pointer"
+            style={
+              showVerifyBtn
+                ? {
+                    backgroundColor: "var(--subtle-surface)",
+                    color: "var(--ink-primary)",
+                    border: "0.5px solid var(--hairline)",
+                  }
+                : {
+                    backgroundColor: "var(--publish-btn-bg)",
+                    color: "var(--publish-btn-fg)",
+                  }
+            }
+          >
+            重试
+          </button>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <section
       data-testid="profile-workbench-pane"
@@ -862,6 +953,24 @@ export const ProfileWorkbenchPane: React.FC<{
                   style={{ color: "var(--ink-secondary)" }}
                 >
                   清空本地记录
+                </button>
+              )}
+              {isAuthorized && (
+                <button
+                  type="button"
+                  data-testid="profile-workbench-refresh-btn"
+                  disabled={activeSectionLoading}
+                  onClick={triggerActiveSectionRefresh}
+                  title="刷新"
+                  aria-label="刷新"
+                  className="lindo-interactive flex h-7 w-7 items-center justify-center rounded-full cursor-pointer disabled:opacity-60"
+                  style={{ color: "var(--ink-secondary)" }}
+                >
+                  <SmoothRefreshIcon
+                    spinning={activeSectionLoading}
+                    failed={Boolean(activeSectionError)}
+                    size={15.5}
+                  />
                 </button>
               )}
               {onToggleReaderCollapse && (
@@ -1073,55 +1182,27 @@ export const ProfileWorkbenchPane: React.FC<{
           {/* ==================== 0. 我的帖子 ==================== */}
           {section === "topics" &&
             (myTopicsLoading ? (
-              <div>
+              <div className="divide-y">
                 {Array.from({ length: 6 }).map((_, i) => (
                   <div key={i} className="flex items-center gap-3 px-4 py-3.5">
                     <div className="min-w-0 flex-1 space-y-2">
-                      <div className="lindo-shimmer h-4 w-4/5 rounded" />
+                      <div className="lindo-shimmer h-4 w-3/4 rounded" />
                       <div className="lindo-shimmer h-3 w-2/5 rounded" />
                     </div>
                   </div>
                 ))}
               </div>
             ) : myTopicsError && myTopics.length === 0 ? (
-              <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
-                <p className="text-[13px]" style={{ color: "var(--ink-secondary)" }}>
-                  {myTopicsError.message}
-                </p>
-                <div className="mt-3 flex items-center gap-2">
-                  {resolveVerifyRecoveryLabel(myTopicsError) && onTriggerVerify && (
-                    <button
-                      type="button"
-                      onClick={onTriggerVerify}
-                      className="rounded-lg px-3.5 py-1 text-[12px] font-semibold cursor-pointer"
-                      style={{
-                        backgroundColor: "var(--publish-btn-bg)",
-                        color: "var(--publish-btn-fg)",
-                      }}
-                    >
-                      {resolveVerifyRecoveryLabel(myTopicsError)}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setMyTopicsRetryNonce((n) => n + 1)}
-                    className="rounded-lg px-3.5 py-1 text-[12px] font-semibold cursor-pointer"
-                    style={{
-                      backgroundColor: "var(--subtle-surface)",
-                      color: "var(--ink-primary)",
-                      border: "0.5px solid var(--hairline)",
-                    }}
-                  >
-                    重试
-                  </button>
-                </div>
-              </div>
+              renderWorkbenchErrorRecovery(myTopicsError, () =>
+                setMyTopicsRetryNonce((n) => n + 1)
+              )
             ) : myTopics.length === 0 ? (
               <div
-                className="p-12 text-center text-[13px]"
+                className="flex flex-col items-center justify-center gap-2 p-12 text-center text-[13px]"
                 style={{ color: "var(--ink-tertiary)" }}
               >
-                暂未发布过话题
+                <MascotIllustration pose="rest" sizePx={28} className="opacity-80" />
+                <span>暂未发布过话题</span>
               </div>
             ) : (
               <>
@@ -1192,45 +1273,41 @@ export const ProfileWorkbenchPane: React.FC<{
                   );
                 })}
 
-                {myTopicsHasMore && (
-                  <div className="py-3 text-center">
-                    <button
-                      type="button"
-                      disabled={loadingMoreMyTopics}
-                      onClick={async () => {
-                        if (!currentUser?.username || loadingMoreMyTopics) return;
-                        setLoadingMoreMyTopics(true);
-                        setMyTopicsError(null);
-                        try {
-                          const more = await fetchUserActions(
-                            currentUser.username,
-                            "4",
-                            myTopics.length
-                          );
-                          setMyTopics((prev) => [...prev, ...more]);
-                          setMyTopicsHasMore(more.length >= 25);
-                        } catch (err: any) {
-                          setMyTopicsError(
-                            classifyVerifyRecoveryError(err, "加载更多帖子失败，请重试")
-                          );
-                        } finally {
-                          setLoadingMoreMyTopics(false);
-                        }
-                      }}
-                      className="lindo-interactive rounded-full px-4 py-1 text-[12px] font-medium cursor-pointer"
-                      style={{ color: "var(--active-chip-text)" }}
-                    >
-                      {loadingMoreMyTopics ? "正在加载…" : "加载更多帖子"}
-                    </button>
-                  </div>
-                )}
+                <AutoLoadMoreSentinel
+                  hasMore={myTopicsHasMore}
+                  loading={loadingMoreMyTopics}
+                  hasError={Boolean(myTopicsError)}
+                  itemCount={myTopics.length}
+                  idleLabel="加载更多帖子"
+                  loadingLabel="正在加载…"
+                  onLoadMore={async () => {
+                    if (!currentUser?.username || loadingMoreMyTopics) return;
+                    setLoadingMoreMyTopics(true);
+                    setMyTopicsError(null);
+                    try {
+                      const more = await fetchUserActions(
+                        currentUser.username,
+                        "4",
+                        myTopics.length
+                      );
+                      setMyTopics((prev) => [...prev, ...more]);
+                      setMyTopicsHasMore(more.length >= 25);
+                    } catch (err: any) {
+                      setMyTopicsError(
+                        classifyVerifyRecoveryError(err, "加载更多帖子失败，请重试")
+                      );
+                    } finally {
+                      setLoadingMoreMyTopics(false);
+                    }
+                  }}
+                />
               </>
             ))}
 
           {/* ==================== 1. 收藏 ==================== */}
           {section === "bookmarks" &&
             (bookmarksLoading ? (
-              <div>
+              <div className="divide-y">
                 {Array.from({ length: 6 }).map((_, i) => (
                   <div key={i} className="flex items-center gap-3 px-4 py-3.5">
                     <div className="min-w-0 flex-1 space-y-2">
@@ -1241,46 +1318,20 @@ export const ProfileWorkbenchPane: React.FC<{
                 ))}
               </div>
             ) : bookmarksError && bookmarks.length === 0 ? (
-              <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
-                <p className="text-[13px]" style={{ color: "var(--ink-secondary)" }}>
-                  {bookmarksError.message}
-                </p>
-                <div className="mt-3 flex items-center gap-2">
-                  {resolveVerifyRecoveryLabel(bookmarksError) && onTriggerVerify && (
-                    <button
-                      type="button"
-                      onClick={onTriggerVerify}
-                      className="rounded-full px-4 py-1 text-[12px] font-semibold cursor-pointer"
-                      style={{
-                        backgroundColor: "var(--publish-btn-bg)",
-                        color: "var(--publish-btn-fg)",
-                      }}
-                    >
-                      {resolveVerifyRecoveryLabel(bookmarksError)}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setBookmarksRetryNonce((n) => n + 1)}
-                    className="rounded-full px-4 py-1 text-[12px] font-semibold cursor-pointer"
-                    style={{
-                      backgroundColor: "var(--subtle-surface)",
-                      color: "var(--ink-primary)",
-                      border: "0.5px solid var(--hairline)",
-                    }}
-                  >
-                    重试
-                  </button>
-                </div>
-              </div>
+              renderWorkbenchErrorRecovery(bookmarksError, () =>
+                setBookmarksRetryNonce((n) => n + 1)
+              )
             ) : filteredBookmarks.length === 0 ? (
               <div
-                className="p-12 text-center text-[13px]"
+                className="flex flex-col items-center justify-center gap-2 p-12 text-center text-[13px]"
                 style={{ color: "var(--ink-tertiary)" }}
               >
-                {bookmarkTagFilter
-                  ? `暂无带 #${bookmarkTagFilter} 标签的书签`
-                  : "暂无收藏的书签"}
+                <MascotIllustration pose="rest" sizePx={28} className="opacity-80" />
+                <span>
+                  {bookmarkTagFilter
+                    ? `暂无带 #${bookmarkTagFilter} 标签的书签`
+                    : "暂无收藏的书签"}
+                </span>
               </div>
             ) : (
               <>
@@ -1309,13 +1360,67 @@ export const ProfileWorkbenchPane: React.FC<{
                     <div
                       key={bm.id}
                       data-bookmark-topic-id={bmTopicId}
-                      className="flex items-start justify-between gap-2 px-4 py-3 transition-colors"
+                      className="px-4 py-3 transition-colors"
                       style={
                         selected
                           ? { backgroundColor: "var(--selected-card-bg)" }
                           : undefined
                       }
                     >
+                      <div
+                        className="flex items-center justify-between gap-2 text-[11.5px]"
+                        style={{ color: "var(--ink-tertiary)" }}
+                      >
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                          {catMeta && cv && (
+                            <LinDoCategoryBadge
+                              name={catMeta.displayName || catMeta.name}
+                              fallbackColor={cv.dotColor}
+                              iconSize={10.5}
+                              className="text-[11px]"
+                            />
+                          )}
+                          <span>#{floorNum} 楼</span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          {bmTime && (
+                            <span
+                              className="mr-0.5 text-[11px] tabular-nums"
+                              style={{ color: "var(--ink-tertiary)" }}
+                            >
+                              {formatRelativeTime(bmTime)}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            title="编辑书签"
+                            aria-label="编辑书签"
+                            onClick={() => setEditingBookmarkRow(bm)}
+                            className="lindo-interactive rounded-full p-1"
+                            style={{ color: "var(--ink-tertiary)" }}
+                          >
+                            <LinDoIcons.Edit size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            title="移除书签"
+                            aria-label="移除书签"
+                            onClick={async () => {
+                              try {
+                                await deleteBookmarkById(Number(bm.id));
+                                setBookmarks((prev) => prev.filter((x) => x.id !== bm.id));
+                                setToast("已移除书签");
+                              } catch {
+                                setToast("移除失败");
+                              }
+                            }}
+                            className="lindo-interactive rounded-full p-1"
+                            style={{ color: "var(--ink-tertiary)" }}
+                          >
+                            <LinDoIcons.Trash size={13.5} />
+                          </button>
+                        </div>
+                      </div>
                       <button
                         type="button"
                         onMouseDown={(e) => {
@@ -1327,73 +1432,13 @@ export const ProfileWorkbenchPane: React.FC<{
                         onClick={(e) =>
                           triggerTopicClick(e, bmTopicId, bmTitle, floorNum)
                         }
-                        className="min-w-0 flex-1 text-left cursor-pointer"
+                        className="mt-1 block w-full min-w-0 text-left cursor-pointer"
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span
-                            className="truncate text-[13.8px] font-semibold"
-                            style={{ color: "var(--ink-primary)" }}
-                          >
-                            {bmTitle}
-                          </span>
-                          {bmTime && (
-                            <span
-                              className="shrink-0 text-[11px] tabular-nums"
-                              style={{ color: "var(--ink-tertiary)" }}
-                            >
-                              {formatRelativeTime(bmTime)}
-                            </span>
-                          )}
-                        </div>
                         <div
-                          className="mt-1 flex flex-wrap items-center gap-1.5 text-[11.5px]"
-                          style={{ color: "var(--ink-tertiary)" }}
+                          className="line-clamp-2 text-[13.8px] font-semibold leading-snug"
+                          style={{ color: "var(--ink-primary)" }}
                         >
-                          {catMeta && cv && (
-                            <LinDoCategoryBadge
-                              name={catMeta.displayName || catMeta.name}
-                              fallbackColor={cv.dotColor}
-                              iconSize={10.5}
-                              className="text-[11px]"
-                            />
-                          )}
-                          <span>#{floorNum} 楼</span>
-                          {bmTags.map((tag) => (
-                            <span
-                              key={tag}
-                              className="rounded-full px-1.5 py-[0.5px] text-[10.8px] font-medium"
-                              style={{
-                                backgroundColor: "var(--active-chip-bg)",
-                                color: "var(--active-chip-text)",
-                              }}
-                            >
-                              #{tag}
-                            </span>
-                          ))}
-                          {bmNote && (
-                            <span
-                              className="rounded px-1.5 py-[0.5px] text-[10.8px] font-medium"
-                              style={{
-                                backgroundColor: "var(--subtle-surface)",
-                                color: "var(--ink-secondary)",
-                                border: "0.5px solid var(--hairline)",
-                              }}
-                            >
-                              备注：{bmNote}
-                            </span>
-                          )}
-                          {reminderIso && (
-                            <span
-                              className="rounded px-1.5 py-[0.5px] text-[10.8px] font-medium tabular-nums"
-                              style={{
-                                backgroundColor: "var(--subtle-surface)",
-                                color: "var(--brand-gold)",
-                                border: "0.5px solid var(--hairline)",
-                              }}
-                            >
-                              提醒：{reminderIso.slice(0, 16).replace("T", " ")}
-                            </span>
-                          )}
+                          <TopicTitleText title={bmTitle} fancyTitle={bm.fancy_title} />
                         </div>
                         {excerptText && (
                           <p
@@ -1403,85 +1448,90 @@ export const ProfileWorkbenchPane: React.FC<{
                             {excerptText}
                           </p>
                         )}
+                        {(bmTags.length > 0 || bmNote || reminderIso) && (
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                            {bmTags.map((tag) => (
+                              <span
+                                key={tag}
+                                className="rounded-full px-1.5 py-[0.5px] text-[10.8px] font-medium"
+                                style={{
+                                  backgroundColor: "var(--active-chip-bg)",
+                                  color: "var(--active-chip-text)",
+                                }}
+                              >
+                                #{tag}
+                              </span>
+                            ))}
+                            {bmNote && (
+                              <span
+                                className="rounded px-1.5 py-[0.5px] text-[10.8px] font-medium"
+                                style={{
+                                  backgroundColor: "var(--subtle-surface)",
+                                  color: "var(--ink-secondary)",
+                                  border: "0.5px solid var(--hairline)",
+                                }}
+                              >
+                                备注：{bmNote}
+                              </span>
+                            )}
+                            {reminderIso && (
+                              <span
+                                className="rounded px-1.5 py-[0.5px] text-[10.8px] font-medium tabular-nums"
+                                style={{
+                                  backgroundColor: "var(--subtle-surface)",
+                                  color: "var(--brand-gold)",
+                                  border: "0.5px solid var(--hairline)",
+                                }}
+                              >
+                                提醒：{reminderIso.slice(0, 16).replace("T", " ")}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </button>
-
-                      <div className="mt-0.5 flex shrink-0 items-center gap-0.5">
-                        <button
-                          type="button"
-                          title="编辑书签"
-                          aria-label="编辑书签"
-                          onClick={() => setEditingBookmarkRow(bm)}
-                          className="lindo-interactive rounded-full p-1.5"
-                          style={{ color: "var(--ink-tertiary)" }}
-                        >
-                          <LinDoIcons.Edit size={13.5} />
-                        </button>
-                        <button
-                          type="button"
-                          title="移除书签"
-                          aria-label="移除书签"
-                          onClick={async () => {
-                            try {
-                              await deleteBookmarkById(Number(bm.id));
-                              setBookmarks((prev) => prev.filter((x) => x.id !== bm.id));
-                              setToast("已移除书签");
-                            } catch {
-                              setToast("移除失败");
-                            }
-                          }}
-                          className="lindo-interactive rounded-full p-1.5"
-                          style={{ color: "var(--ink-tertiary)" }}
-                        >
-                          <LinDoIcons.Trash size={14} />
-                        </button>
-                      </div>
                     </div>
                   );
                 })}
 
-                {bookmarksHasMore && (
-                  <div className="py-3 text-center">
-                    <button
-                      type="button"
-                      disabled={loadingMoreBookmarks}
-                      onClick={async () => {
-                        if (!currentUser?.username || loadingMoreBookmarks) return;
-                        const nextPage = bookmarksPage + 1;
-                        setLoadingMoreBookmarks(true);
-                        setBookmarksError(null);
-                        try {
-                          const res = await fetchUserBookmarksPage(
-                            currentUser.username,
-                            nextPage
-                          );
-                          ingestBookmarkNamesIntoHistory(
-                            currentUser.username,
-                            res.bookmarks.map((b: any) => b?.name)
-                          );
-                          setBookmarks((prev) => {
-                            const seen = new Set(prev.map((x) => x.id));
-                            return [
-                              ...prev,
-                              ...res.bookmarks.filter((x) => !seen.has(x.id)),
-                            ];
-                          });
-                          setBookmarksPage(nextPage);
-                          setBookmarksHasMore(res.hasMore);
-                        } catch (err: any) {
-                          setBookmarksError(
-                            classifyVerifyRecoveryError(err, "加载更多书签失败，请重试")
-                          );
-                        } finally {
-                          setLoadingMoreBookmarks(false);
-                        }
-                      }}
-                      className="lindo-interactive rounded-full px-4 py-1 text-[12px] font-medium"
-                      style={{ color: "var(--active-chip-text)" }}
-                    >
-                      {loadingMoreBookmarks ? "正在加载..." : "加载更多书签"}
-                    </button>
-                  </div>
-                )}
+                <AutoLoadMoreSentinel
+                  hasMore={bookmarksHasMore}
+                  loading={loadingMoreBookmarks}
+                  hasError={Boolean(bookmarksError)}
+                  itemCount={bookmarks.length}
+                  idleLabel="加载更多书签"
+                  loadingLabel="正在加载..."
+                  onLoadMore={async () => {
+                    if (!currentUser?.username || loadingMoreBookmarks) return;
+                    const nextPage = bookmarksPage + 1;
+                    setLoadingMoreBookmarks(true);
+                    setBookmarksError(null);
+                    try {
+                      const res = await fetchUserBookmarksPage(
+                        currentUser.username,
+                        nextPage
+                      );
+                      ingestBookmarkNamesIntoHistory(
+                        currentUser.username,
+                        res.bookmarks.map((b: any) => b?.name)
+                      );
+                      setBookmarks((prev) => {
+                        const seen = new Set(prev.map((x) => x.id));
+                        return [
+                          ...prev,
+                          ...res.bookmarks.filter((x) => !seen.has(x.id)),
+                        ];
+                      });
+                      setBookmarksPage(nextPage);
+                      setBookmarksHasMore(res.hasMore);
+                    } catch (err: any) {
+                      setBookmarksError(
+                        classifyVerifyRecoveryError(err, "加载更多书签失败，请重试")
+                      );
+                    } finally {
+                      setLoadingMoreBookmarks(false);
+                    }
+                  }}
+                />
               </>
             ))}
 
@@ -1490,7 +1540,7 @@ export const ProfileWorkbenchPane: React.FC<{
             (() => {
               if (historyLoading) {
                 return (
-                  <div>
+                  <div className="divide-y">
                     {Array.from({ length: 6 }).map((_, i) => (
                       <div key={i} className="flex items-center gap-3 px-4 py-3.5">
                         <div className="lindo-shimmer h-9 w-9 shrink-0 rounded-full" />
@@ -1570,23 +1620,8 @@ export const ProfileWorkbenchPane: React.FC<{
 
               if (displayHistory.length === 0) {
                 if (historyError && !hasSearchQuery) {
-                  return (
-                    <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
-                      <p className="text-[13px]" style={{ color: "var(--ink-secondary)" }}>
-                        {historyError.message}
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => setHistoryRetryNonce((n) => n + 1)}
-                        className="mt-3 rounded-full px-4 py-1 text-[12px] font-semibold cursor-pointer"
-                        style={{
-                          backgroundColor: "var(--publish-btn-bg)",
-                          color: "var(--publish-btn-fg)",
-                        }}
-                      >
-                        重试
-                      </button>
-                    </div>
+                  return renderWorkbenchErrorRecovery(historyError, () =>
+                    setHistoryRetryNonce((n) => n + 1)
                   );
                 }
                 return (
@@ -1693,45 +1728,41 @@ export const ProfileWorkbenchPane: React.FC<{
                     );
                   })}
 
-                  {!hasSearchQuery && isAuthorized && historyHasMore && (
-                    <div className="py-3 text-center">
-                      <button
-                        type="button"
-                        disabled={loadingMoreHistory}
-                        onClick={async () => {
-                          if (loadingMoreHistory) return;
-                          const nextP = historyPage + 1;
-                          setLoadingMoreHistory(true);
-                          try {
-                            const more = await fetchReadHistoryTopics(nextP);
-                            setHistoryTopics((prev) => {
-                              const seen = new Set(prev.map((x) => x.id));
-                              return [
-                                ...prev,
-                                ...more.topics.filter((x) => !seen.has(x.id)),
-                              ];
-                            });
-                            setHistoryPage(nextP);
-                            setHistoryHasMore(more.hasMore);
-                            setHistoryError(null);
-                          } catch (err: any) {
-                            setHistoryError(
-                              classifyVerifyRecoveryError(
-                                err,
-                                "加载更早浏览记录失败，请重试"
-                              )
-                            );
-                          } finally {
-                            setLoadingMoreHistory(false);
-                          }
-                        }}
-                        className="lindo-interactive rounded-full px-4 py-1 text-[12px] font-medium"
-                        style={{ color: "var(--active-chip-text)" }}
-                      >
-                        {loadingMoreHistory ? "正在加载..." : "加载更早浏览记录"}
-                      </button>
-                    </div>
-                  )}
+                  <AutoLoadMoreSentinel
+                    hasMore={!hasSearchQuery && isAuthorized && historyHasMore}
+                    loading={loadingMoreHistory}
+                    hasError={Boolean(historyError)}
+                    itemCount={historyTopics.length}
+                    idleLabel="加载更早浏览记录"
+                    loadingLabel="正在加载..."
+                    onLoadMore={async () => {
+                      if (loadingMoreHistory) return;
+                      const nextP = historyPage + 1;
+                      setLoadingMoreHistory(true);
+                      try {
+                        const more = await fetchReadHistoryTopics(nextP);
+                        setHistoryTopics((prev) => {
+                          const seen = new Set(prev.map((x) => x.id));
+                          return [
+                            ...prev,
+                            ...more.topics.filter((x) => !seen.has(x.id)),
+                          ];
+                        });
+                        setHistoryPage(nextP);
+                        setHistoryHasMore(more.hasMore);
+                        setHistoryError(null);
+                      } catch (err: any) {
+                        setHistoryError(
+                          classifyVerifyRecoveryError(
+                            err,
+                            "加载更早浏览记录失败，请重试"
+                          )
+                        );
+                      } finally {
+                        setLoadingMoreHistory(false);
+                      }
+                    }}
+                  />
                 </>
               );
             })()}
@@ -1741,11 +1772,13 @@ export const ProfileWorkbenchPane: React.FC<{
             (() => {
               if (draftsLoading) {
                 return (
-                  <div>
-                    {Array.from({ length: 4 }).map((_, i) => (
-                      <div key={i} className="space-y-2 px-4 py-3.5">
-                        <div className="lindo-shimmer h-4 w-2/3 rounded" />
-                        <div className="lindo-shimmer h-3 w-1/2 rounded" />
+                  <div className="divide-y">
+                    {Array.from({ length: 6 }).map((_, i) => (
+                      <div key={i} className="flex items-center gap-3 px-4 py-3.5">
+                        <div className="min-w-0 flex-1 space-y-2">
+                          <div className="lindo-shimmer h-4 w-3/4 rounded" />
+                          <div className="lindo-shimmer h-3 w-2/5 rounded" />
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -1770,7 +1803,11 @@ export const ProfileWorkbenchPane: React.FC<{
                 const rowKey = mergedMap.has(ck) ? `local:${ld.key}` : ck;
                 mergedMap.set(rowKey, { canonicalKey: rowKey, local: ld });
               }
+              const ownerTag = currentUser?.username ?? "";
               for (const cd of cloudDrafts) {
+                if (isCloudDraftSuppressedByDiscard(ownerTag, cd.draftKey, cd.sequence, cd.replyToPostNumber ?? null)) {
+                  continue;
+                }
                 const ck = matchKey(cd, cd.draftKey);
                 const prev = mergedMap.get(ck);
                 if (prev) prev.cloud = cd;
@@ -1780,31 +1817,17 @@ export const ProfileWorkbenchPane: React.FC<{
 
               if (mergedRows.length === 0) {
                 if (draftsError) {
-                  return (
-                    <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
-                      <p className="text-[13px]" style={{ color: "var(--ink-secondary)" }}>
-                        {draftsError.message}
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => setDraftsRetryNonce((n) => n + 1)}
-                        className="mt-3 rounded-full px-4 py-1 text-[12px] font-semibold cursor-pointer"
-                        style={{
-                          backgroundColor: "var(--publish-btn-bg)",
-                          color: "var(--publish-btn-fg)",
-                        }}
-                      >
-                        重试
-                      </button>
-                    </div>
+                  return renderWorkbenchErrorRecovery(draftsError, () =>
+                    setDraftsRetryNonce((n) => n + 1)
                   );
                 }
                 return (
                   <div
-                    className="p-12 text-center text-[13px]"
+                    className="flex flex-col items-center justify-center gap-2 p-12 text-center text-[13px]"
                     style={{ color: "var(--ink-tertiary)" }}
                   >
-                    暂无草稿记录
+                    <MascotIllustration pose="rest" sizePx={28} className="opacity-80" />
+                    <span>暂无草稿记录</span>
                   </div>
                 );
               }
@@ -1836,8 +1859,13 @@ export const ProfileWorkbenchPane: React.FC<{
                           ? `回复话题 #${draftTopicId}`
                           : "未命名新话题");
                     const primaryRaw = src?.raw || csrc?.raw || "";
-                    const badgeText =
-                      src && csrc ? "本地 + 云端" : src ? "本地" : "云端";
+                    const badgeText = isPm
+                      ? "私信"
+                      : action === "EDIT"
+                        ? "编辑"
+                        : action === "REPLY"
+                          ? "回复"
+                          : "新话题";
                     const selected =
                       (selectedDraftKey && selectedDraftKey === row.canonicalKey) ||
                       (draftTopicId && selectedTopicId === draftTopicId);
@@ -1913,32 +1941,13 @@ export const ProfileWorkbenchPane: React.FC<{
                           <div className="flex items-center gap-1.5">
                             <span
                               className="shrink-0 rounded px-1.5 py-[1px] text-[10px] font-semibold"
-                              style={
-                                csrc
-                                  ? {
-                                      backgroundColor: "var(--active-chip-bg)",
-                                      color: "var(--brand-gold)",
-                                    }
-                                  : {
-                                      backgroundColor: "var(--tonal-pill)",
-                                      color: "var(--ink-secondary)",
-                                    }
-                              }
+                              style={{
+                                backgroundColor: "var(--tonal-pill)",
+                                color: "var(--ink-secondary)",
+                              }}
                             >
                               {badgeText}
                             </span>
-                            {isPm && (
-                              <span
-                                className="shrink-0 rounded px-1.5 py-[1px] text-[10px] font-semibold"
-                                style={{
-                                  backgroundColor: "var(--subtle-surface)",
-                                  color: "var(--ink-secondary)",
-                                  border: "0.5px solid var(--hairline)",
-                                }}
-                              >
-                                私信
-                              </span>
-                            )}
                             <span
                               className="truncate text-[13.5px] font-semibold"
                               style={{ color: "var(--ink-primary)" }}
@@ -1974,22 +1983,29 @@ export const ProfileWorkbenchPane: React.FC<{
                             title="删除草稿"
                             aria-label="删除草稿"
                             onClick={async () => {
-                              try {
-                                if (src) {
-                                  await deleteLocalDraftInRust(src.key).catch(() => {});
-                                  onDraftsChanged();
-                                }
-                                if (csrc) {
-                                  await deleteCloudDraft(csrc.draftKey, csrc.sequence);
-                                  setCloudDrafts((prev) =>
-                                    prev.filter((x) => x.draftKey !== csrc.draftKey)
-                                  );
-                                }
-                                if (selectedDraftKey === row.canonicalKey) {
-                                  onSelectStandaloneDraft(null);
-                                }
-                              } catch {
-                                setToast("删除云端草稿失败");
+                              const delOwner = currentUser?.username ?? "";
+                              if (csrc) {
+                                markCloudDraftDiscarded(
+                                  delOwner,
+                                  csrc.draftKey,
+                                  csrc.sequence,
+                                  csrc.replyToPostNumber ?? null
+                                );
+                                setCloudDrafts((prev) =>
+                                  prev.filter((x) => x.draftKey !== csrc.draftKey)
+                                );
+                              }
+                              if (src) {
+                                await deleteLocalDraftInRust(src.key).catch(() => {});
+                                onDraftsChanged();
+                              }
+                              if (selectedDraftKey === row.canonicalKey) {
+                                onSelectStandaloneDraft(null);
+                              }
+                              if (csrc) {
+                                void deleteCloudDraft(csrc.draftKey, csrc.sequence)
+                                  .then(() => clearCloudDraftDiscardTombstone(delOwner, csrc.draftKey))
+                                  .catch(() => {});
                               }
                             }}
                             className="lindo-interactive rounded-full p-1.5"
@@ -2008,37 +2024,28 @@ export const ProfileWorkbenchPane: React.FC<{
           {/* ==================== 4. 活动 ==================== */}
           {section === "activity" &&
             (activityLoading ? (
-              <div>
+              <div className="divide-y">
                 {Array.from({ length: 6 }).map((_, i) => (
-                  <div key={i} className="space-y-2 px-4 py-3.5">
-                    <div className="lindo-shimmer h-4 w-3/4 rounded" />
-                    <div className="lindo-shimmer h-3 w-2/5 rounded" />
+                  <div key={i} className="flex items-center gap-3 px-4 py-3.5">
+                    <div className="min-w-0 flex-1 space-y-2">
+                      <div className="lindo-shimmer h-4 w-3/4 rounded" />
+                      <div className="lindo-shimmer h-3 w-2/5 rounded" />
+                    </div>
                   </div>
                 ))}
               </div>
             ) : activityFilter === "pending" ? (
               activityError && pendingPosts.length === 0 ? (
-                <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
-                  <p className="text-[13px]" style={{ color: "var(--ink-secondary)" }}>
-                    {activityError.message}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setActivityRetryNonce((n) => n + 1)}
-                    className="mt-3 rounded-full px-4 py-1 text-[12px] font-semibold cursor-pointer"
-                    style={{
-                      backgroundColor: "var(--publish-btn-bg)",
-                      color: "var(--publish-btn-fg)",
-                    }}
-                  >
-                    重试
-                  </button>
-                </div>
+                renderWorkbenchErrorRecovery(activityError, () =>
+                  setActivityRetryNonce((n) => n + 1)
+                )
               ) : pendingPosts.length === 0 ? (
-                <div className="p-12 text-center">
-                  <p className="text-[13px]" style={{ color: "var(--ink-secondary)" }}>
-                    暂无待审核内容
-                  </p>
+                <div
+                  className="flex flex-col items-center justify-center gap-2 p-12 text-center text-[13px]"
+                  style={{ color: "var(--ink-tertiary)" }}
+                >
+                  <MascotIllustration pose="rest" sizePx={28} className="opacity-80" />
+                  <span>暂无待审核内容</span>
                 </div>
               ) : (
                 <>
@@ -2158,28 +2165,16 @@ export const ProfileWorkbenchPane: React.FC<{
                 </>
               )
             ) : activityError && currentActivities.length === 0 ? (
-              <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
-                <p className="text-[13px]" style={{ color: "var(--ink-secondary)" }}>
-                  {activityError.message}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setActivityRetryNonce((n) => n + 1)}
-                  className="mt-3 rounded-full px-4 py-1 text-[12px] font-semibold cursor-pointer"
-                  style={{
-                    backgroundColor: "var(--publish-btn-bg)",
-                    color: "var(--publish-btn-fg)",
-                  }}
-                >
-                  重试
-                </button>
-              </div>
+              renderWorkbenchErrorRecovery(activityError, () =>
+                setActivityRetryNonce((n) => n + 1)
+              )
             ) : currentActivities.length === 0 ? (
               <div
-                className="p-12 text-center text-[13px]"
+                className="flex flex-col items-center justify-center gap-2 p-12 text-center text-[13px]"
                 style={{ color: "var(--ink-tertiary)" }}
               >
-                暂无相关社区动态
+                <MascotIllustration pose="rest" sizePx={28} className="opacity-80" />
+                <span>暂无相关社区动态</span>
               </div>
             ) : (
               <>
@@ -2255,44 +2250,40 @@ export const ProfileWorkbenchPane: React.FC<{
                   );
                 })}
 
-                {currentActivityHasMore && (
-                  <div className="py-3 text-center">
-                    <button
-                      type="button"
-                      disabled={loadingMoreActivity}
-                      onClick={async () => {
-                        if (!currentUser?.username || loadingMoreActivity) return;
-                        setLoadingMoreActivity(true);
-                        setActivityError(null);
-                        try {
-                          const more = await fetchUserActions(
-                            currentUser.username,
-                            activityFilter,
-                            currentActivities.length
-                          );
-                          setActivitiesByFilter((prev) => ({
-                            ...prev,
-                            [activityFilter]: [...(prev[activityFilter] ?? []), ...more],
-                          }));
-                          setActivityHasMoreByFilter((prev) => ({
-                            ...prev,
-                            [activityFilter]: more.length >= 25,
-                          }));
-                        } catch (err: any) {
-                          setActivityError(
-                            classifyVerifyRecoveryError(err, "加载更多动态失败，请重试")
-                          );
-                        } finally {
-                          setLoadingMoreActivity(false);
-                        }
-                      }}
-                      className="lindo-interactive rounded-full px-4 py-1 text-[12px] font-medium"
-                      style={{ color: "var(--active-chip-text)" }}
-                    >
-                      {loadingMoreActivity ? "正在加载..." : "加载更多动态"}
-                    </button>
-                  </div>
-                )}
+                <AutoLoadMoreSentinel
+                  hasMore={currentActivityHasMore}
+                  loading={loadingMoreActivity}
+                  hasError={Boolean(activityError)}
+                  itemCount={currentActivities.length}
+                  idleLabel="加载更多动态"
+                  loadingLabel="正在加载..."
+                  onLoadMore={async () => {
+                    if (!currentUser?.username || loadingMoreActivity) return;
+                    setLoadingMoreActivity(true);
+                    setActivityError(null);
+                    try {
+                      const more = await fetchUserActions(
+                        currentUser.username,
+                        activityFilter,
+                        currentActivities.length
+                      );
+                      setActivitiesByFilter((prev) => ({
+                        ...prev,
+                        [activityFilter]: [...(prev[activityFilter] ?? []), ...more],
+                      }));
+                      setActivityHasMoreByFilter((prev) => ({
+                        ...prev,
+                        [activityFilter]: more.length >= 25,
+                      }));
+                    } catch (err: any) {
+                      setActivityError(
+                        classifyVerifyRecoveryError(err, "加载更多动态失败，请重试")
+                      );
+                    } finally {
+                      setLoadingMoreActivity(false);
+                    }
+                  }}
+                />
               </>
             ))}
         </div>
@@ -2355,20 +2346,27 @@ export const ProfileWorkbenchPane: React.FC<{
       {showClearAllDraftsConfirm && (
         <ConfirmDialog
           title="清空全部草稿？"
-          detail="将永久删除所有本地与云端未发送草稿，此操作不可撤销。"
+          detail="将永久删除所有未发送草稿，此操作不可撤销。"
           confirmLabel="全部清空"
           destructive
           onCancel={() => setShowClearAllDraftsConfirm(false)}
           onConfirm={async () => {
             setShowClearAllDraftsConfirm(false);
-            await Promise.all([
-              ...localDraftList.map((d) => deleteLocalDraftInRust(d.key).catch(() => {})),
-              ...cloudDrafts.map((cd) =>
-                deleteCloudDraft(cd.draftKey, cd.sequence).catch(() => {})
-              ),
-            ]);
+            const delOwner = currentUser?.username ?? "";
+            const cloudSnapshot = cloudDrafts.slice();
+            for (const cd of cloudSnapshot) {
+              markCloudDraftDiscarded(delOwner, cd.draftKey, cd.sequence, cd.replyToPostNumber ?? null);
+            }
             setCloudDrafts([]);
             onSelectStandaloneDraft(null);
+            await Promise.all([
+              ...localDraftList.map((d) => deleteLocalDraftInRust(d.key).catch(() => {})),
+              ...cloudSnapshot.map((cd) =>
+                deleteCloudDraft(cd.draftKey, cd.sequence)
+                  .then(() => clearCloudDraftDiscardTombstone(delOwner, cd.draftKey))
+                  .catch(() => {})
+              ),
+            ]);
             onDraftsChanged();
             setToast("已清空全部草稿");
           }}

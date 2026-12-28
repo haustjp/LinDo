@@ -1,5 +1,9 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.components.*
+import do_.linux.lindo.ui.home.*
+import do_.linux.lindo.ui.navigation.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -47,6 +51,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import do_.linux.lindo.core.discourse.PlatformMediaPicker
 
 private const val CHAT_VERIFY_URL = "https://linux.do/challenge#lindo-verify"
 
@@ -70,25 +75,52 @@ private fun chatTime(iso: String, day: Boolean = false, summary: Boolean = false
 }
 
 @Composable
-internal fun ChatPanel(state: CommunityPanelState, web: (String) -> Unit) {
+internal fun ChatPanel(
+    state: CommunityPanelState,
+    onInspectUser: ((username: String, hideChatAction: Boolean) -> Unit)? = null,
+    web: (String) -> Unit
+) {
     // The directory leaves composition while a room is open. Only a real filter change resets it.
     val directory = remember(state, state.search.trim(), state.filter) { LazyListState() }
     val id = state.channel
     val row = state.channels?.find { it.id == id }
-    val base = CommunityPage.CHAT.web
     LinDoFullScreenPage(onBack = state::back) {
         if (id == null) {
-            LinDoPageTopBar("社区聊天", state::back) {
-                TextButton(onClick = { web(base) }) {
-                    Text("网页版", fontSize = 12.sp, color = LocalPalette.current.inkSecondary)
-                    Spacer(Modifier.width(4.dp))
-                    Icon(LinDoIcons.ExternalLink, null, Modifier.size(15.dp), LocalPalette.current.inkSecondary)
-                }
-            }
+            LinDoPageTopBar("社区聊天", state::back)
             ChatDirectory(state, directory, web)
         } else {
-            key(id) { ChatHistory(state, id, row, web) }
+            key(id) { ChatHistory(state, id, row, onInspectUser, web) }
         }
+    }
+}
+
+internal val CHAT_DIRECTORY_FILTERS = listOf("全部", "私聊", "频道", "未读")
+
+@Composable
+internal fun ChatDirectoryEmbedded(
+    state: CommunityPanelState,
+    topClearance: Dp,
+    bottomPadding: Dp,
+    web: (String) -> Unit,
+    onOpenChannel: (Int) -> Unit,
+    list: LazyListState = remember(state, state.search.trim(), state.filter) { LazyListState() }
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(LocalPalette.current.cardSurface)
+            .padding(top = topClearance)
+            .imePadding()
+    ) {
+        ChatDirectory(
+            state = state,
+            list = list,
+            web = web,
+            showFilterTabs = false,
+            listBottomPadding = bottomPadding,
+            pullToRefresh = true,
+            onOpenChannel = onOpenChannel
+        )
     }
 }
 
@@ -117,28 +149,25 @@ private fun ChatMark(title: String, channel: Boolean, avatar: String? = null, si
 }
 
 @Composable
-private fun ChatPerson(username: String, avatar: String?, reply: (() -> Unit)? = null) {
+private fun ChatPerson(
+    username: String,
+    avatar: String?,
+    onInspect: (() -> Unit)? = null
+) {
     val p = LocalPalette.current
-    val clipboard = LocalClipboardManager.current
-    var open by remember(username) { mutableStateOf(false) }
-    Box {
-        Box(Modifier.clip(if (p.isLightweight) RoundedCornerShape(4.dp) else CircleShape)
-            .clickable(onClickLabel = "查看 @$username") { open = true }) {
-            ChatMark(username, false, avatar, 34.dp)
-        }
-        if (open) DropdownMenu(expanded = true, onDismissRequest = { open = false }, containerColor = p.elevatedCardSurface) {
-            Row(Modifier.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                ChatMark(username, false, avatar, 44.dp)
-                Text("@$username", Modifier.padding(start = 10.dp).widthIn(max = 154.dp), color = p.inkPrimary,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            }
-            HorizontalDivider(color = p.hairline, thickness = .5.dp)
-            if (reply != null) DropdownMenuItem(text = { Text("回复") },
-                leadingIcon = { Icon(LinDoIcons.Reply, null, Modifier.size(18.dp)) },
-                onClick = { open = false; reply() })
-            DropdownMenuItem(text = { Text("复制用户名") }, leadingIcon = { Icon(LinDoIcons.AtSign, null, Modifier.size(18.dp)) },
-                onClick = { open = false; clipboard.setText(AnnotatedString(username)) })
-        }
+    val shape = if (p.isLightweight) RoundedCornerShape(4.dp) else CircleShape
+    val mod = if (onInspect != null) {
+        Modifier
+            .clip(shape)
+            .semantics { contentDescription = "查看 @$username" }
+            .clickable(onClickLabel = "查看 @$username", onClick = onInspect)
+    } else {
+        Modifier
+            .clip(shape)
+            .semantics { contentDescription = username }
+    }
+    Box(mod) {
+        ChatMark(username, false, avatar, 34.dp)
     }
 }
 
@@ -173,10 +202,14 @@ private fun ChatEmpty(
     action: String? = null,
     click: () -> Unit = {},
     secondaryAction: String? = null,
-    secondaryClick: () -> Unit = {}
+    secondaryClick: () -> Unit = {},
+    bottomPadding: Dp = 0.dp
 ) {
     val p = LocalPalette.current
-    Box(Modifier.fillMaxSize().padding(horizontal = 24.dp), contentAlignment = Alignment.Center) {
+    Box(
+        Modifier.fillMaxSize().padding(start = 24.dp, end = 24.dp, bottom = bottomPadding),
+        contentAlignment = Alignment.Center
+    ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.verticalScroll(rememberScrollState())) {
             Icon(LinDoIcons.MessageCircle, null, Modifier.size(36.dp), p.inkTertiary)
             Spacer(Modifier.height(14.dp))
@@ -197,14 +230,21 @@ private fun ChatChannel.hasUnread(state: CommunityPanelState): Boolean =
     state.remaining(this) > 0
 
 @Composable
-private fun ColumnScope.ChatDirectory(state: CommunityPanelState, list: LazyListState, web: (String) -> Unit) {
-    val openWeb = { web(CommunityPage.CHAT.web) }
+private fun ColumnScope.ChatDirectory(
+    state: CommunityPanelState,
+    list: LazyListState,
+    web: (String) -> Unit,
+    showFilterTabs: Boolean = true,
+    listBottomPadding: Dp = 16.dp,
+    pullToRefresh: Boolean = false,
+    onOpenChannel: (Int) -> Unit = { state.channel = it }
+) {
     val openVerify = { web(CHAT_VERIFY_URL) }
     val p = LocalPalette.current
     val light = p.isLightweight
     val scope = rememberCoroutineScope()
     val shape = RoundedCornerShape(if (light) 4.dp else 20.dp)
-    Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp).fillMaxWidth().heightIn(min = 38.dp)
+    Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = if (showFilterTabs) 0.dp else 6.dp).fillMaxWidth().heightIn(min = 38.dp)
         .background(p.subtleSurface, shape).padding(start = 14.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Icon(LinDoIcons.Search, null, Modifier.size(16.dp), p.inkTertiary)
@@ -222,11 +262,12 @@ private fun ColumnScope.ChatDirectory(state: CommunityPanelState, list: LazyList
             Icon(LinDoIcons.Close, "清空搜索", Modifier.size(17.dp), p.inkSecondary)
         }
     }
-    val filters = listOf("全部", "私聊", "频道", "未读")
-    Box(Modifier.fillMaxWidth().padding(horizontal = 15.dp)) {
-        LinDoSectionTabs(filters, filters.indexOf(state.filter)) { state.filter = filters[it] }
+    if (showFilterTabs) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 15.dp)) {
+            LinDoSectionTabs(CHAT_DIRECTORY_FILTERS, CHAT_DIRECTORY_FILTERS.indexOf(state.filter)) { state.filter = CHAT_DIRECTORY_FILTERS[it] }
+        }
+        HorizontalDivider(thickness = .5.dp, color = p.hairline)
     }
-    HorizontalDivider(thickness = .5.dp, color = p.hairline)
     val channels = state.channels
     val query = state.search.trim()
     val retry = state.retryList
@@ -238,38 +279,55 @@ private fun ColumnScope.ChatDirectory(state: CommunityPanelState, list: LazyList
             else -> true
         }
     }
+    val emptyBottomPad = if (showFilterTabs) 0.dp else listBottomPadding
     Box(Modifier.weight(1f).fillMaxWidth()) {
         when {
-            channels == null && state.paused -> ChatEmpty("正在等待站点连接", "连接恢复后会自动更新会话")
+            channels == null && state.paused -> ChatEmpty("正在等待站点连接", "连接恢复后会自动更新会话", bottomPadding = emptyBottomPad)
             channels == null && (!state.listFailed || state.lookingUp) -> ChatPlaceholder("正在加载会话")
             channels == null -> {
                 val needsVerify = NetworkPolicyEngine.verifyAttentionNeeded
                 ChatEmpty(
                     title = "暂时无法加载会话",
                     reason = if (needsVerify) "需要完成站点验证后重新加载" else "连接恢复后可以重新加载",
-                    action = if (needsVerify) "去验证" else if (retry != null) "重新加载" else "网页版聊天",
+                    action = if (needsVerify) "去验证" else if (retry != null) "重新加载" else null,
                     click = {
                         if (needsVerify) openVerify()
                         else if (retry != null) scope.launch { retry() }
-                        else openWeb()
                     },
                     secondaryAction = if (needsVerify && retry != null) "重新加载" else null,
-                    secondaryClick = { if (retry != null) scope.launch { retry() } }
+                    secondaryClick = { if (retry != null) scope.launch { retry() } },
+                    bottomPadding = emptyBottomPad
                 )
             }
-            channels.isEmpty() -> ChatEmpty("暂时没有会话", "可以在网页版发起私聊或加入频道", "网页版聊天", openWeb)
-            filtered.isEmpty() && query.isNotBlank() -> ChatEmpty("没有匹配的会话", "试试其他名称，或切换筛选条件")
-            filtered.isEmpty() && state.filter == "未读" -> ChatEmpty("没有未读消息", "你已经看完所有会话")
-            filtered.isEmpty() -> ChatEmpty("还没有${state.filter}", "可在网页版开始聊天", "网页版聊天", openWeb)
+            channels.isEmpty() -> ChatEmpty("暂时没有会话", "有新私聊或加入频道后会显示在这里", bottomPadding = emptyBottomPad)
+            filtered.isEmpty() && query.isNotBlank() -> ChatEmpty("没有匹配的会话", "试试其他名称，或切换筛选条件", bottomPadding = emptyBottomPad)
+            filtered.isEmpty() && state.filter == "未读" -> ChatEmpty("没有未读消息", "你已经看完所有会话", bottomPadding = emptyBottomPad)
+            filtered.isEmpty() -> ChatEmpty("还没有${state.filter}", "切换其他筛选条件查看已有会话", bottomPadding = emptyBottomPad)
             else -> {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(), state = list,
-                    contentPadding = PaddingValues(bottom = 16.dp)
-                ) {
-                    if (state.listFailed) item {
-                        Text("会话暂未更新，显示上次的内容", color = p.inkSecondary, fontSize = 13.sp, modifier = Modifier.padding(14.dp))
+                val renderList: @Composable () -> Unit = {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(), state = list,
+                        contentPadding = PaddingValues(bottom = listBottomPadding)
+                    ) {
+                        if (state.listFailed) item {
+                            Text("会话暂未更新，显示上次的内容", color = p.inkSecondary, fontSize = 13.sp, modifier = Modifier.padding(14.dp))
+                        }
+                        items(filtered, key = { it.id }) { row -> ChatChannelRow(state, row, onOpenChannel) }
                     }
-                    items(filtered, key = { it.id }) { row -> ChatChannelRow(state, row) }
+                }
+                if (pullToRefresh) {
+                    MessagesPullRefreshBox(
+                        listState = list,
+                        isEmpty = false,
+                        isRefreshing = state.lookingUp,
+                        topClearance = 0.dp,
+                        onRefresh = {
+                            if (retry != null) scope.launch { retry() }
+                            else state.nudgePoll()
+                        }
+                    ) { renderList() }
+                } else {
+                    renderList()
                 }
             }
         }
@@ -277,21 +335,21 @@ private fun ColumnScope.ChatDirectory(state: CommunityPanelState, list: LazyList
 }
 
 @Composable
-private fun ChatChannelRow(state: CommunityPanelState, row: ChatChannel) {
+private fun ChatChannelRow(state: CommunityPanelState, row: ChatChannel, onOpenChannel: (Int) -> Unit) {
     val p = LocalPalette.current
     val remaining = state.remaining(row)
     val unread = remaining > 0
     val draft = state.drafts[row.id].orEmpty().trim().ifEmpty { state.attachments[row.id]?.name.orEmpty() }
     val preview = when {
         draft.isNotBlank() -> "草稿 · $draft"
-        remaining > 0 && remaining == row.threadUnread -> "子讨论有新消息 · 网页版查看"
+        remaining > 0 && remaining == row.threadUnread -> "子讨论有新消息"
         row.preview.isNotBlank() -> remember(row.preview) { chatEmojiText(row.preview) }
         row.muted -> "消息已静音"
         !row.direct -> "公开频道"
         else -> "私聊"
     }
     Row(Modifier.fillMaxWidth().background(notificationRowTint(p.isDark, unread))
-        .clickable { state.channel = row.id }
+        .clickable { onOpenChannel(row.id) }
         .padding(start = 14.dp, end = 16.dp, top = 11.dp, bottom = 11.dp),
         horizontalArrangement = Arrangement.spacedBy(11.dp), verticalAlignment = Alignment.CenterVertically) {
         ChatMark(row.peer ?: row.title, !row.direct, row.avatar, 40.dp)
@@ -556,7 +614,13 @@ internal class ChatTimeline(val state: CommunityPanelState, val id: Int) {
 private val LazyListState.atLatestMessage: Boolean get() = !canScrollBackward
 
 @Composable
-private fun ColumnScope.ChatHistory(state: CommunityPanelState, id: Int, channel: ChatChannel?, web: (String) -> Unit) {
+private fun ColumnScope.ChatHistory(
+    state: CommunityPanelState,
+    id: Int,
+    channel: ChatChannel?,
+    onInspectUser: ((username: String, hideChatAction: Boolean) -> Unit)?,
+    web: (String) -> Unit
+) {
     val p = LocalPalette.current
     val timeline = remember { ChatTimeline(state, id) }
     val scope = rememberCoroutineScope()
@@ -629,12 +693,25 @@ private fun ColumnScope.ChatHistory(state: CommunityPanelState, id: Int, channel
     }
     LiveChatRoomSync(timeline, channel, list)
     VisibleReadReceipt(timeline, channel, list, incoming || menu || timeline.tool != null || timeline.uploading)
+    val dmPeer = channel?.peer?.takeIf { it.isNotBlank() }
+    val inspectDmPeer: (() -> Unit)? = if (dmPeer != null && onInspectUser != null) {
+        { onInspectUser(dmPeer, channel.direct) }
+    } else {
+        null
+    }
     LinDoPageTopBar(title, onBack = state::back, subtitle = channel?.let {
         if (!it.direct) "频道" else it.peer?.takeUnless { username -> username == title }?.let { username -> "@$username" } ?: "私聊"
     }, titleLeading = {
-        if (channel?.peer != null) ChatPerson(channel.peer, channel.avatar)
-        else ChatMark(title, channel?.direct == false, channel?.avatar, 34.dp)
-    }) {
+        if (dmPeer != null) {
+            ChatPerson(
+                username = dmPeer,
+                avatar = channel.avatar,
+                onInspect = inspectDmPeer
+            )
+        } else {
+            ChatMark(title, channel?.direct == false, channel?.avatar, 34.dp)
+        }
+    }, onTitleClick = inspectDmPeer) {
         IconButton(enabled = enabled, onClick = { perform(ChatTask.REFRESH) }) {
             LinDoRefreshActionIcon(
                 isRefreshing = timeline.task == ChatTask.REFRESH, contentDescription = "刷新聊天",
@@ -653,9 +730,6 @@ private fun ColumnScope.ChatHistory(state: CommunityPanelState, id: Int, channel
                         ),
                     leadingIcon = { Icon(LinDoIcons.Check, null, Modifier.size(18.dp)) },
                     onClick = { menu = false; perform(ChatTask.READ) })
-                DropdownMenuItem(text = { Text("网页版聊天") },
-                    leadingIcon = { Icon(LinDoIcons.ExternalLink, null, Modifier.size(18.dp)) },
-                    onClick = { menu = false; openRoomWeb() })
             }
         }
     }
@@ -677,7 +751,7 @@ private fun ColumnScope.ChatHistory(state: CommunityPanelState, id: Int, channel
             }
             !timeline.ready -> ChatPlaceholder("正在加载聊天记录", true)
             timeline.messages.isEmpty() -> ChatEmpty("还没有消息", "发一条消息开始聊天")
-            else -> ChatMessages(timeline, list, channel, web) { perform(ChatTask.EARLIER) }
+            else -> ChatMessages(timeline, list, channel, onInspectUser, web) { perform(ChatTask.EARLIER) }
         }
         if (incoming || scrolled && timeline.ready && timeline.messages.isNotEmpty()) {
             TextButton(
@@ -685,7 +759,7 @@ private fun ColumnScope.ChatHistory(state: CommunityPanelState, id: Int, channel
                     if (incoming) perform(ChatTask.REFRESH)
                     else scope.launch { list.scrollToItem(0) }
                 },
-                enabled = enabled, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp).floatingGlass(p, CircleShape),
+                enabled = enabled, modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 12.dp).floatingGlass(p, CircleShape),
                 colors = ButtonDefaults.textButtonColors(contentColor = p.inkPrimary)
             ) {
                 Text(if (incoming) "有新消息" else "回到最新")
@@ -788,7 +862,7 @@ private fun ChatNoticeBanner(
 @Composable
 private fun VisibleReadReceipt(timeline: ChatTimeline, row: ChatChannel?, list: LazyListState, obscured: Boolean) {
     val state = timeline.state
-    if (isAndroidRuntime && !androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused) return
+    if (isDalvikRuntime && !androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused) return
     val id = timeline.id
     val scope = state.readScope ?: rememberCoroutineScope()
     val latest = timeline.messages.lastOrNull()?.id ?: return
@@ -863,6 +937,7 @@ private fun ChatMessages(
     timeline: ChatTimeline,
     list: LazyListState,
     channel: ChatChannel?,
+    onInspectUser: ((username: String, hideChatAction: Boolean) -> Unit)?,
     openUrl: (String) -> Unit,
     older: () -> Unit
 ) {
@@ -900,7 +975,7 @@ private fun ChatMessages(
                 }.getOrDefault(false)
                 val original = msg.quote?.let { messageIndices[it.id] }
                 ChatMessageRow(msg, timeline.state.owner.equals(msg.author, true), grouped, channel,
-                    highlighted == msg.id, openUrl, if (original == null) null else ({
+                    highlighted == msg.id, onInspectUser, openUrl, if (original == null) null else ({
                         scope.launch {
                             if (list.layoutInfo.visibleItemsInfo.none { it.index == original }) list.scrollToItem(original)
                             highlighted = msg.quote?.id
@@ -927,7 +1002,9 @@ private fun ChatMessages(
 @Composable
 private fun ChatMessageRow(
     msg: ChatMessage, self: Boolean, grouped: Boolean, room: ChatChannel?,
-    highlighted: Boolean, openUrl: (String) -> Unit, jump: (() -> Unit)?, reply: () -> Unit
+    highlighted: Boolean,
+    onInspectUser: ((username: String, hideChatAction: Boolean) -> Unit)?,
+    openUrl: (String) -> Unit, jump: (() -> Unit)?, reply: () -> Unit
 ) {
     val p = LocalPalette.current
     val lite = p.isLightweight
@@ -951,10 +1028,17 @@ private fun ChatMessageRow(
         if (shift < -12f) Icon(LinDoIcons.Reply, null, Modifier.align(Alignment.CenterEnd).size(18.dp), p.inkSecondary)
         Row(Modifier.fillMaxWidth().offset { IntOffset(shift.toInt(), 0) },
             horizontalArrangement = if (self) Arrangement.End else Arrangement.Start) {
+            val isCurrentDmPeer = room?.direct == true && room.peer.equals(msg.author, ignoreCase = true)
+            val inspectAuthor: (() -> Unit)? =
+                if (!self && msg.author.isNotBlank() && onInspectUser != null) {
+                    { onInspectUser(msg.author, isCurrentDmPeer) }
+                } else {
+                    null
+                }
             if (!self) {
                 if (!grouped) ChatPerson(msg.author, msg.avatar ?: room?.takeIf {
                     it.peer.equals(msg.author, true)
-                }?.avatar, reply)
+                }?.avatar, onInspect = inspectAuthor)
                 else Spacer(Modifier.width(34.dp))
                 Spacer(Modifier.width(8.dp))
             }
@@ -978,7 +1062,12 @@ private fun ChatMessageRow(
                         onLongClick = { menu = true }, onLongClickLabel = "回复或复制")
                     .padding(horizontal = 12.dp, vertical = 8.dp)) {
                     if (!self && !grouped && room?.peer == null) {
-                        Text(msg.author, color = p.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        val nameModifier = if (inspectAuthor != null) {
+                            Modifier.clickable(onClickLabel = "查看 @${msg.author}", onClick = inspectAuthor)
+                        } else {
+                            Modifier
+                        }
+                        Text(msg.author, modifier = nameModifier, color = p.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(3.dp))
                     }
@@ -1046,10 +1135,10 @@ private fun ChatComposer(timeline: ChatTimeline, onVerify: () -> Unit, send: () 
         timeline.uploadError == null && timeline.pendingUpload == null &&
         timeline.task == null && (draft.isNotBlank() || state.attachments[timeline.id] != null)
     timeline.tool?.let { tool ->
-        ChatToolSheet(timeline, tool, selected = value.text.substring(value.selection.min, value.selection.max), pick = {
+        ChatToolSheet(timeline, tool, selected = value.text.substring(value.selection.min, value.selection.max), pick = { mimeFilter ->
             val picker = PlatformMediaPicker.launchPicker
             if (picker == null) timeline.uploadError = "当前无法选择文件"
-            else picker("*/*") { name, mime, bytes -> scope.launch { timeline.attach(name, mime, bytes) } }
+            else picker(mimeFilter) { name, mime, bytes -> scope.launch { timeline.attach(name, mime, bytes) } }
         }, insert = {
             edit(value.chatInsert(it))
             timeline.tool = null

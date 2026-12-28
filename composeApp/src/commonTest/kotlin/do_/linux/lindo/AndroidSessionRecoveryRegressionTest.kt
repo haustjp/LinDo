@@ -1,5 +1,8 @@
 package do_.linux.lindo
 
+import do_.linux.lindo.core.cf.*
+import do_.linux.lindo.core.policy.*
+import do_.linux.lindo.core.session.*
 import do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger
 import do_.linux.lindo.core.network.*
 import java.util.concurrent.CopyOnWriteArrayList
@@ -7,7 +10,7 @@ import kotlin.test.*
 import kotlinx.coroutines.*
 
 class AndroidSessionRecoveryRegressionTest {
-    private val fixture = Issue9SafetyTest()
+    private val fixture = NetworkRouteSafetyTest()
     private val auth = UserApiKeyAuthManager
     private val repo = LinuxDoRepository
     private val oldGate = repo.postForegroundBgGateMs
@@ -334,21 +337,7 @@ class AndroidSessionRecoveryRegressionTest {
     }
 
     @Test fun explicitLogoutOn403OrEmptyCookieReadCannotReseedAndPreflightCannotDeny() {
-        val policy = AndroidVerificationEnginePolicy
-        assertFalse(policy.isTargetLogout(true, false, "csrf", true))
-        assertFalse(policy.isTargetLogout(true, false, "local", false))
-        assertFalse(policy.isTargetLogout(true, true, "target", true))
-        val header = policy.isTargetLogout(true, false, "target", true)
-        assertTrue(header)
-        for (status in listOf(200, 401, 403)) {
-            assertTrue(policy.shouldSchedulePassiveAuthCheckAfterResponse(
-                header, true, "saved", null, status, false, latestCookiesNonBlank = false))
-            assertFalse(policy.shouldSchedulePassiveAuthCheckAfterResponse(
-                header, true, "saved", "new", status, false, latestCookiesNonBlank = true))
-            assertFalse(policy.shouldSchedulePassiveAuthCheckAfterResponse(
-                header, true, "saved", null, status, true, latestCookiesNonBlank = false))
-        }
-        assertTrue(repo.noteBrowserSessionLoss("saved", auth.sessionGeneration, header))
+        assertTrue(repo.noteBrowserSessionLoss("saved", auth.sessionGeneration, true))
         assertFalse(repo.sessionReseedGuard.canRestore("saved", auth.sessionGeneration, forSessionProbe = true))
         CookieSentinel.syncFromAuthoritativeBrowserCookieString("_t=next")
         assertTrue(repo.noteBrowserSessionLoss("next", auth.sessionGeneration, true))
@@ -428,5 +417,60 @@ class AndroidSessionRecoveryRegressionTest {
         assertTrue(page.items.isEmpty())
         assertFalse(repo.isBrowserSessionPending())
         assertTrue(auth.isAuthorized())
+    }
+
+    @Test fun singleTrackRustBridgeDoesNotSpawnDuplicateKotlinAuthDenialProbe() = runBlocking {
+        // 1. When Rust BridgeEngine owns cookie-session expiry (`rustBridgeOwnsSessionExpiry() == true`),
+        //    neither a read 403 `not_logged_in` nor a write 403 `not_logged_in` may launch a second
+        //    parallel Kotlin `/session/current.json` `auth-denial` probe alongside Rust Core's `confirm_passive_expiry`.
+        val sessionProbes = CopyOnWriteArrayList<String>()
+        val prevOverride = repo.rustBridgeOwnsSessionExpiryOverrideForTest
+        try {
+            repo.rustBridgeOwnsSessionExpiryOverrideForTest = true
+            auth.webViewHttpExecutor = { url, _, _, _ ->
+                if (url.contains("/session/current.json")) {
+                    sessionProbes += url
+                    404 to ""
+                } else {
+                    403 to """{"errors":["You need to be logged in to do that."],"error_type":"not_logged_in"}"""
+                }
+            }
+            val readRes = repo.executeHttp(
+                url = "https://linux.do/notifications.json?limit=60&silent=true",
+                preserveFailure = true
+            )
+            assertEquals(403, readRes?.first)
+            val writeRes = repo.executeHttp(
+                url = "https://linux.do/drafts.json",
+                method = "POST",
+                formParams = mapOf("draft_key" to "new_topic", "data" to "{}"),
+                preserveFailure = true
+            )
+            assertEquals(403, writeRes?.first)
+            // Schedule check must be a pure no-op — no background auth job is even launched.
+            kotlinx.coroutines.delay(1_500L)
+            assertTrue(
+                sessionProbes.isEmpty(),
+                "Expected 0 duplicate Kotlin /session/current.json probes when Rust Core owns cookie session expiry, got $sessionProbes"
+            )
+
+            // 2. Contrast: pure `User-Api-Key` session (`!hasValidWebSessionCookie()`) is NOT covered by
+            //    Rust Core's cookie-only `observe_guest_session`, so Kotlin MUST still run its auth-denial probe.
+            auth.logout()
+            auth.restorePersistedSession(user, "user-api-key-only", null)
+            assertFalse(repo.rustBridgeOwnsSessionExpiry())
+            val keyRes = repo.executeHttp(
+                url = "https://linux.do/notifications.json?limit=60&silent=true",
+                preserveFailure = true
+            )
+            assertEquals(403, keyRes?.first)
+            kotlinx.coroutines.delay(1_500L)
+            assertTrue(
+                sessionProbes.any { it.contains("/session/current.json") },
+                "Pure User-Api-Key session MUST retain Kotlin /session/current.json auth-denial confirmation"
+            )
+        } finally {
+            repo.rustBridgeOwnsSessionExpiryOverrideForTest = prevOverride
+        }
     }
 }

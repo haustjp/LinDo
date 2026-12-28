@@ -1,5 +1,18 @@
+// @contract
+// Owned state:    composer modal draft/toolbar/attachment state
+// Inputs/Events:  ComposerSheet composable
+// Forbidden:      bypassing MonotonicPersistGate or auto-retrying unconfirmed posts
+// Log tag:        [ui.composer_sheet]
+// Targeted test:  scripts/fast-verify.sh --compose-only
+
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.core.discourse.*
+import do_.linux.lindo.core.session.*
+import do_.linux.lindo.ui.components.*
+import do_.linux.lindo.ui.composer.*
+import do_.linux.lindo.ui.navigation.*
+import do_.linux.lindo.ui.theme.*
 import do_.linux.lindo.core.render.InlineReplyPreview
 
 import androidx.compose.foundation.background
@@ -49,6 +62,7 @@ import do_.linux.lindo.core.site.LinuxDoSiteRules
 import do_.linux.lindo.ui.components.LinDoIcons
 import do_.linux.lindo.ui.components.LocalLinDoNetworkRestoreVersion
 import do_.linux.lindo.ui.components.LocalOpenInAppWebUrl
+import do_.linux.lindo.ui.components.PlatformWebLoginHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -129,7 +143,10 @@ internal fun LinDoConfirmDialog(
                             if (needsVerify) {
                                 TextButton(
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                    onClick = { openWebUrl?.invoke("https://linux.do/challenge#lindo-verify") }
+                                    onClick = {
+                                        PlatformWebLoginHost.armOneShotForceRefresh(true)
+                                        openWebUrl?.invoke("https://linux.do/challenge#lindo-verify-force")
+                                    }
                                 ) {
                                     Text(LinDoCommonCopy.GO_VERIFY.text, color = palette.activeChipText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                 }
@@ -305,12 +322,15 @@ private fun buildHydratedComposerDraft(
 @Stable
 private class ComposerCategoryTagState(initialLoading: Boolean) {
     var tagChoices by mutableStateOf(ComposerTagChoices(emptyList()))
-    var accumulatedTagOptions by mutableStateOf<List<ComposerTagOption>>(emptyList())
     var tagIds by mutableStateOf<Map<String, Int>>(emptyMap())
     var tagQuery by mutableStateOf("")
     var tagsLoading by mutableStateOf(initialLoading)
+    var tagsRefreshing by mutableStateOf(false)
     var tagsError by mutableStateOf<String?>(null)
     var tagRetry by mutableIntStateOf(0)
+    var categorySwitchNotice by mutableStateOf<String?>(null)
+    val isSyncing: Boolean get() = tagsLoading || tagsRefreshing
+    val effectiveLimit: Int get() = tagChoices.maxTagsPerTopic.takeIf { it > 0 } ?: COMPOSER_TAG_LIMIT
 }
 
 @Stable
@@ -343,6 +363,7 @@ private class ComposerSheetState(
     var prepareError by mutableStateOf<String?>(null)
     var prepareRetry by mutableIntStateOf(0)
     var submitting by mutableStateOf(false)
+    var discarding by mutableStateOf(false)
     var uploading by mutableStateOf(false)
     var draftSyncFailed by mutableStateOf(false)
     var draftSyncErrorMsg by mutableStateOf<String?>(null)
@@ -352,11 +373,11 @@ private class ComposerSheetState(
     var unconfirmedDraft by mutableStateOf<ComposerDraft?>(null)
     var confirmResubmit by mutableStateOf(false)
     var showExit by mutableStateOf(false)
+    var showDiscardConfirm by mutableStateOf(false)
     var showUploadAbortConfirm by mutableStateOf(false)
     val uploadController = MarkdownUploadController()
     var pendingAfterExit by mutableStateOf<(() -> Unit)?>(null)
     var discardError by mutableStateOf<String?>(null)
-    var clearDraftFailed by mutableStateOf(false)
     var showCost by mutableStateOf(false)
     var syncRetry by mutableIntStateOf(0)
     var appliedTemplate by mutableStateOf<String?>(null)
@@ -369,7 +390,7 @@ private class ComposerSheetState(
     var lastAppliedReplySeed by mutableStateOf(initialConfig.replyToPostNumber to initialConfig.initialRaw)
 
     val busy: Boolean
-        get() = submitting || uploading || pendingReview
+        get() = submitting || discarding || uploading || pendingReview
 
     val isEditingTopicOp: Boolean
         get() = config.action == ComposerAction.EDIT &&
@@ -546,14 +567,20 @@ private class ComposerSheetState(
 
 private suspend fun publishComposerDraft(
     state: ComposerSheetState,
-    snapshot: ComposerDraft
+    snapshot: ComposerDraft,
+    tagIds: Map<String, Int>
 ): PostSubmission<ComposerPublished>? {
     val cfg = state.config
     val activeSession = state.session ?: return null
     return activeSession.publish {
         when (cfg.action) {
             ComposerAction.NEW_TOPIC -> when (val submission = LinuxDoRepository.createTopic(
-                snapshot.title, snapshot.raw, snapshot.categoryId ?: cfg.initialCategoryId, snapshot.tags, snapshot.key
+                snapshot.title,
+                snapshot.raw,
+                snapshot.categoryId ?: cfg.initialCategoryId,
+                snapshot.tags,
+                snapshot.key,
+                tagIds = tagIds
             )) {
                 is PostSubmission.Published -> PostSubmission.Published(
                     ComposerPublished(
@@ -592,7 +619,8 @@ private suspend fun publishComposerDraft(
                         snapshot.title.trim(),
                         snapshot.categoryId,
                         snapshot.tags,
-                        includeCategoryAndTags = !categorylessEdit
+                        includeCategoryAndTags = !categorylessEdit,
+                        tagIds = tagIds
                     )
                     if (!metaOk) {
                         throw ApiMutationException(LinDoComposerCopy.TOPIC_META_UPDATE_FAILED.text)
@@ -772,25 +800,22 @@ private fun ComposerSheetImpl(
             keyboard?.hide()
             state.pendingAfterExit = after
             if (state.hasDraftChanges(state.snapshotDraft())) {
-                state.showExit = true
+                if (config.action == ComposerAction.EDIT) {
+                    state.showExit = true
+                } else {
+                    if (state.conflictRemoteDraft == null) {
+                        state.session?.update(state.snapshotDraft())
+                        state.session?.syncInBackground()
+                    }
+                    finishExit()
+                }
             } else {
                 val active = state.session
                 if (active == null || (!active.userModifiedInSession && !(config.action == ComposerAction.EDIT && active.existsOnServer))) {
                     finishExit()
                 } else {
-                    state.submitting = true
-                    scope.launch {
-                        try {
-                            active.closeClearedDraft()
-                            finishExit()
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (_: Exception) {
-                            state.clearDraftFailed = true
-                        } finally {
-                            state.submitting = false
-                        }
-                    }
+                    active.closeClearedDraftDetached()
+                    finishExit()
                 }
             }
         }
@@ -821,17 +846,17 @@ private fun ComposerSheetImpl(
         state.draftMeta.categoryId != state.originalCategoryId || state.draftMeta.tags != state.originalTags
         ))
     val tagValidationOk = !validateTags || (
-        !tagState.tagsLoading &&
+        !tagState.isSyncing &&
             tagState.tagChoices.requiredGroup == null &&
             tagState.tagChoices.forbiddenMessage == null
         )
     val needsVerification = state.submitError.isSiteVerificationError()
     val hasChanges by state.hasChangesState
     val hasUnfinishedUploadInRaw = hasUnfinishedUploadPlaceholder(state.bodyRawState.value)
-    val canClickSubmit = state.prepared && state.conflictRemoteDraft == null && !state.busy &&
+    val canClickSubmit = state.prepared && !state.busy &&
         !hasUnfinishedUploadInRaw &&
         !needsVerification && !PlatformSessionRecovery.verifying &&
-        !(validateTags && tagState.tagsLoading) &&
+        !(validateTags && tagState.isSyncing) &&
         (config.action != ComposerAction.EDIT || hasChanges)
 
     val submit: (Boolean) -> Unit = { allowResubmit ->
@@ -847,11 +872,15 @@ private fun ComposerSheetImpl(
             ) {
                 state.confirmResubmit = true
             } else {
+                state.conflictRemoteDraft?.let { remote ->
+                    state.session?.keepLocalOverRemote(remote.sequence)
+                    state.conflictRemoteDraft = null
+                }
                 state.submitting = true
                 state.submitError = null
-                scope.launch {
+                scope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
                     try {
-                        when (val result = publishComposerDraft(state, snapshot)) {
+                        when (val result = publishComposerDraft(state, snapshot, tagState.tagIds)) {
                             is PostSubmission.Published -> {
                                 focusManager.clearFocus(force = true)
                                 keyboard?.hide()
@@ -879,7 +908,8 @@ private fun ComposerSheetImpl(
                             focusManager.clearFocus(force = true)
                             keyboard?.hide()
                             if (!NetworkRecoveryPolicy.enabled && openWebUrl != null && !PlatformSessionRecovery.verifying) {
-                                openWebUrl.invoke("https://linux.do/challenge#lindo-verify")
+                                PlatformWebLoginHost.armOneShotForceRefresh(true)
+                                openWebUrl.invoke("https://linux.do/challenge#lindo-verify-force")
                             }
                         }
                     } finally {
@@ -891,7 +921,7 @@ private fun ComposerSheetImpl(
     }
 
     val handleSubmitClick: () -> Unit = {
-        if (canClickSubmit && !state.submitting && !(state.hasTopicCategoryControls && tagState.tagsLoading)) {
+        if (canClickSubmit && !state.submitting && !(state.hasTopicCategoryControls && tagState.isSyncing)) {
             val missingTitle = state.hasTopicMetaControls && state.computeTitleValidation() != null
             val missingTag = state.hasTopicCategoryControls && !tagValidationOk
             val missingBody = state.computeBodyValidation() != null
@@ -945,7 +975,8 @@ private fun ComposerSheetImpl(
                             message = state.prepareError!!,
                             onRetry = {
                                 if (prepNeedsVerify) {
-                                    openWebUrl?.invoke("https://linux.do/")
+                                    PlatformWebLoginHost.armOneShotForceRefresh(true)
+                                    openWebUrl?.invoke("https://linux.do/challenge#lindo-verify-force")
                                 } else {
                                     state.prepareRetry++
                                 }
@@ -977,14 +1008,26 @@ private fun ComposerSheetImpl(
                     }
                     if (needsVerification && openWebUrl != null) {
                         VerificationInlineStatus(
-                            onVerify = { openWebUrl.invoke("https://linux.do/") },
+                            onVerify = {
+                                PlatformWebLoginHost.armOneShotForceRefresh(true)
+                                openWebUrl.invoke("https://linux.do/challenge#lindo-verify-force")
+                            },
                             modifier = Modifier.padding(horizontal = 14.dp)
                         )
                     }
                     val currentSubmitError = state.submitError
                     if (currentSubmitError != null && !currentSubmitError.isSiteVerificationError()) {
                         Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
-                            LinDoFeedbackRow(currentSubmitError, LinDoMascotState.NetworkError)
+                            LinDoFeedbackRow(
+                                message = currentSubmitError,
+                                state = LinDoMascotState.NetworkError,
+                                onVerifyClick = openWebUrl?.let { openUrl ->
+                                    {
+                                        PlatformWebLoginHost.armOneShotForceRefresh(true)
+                                        openUrl("https://linux.do/challenge#lindo-verify-force")
+                                    }
+                                }
+                            )
                         }
                     }
                     if (config.action == ComposerAction.EDIT) {
@@ -1226,7 +1269,7 @@ private fun ComposerSheetEffects(
                 it.id > 0 && (it.isVerifiedFromServer || !it.readRestricted)
             } ?: LinuxDoRepository.categories.firstOrNull()
             if (fallback != null && state.draftMeta.categoryId != fallback.id) {
-                state.draftMeta = state.draftMeta.copy(categoryId = fallback.id)
+                state.draftMeta = state.draftMeta.copy(categoryId = fallback.id, tags = emptyList())
                 val snap = state.snapshotDraft()
                 if (snap.hasContent && !state.isUntouchedTemplateState.value && state.conflictRemoteDraft == null) {
                     state.session?.update(snap)
@@ -1274,48 +1317,57 @@ private fun ComposerSheetEffects(
             }
     }
 
-    val requiredGroupSelectedTagsKey = if (tagState.tagChoices.requiredGroup != null) state.draftMeta.tags else emptyList()
+    LaunchedEffect(tagState.categorySwitchNotice) {
+        if (tagState.categorySwitchNotice != null) {
+            delay(3_600L)
+            tagState.categorySwitchNotice = null
+        }
+    }
+
+    val selectedTagsKey = state.draftMeta.tags.joinToString(",") { it.trim().lowercase() }
     LaunchedEffect(
         state.draftMeta.categoryId,
-        requiredGroupSelectedTagsKey,
+        selectedTagsKey,
         tagState.tagQuery,
         tagState.tagRetry,
         state.prepared,
         state.hasTopicCategoryControls
     ) {
         if (!state.prepared || !state.hasTopicCategoryControls) return@LaunchedEffect
-        val hadExistingOptions = tagState.accumulatedTagOptions.isNotEmpty()
-        if (!hadExistingOptions) tagState.tagsLoading = true
+        val hadExistingOptions = tagState.tagChoices.options.isNotEmpty()
+        if (hadExistingOptions) {
+            tagState.tagsRefreshing = true
+        } else {
+            tagState.tagsLoading = true
+        }
         tagState.tagsError = null
         try {
             val cleanQuery = tagState.tagQuery.trim()
-            if (cleanQuery.isNotEmpty()) delay(220)
-            val selected = state.draftMeta.tags.associateWith { tagState.tagIds[it] }
-            val fetched = kotlinx.coroutines.withTimeoutOrNull(6_500L) {
+            if (cleanQuery.isNotEmpty()) {
+                delay(220)
+            } else if (hadExistingOptions) {
+                delay(120)
+            }
+            val selected = state.draftMeta.tags.associateWith { name ->
+                tagState.tagIds[name] ?: tagState.tagIds[name.lowercase()]
+            }
+            val fetched = kotlinx.coroutines.withTimeoutOrNull(20_000L) {
                 LinuxDoRepository.fetchCategoryAllowedTags(
                     state.draftMeta.categoryId ?: config.initialCategoryId,
                     cleanQuery,
                     selected
                 )
             } ?: throw ApiMutationException(LinDoComposerCopy.TAGS_TEMP_UNAVAILABLE.text)
-            val mergedMap = linkedMapOf<String, ComposerTagOption>()
-            tagState.accumulatedTagOptions.forEach { mergedMap[it.name] = it }
-            fetched.options.forEach { mergedMap[it.name] = it }
-            val mergedOptions = mergedMap.values.toList()
-            tagState.accumulatedTagOptions = mergedOptions
-            val displayOptions = if (cleanQuery.isEmpty()) {
-                mergedOptions
-            } else {
-                val queryMap = linkedMapOf<String, ComposerTagOption>()
-                fetched.options.forEach { queryMap[it.name] = it }
-                mergedOptions.forEach { opt ->
-                    if (opt.name.contains(cleanQuery, ignoreCase = true) && !queryMap.containsKey(opt.name)) {
-                        queryMap[opt.name] = opt
-                    }
+            val resolvedIds = tagState.tagIds.toMutableMap()
+            fetched.options.forEach { opt ->
+                val id = opt.id
+                if (id != null && id > 0) {
+                    resolvedIds[opt.name] = id
+                    resolvedIds[opt.name.lowercase()] = id
                 }
-                queryMap.values.toList()
             }
-            tagState.tagChoices = fetched.copy(options = displayOptions)
+            tagState.tagIds = resolvedIds
+            tagState.tagChoices = fetched
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -1324,6 +1376,7 @@ private fun ComposerSheetEffects(
             }
         } finally {
             tagState.tagsLoading = false
+            tagState.tagsRefreshing = false
         }
     }
 
@@ -1390,23 +1443,7 @@ private fun ComposerSheetHeader(
             modifier = Modifier.weight(1f)
         )
         if (state.prepared && state.prepareError == null) {
-            if (state.draftSyncFailed && !state.draftSyncBlockedByVerification) {
-                Text(
-                    text = "草稿同步重试",
-                    color = MaterialTheme.colorScheme.error,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .pointerHoverIcon(androidx.compose.ui.input.pointer.PointerIcon.Hand)
-                        .clickable(enabled = !state.busy) {
-                            state.draftSyncFailed = false
-                            state.draftSyncErrorMsg = null
-                            state.syncRetry++
-                        }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                )
-            } else if (hasChanges) {
+            if (hasChanges) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -1418,10 +1455,30 @@ private fun ComposerSheetHeader(
                             .background(palette.brandGold)
                     )
                     Text(
-                        text = if (action == ComposerAction.EDIT) "有未保存修改" else "草稿已暂存",
+                        text = if (action == ComposerAction.EDIT) {
+                            LinDoComposerCopy.UNSAVED_EDIT_CHANGES.text
+                        } else {
+                            LinDoComposerCopy.DRAFT_AUTO_SAVED.text
+                        },
                         color = palette.inkTertiary,
                         fontSize = 11.5.sp,
                         maxLines = 1
+                    )
+                }
+            }
+            if (action != ComposerAction.EDIT &&
+                (hasChanges || state.session?.existsOnServer == true || state.conflictRemoteDraft != null)
+            ) {
+                IconButton(
+                    enabled = !state.busy,
+                    onClick = { state.showDiscardConfirm = true },
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(
+                        imageVector = LinDoIcons.Trash,
+                        contentDescription = LinDoComposerCopy.DISCARD_DRAFT_ACTION.text,
+                        tint = palette.inkTertiary,
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }
@@ -1657,13 +1714,13 @@ private fun ComposerTopicMetaSection(
                 }
             }
 
-            val tagRequiredErrorMsg = if (state.submitAttempted && !tagState.tagsLoading) {
+            val tagRequiredErrorMsg = if (state.submitAttempted && !tagState.isSyncing) {
                 tagState.tagChoices.forbiddenMessage
                     ?: tagState.tagChoices.requiredGroup?.let { LinDoComposerCopy.REQUIRED_TAG_GROUP_HINT.format(it) }
             } else null
             val tagHighlightActive = tagRequiredErrorMsg != null
             val tagHighlightColor = MaterialTheme.colorScheme.error
-            val tagChipShape = RoundedCornerShape(7.dp)
+            val tagChipShape = CircleShape
             Row(
                 modifier = Modifier
                     .then(
@@ -1671,7 +1728,9 @@ private fun ComposerTopicMetaSection(
                             Modifier
                                 .background(tagHighlightColor.copy(alpha = 0.11f), tagChipShape)
                                 .border(0.8.dp, tagHighlightColor.copy(alpha = 0.68f), tagChipShape)
-                        } else Modifier
+                        } else {
+                            Modifier.border(0.5.dp, palette.hairline, tagChipShape)
+                        }
                     )
                     .pointerHoverIcon(androidx.compose.ui.input.pointer.PointerIcon.Hand)
                     .clickable(enabled = !state.busy) {
@@ -1679,7 +1738,7 @@ private fun ComposerTopicMetaSection(
                         if (tagState.tagsError != null) tagState.tagRetry++
                         state.activePicker = ActiveComposerPicker.TAG
                     }
-                    .padding(horizontal = if (tagHighlightActive) 8.dp else 6.dp, vertical = 4.dp),
+                    .padding(horizontal = 9.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
@@ -1692,13 +1751,52 @@ private fun ComposerTopicMetaSection(
                 Text(
                     text = tagRequiredErrorMsg
                         ?: if (state.draftMeta.tags.isEmpty()) LinDoComposerCopy.SELECT_TAGS.text
-                        else LinDoComposerCopy.MANAGE_TAGS_COUNT.format(state.draftMeta.tags.size, COMPOSER_TAG_LIMIT),
+                        else LinDoComposerCopy.MANAGE_TAGS_COUNT.format(state.draftMeta.tags.size, tagState.effectiveLimit),
                     fontSize = 13.sp,
                     fontWeight = if (tagHighlightActive) FontWeight.SemiBold else FontWeight.Medium,
                     color = if (tagHighlightActive) tagHighlightColor else palette.inkSecondary,
                     maxLines = 1
                 )
             }
+        }
+
+        if (tagState.categorySwitchNotice != null) {
+            Text(
+                text = tagState.categorySwitchNotice!!,
+                fontSize = 11.5.sp,
+                color = palette.inkTertiary,
+                modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 4.dp)
+            )
+        }
+
+        if (state.activePicker == ActiveComposerPicker.NONE &&
+            tagState.tagsError == null &&
+            state.draftMeta.tags.size < tagState.effectiveLimit
+        ) {
+            ComposerQuickRecommendedTagsRow(
+                options = tagState.tagChoices.options,
+                selected = state.draftMeta.tags,
+                enabled = !state.busy,
+                onQuickAdd = { option ->
+                    option.id?.takeIf { it > 0 }?.let {
+                        tagState.tagIds = tagState.tagIds + (option.name to it) + (option.name.lowercase() to it)
+                    }
+                    state.updateMeta { draft ->
+                        if (draft.tags.any { it.equals(option.name, ignoreCase = true) } ||
+                            draft.tags.size >= tagState.effectiveLimit ||
+                            option.disabled
+                        ) {
+                            draft
+                        } else {
+                            draft.copy(tags = draft.tags + option.name)
+                        }
+                    }
+                },
+                onOpenMore = {
+                    onHideKeyboard()
+                    state.activePicker = ActiveComposerPicker.TAG
+                }
+            )
         }
 
         HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
@@ -1711,22 +1809,18 @@ private fun ComposerTopicMetaSection(
                 enabled = !state.busy,
                 onSelect = { category ->
                     if (state.draftMeta.categoryId != category.id) {
+                        val hadTags = state.draftMeta.tags.isNotEmpty()
+                        state.submitError = null
                         if (state.isUntouchedTemplateState.value) {
                             state.draftMeta = state.draftMeta.copy(categoryId = category.id, tags = emptyList())
                         } else {
                             state.updateMeta { it.copy(categoryId = category.id, tags = emptyList()) }
+                        }
+                        if (hadTags) {
+                            tagState.categorySwitchNotice = LinDoComposerCopy.CATEGORY_SWITCH_TAGS_CLEARED.text
                         }
                     }
                     state.activePicker = ActiveComposerPicker.NONE
-                },
-                onFocusSelectParent = { category ->
-                    if (state.draftMeta.categoryId != category.id) {
-                        if (state.isUntouchedTemplateState.value) {
-                            state.draftMeta = state.draftMeta.copy(categoryId = category.id, tags = emptyList())
-                        } else {
-                            state.updateMeta { it.copy(categoryId = category.id, tags = emptyList()) }
-                        }
-                    }
                 },
                 onDismiss = { state.activePicker = ActiveComposerPicker.NONE }
             )
@@ -1735,19 +1829,26 @@ private fun ComposerTopicMetaSection(
                 onQueryChange = { tagState.tagQuery = it },
                 selected = state.draftMeta.tags,
                 choices = tagState.tagChoices,
-                limit = COMPOSER_TAG_LIMIT,
+                limit = tagState.effectiveLimit,
                 canCreateTag = LinuxDoRepository.canCreateTag,
                 loading = tagState.tagsLoading,
+                refreshing = tagState.tagsRefreshing,
                 error = tagState.tagsError,
                 enabled = !state.busy,
                 imeVisible = imeVisible,
                 onToggle = { option ->
-                    if (option.name in state.draftMeta.tags) {
-                        state.updateMeta { it.copy(tags = it.tags - option.name) }
-                    } else if (state.draftMeta.tags.size < COMPOSER_TAG_LIMIT && !option.disabled) {
-                        option.id?.let { tagState.tagIds = tagState.tagIds + (option.name to it) }
+                    val existing = state.draftMeta.tags.firstOrNull { it.equals(option.name, ignoreCase = true) }
+                    if (existing != null) {
+                        state.updateMeta { it.copy(tags = it.tags.filterNot { t -> t.equals(option.name, ignoreCase = true) }) }
+                    } else if (state.draftMeta.tags.size < tagState.effectiveLimit && !option.disabled) {
+                        option.id?.takeIf { it > 0 }?.let {
+                            tagState.tagIds = tagState.tagIds + (option.name to it) + (option.name.lowercase() to it)
+                        }
                         state.updateMeta { it.copy(tags = it.tags + option.name) }
                     }
+                },
+                onClearAll = {
+                    state.updateMeta { it.copy(tags = emptyList()) }
                 },
                 onRetry = { tagState.tagRetry++ },
                 onDismiss = {
@@ -1793,7 +1894,7 @@ private fun ComposerCloudConflictBanner(
     ) {
         Text(
             text = if (state.config.action == ComposerAction.REPLY && state.draftMeta.replyToPostNumber != remote.replyToPostNumber) {
-                remote.replyToPostNumber?.let { "云端草稿回复第 ${it} 楼" } ?: "云端草稿回复整个话题"
+                remote.replyToPostNumber?.let { "其他设备有第 ${it} 楼的草稿" } ?: "其他设备有话题回复草稿"
             } else LinDoComposerCopy.CLOUD_CONFLICT_DETECTED.text,
             modifier = Modifier.weight(1f),
             color = palette.inkPrimary,
@@ -2129,87 +2230,53 @@ private fun ComposerSheetDialogs(
                 if (active == null || (!active.userModifiedInSession && !(state.config.action == ComposerAction.EDIT && active.existsOnServer))) {
                     onFinishExit()
                 } else {
-                    state.submitting = true
-                    scope.launch {
-                        try {
-                            active.closeClearedDraft()
-                            onFinishExit()
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (_: Exception) {
-                            state.clearDraftFailed = true
-                        } finally {
-                            state.submitting = false
-                        }
-                    }
+                    active.closeClearedDraftDetached()
+                    onFinishExit()
                 }
             }
         }
     )
     if (state.showExit) LinDoConfirmDialog(
-        title = LinDoComposerCopy.SAVE_DRAFT_PROMPT.text,
-        confirmLabel = LinDoCommonCopy.SAVE.text,
-        dismissLabel = LinDoCommonCopy.CANCEL.text,
-        busy = state.submitting,
-        error = state.discardError,
-        alternateAction = {
-            TextButton(
-                onClick = {
-                    if (state.submitting) return@TextButton
-                    state.discardError = null
-                    state.submitting = true
-                    scope.launch {
-                        try {
-                            if (state.session?.discard() == true) {
-                                val after = state.pendingAfterExit
-                                state.pendingAfterExit = null
-                                onHideKeyboard()
-                                state.showExit = false
-                                onDismiss()
-                                after?.invoke()
-                            } else {
-                                state.discardError = LinDoComposerCopy.DRAFT_UPDATED_REOPEN_CHECK.text
-                            }
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (error: Exception) {
-                            state.discardError = error.message ?: LinDoComposerCopy.DISCARD_DRAFT_FAILED.text
-                        } finally {
-                            state.submitting = false
-                        }
-                    }
-                }
-            ) {
-                Text(LinDoCommonCopy.DONT_SAVE.text, color = MaterialTheme.colorScheme.error)
-            }
-        },
+        title = LinDoComposerCopy.DISCARD_EDIT_TITLE.text,
+        confirmLabel = LinDoComposerCopy.DISCARD_EDIT_ACTION.text,
+        dismissLabel = LinDoComposerCopy.CONTINUE_EDIT_ACTION.text,
+        destructive = true,
+        busy = state.submitting || state.discarding,
         onDismiss = {
-            if (!state.submitting) {
+            if (!state.submitting && !state.discarding) {
                 state.showExit = false
-                state.discardError = null
                 state.pendingAfterExit = null
             }
         },
         onConfirm = {
+            if (state.submitting || state.discarding) return@LinDoConfirmDialog
+            state.session?.discardDetached()
             val after = state.pendingAfterExit
             state.pendingAfterExit = null
             onHideKeyboard()
-            state.session?.update(state.snapshotDraft())
-            state.session?.syncInBackground()
             state.showExit = false
             onDismiss()
             after?.invoke()
         }
     )
-    if (state.clearDraftFailed) LinDoConfirmDialog(
-        title = "云端草稿未清除",
-        detail = "可以重试，也可以保留云端副本并退出。",
-        confirmLabel = "重试",
-        alternateAction = {
-            TextButton(onClick = { state.clearDraftFailed = false; onFinishExit() }) { Text("直接退出") }
+    if (state.showDiscardConfirm) LinDoConfirmDialog(
+        title = LinDoComposerCopy.DISCARD_DRAFT_TITLE.text,
+        confirmLabel = LinDoComposerCopy.DISCARD_DRAFT_ACTION.text,
+        dismissLabel = LinDoCommonCopy.CANCEL.text,
+        destructive = true,
+        busy = state.submitting || state.discarding,
+        onDismiss = {
+            if (!state.submitting && !state.discarding) {
+                state.showDiscardConfirm = false
+            }
         },
-        onDismiss = { state.clearDraftFailed = false; state.pendingAfterExit = null },
-        onConfirm = { state.clearDraftFailed = false; onExitEditor(state.pendingAfterExit) }
+        onConfirm = {
+            if (state.submitting || state.discarding) return@LinDoConfirmDialog
+            state.showDiscardConfirm = false
+            state.session?.discardDetached()
+            onHideKeyboard()
+            onFinishExit()
+        }
     )
     if (state.showCost) {
         val replyCost = state.config.topicDetail?.replyCost ?: 0

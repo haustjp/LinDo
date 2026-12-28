@@ -23,6 +23,7 @@ enum class UiErrorKind {
             if (clean.isEmpty()) return GENERAL
             if (clean.contains(LinDoNetworkCopy.SITE_VERIFICATION_REQUIRED.text) ||
                 clean.contains("站点验证") ||
+                clean.contains("安全验证") ||
                 clean.contains("Cloudflare", ignoreCase = true)
             ) {
                 return SITE_VERIFICATION
@@ -77,7 +78,8 @@ enum class UiErrorKind {
 fun String?.isSiteVerificationError(): Boolean {
     if (this.isNullOrBlank()) return false
     return this.contains(LinDoNetworkCopy.SITE_VERIFICATION_REQUIRED.text) ||
-        this.contains("站点验证")
+        this.contains("站点验证") ||
+        this.contains("安全验证")
 }
 
 /**
@@ -747,9 +749,4 @@ enum class DiagnosticFilterTab(val category: DiagnosticCategory?, val labelCopy:
     AUTH(DiagnosticCategory.AUTH, LinDoMessagesCopy.DIAG_TAB_AUTH),
     CRASH(DiagnosticCategory.CRASH, LinDoMessagesCopy.DIAG_TAB_CRASH),
     SYSTEM(DiagnosticCategory.SYSTEM, LinDoMessagesCopy.DIAG_TAB_SYSTEM)
-}
-
-enum class FloorNavigatorMode {
-    SLIDER,
-    EXACT_INPUT
 }

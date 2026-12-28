@@ -16,15 +16,12 @@ vi.mock("@tauri-apps/api/webview", () => ({
 }));
 
 import { ComposerModal } from "../components/ComposerModal";
-import {
-  DiscoverView,
-  MessagesView,
-  ProfileSettingsView,
-  classifyNotificationCategory,
-  notificationFallbackVerb,
-  resolveNotificationCornerIcon,
-} from "../components/SecondaryScreens";
-import { fetchCategoryAllowedTags, fetchPendingPosts } from "../lib/api";
+import { DiscoverView } from "../screens/DiscoverScreen";
+import { MessagesView } from "../screens/MessagesScreen";
+import { ProfileSettingsView } from "../screens/ProfileScreen";
+import { classifyNotificationCategory, notificationFallbackVerb, resolveNotificationCornerIcon } from "../screens/sharedUi";
+import { fetchCategoryAllowedTags } from "../lib/search/api";
+import { fetchPendingPosts } from "../lib/topics/api";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -107,40 +104,40 @@ afterEach(() => {
 
 describe("Pending review lifecycle, approval notifications, and tag query parity", () => {
   it("fetches and parses /posts/:username/pending.json for both pending topics and pending replies", async () => {
-    const requestedUrls: string[] = [];
+    const requestedOps: Array<{ op: string; username: string }> = [];
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd === "site_request") {
-        requestedUrls.push(String(args?.url || ""));
-        return jsonResponse({
-          pending_posts: [
+      if (cmd === "discourse_call" && args?.op === "fetch_pending_posts") {
+        requestedOps.push({ op: args.op, username: String(args.params?.username || "") });
+        return {
+          items: [
             {
               id: 901,
               title: "【开源推广 Lindo】新话题待审",
-              raw_text: "待审核的新话题正文内容",
-              category_id: 46,
-              topic_id: null,
-              topic_url: null,
+              rawText: "待审核的新话题正文内容",
+              categoryId: 46,
+              topicId: null,
+              topicUrl: null,
               username: "jedilus",
-              created_at: "2026-12-09T06:44:00.000Z",
+              createdAt: "2026-12-09T06:44:00.000Z",
             },
             {
               id: 902,
               title: "某个已有话题",
-              raw_text: "待审核的回复正文",
-              category_id: 4,
-              topic_id: 54321,
-              topic_url: "/t/topic/54321",
+              rawText: "待审核的回复正文",
+              categoryId: 4,
+              topicId: 54321,
+              topicUrl: "/t/topic/54321",
               username: "jedilus",
-              created_at: "2026-12-09T06:45:00.000Z",
+              createdAt: "2026-12-09T06:45:00.000Z",
             },
           ],
-        });
+        };
       }
       return {};
     });
 
     const items = await fetchPendingPosts("jedilus");
-    expect(requestedUrls).toEqual(["https://linux.do/posts/jedilus/pending.json"]);
+    expect(requestedOps).toEqual([{ op: "fetch_pending_posts", username: "jedilus" }]);
     expect(items).toHaveLength(2);
     expect(items[0]).toMatchObject({
       id: 901,
@@ -155,16 +152,33 @@ describe("Pending review lifecycle, approval notifications, and tag query parity
       topicId: 54321,
     });
     expect(await fetchPendingPosts("   ")).toEqual([]);
+
+    // Non-JSON / challenge error from Rust core must propagate as SiteError (never silently return [])
+    invokeMock.mockRejectedValueOnce(
+      JSON.stringify({
+        code: "invalid_payload",
+        messageZh: "待审帖子响应格式无效",
+        status: 200,
+        retryable: false,
+        isChallenge: false,
+        isUnauthenticated: false,
+      })
+    );
+    await expect(fetchPendingPosts("jedilus")).rejects.toThrow("待审帖子响应格式无效");
   });
 
   it("prefers selected_tag_ids[] when IDs are known and falls back to selected_tags[] otherwise", async () => {
-    const requestedUrls: string[] = [];
+    const requestedParams: Array<Record<string, any>> = [];
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd === "site_request") {
-        requestedUrls.push(String(args?.url || ""));
-        return jsonResponse({
-          results: [{ id: 42, name: "快问快答", count: 100 }],
-        });
+      if (cmd === "discourse_call" && args?.op === "fetch_category_allowed_tags") {
+        requestedParams.push(args?.params ?? {});
+        return {
+          options: [{ id: 42, name: "快问快答", count: 100, disabled: false, reason: null }],
+          requiredGroup: null,
+          forbiddenMessage: null,
+          forbidden: false,
+          maxTagsPerTopic: 5,
+        };
       }
       return {};
     });
@@ -173,15 +187,16 @@ describe("Pending review lifecycle, approval notifications, and tag query parity
       快问快答: 42,
       "linux-do": 88,
     });
-    expect(requestedUrls[0]).toContain("selected_tag_ids%5B%5D=42");
-    expect(requestedUrls[0]).toContain("selected_tag_ids%5B%5D=88");
-    expect(requestedUrls[0]).not.toContain("selected_tags%5B%5D=");
+    expect(requestedParams[0]?.categoryId).toBe(4);
+    expect(requestedParams[0]?.selectedTagIds).toEqual([42, 88]);
+    expect(requestedParams[0]?.selectedTags).toEqual(["快问快答", "LINUX-DO"]);
 
     await fetchCategoryAllowedTags(4, "", ["快问快答", "未知标签"], {
       快问快答: 42,
     });
-    expect(requestedUrls[1]).toContain("selected_tags%5B%5D=");
-    expect(requestedUrls[1]).not.toContain("selected_tag_ids%5B%5D=");
+    expect(requestedParams[1]?.categoryId).toBe(4);
+    expect(requestedParams[1]?.selectedTagIds).toBeUndefined();
+    expect(requestedParams[1]?.selectedTags).toEqual(["快问快答", "未知标签"]);
   });
 
   it("auto-resumes challenged attachments once after verification completes without auto-publishing or looping", async () => {
@@ -303,6 +318,39 @@ describe("Pending review lifecycle, approval notifications, and tag query parity
       if (cmd === "save_local_draft") {
         return null;
       }
+      if (cmd === "discourse_call") {
+        if (args?.op === "fetch_category_allowed_tags") {
+          return {
+            options: [{ id: 10, name: "开源推广", count: 50, disabled: false, reason: null }],
+            requiredGroup: null,
+            forbiddenMessage: null,
+            forbidden: false,
+            maxTagsPerTopic: 5,
+          };
+        }
+        if (args?.op === "create_topic") {
+          return { enqueued: true, topicId: 0 };
+        }
+        if (args?.op === "fetch_cloud_draft_by_key") {
+          return {
+            sequence: 446,
+            draft: {
+              draftKey: "new_topic",
+              sequence: 446,
+              action: "createTopic",
+              actionCode: "NEW_TOPIC",
+              title: "【开源推广】测试待审帖子",
+              raw: "这是一段超过五个字的待审核正文内容",
+              categoryId: 46,
+              tags: ["开源推广"],
+            },
+          };
+        }
+        if (args?.op === "delete_cloud_draft") {
+          deletedCloudUrls.push(`https://linux.do/drafts/${args.params?.draftKey}.json?sequence=${args.params?.sequence}`);
+          return { deleted: true };
+        }
+      }
       if (cmd === "site_request") {
         const url = String(args?.url || "");
         const method = String(args?.method || "GET");
@@ -379,13 +427,12 @@ describe("Pending review lifecycle, approval notifications, and tag query parity
     });
 
     invokeMock.mockImplementation((cmd: string, args: any) => {
-      if (cmd === "site_request") {
-        const url = String(args?.url || "");
-        if (url.includes("/tags/filter/search.json")) {
+      if (cmd === "discourse_call") {
+        if (args?.op === "fetch_category_allowed_tags") {
           return tagsPromise;
         }
-        if (url.includes("/drafts/new_topic.json")) {
-          return Promise.resolve(jsonResponse({ draft: null, draft_sequence: 0 }));
+        if (args?.op === "fetch_cloud_draft_by_key") {
+          return Promise.resolve({ sequence: 0, draft: null });
         }
       }
       return Promise.resolve(jsonResponse({}));
@@ -418,7 +465,13 @@ describe("Pending review lifecycle, approval notifications, and tag query parity
     expect(el.textContent).toContain("正在核验当前版块标签规则，请稍候再点发布");
 
     await act(async () => {
-      resolveTags(jsonResponse({ results: [{ id: 1, name: "软件开发", count: 10 }] }));
+      resolveTags({
+        options: [{ id: 1, name: "软件开发", count: 10, disabled: false, reason: null }],
+        requiredGroup: null,
+        forbiddenMessage: null,
+        forbidden: false,
+        maxTagsPerTopic: 5,
+      });
     });
     await flush(8);
     expect(el.textContent).not.toContain("正在核验当前版块标签规则，请稍候再点发布");
@@ -426,32 +479,29 @@ describe("Pending review lifecycle, approval notifications, and tag query parity
 
   it("renders 待审核 tab in ProfileSettingsView activity drawer with direct openSheetRequest support", async () => {
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd === "site_request") {
-        const url = String(args?.url || "");
-        if (url.includes("/posts/jedilus/pending.json")) {
-          return jsonResponse({
-            pending_posts: [
-              {
-                id: 701,
-                title: "待审新主帖标题",
-                raw_text: "这是新主帖的完整待审内容",
-                category_id: 46,
-                topic_id: null,
-                username: "jedilus",
-                created_at: new Date().toISOString(),
-              },
-              {
-                id: 702,
-                title: "待审回复所属话题",
-                raw_text: "这是待审核的回复内容",
-                category_id: 4,
-                topic_id: 8888,
-                username: "jedilus",
-                created_at: new Date().toISOString(),
-              },
-            ],
-          });
-        }
+      if (cmd === "discourse_call" && args?.op === "fetch_pending_posts") {
+        return {
+          items: [
+            {
+              id: 701,
+              title: "待审新主帖标题",
+              rawText: "这是新主帖的完整待审内容",
+              categoryId: 46,
+              topicId: null,
+              username: "jedilus",
+              createdAt: new Date().toISOString(),
+            },
+            {
+              id: 702,
+              title: "待审回复所属话题",
+              rawText: "这是待审核的回复内容",
+              categoryId: 4,
+              topicId: 8888,
+              username: "jedilus",
+              createdAt: new Date().toISOString(),
+            },
+          ],
+        };
       }
       return jsonResponse({});
     });
@@ -545,24 +595,27 @@ describe("Pending review lifecycle, approval notifications, and tag query parity
     ).toBeTruthy();
 
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd === "site_request") {
-        const url = String(args?.url || "");
-        if (url.includes("/notifications.json")) {
-          return jsonResponse({
-            notifications: [
-              {
-                id: 5001,
-                notification_type: 20,
-                read: false,
-                created_at: new Date().toISOString(),
-                topic_id: 9988,
-                post_number: 1,
-                fancy_title: "【开源推广 Lindo】终于见面了",
-                data: { post_url: "/t/lindo/9988/1" },
-              },
-            ],
-          });
-        }
+      if (cmd === "discourse_call" && args?.op === "fetch_notifications_page") {
+        return {
+          items: [
+            {
+              id: 5001,
+              notificationType: 20,
+              isPrivateMessage: false,
+              read: false,
+              createdAt: new Date().toISOString(),
+              topicId: 9988,
+              postNumber: 1,
+              title: "【开源推广 Lindo】终于见面了",
+              primaryActor: null,
+              actorUsername: "",
+              count: 0,
+              isConsolidatedReplies: false,
+            },
+          ],
+          nextPageUrl: null,
+          avatarWarmups: [],
+        };
       }
       return jsonResponse({});
     });
@@ -670,5 +723,153 @@ describe("Pending review lifecycle, approval notifications, and tag query parity
     expect(profileInner!.className).toContain("mx-auto");
     expect(profileInner!.className).toContain("w-full");
     expect(profileInner!.className).toContain("max-w-3xl");
+  });
+
+  it("revalidates tags on every selection/clear change, forwards tagIds to create_topic, and supports clear-all + Done UX", async () => {
+    const tagCalls: Array<Record<string, any>> = [];
+    const createCalls: Array<Record<string, any>> = [];
+
+    invokeMock.mockImplementation(async (cmd: string, args: any) => {
+      if (cmd === "save_local_draft" || cmd === "delete_local_draft") return null;
+      if (cmd === "discourse_call") {
+        if (args?.op === "fetch_cloud_draft_by_key") {
+          return { sequence: 0, draft: null };
+        }
+        if (args?.op === "fetch_category_allowed_tags") {
+          const p = args?.params ?? {};
+          tagCalls.push(p);
+          const selected: string[] = Array.isArray(p.selectedTags) ? p.selectedTags : [];
+          const hasPure = selected.includes("纯水");
+          return {
+            options: [
+              { id: 77, name: "纯水", count: 520, disabled: false, reason: null },
+              {
+                id: 78,
+                name: "非水",
+                count: 110,
+                disabled: hasPure,
+                reason: hasPure ? "同组标签仅能选一个" : null,
+              },
+            ],
+            requiredGroup: null,
+            forbiddenMessage: null,
+            forbidden: false,
+            maxTagsPerTopic: 5,
+          };
+        }
+        if (args?.op === "create_topic") {
+          createCalls.push(args?.params ?? {});
+          return { enqueued: false, topicId: 8888 };
+        }
+      }
+      return jsonResponse({});
+    });
+
+    const onPublished = vi.fn();
+    const gaoqiCategories: CategoryMeta[] = [
+      ...CATEGORIES,
+      {
+        id: 11,
+        name: "搞七捻三",
+        displayName: "搞七捻三",
+        slug: "gossip",
+        colorHex: "3AB54A",
+        description: "",
+        topicCount: 900,
+        readRestricted: false,
+        canCreateTopic: true,
+      },
+    ];
+    const el = mount(
+      React.createElement(ComposerModal, {
+        request: {
+          action: "NEW_TOPIC",
+          initialCategoryId: 11,
+          initialTitle: "测试标题足够长用于发帖",
+          initialRaw: "测试正文内容足够长用于验证标签状态机",
+        },
+        categories: gaoqiCategories,
+        onTopicEdited: vi.fn(),
+        onPublished,
+        onClose: vi.fn(),
+        onTriggerVerify: vi.fn(),
+      })
+    );
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    await flush(6);
+
+    // Quick recommended tags bar renders "纯水" right on canvas
+    const quickPure = Array.from(el.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "纯水"
+    );
+    expect(quickPure).toBeDefined();
+    await act(async () => {
+      quickPure!.click();
+    });
+    // Wait for 120ms coalesce + fetch revalidation even though requiredGroup is null
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 170));
+    });
+    await flush(6);
+
+    expect(tagCalls.some((c) => Array.isArray(c.selectedTagIds) && c.selectedTagIds.includes(77))).toBe(true);
+
+    // Open tag picker: shows explicit "完成" button, pinned selected tray with "清空", and "非水" disabled
+    const openPickerBtn = Array.from(el.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("管理标签 (1/5)")
+    );
+    expect(openPickerBtn).toBeDefined();
+    await act(async () => {
+      openPickerBtn!.click();
+    });
+    await flush(4);
+
+    const doneBtn = Array.from(el.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "完成"
+    );
+    const clearBtn = Array.from(el.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "清空"
+    );
+    expect(doneBtn).toBeDefined();
+    expect(clearBtn).toBeDefined();
+
+    // Tapping Clear empties all selected tags immediately, then selecting 纯水 again and tapping 完成 closes panel
+    await act(async () => {
+      clearBtn!.click();
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 170));
+    });
+    await flush(4);
+    expect(el.textContent).toContain("已选 0/5");
+
+    const pureChip = Array.from(el.querySelectorAll("button")).find(
+      (b) => b.textContent?.includes("纯水")
+    );
+    await act(async () => {
+      pureChip!.click();
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 170));
+    });
+    await flush(4);
+    await act(async () => {
+      doneBtn!.click();
+    });
+    await flush(4);
+
+    // Publish forwards both tags and resolved tagIds map to Rust create_topic
+    const publishBtn = el.querySelector('button[aria-label="发布"]') as HTMLButtonElement;
+    await act(async () => {
+      publishBtn.click();
+    });
+    await flush(10);
+
+    expect(createCalls.length).toBe(1);
+    expect(createCalls[0].tags).toEqual(["纯水"]);
+    expect(createCalls[0].tagIds?.["纯水"]).toBe(77);
+    expect(onPublished).toHaveBeenCalledWith({ topicId: 8888, pendingReview: false });
   });
 });

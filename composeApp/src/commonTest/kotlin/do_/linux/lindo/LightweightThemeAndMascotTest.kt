@@ -1,11 +1,11 @@
 package do_.linux.lindo
 
 import androidx.compose.ui.graphics.Color
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
-import do_.linux.lindo.ui.BrandThemeOption
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
+import do_.linux.lindo.ui.theme.BrandThemeOption
 import do_.linux.lindo.ui.CommunityCustomization
-import do_.linux.lindo.ui.LinDoVisualStyle
-import do_.linux.lindo.ui.buildLinDoPalette
+import do_.linux.lindo.ui.theme.LinDoVisualStyle
+import do_.linux.lindo.ui.theme.buildLinDoPalette
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -86,9 +86,9 @@ class LightweightThemeAndMascotTest {
     }
 
     @Test
-    fun hideMascotDefaultsOffAndRestoresCleanly() {
+    fun hideMascotDefaultsOffAndRetiredLegacyFlagNormalizesToFalseOnRestore() {
         assertFalse(CommunityCustomization.preferences.hideMascot)
         CommunityCustomization.restore(false, false, null, false, true, null, hideMascot = true)
-        assertTrue(CommunityCustomization.preferences.hideMascot)
+        assertFalse(CommunityCustomization.preferences.hideMascot)
     }
 }

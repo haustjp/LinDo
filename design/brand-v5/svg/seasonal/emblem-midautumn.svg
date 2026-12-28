@@ -1,0 +1,57 @@
+<svg width="512" height="512" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="se_midautumn_bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#121E3A"/>
+      <stop offset="56%" stop-color="#0B1328"/>
+      <stop offset="100%" stop-color="#060B18"/>
+    </linearGradient>
+    <radialGradient id="se_midautumn_bloom" cx="35%" cy="30%" r="64%">
+      <stop offset="0%" stop-color="#F5C451" stop-opacity="0.48"/>
+      <stop offset="38%" stop-color="#F5C451" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#F5C451" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="se_midautumn_halo" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FFE99E" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#F5C451" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="se_midautumn_main" x1="0" y1="0" x2="0.25" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#DFE8F8"/>
+    </linearGradient>
+    <linearGradient id="se_midautumn_gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFE99E"/>
+      <stop offset="50%" stop-color="#F5C451"/>
+      <stop offset="100%" stop-color="#D9921E"/>
+    </linearGradient>
+    <radialGradient id="se_midautumn_orb" cx="46%" cy="62%" r="65%">
+      <stop offset="0%" stop-color="#FFFDF2"/>
+      <stop offset="46%" stop-color="#FFE99E"/>
+      <stop offset="100%" stop-color="#F5C451"/>
+    </radialGradient>
+    <linearGradient id="se_midautumn_sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.09"/>
+      <stop offset="34%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="se_midautumn_c"><rect width="100" height="100" rx="22.5"/></clipPath>
+  </defs>
+  <g clip-path="url(#se_midautumn_c)">
+    <rect width="100" height="100" fill="url(#se_midautumn_bg)"/>
+    <rect width="100" height="100" fill="url(#se_midautumn_bloom)"/>
+    
+    <circle cx="35" cy="29.5" r="17" fill="url(#se_midautumn_halo)"/>
+    <path d="M34.1 40.5 H35.9 C37.78 40.5 39.3 42.02 39.3 43.9 V58.1 C39.3 59.98 37.78 61.5 35.9 61.5 H34.1 C32.22 61.5 30.7 59.98 30.7 58.1 V43.9 C30.7 42.02 32.22 40.5 34.1 40.5 Z" fill="url(#se_midautumn_main)"/>
+    <path d="M33.3 40.5 H36.7 C38.14 40.5 39.3 41.66 39.3 43.1 C39.3 44.54 38.14 45.7 36.7 45.7 H33.3 C31.86 45.7 30.7 44.54 30.7 43.1 C30.7 41.66 31.86 40.5 33.3 40.5 Z" fill="url(#se_midautumn_gold)" opacity="0.92"/>
+    <path d="M35.0 16.5 C35.0 16.5 41.8 25.4 41.8 30.8 C41.8 34.6 38.8 37.6 35.0 37.6 C31.2 37.6 28.2 34.6 28.2 30.8 C28.2 25.4 35.0 16.5 35.0 16.5 Z" fill="url(#se_midautumn_orb)"/>
+    <path d="M35.0 25.0 C35.0 25.0 37.9 29.1 37.9 31.5 C37.9 33.1 36.6 34.4 35.0 34.4 C33.4 34.4 32.1 33.1 32.1 31.5 C32.1 29.1 35.0 25.0 35.0 25.0 Z" fill="#FFFDF2" opacity="0.95"/>
+    <path d="M51.3 42.4 H67.3 C68.6 42.4 69.6 43.4 69.6 44.7 V53.0 C69.6 57.8 65.7 61.5 60.9 61.5 H57.7 C52.9 61.5 49.0 57.8 49.0 53.0 V44.7 C49.0 43.4 50.0 42.4 51.3 42.4 Z" fill="url(#se_midautumn_main)"/>
+    <path d="M69.3 45.8 H72.0 C74.7 45.8 76.8 47.8 76.8 50.4 C76.8 53.0 74.7 55.0 72.0 55.0 H69.0" fill="none" stroke="url(#se_midautumn_main)" stroke-width="3.9" stroke-linecap="round"/>
+    <path d="M54.55 45.9 H64.05 C64.91 45.9 65.6 46.59 65.6 47.45 C65.6 48.31 64.91 49.0 64.05 49.0 H54.55 C53.69 49.0 53.0 48.31 53.0 47.45 C53.0 46.59 53.69 45.9 54.55 45.9 Z" fill="url(#se_midautumn_gold)"/>
+    <path d="M56.2 37.4 C56.2 34.5 60.0 34.0 60.0 30.8" fill="none" stroke="url(#se_midautumn_gold)" stroke-width="2.6" stroke-linecap="round" opacity="0.90"/>
+    <path d="M63.2 38.0 C63.2 35.8 65.8 35.4 65.8 33.0" fill="none" stroke="url(#se_midautumn_gold)" stroke-width="2.1" stroke-linecap="round" opacity="0.52"/>
+    <path d="M16.2 68.4 C25.4 64.6 38.6 65.0 48.5 70.6 V80.0 C38.6 74.8 25.6 74.4 17.6 77.4 C16.5 77.8 15.3 77.0 15.3 75.8 V69.8 C15.3 69.2 15.6 68.6 16.2 68.4 Z" fill="url(#se_midautumn_main)"/>
+    <path d="M83.8 68.4 C74.6 64.6 61.4 65.0 51.5 70.6 V80.0 C61.4 74.8 74.4 74.4 82.4 77.4 C83.5 77.8 84.7 77.0 84.7 75.8 V69.8 C84.7 69.2 84.4 68.6 83.8 68.4 Z" fill="url(#se_midautumn_gold)"/>
+    
+    <rect width="100" height="100" fill="url(#se_midautumn_sheen)"/>
+    <rect x="0.6" y="0.6" width="98.8" height="98.8" rx="21.9" fill="none" stroke="rgba(255,255,255,0.11)" stroke-width="1"/>
+  </g>
+</svg>

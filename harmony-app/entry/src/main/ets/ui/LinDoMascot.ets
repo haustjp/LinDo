@@ -1,0 +1,1224 @@
+import { LinDoCopy } from '../core/copy/LinDoCopy';
+import { DEFAULT_LIGHT_PALETTE, LinDoPalette, LIGHTWEIGHT_STYLE_KEY, withHexAlpha } from '../core/theme/LinDoPalette';
+import { LinDoIcon } from '../components/LinDoIcon';
+import { AppIconArtworkKey, LinDoIconArtworkView } from './LinDoAppIcon';
+import { EchGatewayBridge, EchStatusSnapshot } from '../core/network/EchGatewayBridge';
+import { decideInPlaceNetworkSwitch, InPlaceNetworkSwitchDecision } from '../core/network/WebBridgeContract';
+
+export type LinDoMascotState = 'loading' | 'refreshing' | 'empty' | 'error' | 'end' | 'success';
+
+/**
+ * 零度娘（小橘 Lindo）品牌吉祥物全场景视图（1:1 对齐 Android `LinDoMascot.kt`）。
+ */
+@Component
+export struct LinDoMascot {
+  @StorageProp(LIGHTWEIGHT_STYLE_KEY) @Watch('onMotionPropsChanged') lightweight: boolean = false;
+  @Prop @Watch('onMotionPropsChanged') isLightweight: boolean = false;
+  @Prop @Watch('onMotionPropsChanged') state: LinDoMascotState = 'loading';
+  @Prop sizeVp: number = 56;
+  @Prop @Watch('onMotionPropsChanged') compact: boolean = false;
+  @Prop @Watch('onMotionPropsChanged') animate: boolean = true;
+  @Prop @Watch('onMotionPropsChanged') enableAnimations: boolean = true;
+  @Prop appIconArtwork: AppIconArtworkKey = 'emblem_auto';
+  @Prop isDark: boolean = false;
+  @Prop spinnerColorHex: string = '';
+
+  @State private orbitAngle: number = 0;
+  @State private pulseHigh: boolean = true;
+  private isMounted: boolean = false;
+  private hasLaunchedMotion: boolean = false;
+  private motionTimerId: number = -1;
+
+  aboutToAppear(): void {
+    this.applyInitialPose();
+  }
+
+  aboutToDisappear(): void {
+    this.isMounted = false;
+    this.clearMotionTimer();
+  }
+
+  private clearMotionTimer(): void {
+    if (this.motionTimerId >= 0) {
+      clearTimeout(this.motionTimerId);
+      this.motionTimerId = -1;
+    }
+  }
+
+  private isLightweightMode(): boolean {
+    return this.lightweight || this.isLightweight;
+  }
+
+  private isActivelyLoading(): boolean {
+    return this.state === 'loading' || this.state === 'refreshing';
+  }
+
+  private shouldAnimate(): boolean {
+    return !this.isLightweightMode() && this.animate && this.isActivelyLoading();
+  }
+
+  private applyInitialPose(): void {
+    this.orbitAngle = 0;
+    this.pulseHigh = true;
+  }
+
+  private runSafeAnimateTo(param: AnimateParam, updater: () => void): void {
+    try {
+      this.getUIContext().animateTo(param, updater);
+    } catch (_err) {
+      updater();
+    }
+  }
+
+  private onMotionPropsChanged(): void {
+    this.clearMotionTimer();
+    this.hasLaunchedMotion = false;
+    if (!this.isMounted) {
+      this.applyInitialPose();
+      return;
+    }
+    this.runSafeAnimateTo({ duration: 0, iterations: 1 }, () => {
+      this.applyInitialPose();
+    });
+    if (this.shouldAnimate()) {
+      this.scheduleMotionStart();
+    }
+  }
+
+  private scheduleMotionStart(): void {
+    this.clearMotionTimer();
+    if (!this.isMounted || !this.shouldAnimate()) {
+      return;
+    }
+    this.motionTimerId = setTimeout(() => {
+      this.motionTimerId = -1;
+      if (!this.isMounted || !this.shouldAnimate()) {
+        return;
+      }
+      this.launchInfiniteMotion();
+    }, 32);
+  }
+
+  private launchInfiniteMotion(): void {
+    this.hasLaunchedMotion = true;
+    this.runSafeAnimateTo(
+      { duration: 1350, curve: Curve.Linear, iterations: -1, playMode: PlayMode.Normal },
+      () => {
+        this.orbitAngle = 360;
+      }
+    );
+    this.runSafeAnimateTo(
+      { duration: 1400, curve: Curve.EaseInOut, iterations: -1, playMode: PlayMode.Alternate },
+      () => {
+        this.pulseHigh = false;
+      }
+    );
+  }
+
+  private lightweightSpinnerSize(): number {
+    const scaled: number = Math.round(this.sizeVp * 0.68);
+    if (scaled < 18) {
+      return 18;
+    }
+    if (scaled > 34) {
+      return 34;
+    }
+    return scaled;
+  }
+
+  private resolvedAccentHex(): string {
+    return this.spinnerColorHex.length > 0 ? this.spinnerColorHex : DEFAULT_LIGHT_PALETTE.brandGold;
+  }
+
+  private resolvedRingSize(): number {
+    if (this.compact) {
+      const candidate: number = this.sizeVp + 8;
+      return candidate < 28 ? 28 : candidate;
+    }
+    return this.sizeVp + 16;
+  }
+
+  private resolvedLogoSize(): number {
+    if (this.compact) {
+      const candidate: number = Math.round(this.resolvedRingSize() * 0.64);
+      return candidate < 16 ? 16 : candidate;
+    }
+    const candidate: number = Math.round(this.sizeVp * 0.72);
+    return candidate < 24 ? 24 : candidate;
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Center }) {
+      if (this.isLightweightMode() && this.isActivelyLoading()) {
+        LoadingProgress()
+          .width(this.lightweightSpinnerSize())
+          .height(this.lightweightSpinnerSize())
+          .color(this.resolvedAccentHex())
+      } else if (this.isActivelyLoading()) {
+        Stack({ alignContent: Alignment.Center }) {
+          Progress({ value: 28, total: 100, type: ProgressType.Ring })
+            .width(this.resolvedRingSize())
+            .height(this.resolvedRingSize())
+            .color(this.resolvedAccentHex())
+            .backgroundColor(withHexAlpha(this.resolvedAccentHex(), '29'))
+            .style({ strokeWidth: this.compact ? 2.0 : 2.2 })
+            .rotate({ angle: this.shouldAnimate() ? this.orbitAngle : 0 })
+
+          Row() {
+            LinDoIconArtworkView({
+              artwork: this.appIconArtwork,
+              sizeVp: this.resolvedLogoSize(),
+              isDark: this.isDark
+            })
+          }
+          .opacity(this.shouldAnimate() ? (this.pulseHigh ? 1.0 : 0.88) : 1.0)
+          .scale({
+            x: this.shouldAnimate() ? (this.pulseHigh ? 1.02 : 0.96) : 1.0,
+            y: this.shouldAnimate() ? (this.pulseHigh ? 1.02 : 0.96) : 1.0
+          })
+        }
+        .width(this.resolvedRingSize())
+        .height(this.resolvedRingSize())
+      } else if (this.isLightweightMode()) {
+        if (this.state === 'error') {
+          LinDoIcon({ name: 'AlertTriangle', sizeVp: Math.min(28, this.sizeVp), color: this.resolvedAccentHex() })
+        } else if (this.state === 'end' || this.state === 'success') {
+          LinDoIcon({ name: 'Check', sizeVp: Math.min(22, this.sizeVp), color: this.resolvedAccentHex() })
+        } else if (this.state === 'empty') {
+          LinDoIcon({ name: 'Inbox', sizeVp: Math.min(28, this.sizeVp), color: this.resolvedAccentHex() })
+        } else {
+          Row()
+            .width(Math.max(8, Math.min(12, Math.round(this.sizeVp * 0.28))))
+            .height(Math.max(8, Math.min(12, Math.round(this.sizeVp * 0.28))))
+            .backgroundColor(this.resolvedAccentHex())
+        }
+      } else {
+        LinDoIconArtworkView({
+          artwork: this.appIconArtwork,
+          sizeVp: this.sizeVp,
+          isDark: this.isDark
+        })
+      }
+    }
+    .width(this.isActivelyLoading() && !this.isLightweightMode() ? this.resolvedRingSize() : this.sizeVp)
+    .height(this.isActivelyLoading() && !this.isLightweightMode() ? this.resolvedRingSize() : this.sizeVp)
+    .onAppear(() => {
+      this.isMounted = true;
+      if (this.hasLaunchedMotion) {
+        this.hasLaunchedMotion = false;
+        this.runSafeAnimateTo({ duration: 0, iterations: 1 }, () => {
+          this.applyInitialPose();
+        });
+      }
+      this.scheduleMotionStart();
+    })
+    .onDisAppear(() => {
+      this.isMounted = false;
+      this.clearMotionTimer();
+    })
+  }
+}
+
+/**
+ * 三颗错位脉动波浪圆点（1:1 对齐 Android `LinDoWaveDots`：480ms 周期、150ms 错位、±0.825vp 垂直对称跳动）。
+ */
+@Component
+export struct LinDoWaveDots {
+  @StorageProp(LIGHTWEIGHT_STYLE_KEY) @Watch('onMotionPropsChanged') lightweight: boolean = false;
+  @Prop @Watch('onMotionPropsChanged') isLightweight: boolean = false;
+  @Prop colorHex: string = '#9CA3AF';
+  @Prop dotSizeVp: number = 4;
+  @Prop enableAnimations: boolean = true;
+
+  @State private phase0: number = 0.5;
+  @State private phase1: number = 0.5;
+  @State private phase2: number = 0.5;
+  private isMounted: boolean = false;
+  private hasLaunchedMotion: boolean = false;
+  private motionTimerId: number = -1;
+
+  aboutToAppear(): void {
+    this.applyInitialPhase();
+  }
+
+  aboutToDisappear(): void {
+    this.isMounted = false;
+    this.clearMotionTimer();
+  }
+
+  private clearMotionTimer(): void {
+    if (this.motionTimerId >= 0) {
+      clearTimeout(this.motionTimerId);
+      this.motionTimerId = -1;
+    }
+  }
+
+  private shouldAnimate(): boolean {
+    return !this.lightweight && !this.isLightweight;
+  }
+
+  private applyInitialPhase(): void {
+    const startVal: number = this.shouldAnimate() ? 0 : 0.5;
+    this.phase0 = startVal;
+    this.phase1 = startVal;
+    this.phase2 = startVal;
+  }
+
+  private runSafeAnimateTo(param: AnimateParam, updater: () => void): void {
+    try {
+      this.getUIContext().animateTo(param, updater);
+    } catch (_err) {
+      updater();
+    }
+  }
+
+  private onMotionPropsChanged(): void {
+    this.clearMotionTimer();
+    this.hasLaunchedMotion = false;
+    if (!this.isMounted) {
+      this.applyInitialPhase();
+      return;
+    }
+    this.runSafeAnimateTo({ duration: 0, iterations: 1 }, () => {
+      this.applyInitialPhase();
+    });
+    if (this.shouldAnimate()) {
+      this.scheduleMotionStart();
+    }
+  }
+
+  private scheduleMotionStart(): void {
+    this.clearMotionTimer();
+    if (!this.isMounted || !this.shouldAnimate()) {
+      return;
+    }
+    this.motionTimerId = setTimeout(() => {
+      this.motionTimerId = -1;
+      if (!this.isMounted || !this.shouldAnimate()) {
+        return;
+      }
+      this.launchWaveMotion();
+    }, 32);
+  }
+
+  private launchWaveMotion(): void {
+    this.hasLaunchedMotion = true;
+    this.runSafeAnimateTo(
+      { duration: 480, delay: 0, curve: Curve.FastOutSlowIn, iterations: -1, playMode: PlayMode.Alternate },
+      () => {
+        this.phase0 = 1;
+      }
+    );
+    this.runSafeAnimateTo(
+      { duration: 480, delay: 150, curve: Curve.FastOutSlowIn, iterations: -1, playMode: PlayMode.Alternate },
+      () => {
+        this.phase1 = 1;
+      }
+    );
+    this.runSafeAnimateTo(
+      { duration: 480, delay: 300, curve: Curve.FastOutSlowIn, iterations: -1, playMode: PlayMode.Alternate },
+      () => {
+        this.phase2 = 1;
+      }
+    );
+  }
+
+  private dotOpacity(phase: number): number {
+    return 0.25 + 0.75 * phase;
+  }
+
+  private dotY(phase: number): number {
+    const p: number = 0.25 + 0.75 * phase;
+    return (0.625 - p) * 2.2;
+  }
+
+  build() {
+    Row({ space: 3.5 }) {
+      Row()
+        .width(this.dotSizeVp)
+        .height(this.dotSizeVp)
+        .borderRadius(this.dotSizeVp / 2)
+        .backgroundColor(this.colorHex)
+        .opacity(this.dotOpacity(this.phase0))
+        .translate({ x: 0, y: this.dotY(this.phase0) })
+      Row()
+        .width(this.dotSizeVp)
+        .height(this.dotSizeVp)
+        .borderRadius(this.dotSizeVp / 2)
+        .backgroundColor(this.colorHex)
+        .opacity(this.dotOpacity(this.phase1))
+        .translate({ x: 0, y: this.dotY(this.phase1) })
+      Row()
+        .width(this.dotSizeVp)
+        .height(this.dotSizeVp)
+        .borderRadius(this.dotSizeVp / 2)
+        .backgroundColor(this.colorHex)
+        .opacity(this.dotOpacity(this.phase2))
+        .translate({ x: 0, y: this.dotY(this.phase2) })
+    }
+    .height(Math.max(8, this.dotSizeVp + 4))
+    .alignItems(VerticalAlign.Center)
+    .onAppear(() => {
+      this.isMounted = true;
+      if (this.hasLaunchedMotion) {
+        this.hasLaunchedMotion = false;
+        this.runSafeAnimateTo({ duration: 0, iterations: 1 }, () => {
+          this.applyInitialPhase();
+        });
+      }
+      this.scheduleMotionStart();
+    })
+    .onDisAppear(() => {
+      this.isMounted = false;
+      this.clearMotionTimer();
+    })
+  }
+}
+
+/**
+ * 1:1 对齐 Android `LinDoLoadingIndicator`：
+ * - 标准态：`56vp` App Logo 环形轨道加载器 + `12.5fp` 文案 + 错位波浪三点（`inkSecondary`）；
+ * - 紧凑行内态（`compact = true`）：横向 `44vp` 行内 `24vp` Logo 轨道加载器 + `12fp` 文案 + `3.5vp` 三点。
+ */
+@Component
+export struct LinDoLoadingIndicator {
+  @Prop label: string = LinDoCopy.LOADING;
+  @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
+  @Prop enableAnimations: boolean = true;
+  @Prop compact: boolean = false;
+  @Prop state: LinDoMascotState = 'loading';
+  @Prop appIconArtwork: AppIconArtworkKey = 'emblem_auto';
+  @Prop spinnerColorHex: string = '';
+
+  private cleanLabel(): string {
+    let s: string = this.label.split('零度娘').join('').split('小橘').join('').trim();
+    if (s.endsWith('...')) {
+      s = s.slice(0, s.length - 3).trim();
+    } else if (s.endsWith('…')) {
+      s = s.slice(0, s.length - 1).trim();
+    }
+    if (s.length === 0) {
+      return LinDoCopy.LOADING;
+    }
+    if (s.length > 16) {
+      return s.slice(0, 16) + '…';
+    }
+    return s;
+  }
+
+  shouldAnimateLoading(): boolean {
+    return !this.palette.isLightweight;
+  }
+
+  build() {
+    if (this.compact) {
+      Row({ space: 0 }) {
+        LinDoMascot({
+          state: this.state,
+          sizeVp: 24,
+          compact: true,
+          animate: this.shouldAnimateLoading(),
+          isLightweight: this.palette.isLightweight,
+          appIconArtwork: this.appIconArtwork,
+          isDark: this.palette.isDark,
+          spinnerColorHex: this.palette.brandGold
+        })
+        Column().width(7)
+        Text(this.cleanLabel())
+          .fontSize(12)
+          .lineHeight(16)
+          .fontColor(this.palette.inkSecondary)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Column().width(4)
+        LinDoWaveDots({
+          colorHex: this.palette.inkSecondary,
+          dotSizeVp: 3.5,
+          isLightweight: this.palette.isLightweight
+        })
+      }
+      .width('100%')
+      .constraintSize({ minHeight: 44 })
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+    } else {
+      Column({ space: 10 }) {
+        LinDoMascot({
+          state: this.state,
+          sizeVp: 56,
+          compact: false,
+          animate: this.shouldAnimateLoading(),
+          isLightweight: this.palette.isLightweight,
+          appIconArtwork: this.appIconArtwork,
+          isDark: this.palette.isDark,
+          spinnerColorHex: this.palette.brandGold
+        })
+        Row({ space: 5 }) {
+          Text(this.cleanLabel())
+            .fontSize(12.5)
+            .lineHeight(16)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.inkSecondary)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          LinDoWaveDots({
+            colorHex: this.palette.inkSecondary,
+            dotSizeVp: 4,
+            isLightweight: this.palette.isLightweight
+          })
+        }
+        .alignItems(VerticalAlign.Center)
+      }
+      .width('100%')
+      .constraintSize({ minHeight: 180 })
+      .padding({ left: 20, right: 20, top: 24, bottom: 24 })
+      .justifyContent(FlexAlign.Center)
+      .alignItems(HorizontalAlign.Center)
+    }
+  }
+}
+
+/**
+ * 极简无底色状态提示组件（1:1 对齐 Android `LinDoStatusNotice`）：
+ * 单个无背景矢量图标 + 一行灰色小字 + 可选无背景简洁文字动作（支持双动作）。
+ */
+@Component
+export struct LinDoStatusNotice {
+  @Prop message: string = '';
+  @Prop iconName: string = 'Inbox';
+  @Prop actionLabel: string = LinDoCopy.RETRY;
+  @Prop actionIconName: string = '';
+  @Prop emphasizeAction: boolean = true;
+  @Prop showAction: boolean = true;
+  @Prop secondaryActionLabel: string = '';
+  @Prop secondaryActionIconName: string = '';
+  @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
+  @Prop compact: boolean = false;
+  onAction: () => void = () => {};
+  onSecondaryAction: () => void = () => {};
+
+  private resolvedIconSize(): number {
+    if (this.iconName === 'FaLock') {
+      return 19;
+    }
+    return this.compact ? 19 : 21;
+  }
+
+  private primaryTint(): string {
+    return this.emphasizeAction ? this.palette.activeChipText : this.palette.inkSecondary;
+  }
+
+  build() {
+    Column({ space: 8 }) {
+      LinDoIcon({
+        name: this.iconName,
+        sizeVp: this.resolvedIconSize(),
+        color: this.palette.inkTertiary
+      })
+      Text(this.message)
+        .fontSize(12.5)
+        .lineHeight(18)
+        .fontColor(this.palette.inkSecondary)
+        .textAlign(TextAlign.Center)
+      if ((this.showAction && this.actionLabel.trim().length > 0) || this.secondaryActionLabel.trim().length > 0) {
+        Row({ space: 8 }) {
+          if (this.showAction && this.actionLabel.trim().length > 0) {
+            Row({ space: 4 }) {
+              if (this.actionIconName.length > 0) {
+                LinDoIcon({
+                  name: this.actionIconName,
+                  sizeVp: 13,
+                  color: this.primaryTint()
+                })
+              }
+              Text(this.actionLabel)
+                .fontSize(12.5)
+                .fontWeight(this.emphasizeAction ? 600 : FontWeight.Medium)
+                .fontColor(this.primaryTint())
+            }
+            .constraintSize({ minHeight: 34 })
+            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+            .borderRadius(8)
+            .alignItems(VerticalAlign.Center)
+            .stateStyles({
+              normal: {
+                .opacity(1.0)
+              },
+              pressed: {
+                .opacity(0.68)
+              }
+            })
+            .onClick(() => {
+              this.onAction();
+            })
+          }
+
+          if (this.secondaryActionLabel.trim().length > 0) {
+            Row({ space: 4 }) {
+              if (this.secondaryActionIconName.length > 0) {
+                LinDoIcon({
+                  name: this.secondaryActionIconName,
+                  sizeVp: 13,
+                  color: this.palette.inkSecondary
+                })
+              }
+              Text(this.secondaryActionLabel)
+                .fontSize(12.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.inkSecondary)
+            }
+            .constraintSize({ minHeight: 34 })
+            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+            .borderRadius(8)
+            .alignItems(VerticalAlign.Center)
+            .stateStyles({
+              normal: {
+                .opacity(1.0)
+              },
+              pressed: {
+                .opacity(0.68)
+              }
+            })
+            .onClick(() => {
+              this.onSecondaryAction();
+            })
+          }
+        }
+        .alignItems(VerticalAlign.Center)
+      }
+    }
+    .width('100%')
+    .padding({
+      left: 24,
+      right: 24,
+      top: this.compact ? 14 : 20,
+      bottom: this.compact ? 14 : 20
+    })
+    .alignItems(HorizontalAlign.Center)
+  }
+}
+
+/**
+ * 1:1 对齐 Android `LinDoEmptyState`（默认极简 `Inbox`/`FaLock` 图标提示，显式 `showMascot=true` 时展示静态吉祥物）。
+ */
+@Component
+export struct LinDoEmptyState {
+  @Prop message: string = LinDoCopy.EMPTY_CONTENT;
+  @Prop actionLabel: string = '';
+  @Prop iconName: string = 'Inbox';
+  @Prop showMascot: boolean = false;
+  @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
+  @Prop enableAnimations: boolean = true;
+  onAction: () => void = () => {};
+
+  private isRestrictedMessage(): boolean {
+    const m: string = this.message;
+    return m.includes('登录') || m.includes('权限') || m.includes('受限') || m.includes('等级');
+  }
+
+  private resolvedIcon(): string {
+    if (this.isRestrictedMessage() && this.iconName === 'Inbox') {
+      return 'FaLock';
+    }
+    return this.iconName;
+  }
+
+  build() {
+    if (this.showMascot && !this.isRestrictedMessage()) {
+      Column({ space: 12 }) {
+        LinDoMascot({
+          state: 'empty',
+          sizeVp: 48,
+          compact: false,
+          animate: false,
+          enableAnimations: false,
+          isDark: this.palette.isDark
+        })
+        Text(this.message)
+          .fontSize(14)
+          .fontColor(this.palette.inkSecondary)
+          .textAlign(TextAlign.Center)
+        if (this.actionLabel.trim().length > 0) {
+          Text(this.actionLabel)
+            .fontSize(13)
+            .fontWeight(600)
+            .fontColor(this.palette.activeChipText)
+            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+            .borderRadius(8)
+            .onClick(() => {
+              this.onAction();
+            })
+        }
+      }
+      .width('100%')
+      .padding({ left: 24, right: 24, top: 24, bottom: 24 })
+      .alignItems(HorizontalAlign.Center)
+    } else {
+      LinDoStatusNotice({
+        message: this.message,
+        iconName: this.resolvedIcon(),
+        actionLabel: this.actionLabel,
+        emphasizeAction: true,
+        showAction: this.actionLabel.trim().length > 0,
+        palette: this.palette,
+        compact: false,
+        onAction: () => {
+          this.onAction();
+        }
+      })
+    }
+  }
+}
+
+/**
+ * LD-186: Reusable in-place quick network mode switcher (lindo-ui StatusBanner neutral amber spec)
+ * backed 100% by Rust Core `ug_decide_in_place_network_switch`.
+ */
+@Component
+export struct InPlaceNetworkSwitchStrip {
+  @Prop errorMessage: string = '';
+  @Prop rateLimitRemainSecs: number = 0;
+  @Prop challengeRequired: boolean = false;
+  @Prop echRoutingMode: string = 'ech_force_direct';
+  @Prop compact: boolean = false;
+  @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
+  onSwitchModeAndRetry: (nextMode: string) => void = () => {};
+
+  @State private switchingMode: string = '';
+
+  private computeDecision(): InPlaceNetworkSwitchDecision {
+    const snap: EchStatusSnapshot = EchGatewayBridge.getSnapshot();
+    const normMode: string = this.echRoutingMode.trim().length > 0 ? this.echRoutingMode.trim() : 'ech_force_direct';
+    return decideInPlaceNetworkSwitch(
+      false,
+      false,
+      this.rateLimitRemainSecs > 0 ? 429 : 0,
+      Math.max(0, this.rateLimitRemainSecs),
+      this.challengeRequired,
+      this.errorMessage,
+      snap.supported,
+      normMode,
+      snap.vpnActive || snap.upstreamFakeIpDetected,
+      snap.vpnLockdownYielded
+    );
+  }
+
+  private shortLabel(mode: string): string {
+    if (mode === 'smart_auto') {
+      return '代理优先';
+    }
+    if (mode === 'system_default') {
+      return '跟随系统';
+    }
+    return '内置直连';
+  }
+
+  private triggerSwitch(target: string): void {
+    if (this.switchingMode.length > 0) {
+      return;
+    }
+    this.switchingMode = target;
+    try {
+      this.onSwitchModeAndRetry(target);
+    } finally {
+      setTimeout(() => {
+        this.switchingMode = '';
+      }, 650);
+    }
+  }
+
+  build() {
+    if (this.computeDecision().show) {
+      Column({ space: 8 }) {
+        Row({ space: 7 }) {
+          LinDoIcon({ name: 'WifiSpeed', sizeVp: 15, color: '#D97706' })
+          Column({ space: 2 }) {
+            Text(this.computeDecision().title)
+              .fontSize(12.5)
+              .fontWeight(600)
+              .fontColor(this.palette.inkPrimary)
+            if (this.computeDecision().subtitle.length > 0) {
+              Text(this.computeDecision().subtitle)
+                .fontSize(11.5)
+                .lineHeight(16)
+                .fontColor(this.palette.inkSecondary)
+            }
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Top)
+
+        if (
+          this.computeDecision().recommendedMode.length > 0 &&
+          this.computeDecision().recommendedMode !== this.computeDecision().currentMode
+        ) {
+          Row({ space: 5 }) {
+            LinDoIcon({ name: 'Refresh', sizeVp: 12, color: this.palette.inkPrimary })
+            Text(this.switchingMode === this.computeDecision().recommendedMode
+              ? '正在切换并重试…'
+              : this.computeDecision().primaryActionLabel)
+              .fontSize(12)
+              .fontWeight(600)
+              .fontColor(this.palette.inkPrimary)
+          }
+          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+          .borderRadius(6)
+          .backgroundColor(withHexAlpha('#F59E0B', '24'))
+          .border({ width: 0.5, color: withHexAlpha('#F59E0B', '66') })
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => {
+            this.triggerSwitch(this.computeDecision().recommendedMode);
+          })
+        }
+
+        Row({ space: 2 }) {
+          ForEach(this.computeDecision().availableModes, (modeKey: string) => {
+            Text(this.switchingMode === modeKey ? '切换中…' : this.shortLabel(modeKey))
+              .fontSize(11.5)
+              .fontWeight(this.computeDecision().currentMode === modeKey ? 600 : FontWeight.Normal)
+              .fontColor(this.computeDecision().currentMode === modeKey ? this.palette.inkPrimary : this.palette.inkSecondary)
+              .textAlign(TextAlign.Center)
+              .layoutWeight(1)
+              .padding({ top: 5, bottom: 5, left: 4, right: 4 })
+              .borderRadius(5)
+              .backgroundColor(this.computeDecision().currentMode === modeKey ? this.palette.cardSurface : Color.Transparent)
+              .onClick(() => {
+                this.triggerSwitch(modeKey);
+              })
+          }, (modeKey: string) => modeKey)
+        }
+        .width('100%')
+        .padding(2)
+        .borderRadius(6)
+        .backgroundColor(withHexAlpha(this.palette.cardSurface, 'A6'))
+        .border({ width: 0.5, color: this.palette.hairline })
+      }
+      .width('100%')
+      .constraintSize({ maxWidth: 400 })
+      .padding({
+        left: this.compact ? 10 : 12,
+        right: this.compact ? 10 : 12,
+        top: this.compact ? 8 : 10,
+        bottom: this.compact ? 8 : 10
+      })
+      .borderRadius(10)
+      .backgroundColor(this.palette.subtleSurface)
+      .border({ width: 0.5, color: withHexAlpha('#F59E0B', '5C') })
+      .alignItems(HorizontalAlign.Start)
+    }
+  }
+}
+
+/**
+ * 列表内联错误条（1:1 对齐 Android `LinDoLoadFailure` 横向轻提示行）。
+ */
+@Component
+export struct LinDoLoadFailure {
+  @Prop message: string = '加载失败，请稍后重试';
+  @Prop actionLabel: string = LinDoCopy.RETRY;
+  @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
+  @Prop compact: boolean = false;
+  @Prop challengeRequired: boolean = false;
+  @Prop isGuestLogin: boolean = false;
+  @Prop echRoutingMode: string = 'ech_force_direct';
+  @Prop rateLimitRemainSecs: number = 0;
+  @Prop enableNetworkSwitch: boolean = false;
+  onRetry: () => void = () => {};
+  onVerify: () => void = () => {};
+  onRequireLogin: () => void = () => {};
+  onSwitchModeAndRetry: (nextMode: string) => void = () => {};
+
+  build() {
+    Column({ space: 4 }) {
+    Row({ space: 6 }) {
+      if (this.isGuestLogin) {
+        LinDoIcon({ name: 'FaLock', sizeVp: 15, color: this.palette.inkSecondary })
+      } else {
+        LinDoMascot({
+          state: 'error',
+          sizeVp: 20,
+          compact: true,
+          animate: false,
+          enableAnimations: false,
+          isDark: this.palette.isDark
+        })
+      }
+      Text(this.message)
+        .fontSize(12)
+        .lineHeight(18)
+        .fontColor(this.palette.inkSecondary)
+        .layoutWeight(1)
+
+      if (this.isGuestLogin) {
+        Text(LinDoCopy.GO_LOGIN)
+          .fontSize(11.8)
+          .fontWeight(600)
+          .fontColor(this.palette.activeChipText)
+          .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+          .borderRadius(6)
+          .stateStyles({
+            normal: {
+              .opacity(1.0)
+            },
+            pressed: {
+              .opacity(0.65)
+            }
+          })
+          .onClick(() => {
+            this.onRequireLogin();
+          })
+      } else {
+        if (this.challengeRequired) {
+          Text(LinDoCopy.GO_VERIFY)
+            .fontSize(11.8)
+            .fontWeight(600)
+            .fontColor(this.palette.activeChipText)
+            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+            .borderRadius(6)
+            .stateStyles({
+              normal: {
+                .opacity(1.0)
+              },
+              pressed: {
+                .opacity(0.65)
+              }
+            })
+            .onClick(() => {
+              this.onVerify();
+            })
+        }
+
+        Row({ space: 4 }) {
+          LinDoIcon({ name: 'Refresh', sizeVp: 13, color: this.palette.inkSecondary })
+          Text(
+            this.challengeRequired && (this.actionLabel === LinDoCopy.GO_VERIFY || this.actionLabel === '验证并继续')
+              ? LinDoCopy.RETRY
+              : this.actionLabel
+          )
+            .fontSize(11.8)
+            .fontWeight(FontWeight.Normal)
+            .fontColor(this.palette.inkSecondary)
+        }
+        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+        .borderRadius(6)
+        .alignItems(VerticalAlign.Center)
+        .stateStyles({
+          normal: {
+            .opacity(1.0)
+          },
+          pressed: {
+            .opacity(0.65)
+          }
+        })
+        .onClick(() => {
+          this.onRetry();
+        })
+      }
+    }
+    .width('100%')
+    .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+    .alignItems(VerticalAlign.Center)
+
+    if (this.enableNetworkSwitch && !this.isGuestLogin) {
+      Row() {
+        InPlaceNetworkSwitchStrip({
+          errorMessage: this.message,
+          rateLimitRemainSecs: this.rateLimitRemainSecs,
+          challengeRequired: this.challengeRequired,
+          echRoutingMode: this.echRoutingMode,
+          compact: true,
+          palette: this.palette,
+          onSwitchModeAndRetry: (nextMode: string) => {
+            this.onSwitchModeAndRetry(nextMode);
+          }
+        })
+      }
+      .width('100%')
+      .padding({ left: 12, right: 12, bottom: 4 })
+    }
+    }
+    .width('100%')
+  }
+}
+
+/**
+ * 列表底部加载状态（1:1 对齐 Android `LinearPulseLoadingFooter` 四态：加载中 / 异常重试 / 点击加载更多 / 没有更多了与尾部旋转刷新）。
+ */
+@Component
+export struct LinearPulseLoadingFooter {
+  @Prop loading: boolean = false;
+  @Prop atEnd: boolean = false;
+  @Prop hasMore: boolean = false;
+  @Prop isError: boolean = false;
+  @Prop errorText: string = '网络异常，点击重试';
+  @Prop challengeRequired: boolean = false;
+  @Prop loadingText: string = LinDoCopy.LOADING;
+  @Prop moreText: string = '加载更多';
+  @Prop doneText: string = LinDoCopy.NO_MORE;
+  @Prop showRefreshAtEnd: boolean = false;
+  @Prop @Watch('onTailRefreshChanged') isRefreshingAtEnd: boolean = false;
+  @Prop endStatusText: string = '';
+  @Prop @Watch('onTailRefreshChanged') palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
+  @Prop enableAnimations: boolean = true;
+  @Prop appIconArtwork: AppIconArtworkKey = 'emblem_auto';
+  @Prop spinnerColorHex: string = '';
+  onLoadMore: () => void = () => {};
+  onVerify: () => void = () => {};
+  onRefreshAtEnd: () => void = () => {};
+
+  @State private tailSpinAngle: number = 0;
+  private isSpinMounted: boolean = false;
+  private tailSpinTimerId: number = -1;
+
+  aboutToDisappear(): void {
+    this.isSpinMounted = false;
+    this.clearTailSpinTimer();
+  }
+
+  private clearTailSpinTimer(): void {
+    if (this.tailSpinTimerId >= 0) {
+      clearTimeout(this.tailSpinTimerId);
+      this.tailSpinTimerId = -1;
+    }
+  }
+
+  private runSafeSpinAnimateTo(param: AnimateParam, updater: () => void): void {
+    try {
+      this.getUIContext().animateTo(param, updater);
+    } catch (_err) {
+      updater();
+    }
+  }
+
+  private onTailRefreshChanged(): void {
+    this.clearTailSpinTimer();
+    if (!this.isSpinMounted) {
+      this.tailSpinAngle = 0;
+      return;
+    }
+    this.runSafeSpinAnimateTo({ duration: 0, iterations: 1 }, () => {
+      this.tailSpinAngle = 0;
+    });
+    if (this.isRefreshingAtEnd && !this.palette.isLightweight) {
+      this.scheduleTailSpin();
+    }
+  }
+
+  private scheduleTailSpin(): void {
+    this.clearTailSpinTimer();
+    if (!this.isSpinMounted || !this.isRefreshingAtEnd || this.palette.isLightweight) {
+      return;
+    }
+    this.tailSpinTimerId = setTimeout(() => {
+      this.tailSpinTimerId = -1;
+      if (!this.isSpinMounted || !this.isRefreshingAtEnd || this.palette.isLightweight) {
+        return;
+      }
+      this.runSafeSpinAnimateTo(
+        { duration: 850, curve: Curve.Linear, iterations: -1, playMode: PlayMode.Normal },
+        () => {
+          this.tailSpinAngle = 360;
+        }
+      );
+    }, 32);
+  }
+
+  private resolvedDoneText(): string {
+    if (this.isRefreshingAtEnd) {
+      return '正在检查新回复…';
+    }
+    if (this.endStatusText.trim().length > 0) {
+      return this.endStatusText.trim();
+    }
+    return this.doneText.trim().length > 0 ? this.doneText : LinDoCopy.NO_MORE;
+  }
+
+  private resolvedErrorText(): string {
+    return this.errorText.trim().length > 0 ? this.errorText : '网络异常，点击重试';
+  }
+
+  build() {
+    if (this.loading) {
+      Row({ space: 0 }) {
+        LinDoMascot({
+          state: 'loading',
+          sizeVp: 22,
+          compact: true,
+          animate: !this.palette.isLightweight,
+          isLightweight: this.palette.isLightweight,
+          appIconArtwork: this.appIconArtwork,
+          isDark: this.palette.isDark
+        })
+        Column().width(6)
+        Text(this.loadingText)
+          .fontSize(12)
+          .lineHeight(18)
+          .fontColor(this.palette.inkSecondary)
+        Column().width(4)
+        LinDoWaveDots({
+          colorHex: this.palette.inkSecondary,
+          dotSizeVp: 3.5,
+          isLightweight: this.palette.isLightweight
+        })
+      }
+      .width('100%')
+      .constraintSize({ minHeight: 52 })
+      .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+    } else if (this.isError) {
+      Row({ space: 6 }) {
+        LinDoMascot({
+          state: 'error',
+          sizeVp: 22,
+          compact: true,
+          animate: false,
+          enableAnimations: false,
+          appIconArtwork: this.appIconArtwork,
+          isDark: this.palette.isDark
+        })
+        Text(this.resolvedErrorText())
+          .fontSize(12)
+          .lineHeight(18)
+          .fontColor(this.palette.inkSecondary)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .flexShrink(1)
+        if (this.challengeRequired) {
+          Text(LinDoCopy.GO_VERIFY)
+            .fontSize(11.8)
+            .fontWeight(600)
+            .fontColor(this.palette.activeChipText)
+            .padding({ left: 4, right: 4, top: 2, bottom: 2 })
+            .onClick(() => {
+              this.onVerify();
+            })
+        }
+        Row({ space: 3 }) {
+          LinDoIcon({ name: 'Refresh', sizeVp: 13, color: this.palette.inkSecondary })
+          Text(LinDoCopy.RETRY)
+            .fontSize(11.8)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.inkSecondary)
+        }
+        .alignItems(VerticalAlign.Center)
+      }
+      .width('100%')
+      .constraintSize({ minHeight: 52 })
+      .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+      .stateStyles({
+        normal: {
+          .opacity(1.0)
+        },
+        pressed: {
+          .opacity(0.68)
+        }
+      })
+      .onClick(() => {
+        this.onLoadMore();
+      })
+    } else if (this.atEnd) {
+      Row({ space: 10 }) {
+        Divider().width(24).strokeWidth(0.5).color(this.palette.hairline)
+        Row({ space: 6 }) {
+          LinDoMascot({
+            state: this.isRefreshingAtEnd ? 'loading' : 'end',
+            sizeVp: 22,
+            compact: true,
+            animate: this.isRefreshingAtEnd && !this.palette.isLightweight,
+            isLightweight: this.palette.isLightweight,
+            appIconArtwork: this.appIconArtwork,
+            isDark: this.palette.isDark
+          })
+          Text(this.resolvedDoneText())
+            .fontSize(12)
+            .lineHeight(18)
+            .fontColor(this.palette.inkSecondary)
+          if (this.showRefreshAtEnd) {
+            Stack({ alignContent: Alignment.Center }) {
+              LinDoIcon({ name: 'Refresh', sizeVp: 15, color: this.palette.inkSecondary })
+                .rotate({ angle: this.tailSpinAngle })
+            }
+            .width(36)
+            .height(36)
+            .stateStyles({
+              normal: {
+                .opacity(1.0)
+              },
+              pressed: {
+                .opacity(0.65)
+              }
+            })
+            .onAppear(() => {
+              this.isSpinMounted = true;
+              if (this.tailSpinAngle !== 0) {
+                this.runSafeSpinAnimateTo({ duration: 0, iterations: 1 }, () => {
+                  this.tailSpinAngle = 0;
+                });
+              }
+              if (this.isRefreshingAtEnd) {
+                this.scheduleTailSpin();
+              }
+            })
+            .onDisAppear(() => {
+              this.isSpinMounted = false;
+              this.clearTailSpinTimer();
+            })
+            .onClick(() => {
+              if (!this.isRefreshingAtEnd) {
+                this.onRefreshAtEnd();
+              }
+            })
+          }
+        }
+        .alignItems(VerticalAlign.Center)
+        Divider().width(24).strokeWidth(0.5).color(this.palette.hairline)
+      }
+      .width('100%')
+      .constraintSize({ minHeight: 52 })
+      .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+    } else if (this.hasMore) {
+      Row({ space: 6 }) {
+        LinDoMascot({
+          state: 'refreshing',
+          sizeVp: 22,
+          compact: true,
+          animate: false,
+          enableAnimations: false,
+          appIconArtwork: this.appIconArtwork,
+          isDark: this.palette.isDark
+        })
+        Text(this.moreText)
+          .fontSize(12)
+          .lineHeight(18)
+          .fontColor(this.palette.inkSecondary)
+      }
+      .width('100%')
+      .constraintSize({ minHeight: 52 })
+      .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+      .stateStyles({
+        normal: {
+          .opacity(1.0)
+        },
+        pressed: {
+          .opacity(0.68)
+        }
+      })
+      .onClick(() => {
+        this.onLoadMore();
+      })
+    } else {
+      Row()
+        .width('100%')
+        .height(16)
+    }
+  }
+}

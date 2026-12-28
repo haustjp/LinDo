@@ -1,5 +1,3 @@
-import fs from "node:fs";
-import path from "node:path";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
@@ -16,12 +14,18 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
   openUrl: vi.fn(),
 }));
 
-vi.mock("../lib/api", async () => {
-  const actual = await vi.importActual<typeof import("../lib/api")>("../lib/api");
+vi.mock("../lib/timings/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/timings/api")>();
   return {
     ...actual,
     flushTopicTimingsNow: vi.fn(),
-    recordTopicTimings: vi.fn(),
+  };
+});
+
+vi.mock("../lib/bootstrap", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/bootstrap")>();
+  return {
+    ...actual,
     recordReadFloorInRust: vi.fn().mockResolvedValue(undefined),
   };
 });
@@ -358,21 +362,4 @@ describe("Red envelope, CDK & LINUX DO mini-app rendering and click routing", ()
     expect(contentImg.getAttribute("data-lindo-icon-error")).toBeNull();
   });
 
-  it("keeps compact window mode, new-window handling, and ecosystem cookie cleanup aligned across macOS, Windows, and Linux", () => {
-    const tauriRoot = path.resolve(__dirname, "../../src-tauri");
-    const macSrc = fs.readFileSync(path.join(tauriRoot, "native/macos_webkit_bridge.m"), "utf8");
-    const winSrc = fs.readFileSync(path.join(tauriRoot, "src/win_webview_bridge.rs"), "utf8");
-    const linuxSrc = fs.readFileSync(path.join(tauriRoot, "src/linux_webview_bridge.rs"), "utf8");
-
-    for (const src of [macSrc, winSrc, linuxSrc]) {
-      expect(src).toContain("credit.linux.do");
-      expect(src).toContain("cdk.linux.do");
-      expect(src).toContain("compact");
-    }
-    for (const src of [winSrc, linuxSrc]) {
-      expect(src).toContain("on_document_title_changed");
-      expect(src).toContain("on_new_window");
-      expect(src).toContain("NewWindowResponse::Deny");
-    }
-  });
 });

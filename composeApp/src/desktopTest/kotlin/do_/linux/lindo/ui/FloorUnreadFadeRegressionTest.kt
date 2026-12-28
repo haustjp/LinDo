@@ -1,5 +1,7 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.reader.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -37,7 +39,11 @@ class FloorUnreadFadeRegressionTest {
             cookedHtml = "<p>阅读后，未读标记应自然淡出。</p>", isRead = false)
         setContent {
             val palette = buildLinDoPalette(true, BrandThemeOption.OFFICIAL_GOLD)
-            CompositionLocalProvider(LocalPalette provides palette, LocalLinDoAnimations provides false) {
+            CompositionLocalProvider(
+                LocalPalette provides palette,
+                LocalLinDoAnimations provides true,
+                LocalLinDoHeavyEffects provides false
+            ) {
                 MaterialTheme(colorScheme = buildMaterialSchemeFromPalette(palette)) {
                     Box(Modifier.fillMaxSize().background(palette.canvas)) {
                         CommunityPostFloor(post = post, isUnread = rememberFloorUnread(42001, post, true),

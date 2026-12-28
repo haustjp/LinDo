@@ -123,14 +123,14 @@ class DirectChatUnreadTest {
                 locallyDeferred = { blocked }
             ).collect {}
         }
-        advanceTimeBy(34_999)
+        advanceTimeBy(4_999)
         assertEquals(0, reads)
         advanceTimeBy(1_001)
         assertEquals(0, reads)
         blocked = false
         advanceTimeBy(4_001)
         assertEquals(1, reads)
-        advanceTimeBy(60_000)
+        advanceTimeBy(30_000)
         assertEquals(2, reads)
         job.cancelAndJoin()
         advanceTimeBy(120_000)
@@ -144,7 +144,7 @@ class DirectChatUnreadTest {
             directChatUnreadUpdates(fetch = { reads++; if (reads == 1) snapshot(2) else null })
                 .collect { values.add(it) }
         }
-        advanceTimeBy(61_501)
+        advanceTimeBy(31_501)
         assertEquals(2, reads)
         advanceTimeBy(60_000)
         assertEquals(3, reads)
@@ -162,9 +162,9 @@ class DirectChatUnreadTest {
         state.channels = listOf(row, ChatChannel(2, "Bob", true, 1),
             ChatChannel(3, "Muted", true, 8, muted = true), ChatChannel(4, "Public", false, 99))
         assertEquals(5, state.directUnreadCount)
-        assertEquals(7, do_.linux.lindo.ui.messageBadgeTotal(2, state.directUnreadCount))
+        assertEquals(7, do_.linux.lindo.ui.home.messageBadgeTotal(2, state.directUnreadCount))
         state.confirmRead(row, 1, 12)
-        assertEquals(2, do_.linux.lindo.ui.messageBadgeTotal(0, state.directUnreadCount))
+        assertEquals(2, do_.linux.lindo.ui.home.messageBadgeTotal(0, state.directUnreadCount))
         assertEquals(0, do_.linux.lindo.ui.CommunityPanelState("other").directUnreadCount)
     }
 

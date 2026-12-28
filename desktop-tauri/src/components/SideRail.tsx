@@ -2,13 +2,13 @@ import { navigationOrder, type NavItem } from "../lib/customization";
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { CategoryMeta, MainTab, PinnedTopicRecord, TopicSummary } from "../lib/types";
-import { handleTitlebarMouseDown, MAX_PINNED_TOPICS } from "../lib/api";
+import { handleTitlebarMouseDown, MAX_PINNED_TOPICS } from "../lib/bootstrap";
 import { isImeComposingEvent } from "../lib/imeGuard";
 import { parseDesktopAppIcon, resolveDisplayedDesktopArtwork } from "../lib/appIcons";
 import { useDesktopAppIcon, useUiVisualMode } from "../lib/uiVisualMode";
 import { AppIconArtworkImg } from "./AppIconControls";
 import { LinDoCategoryBadge, LinDoIcons, LinDoTopicTagChip } from "./LinDoIcons";
-import { AvatarWithFlair } from "./SecondaryScreens";
+import { AvatarWithFlair } from "../screens/sharedUi";
 
 export interface PinnedDrawerAnchorRect {
   left: number;
@@ -25,7 +25,6 @@ interface SideRailProps {
   hasUpdate?: boolean;
   isMacos: boolean;
   cfAttentionNeeded?: boolean;
-  readingSyncVerifyNeeded?: boolean;
   connectionPending?: boolean;
   verifyActive?: boolean;
   pinnedTopics?: PinnedTopicRecord[];
@@ -53,7 +52,6 @@ export const SideRail: React.FC<SideRailProps> = ({
   hasUpdate = false,
   isMacos,
   cfAttentionNeeded = false,
-  readingSyncVerifyNeeded = false,
   connectionPending = false,
   verifyActive = false,
   pinnedTopics = [],
@@ -272,12 +270,13 @@ export const SideRail: React.FC<SideRailProps> = ({
 
   const items: Record<NavItem, React.ReactNode> = {
     HOME: renderTab("HOME", "首页", (selected) =>
-      hideMascot && effectiveHomeArtwork.id === "official" ? (
+      lightweight || (hideMascot && effectiveHomeArtwork.id === "official") ? (
         selected ? <LinDoIcons.HomeSelected size={19.5} /> : <LinDoIcons.Home size={19.5} />
       ) : (
         <AppIconArtworkImg
           artwork={effectiveHomeArtwork}
           respectHideMascot={false}
+          isDark={isDark}
           sizePx={29}
           alt="首页"
           style={{ opacity: selected ? 1 : 0.85 }}
@@ -729,7 +728,7 @@ export const SideRail: React.FC<SideRailProps> = ({
             {isDark ? <LinDoIcons.Sun size={18} /> : <LinDoIcons.Moon size={18} />}
           </button>
 
-          {(cfAttentionNeeded || readingSyncVerifyNeeded || verifyActive || connectionPending) && onTriggerVerify && (
+          {(cfAttentionNeeded || verifyActive || connectionPending) && onTriggerVerify && (
             <button
               type="button"
               data-testid={connectionPending ? "siderail-reconnect" : "siderail-shield-verify"}
@@ -740,18 +739,14 @@ export const SideRail: React.FC<SideRailProps> = ({
                   ? "重试论坛连接"
                   : verifyActive
                     ? "安全校验中…"
-                    : cfAttentionNeeded
-                      ? "需要站点安全确认 · 点击验证"
-                      : "阅读计数同步受阻 · 点击刷新安全确认"
+                    : "需要站点安全确认 · 点击验证"
               }
               aria-label={
                 connectionPending
                   ? "重试论坛连接"
                   : verifyActive
                     ? "安全校验中"
-                    : cfAttentionNeeded
-                      ? "需要站点安全确认，点击验证"
-                      : "阅读计数同步受阻，点击刷新安全确认"
+                    : "需要站点安全确认，点击验证"
               }
               className="lindo-no-drag lindo-interactive relative mt-1.5 flex h-9 w-9 items-center justify-center rounded-full cursor-pointer select-none"
               style={{

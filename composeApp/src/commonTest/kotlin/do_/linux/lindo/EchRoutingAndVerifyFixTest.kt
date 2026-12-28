@@ -9,12 +9,12 @@ import do_.linux.lindo.core.copy.LinDoNetworkCopy
 import do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger
 import do_.linux.lindo.core.network.ApiFailureKind
 import do_.linux.lindo.core.network.ApiReadException
-import do_.linux.lindo.core.network.BridgeCallDiagSink
+import do_.linux.lindo.core.policy.BridgeCallDiagSink
 import do_.linux.lindo.core.network.checkedApiBody
 import do_.linux.lindo.core.network.tagWebViewChallengeBody
 import do_.linux.lindo.core.network.CF_MITIGATED_CHALLENGE_PREFIX
 import do_.linux.lindo.core.network.CfClearanceAuthority
-import do_.linux.lindo.core.network.CookieSentinel
+import do_.linux.lindo.core.cf.CookieSentinel
 import do_.linux.lindo.core.network.EchRouteDecision
 import do_.linux.lindo.core.network.EchRoutingMode
 import do_.linux.lindo.core.network.EchRoutingPolicy
@@ -22,12 +22,10 @@ import do_.linux.lindo.core.network.EchRuntimeSnapshot
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.NetworkPolicyEngine
 import do_.linux.lindo.core.network.NetworkRecoveryPolicy
-import do_.linux.lindo.core.network.PriorityGate
-import do_.linux.lindo.core.network.RequestPriority
-import do_.linux.lindo.core.network.SilentVerifyPolicy
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.policy.PriorityGate
+import do_.linux.lindo.core.policy.RequestPriority
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.network.decideEchGatewayRoute
-import do_.linux.lindo.core.network.isFakeOrTunIpv4Bytes
 import do_.linux.lindo.core.network.isFakeOrTunIpv4String
 import do_.linux.lindo.core.network.looksLikeCloudflareChallenge
 import kotlinx.coroutines.CoroutineStart
@@ -47,8 +45,6 @@ class EchRoutingAndVerifyFixTest {
     @BeforeTest
     fun reset() {
         EchRoutingPolicy.resetForTest()
-        do_.linux.lindo.core.network.DesktopNetworkPolicy.enabled = false
-        do_.linux.lindo.core.network.DesktopNetworkPolicy.verifying = false
         NetworkRecoveryPolicy.androidEnabled = false
         NetworkRecoveryPolicy.androidVerifying = false
         CookieSentinel.clearAll()
@@ -378,15 +374,6 @@ class EchRoutingAndVerifyFixTest {
     @Test
     fun smartAutoYieldsWhenUpstreamFakeIpDetected() {
         // 1. Fake-IP classification (RFC 2544 198.18.0.0/15 Clash/Mihomo/Sing-box TUN range)
-        assertTrue(isFakeOrTunIpv4Bytes(byteArrayOf(198.toByte(), 18, 1, 183.toByte())))
-        assertTrue(isFakeOrTunIpv4Bytes(byteArrayOf(198.toByte(), 19, 255.toByte(), 254.toByte())))
-        assertFalse(isFakeOrTunIpv4Bytes(byteArrayOf(198.toByte(), 17, 0, 1)))
-        assertFalse(isFakeOrTunIpv4Bytes(byteArrayOf(198.toByte(), 20, 0, 1)))
-        assertFalse(isFakeOrTunIpv4Bytes(byteArrayOf(104, 18, 10, 118)))
-        assertFalse(isFakeOrTunIpv4Bytes(byteArrayOf(10, 0, 2, 15)))
-        assertFalse(isFakeOrTunIpv4Bytes(null))
-        assertFalse(isFakeOrTunIpv4Bytes(byteArrayOf(198.toByte(), 18, 1)))
-
         assertTrue(isFakeOrTunIpv4String("198.18.1.183"))
         assertTrue(isFakeOrTunIpv4String("198.19.0.1"))
         assertFalse(isFakeOrTunIpv4String("198.17.1.1"))
@@ -412,19 +399,6 @@ class EchRoutingAndVerifyFixTest {
             EchRoutingPolicy.statusSubtitle()
         )
         assertTrue(EchRoutingPolicy.toDiagnosticLine().contains("fakeIp=true"))
-    }
-
-    @Test
-    fun unauthenticatedWelcomeScreenNeverAllowsProactiveColdStartPrewarm() {
-        assertFalse(SilentVerifyPolicy.shouldAllowProactivePrewarm(isAuthorized = false, reason = "cold_start"))
-        assertFalse(SilentVerifyPolicy.shouldAllowProactivePrewarm(isAuthorized = false, reason = "resume"))
-        assertFalse(SilentVerifyPolicy.shouldAllowProactivePrewarm(isAuthorized = false, reason = "route_changed"))
-        assertFalse(SilentVerifyPolicy.shouldAllowProactivePrewarm(isAuthorized = false, reason = "background_challenge"))
-        assertFalse(SilentVerifyPolicy.shouldAllowProactivePrewarm(isAuthorized = true, reason = ""))
-
-        assertTrue(SilentVerifyPolicy.shouldAllowProactivePrewarm(isAuthorized = true, reason = "cold_start"))
-        assertTrue(SilentVerifyPolicy.shouldAllowProactivePrewarm(isAuthorized = true, reason = "resume"))
-        assertTrue(SilentVerifyPolicy.shouldAllowProactivePrewarm(isAuthorized = true, reason = "route_changed"))
     }
 
     @Test
@@ -533,25 +507,25 @@ class EchRoutingAndVerifyFixTest {
             NetworkPolicyEngine.liveRuntimeMetaProvider = { Triple("Default", 1, "wifi|wlan0|192.168.0.2") }
             EchRoutingPolicy.publishSnapshot(EchRuntimeSnapshot(supported = true, vpnActive = false, upstreamFakeIpDetected = false))
             assertEquals(
-                do_.linux.lindo.core.network.ChallengeLoopNetworkEnv.DIRECT,
+                do_.linux.lindo.core.policy.ChallengeLoopNetworkEnv.DIRECT,
                 NetworkPolicyEngine.currentChallengeLoopNetworkEnv()
             )
 
             EchRoutingPolicy.publishSnapshot(EchRuntimeSnapshot(supported = true, vpnActive = true, upstreamFakeIpDetected = true))
             assertEquals(
-                do_.linux.lindo.core.network.ChallengeLoopNetworkEnv.SIDE_ROUTER_FAKE_IP,
+                do_.linux.lindo.core.policy.ChallengeLoopNetworkEnv.SIDE_ROUTER_FAKE_IP,
                 NetworkPolicyEngine.currentChallengeLoopNetworkEnv()
             )
 
             EchRoutingPolicy.publishSnapshot(EchRuntimeSnapshot(supported = true, vpnActive = true, upstreamFakeIpDetected = false))
             assertEquals(
-                do_.linux.lindo.core.network.ChallengeLoopNetworkEnv.SYSTEM_PROXY,
+                do_.linux.lindo.core.policy.ChallengeLoopNetworkEnv.SYSTEM_PROXY,
                 NetworkPolicyEngine.currentChallengeLoopNetworkEnv()
             )
 
             NetworkPolicyEngine.liveRuntimeMetaProvider = { Triple("Default", 1, "wifi,vpn|tun0|198.18.0.2") }
             assertEquals(
-                do_.linux.lindo.core.network.ChallengeLoopNetworkEnv.LOCAL_VPN,
+                do_.linux.lindo.core.policy.ChallengeLoopNetworkEnv.LOCAL_VPN,
                 NetworkPolicyEngine.currentChallengeLoopNetworkEnv()
             )
         } finally {
@@ -562,7 +536,7 @@ class EchRoutingAndVerifyFixTest {
 
     @Test
     fun challengeLoopDetectorReplaysDiagnosticTimelineAndRespectsPerNetworkDismiss() {
-        val detector = do_.linux.lindo.core.network.ChallengeLoopDetector()
+        val detector = do_.linux.lindo.core.policy.ChallengeLoopDetector()
         val t0 = 1_765_324_734_000L // 23:58:54
         // Verify #1 passed at 23:58:54
         detector.noteVerifyPassed(t0)
@@ -614,12 +588,18 @@ class EchRoutingAndVerifyFixTest {
         UserApiKeyAuthManager.requireBrowserTransportOnly = true
         UserApiKeyAuthManager.platformHandlesChallengeAndRateLimit = true
         var networkCalls = 0
-        UserApiKeyAuthManager.webViewHttpExecutor = { _, _, _, headers ->
-            networkCalls++
-            if (headers["Discourse-Background"] == "true") {
-                429 to "${CF_MITIGATED_CHALLENGE_PREFIX}<html><head><title>Just a moment...</title></head></html>"
+        var timingsNetworkCalls = 0
+        UserApiKeyAuthManager.webViewHttpExecutor = { url, _, _, headers ->
+            if (url.contains("/topics/timings") || url.contains("/session/csrf.json")) {
+                timingsNetworkCalls++
+                if (url.contains("/session/csrf.json")) 200 to """{"csrf":"tok_csrf"}""" else 200 to "{}"
             } else {
-                200 to """{"topic_list":{"topics":[]},"users":[]}"""
+                networkCalls++
+                if (headers["Discourse-Background"] == "true") {
+                    429 to "${CF_MITIGATED_CHALLENGE_PREFIX}<html><head><title>Just a moment...</title></head></html>"
+                } else {
+                    200 to """{"topic_list":{"topics":[]},"users":[]}"""
+                }
             }
         }
         try {
@@ -630,12 +610,24 @@ class EchRoutingAndVerifyFixTest {
             assertEquals(1, networkCalls)
             assertTrue(LinuxDoRepository.isBackgroundChallengeCooldownActive())
 
-            // 2. Subsequent background GET, queued concurrent background read, silent timings POST, and MessageBus poll
-            //    all short-circuit locally without hitting the network during cooldown
+            // 2. Subsequent background GET and MessageBus poll short-circuit locally during cooldown,
+            //    while Connect `POST /topics/timings` is NOT starved by unrelated background GET cooldown!
             assertFailsWith<ApiReadException> {
                 LinuxDoRepository.fetchTopics(background = true)
             }
             CookieSentinel.ingestRawCookieString("_t=valid_tok", domain = "linux.do", hostOnly = true)
+            LinuxDoRepository.updateCsrfToken("tok_csrf")
+            val mb = LinuxDoRepository.pollMessageBus("client1", mapOf("/latest" to 1L))
+            assertEquals(403, mb?.first)
+            assertEquals(1, networkCalls, "Background reads and MessageBus must stay paused during background challenge cooldown")
+
+            // Rejected background GET work must not spend the foreground burst budget.
+            // The first background call above used one of six slots.
+            val now = System.currentTimeMillis()
+            repeat(5) { assertEquals(0L, NetworkPolicyEngine.slidingWindowPacer.reserveDelayMs(now)) }
+            assertTrue(NetworkPolicyEngine.slidingWindowPacer.reserveDelayMs(now) > 0L)
+            NetworkPolicyEngine.slidingWindowPacer.reset()
+
             val timingsCode = LinuxDoRepository.sendTopicTimings(
                 do_.linux.lindo.core.connect.ConsolidatedTimingBatch(
                     topicId = 3328943,
@@ -643,16 +635,8 @@ class EchRoutingAndVerifyFixTest {
                     timingsMs = mutableMapOf(1 to 4_000)
                 )
             )
-            assertEquals(do_.linux.lindo.core.connect.ScreenTrackEngine.STATUS_SITE_VERIFICATION_REQUIRED, timingsCode)
-            val mb = LinuxDoRepository.pollMessageBus("client1", mapOf("/latest" to 1L))
-            assertEquals(403, mb?.first)
-            assertEquals(1, networkCalls, "Background reads and silent timings must stay paused during background challenge cooldown")
-
-            // Rejected work (including the timings POST) must not spend the foreground burst budget.
-            // The first background call above used one of six slots.
-            val now = System.currentTimeMillis()
-            repeat(5) { assertEquals(0L, NetworkPolicyEngine.slidingWindowPacer.reserveDelayMs(now)) }
-            assertTrue(NetworkPolicyEngine.slidingWindowPacer.reserveDelayMs(now) > 0L)
+            assertEquals(200, timingsCode, "Unrelated background challenge cooldown must not short-circuit POST /topics/timings")
+            assertTrue(timingsNetworkCalls >= 1)
             NetworkPolicyEngine.slidingWindowPacer.reset()
 
             // 3. Foreground request is NEVER blocked, and its healthy 2xx clears the cooldown immediately
@@ -875,7 +859,7 @@ class EchRoutingAndVerifyFixTest {
 
     @Test
     fun challengeWidgetSplitTunnelAndSystemDefaultSmartEchRecoveryPolicies() {
-        val policy = do_.linux.lindo.core.network.AndroidVerificationEnginePolicy
+        val policy = do_.linux.lindo.core.cf.AndroidVerificationEnginePolicy
         assertTrue(
             policy.isCriticalChallengeWidgetSubresourceFailure(
                 host = "brunhild.challenges.cloudflare.com",
@@ -952,36 +936,6 @@ class EchRoutingAndVerifyFixTest {
                 ),
                 EchRoutingMode.FORCE_DIRECT
             )
-        )
-        assertTrue(
-            policy.shouldStartDirectlyAtChallengeRoute(
-                forumUrl = policy.DEFAULT_FORUM_URL,
-                currentClearances = setOf("hard_403_cf"),
-                isHardChallenged = { it == "hard_403_cf" },
-                hasUnresolvedWriteChallenge = true,
-                shouldRecheckReadAfterVpnChange = false
-            ),
-            "Hard-challenged cf_clearance targeting generic forum root must skip 4s homepage detour and go straight to /challenge"
-        )
-        assertFalse(
-            policy.shouldStartDirectlyAtChallengeRoute(
-                forumUrl = policy.DEFAULT_FORUM_URL,
-                currentClearances = setOf("soft_429_cf"),
-                isHardChallenged = { false },
-                hasUnresolvedWriteChallenge = false,
-                shouldRecheckReadAfterVpnChange = false
-            ),
-            "Soft-429 clearance must still probe origin non-destructively first"
-        )
-        assertFalse(
-            policy.shouldStartDirectlyAtChallengeRoute(
-                forumUrl = "https://linux.do/t/12345",
-                currentClearances = setOf("hard_403_cf"),
-                isHardChallenged = { true },
-                hasUnresolvedWriteChallenge = false,
-                shouldRecheckReadAfterVpnChange = false
-            ),
-            "Explicit topic verification URLs must keep their direct topic destination"
         )
 
         assertTrue(

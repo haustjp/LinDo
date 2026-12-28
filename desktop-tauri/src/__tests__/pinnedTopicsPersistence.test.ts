@@ -5,11 +5,7 @@ import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { SideRail } from "../components/SideRail";
-import {
-  MAX_PINNED_TOPICS,
-  normalizePinnedTopicList,
-  parsePinnedTopicInput,
-} from "../lib/api";
+import { MAX_PINNED_TOPICS, normalizePinnedTopicList } from "../lib/bootstrap";
 import type { PinnedTopicRecord, UserPreferences } from "../lib/types";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -96,20 +92,6 @@ describe("Desktop built-in Pinned Topics persistence, SideRail popover, and App 
       pinnedAt: 0,
     });
     expect(normalized[1].title).toBe("话题 #1002");
-  });
-
-  it("parsePinnedTopicInput accepts linux.do topic URLs and numeric IDs and rejects non-forum links", () => {
-    expect(parsePinnedTopicInput("3328943")).toEqual({ topicId: 3328943 });
-    expect(parsePinnedTopicInput("#3328943")).toEqual({ topicId: 3328943 });
-    expect(parsePinnedTopicInput("https://linux.do/t/lindo-guide/3328943/12")).toEqual({
-      topicId: 3328943,
-      slug: "lindo-guide",
-    });
-    expect(parsePinnedTopicInput("/t/topic/9988")).toEqual({ topicId: 9988, slug: undefined });
-    expect(parsePinnedTopicInput("https://evil.example/t/topic/3328943")).toBeNull();
-    expect(parsePinnedTopicInput("0")).toBeNull();
-    expect(parsePinnedTopicInput("-5")).toBeNull();
-    expect(parsePinnedTopicInput("not-a-topic")).toBeNull();
   });
 
   it("SideRail renders built-in Pin button above theme toggle, opens left-list bottom half-screen drawer with rich avatar/title/category/tags cards, no paste-link UI, and supports reorder, unpin, and Escape/outside-click close", () => {
@@ -362,7 +344,7 @@ describe("Desktop built-in Pinned Topics persistence, SideRail popover, and App 
   it("self-heals legacy unverified pinned topics corrupted by mid-thread commenter avatars back to details.created_by OP and never picks mid-thread posts[0]", async () => {
     stubObservers();
     const savedPayloads: PinnedTopicRecord[][] = [];
-    const requestedHeaders: Array<{ url: string; headers?: Record<string, string> }> = [];
+    const discourseCalls: Array<{ op: string; params?: Record<string, unknown> }> = [];
     mockWindows("main");
     mockIPC(
       (command, args: any) => {
@@ -392,41 +374,44 @@ describe("Desktop built-in Pinned Topics persistence, SideRail popover, and App 
           savedPayloads.push(args?.topics ?? []);
           return args?.topics ?? [];
         }
-        if (command === "site_request") {
-          const url = String(args?.url || "");
-          requestedHeaders.push({ url, headers: args?.headers });
-          if (url.includes("/t/990011.json")) {
+        if (command === "discourse_call") {
+          discourseCalls.push({ op: String(args?.op || ""), params: args?.params });
+          if (args?.op === "fetch_topic_detail" && args?.params?.topicId === 990011) {
             return {
-              status: 200,
-              body: JSON.stringify({
-                id: 990011,
-                title: "【开源推广 Lindo】Linux do 安卓端！PC 端！",
-                category_id: 14,
-                tags: ["开源推广", "LINUX-DO"],
-                details: {
-                  created_by: {
-                    id: 1,
-                    username: "jedilus",
-                    name: "Lucas",
-                    avatar_template: "/user_avatar/linux.do/jedilus/{size}/777.png",
-                  },
+              id: 990011,
+              title: "【开源推广 Lindo】Linux do 安卓端！PC 端！",
+              categoryId: 14,
+              tags: ["开源推广", "LINUX-DO"],
+              createdBy: {
+                id: 1,
+                username: "jedilus",
+                name: "Lucas",
+                avatarTemplate: "/user_avatar/linux.do/jedilus/{size}/777.png",
+              },
+              // Even if post_stream only had mid-thread posts (no #1), createdBy OP must win!
+              stream: [50480],
+              posts: [
+                {
+                  id: 50480,
+                  topicId: 990011,
+                  postNumber: 480,
+                  username: "doraemon_replier",
+                  avatarTemplate: "/user_avatar/linux.do/doraemon_replier/{size}/99.png",
+                  cooked: "<p>前排支持</p>",
+                  topicOwner: false,
                 },
-                // Even if post_stream only had mid-thread posts (no #1), created_by OP must win!
-                post_stream: {
-                  stream: [50480],
-                  posts: [
-                    {
-                      id: 50480,
-                      post_number: 480,
-                      username: "doraemon_replier",
-                      avatar_template: "/user_avatar/linux.do/doraemon_replier/{size}/99.png",
-                      cooked: "<p>前排支持</p>",
-                    },
-                  ],
-                },
-              }),
+              ],
             };
           }
+          if (args?.op === "fetch_topic_feed") {
+            return { topics: [], hasMore: false };
+          }
+          if (args?.op === "fetch_site_categories") {
+            return { source: "site", canCreateTag: false, categories: [], rawRoot: { categories: [] } };
+          }
+          return {};
+        }
+        if (command === "site_request") {
           return { status: 200, body: JSON.stringify({ topic_list: { topics: [] } }) };
         }
         return {};
@@ -446,10 +431,12 @@ describe("Desktop built-in Pinned Topics persistence, SideRail popover, and App 
       await Promise.resolve();
     });
 
-    const healReq = requestedHeaders.find((r) => r.url.includes("/t/990011.json"));
+    const healReq = discourseCalls.find(
+      (r) => r.op === "fetch_topic_detail" && r.params?.topicId === 990011
+    );
     expect(healReq).toBeDefined();
-    expect(healReq!.headers?.["Discourse-Background"]).toBe("true");
-    expect(healReq!.url).not.toContain("track_visit=true");
+    expect(healReq!.params?.background).toBe(true);
+    expect(healReq!.params?.trackVisit).toBe(false);
 
     expect(savedPayloads.length).toBeGreaterThan(0);
     const latestSaved = savedPayloads.at(-1)!;

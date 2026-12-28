@@ -1,5 +1,6 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -41,21 +42,21 @@ import do_.linux.lindo.core.copy.UiErrorKind
 import do_.linux.lindo.core.copy.isAuthOrPermissionError
 import do_.linux.lindo.core.copy.isSiteVerificationError
 import do_.linux.lindo.core.copy.shouldOfferChallenge429ManualVerifyAction
-import do_.linux.lindo.core.network.ChallengeLoopNetworkEnv
+import do_.linux.lindo.core.policy.ChallengeLoopNetworkEnv
+import do_.linux.lindo.core.network.EchRoutingMode
+import do_.linux.lindo.core.network.EchRoutingPolicy
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.NetworkPolicyEngine
-import do_.linux.lindo.core.network.UserApiKeyAuthManager
+import do_.linux.lindo.core.network.decideInPlaceNetworkSwitchFromCore
+import do_.linux.lindo.core.session.UserApiKeyAuthManager
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import do_.linux.lindo.ui.components.LinDoIcons
 import do_.linux.lindo.ui.components.LocalOpenInAppWebUrl
 import do_.linux.lindo.ui.components.LocalRequestGuestLogin
-import lindo.composeapp.generated.resources.Res
-import lindo.composeapp.generated.resources.lindo_mascot_rest
-import lindo.composeapp.generated.resources.lindo_mascot_retry
-import lindo.composeapp.generated.resources.lindo_mascot_success
-import lindo.composeapp.generated.resources.lindo_mascot_waiting
-import org.jetbrains.compose.resources.painterResource
 
 val LocalLinDoAnimations = staticCompositionLocalOf { true }
+val LocalLinDoHeavyEffects = staticCompositionLocalOf { false }
 val LocalLinDoAllowProgressSpin = staticCompositionLocalOf { false }
 val LocalLinDoDarkTheme = staticCompositionLocalOf { false }
 val LocalLinDoHideMascot = staticCompositionLocalOf { false }
@@ -77,8 +78,8 @@ enum class LinDoMascotState(
 }
 
 /**
- * 零度娘统一形象组件：
- * - 加载 / 刷新状态下自带灵动的「左右摇摆」不倒翁动效（不绘制外圈转圈光弧，仅保留零度娘本体）
+ * 统一品牌状态与 Logo 环形加载组件（对齐 `lindo-ui` Logo + Orbit Loading 规范）：
+ * - 加载 / 刷新态展示当前 App Logo + 环形彗星光弧；其余态展示品牌图标；轻量/隐藏吉祥物模式降级为极简 Spinner / 语义图标。
  */
 @Composable
 fun LinDoMascot(
@@ -86,15 +87,11 @@ fun LinDoMascot(
     size: Dp = 80.dp,
     compact: Boolean = false,
     animate: Boolean = true,
-    showSpinnerRing: Boolean = false,
-    modifier: Modifier = Modifier,
-    useIconArtwork: Boolean = false
+    modifier: Modifier = Modifier
 ) {
     val hideMascot = LocalLinDoHideMascot.current
     val selectedArtwork = LocalLinDoAppIcon.current?.artwork
-    val useOfficeIconForState = selectedArtwork != null &&
-        !selectedArtwork.isMascot &&
-        !(hideMascot && selectedArtwork == LinDoIconArtwork.Official)
+    val useOfficeIconForState = selectedArtwork?.isOfficeRemix == true
     if (hideMascot && !useOfficeIconForState) {
         val palette = LocalPalette.current
         val indicatorSize = size.coerceIn(16.dp, 32.dp)
@@ -107,7 +104,8 @@ fun LinDoMascot(
             when (state) {
                 LinDoMascotState.Loading, LinDoMascotState.Refreshing -> {
                     val stroke = if (indicatorSize <= 20.dp) 2.dp else 2.4.dp
-                    val spinSpinner = animate && (LocalLinDoAnimations.current || LocalLinDoAllowProgressSpin.current)
+                    val spinSpinner = animate && !palette.isLightweight &&
+                        (LocalLinDoAnimations.current || LocalLinDoAllowProgressSpin.current)
                     if (spinSpinner) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(indicatorSize),
@@ -155,71 +153,101 @@ fun LinDoMascot(
     }
 
     val isActivelyLoading = state in setOf(LinDoMascotState.Loading, LinDoMascotState.Refreshing)
-    val moving = LocalLinDoAnimations.current && animate &&
-        (isActivelyLoading || state == LinDoMascotState.Empty)
+    val moving = !LocalPalette.current.isLightweight && LocalLinDoAnimations.current && animate && isActivelyLoading
+    val effectiveArtwork = selectedArtwork ?: LinDoIconArtwork.EmblemAuto
 
-    val transition = if (moving) rememberInfiniteTransition(label = "lingdu_motion") else null
-    val rotation = if (transition != null) {
-        transition.animateFloat(
-            initialValue = if (isActivelyLoading) -11f else -3.5f,
-            targetValue = if (isActivelyLoading) 11f else 3.5f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(if (isActivelyLoading) 480 else 1400, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "sway_rotation"
+    if (isActivelyLoading) {
+        LinDoLogoOrbitLoader(
+            artwork = effectiveArtwork,
+            size = size,
+            compact = compact,
+            animate = moving,
+            modifier = modifier
         )
-    } else rememberUpdatedState(0f)
-
-    val swayOffsetX = if (transition != null && isActivelyLoading) {
-        transition.animateFloat(
-            initialValue = -3.2f,
-            targetValue = 3.2f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(480, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "sway_offset_x"
-        )
-    } else rememberUpdatedState(0f)
-
-    val bobOffsetY = if (transition != null && isActivelyLoading) {
-        transition.animateFloat(
-            initialValue = -1.8f,
-            targetValue = 1.2f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(240, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "sway_bob_y"
-        )
-    } else rememberUpdatedState(0f)
-
-    val art = when (state) {
-        LinDoMascotState.Loading, LinDoMascotState.Refreshing -> Res.drawable.lindo_mascot_waiting
-        LinDoMascotState.NetworkError -> Res.drawable.lindo_mascot_retry
-        LinDoMascotState.Empty, LinDoMascotState.End -> Res.drawable.lindo_mascot_rest
-        LinDoMascotState.Success -> Res.drawable.lindo_mascot_success
+    } else {
+        Box(
+            modifier = modifier.size(size),
+            contentAlignment = Alignment.Center
+        ) {
+            LinDoIconArtworkImage(
+                artwork = effectiveArtwork,
+                modifier = Modifier.fillMaxSize(),
+                respectHideMascot = false
+            )
+        }
     }
+}
+
+@Composable
+private fun LinDoLogoOrbitLoader(
+    artwork: LinDoIconArtwork,
+    size: Dp,
+    compact: Boolean,
+    animate: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalPalette.current
+    val ringSize = if (compact) (size + 8.dp).coerceAtLeast(28.dp) else (size + 16.dp)
+    val logoSize = if (compact) (ringSize * 0.64f).coerceAtLeast(16.dp) else (size * 0.72f).coerceAtLeast(24.dp)
+
+    val transition = if (animate) rememberInfiniteTransition(label = "lindo_logo_orbit") else null
+    val angle = if (transition != null) {
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(tween(1350, easing = LinearEasing)),
+            label = "orbit_deg"
+        )
+    } else rememberUpdatedState(0f)
+    val sweep = if (transition != null) {
+        transition.animateFloat(
+            initialValue = 54f,
+            targetValue = 148f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(675, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "orbit_sweep"
+        )
+    } else rememberUpdatedState(92f)
+    val coreScale = if (transition != null) {
+        transition.animateFloat(
+            initialValue = 0.96f,
+            targetValue = 1.03f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1400, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "core_scale"
+        )
+    } else rememberUpdatedState(1f)
 
     Box(
-        modifier = modifier.size(size),
+        modifier = modifier.size(ringSize),
         contentAlignment = Alignment.Center
     ) {
-        val artworkModifier = Modifier.fillMaxSize().graphicsLayer {
-            rotationZ = rotation.value
-            translationX = if (compact) 0f else swayOffsetX.value * density
-            translationY = if (compact) 0f else bobOffsetY.value * density
-            transformOrigin = TransformOrigin(0.5f, 0.85f)
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val trackW = (if (compact) 1.8f else 2.0f).dp.toPx()
+            val arcW = (if (compact) 2.2f else 2.4f).dp.toPx()
+            drawCircle(color = palette.hairline, style = Stroke(width = trackW, cap = StrokeCap.Round))
+            drawArc(
+                color = palette.brandGold,
+                startAngle = angle.value - 90f,
+                sweepAngle = sweep.value,
+                useCenter = false,
+                style = Stroke(width = arcW, cap = StrokeCap.Round)
+            )
         }
-        val selected = LocalLinDoAppIcon.current?.takeUnless { it == LinDoAppIcon.Default }?.artwork
-        if (useOfficeIconForState && selectedArtwork != null) {
-            LinDoIconArtworkImage(selectedArtwork, artworkModifier, respectHideMascot = false)
-        } else if (useIconArtwork && selected != null) {
-            LinDoIconArtworkImage(selected, artworkModifier)
-        } else {
-            Image(painterResource(art), null, artworkModifier, contentScale = ContentScale.Fit)
-        }
+        LinDoIconArtworkImage(
+            artwork = artwork,
+            modifier = Modifier
+                .size(logoSize)
+                .graphicsLayer {
+                    scaleX = coreScale.value
+                    scaleY = coreScale.value
+                },
+            respectHideMascot = false
+        )
     }
 }
 
@@ -232,7 +260,7 @@ fun LinDoWaveDots(
     dotSize: Dp = 4.dp,
     modifier: Modifier = Modifier
 ) {
-    val moving = LocalLinDoAnimations.current
+    val moving = !LocalPalette.current.isLightweight && LocalLinDoAnimations.current
     val transition = if (moving) rememberInfiniteTransition(label = "wave_dots") else null
     Row(
         modifier = modifier,
@@ -271,7 +299,7 @@ fun LinDoWaveDots(
 
 /**
  * 全局统一加载组件：
- * - 默认屏幕/容器居中展示：左右摇摆的零度娘 + 外圈转圈圈光弧 + 极简文案（`加载中`）+ 跳动点点点（`•••`）；
+ * - 默认屏幕/容器居中展示：App Logo 环形轨道加载器 + 极简文案（`加载中`）+ 跳动点点点（`•••`）；
  * - `compactInline = true` 时提供紧凑行内模式（用于顶栏胶囊或底部加载条）。
  */
 @Composable
@@ -282,8 +310,7 @@ fun LinDoLoadingIndicator(
     progress: (() -> Float)? = null,
     label: String = LinDoCommonCopy.LOADING.text,
     state: LinDoMascotState = LinDoMascotState.Loading,
-    compactInline: Boolean = false,
-    useIconArtwork: Boolean = false
+    compactInline: Boolean = false
 ) {
     val cleanLabel = remember(label) {
         val stripped = label
@@ -314,7 +341,7 @@ fun LinDoLoadingIndicator(
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            LinDoMascot(state = state, compact = true, size = 24.dp, animate = true, useIconArtwork = useIconArtwork)
+            LinDoMascot(state = state, compact = true, size = 24.dp, animate = true)
             Spacer(Modifier.width(7.dp))
             Text(cleanLabel, fontSize = 12.sp, lineHeight = 16.sp, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.width(4.dp))
@@ -343,9 +370,7 @@ fun LinDoLoadingIndicator(
                     state = state,
                     compact = false,
                     size = 56.dp,
-                    animate = true,
-                    showSpinnerRing = false,
-                    useIconArtwork = useIconArtwork
+                    animate = true
                 )
                 Spacer(Modifier.height(10.dp))
                 Row(
@@ -495,7 +520,6 @@ fun LinDoStatePanel(
     onRetry: (() -> Unit)? = null,
     actionLabel: String = if (state == LinDoMascotState.NetworkError) LinDoCommonCopy.RETRY.text else LinDoCommonCopy.REFRESH.text,
     modifier: Modifier = Modifier,
-    useIconArtwork: Boolean = false,
     iconOverride: ImageVector? = null,
     showActionIcon: Boolean = true,
     emphasizeAction: Boolean = false,
@@ -508,8 +532,7 @@ fun LinDoStatePanel(
         LinDoLoadingIndicator(
             modifier = modifier,
             label = title,
-            state = state,
-            useIconArtwork = useIconArtwork
+            state = state
         )
         return
     }
@@ -562,7 +585,7 @@ fun LinDoStatePanel(
     val resolvedActionLabel = when {
         resolvedAction == null -> null
         offerDualVerifyAndRetry -> LinDoCommonCopy.GO_VERIFY.text
-        isSiteVerify && actionLabel == LinDoCommonCopy.RETRY.text -> LinDoCommonCopy.OPEN_WEB_VERIFY.text
+        isSiteVerify -> LinDoCommonCopy.OPEN_WEB_VERIFY.text
         isGuestLoginNeeded && actionLabel == LinDoCommonCopy.RETRY.text -> LinDoCommonCopy.GO_LOGIN.text
         else -> actionLabel
     }
@@ -572,9 +595,18 @@ fun LinDoStatePanel(
         showActionIcon && !isPermissionOrAuth && !isSiteVerify -> LinDoIcons.Refresh
         else -> null
     }
-    val offerRefreshAlongsideVerify = (offerDualVerifyAndRetry || isSiteVerify) && onRetry != null
-    val effectiveSecondaryLabel = if (offerRefreshAlongsideVerify && secondaryActionLabel == null) actionLabel else secondaryActionLabel
-    val effectiveSecondaryIcon = if (offerRefreshAlongsideVerify && secondaryActionLabel == null && showActionIcon) LinDoIcons.Refresh else null
+    val offerRefreshAlongsideVerify = (offerDualVerifyAndRetry || isSiteVerify) && onRetry != null && onRetry !== resolvedAction
+    val fallbackSecondaryLabel = if (
+        actionLabel == resolvedActionLabel ||
+        actionLabel == LinDoCommonCopy.OPEN_WEB_VERIFY.text ||
+        actionLabel == LinDoCommonCopy.GO_VERIFY.text
+    ) {
+        LinDoCommonCopy.RETRY.text
+    } else {
+        actionLabel
+    }
+    val effectiveSecondaryLabel = if (offerRefreshAlongsideVerify && secondaryActionLabel == null) fallbackSecondaryLabel else secondaryActionLabel
+    val effectiveSecondaryIcon = if (offerRefreshAlongsideVerify && secondaryActionLabel == null) LinDoIcons.Refresh else null
     val effectiveSecondaryAction: (() -> Unit)? = if (offerRefreshAlongsideVerify && secondaryActionLabel == null) onRetry else onSecondaryAction
     Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         LinDoStatusNotice(
@@ -590,6 +622,182 @@ fun LinDoStatePanel(
             emphasizeSecondaryAction = false,
             onSecondaryAction = effectiveSecondaryAction
         )
+        if (state == LinDoMascotState.NetworkError && onRetry != null && !isPermissionOrAuth && !isSiteVerify) {
+            InPlaceNetworkSwitchStrip(
+                errorMessage = displayMessage,
+                isCfChallenge = offerDualVerifyAndRetry,
+                compact = false,
+                onRetry = onRetry,
+                modifier = Modifier.padding(top = 10.dp)
+            )
+        }
+    }
+}
+
+/**
+ * LD-186: Reusable in-place quick network mode switcher (lindo-ui StatusBanner neutral amber spec)
+ * backed 100% by Rust Core `ug_decide_in_place_network_switch`.
+ */
+@Composable
+fun InPlaceNetworkSwitchStrip(
+    errorMessage: String,
+    isCfChallenge: Boolean = false,
+    compact: Boolean = false,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val snap = EchRoutingPolicy.snapshot
+    if (!snap.supported) return
+    val currentMode = EchRoutingPolicy.mode
+    val rateLimitDeadline by LinuxDoRepository.serverRateLimitUntilMs.collectAsState()
+    val remainSecs = ((rateLimitDeadline - System.currentTimeMillis()).coerceAtLeast(0L) + 999L) / 1000L
+    val decision = remember(errorMessage, isCfChallenge, currentMode, snap.vpnActive, snap.upstreamFakeIpDetected, snap.vpnLockdownYielded, remainSecs) {
+        decideInPlaceNetworkSwitchFromCore(
+            isBackground = false,
+            isOffline = false,
+            httpStatus = if (remainSecs > 0L) 429 else 0,
+            retryAfterSecs = remainSecs,
+            isCfChallenge = isCfChallenge,
+            errorText = errorMessage,
+            echSupported = snap.supported,
+            echMode = currentMode,
+            proxyOrVpnActive = snap.vpnActive || snap.upstreamFakeIpDetected,
+            vpnYielded = snap.vpnLockdownYielded
+        )
+    }
+    if (!decision.show) return
+    val palette = LocalPalette.current
+    val scope = rememberCoroutineScope()
+    var switching by remember { mutableStateOf(false) }
+    val amberAccent = Color(0xFFD97706)
+    val bannerBg = palette.subtleSurface
+    val bannerBorder = amberAccent.copy(alpha = 0.36f)
+    val tonalBg = amberAccent.copy(alpha = 0.14f)
+    val shortLabel: (EchRoutingMode) -> String = { m ->
+        when (m) {
+            EchRoutingMode.FORCE_DIRECT -> "内置直连"
+            EchRoutingMode.SMART_AUTO -> "代理优先"
+            EchRoutingMode.SYSTEM_DEFAULT -> "跟随系统"
+        }
+    }
+    fun switchAndRetry(target: EchRoutingMode) {
+        if (switching) return
+        switching = true
+        scope.launch {
+            try {
+                if (EchRoutingPolicy.mode != target) {
+                    EchRoutingPolicy.selectMode(target)
+                    delay(220L)
+                }
+                onRetry()
+            } finally {
+                switching = false
+            }
+        }
+    }
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .widthIn(max = 400.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(bannerBg)
+            .border(0.5.dp, bannerBorder, RoundedCornerShape(10.dp))
+            .padding(horizontal = if (compact) 10.dp else 12.dp, vertical = if (compact) 8.dp else 10.dp)
+            .testTag("in_place_network_switch_strip"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            Icon(
+                imageVector = LinDoIcons.WifiSpeed,
+                contentDescription = null,
+                modifier = Modifier.size(15.dp).padding(top = 1.dp),
+                tint = amberAccent
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = decision.title,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.inkPrimary
+                )
+                if (decision.subtitle.isNotBlank()) {
+                    Text(
+                        text = decision.subtitle,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                        color = palette.inkSecondary
+                    )
+                }
+            }
+        }
+        val rec = decision.recommendedMode
+        if (rec != null && rec != currentMode) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
+                Surface(
+                    onClick = { switchAndRetry(rec) },
+                    enabled = !switching,
+                    shape = RoundedCornerShape(6.dp),
+                    color = tonalBg,
+                    border = androidx.compose.foundation.BorderStroke(0.5.dp, amberAccent.copy(alpha = 0.4f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = LinDoIcons.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(12.dp),
+                            tint = palette.inkPrimary
+                        )
+                        Text(
+                            text = if (switching) "正在切换并重试…" else decision.primaryActionLabel,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.inkPrimary
+                        )
+                    }
+                }
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(6.dp))
+                .background(palette.cardSurface.copy(alpha = 0.65f))
+                .border(0.5.dp, palette.hairline, RoundedCornerShape(6.dp))
+                .padding(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            decision.availableModes.forEach { modeOption ->
+                val active = modeOption == currentMode
+                Surface(
+                    onClick = { switchAndRetry(modeOption) },
+                    enabled = !switching,
+                    shape = RoundedCornerShape(5.dp),
+                    color = if (active) palette.cardSurface else Color.Transparent,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier.padding(vertical = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = shortLabel(modeOption),
+                            fontSize = 11.5.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (active) palette.inkPrimary else palette.inkSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -625,13 +833,19 @@ fun LinDoEmptyState(
 }
 
 @Composable
-fun LinDoFeedbackRow(message: String, state: LinDoMascotState, modifier: Modifier = Modifier) {
+fun LinDoFeedbackRow(
+    message: String,
+    state: LinDoMascotState,
+    modifier: Modifier = Modifier,
+    onVerifyClick: (() -> Unit)? = null,
+    verifyActionTestTag: String? = null
+) {
     val palette = LocalPalette.current
     val secondaryText = palette.inkSecondary
     val openWeb = LocalOpenInAppWebUrl.current
     val hasActiveCountdown = rememberHasActiveRateLimitCountdown()
     val showSiteVerifyAction = state == LinDoMascotState.NetworkError &&
-        openWeb != null &&
+        (onVerifyClick != null || openWeb != null) &&
         (message.isSiteVerificationError() || shouldOfferChallenge429ManualVerifyAction(
             message = message,
             hasActiveRateLimitCountdown = hasActiveCountdown
@@ -657,9 +871,20 @@ fun LinDoFeedbackRow(message: String, state: LinDoMascotState, modifier: Modifie
         )
         if (showSiteVerifyAction) {
             TextButton(
-                onClick = { openWeb?.invoke("https://linux.do/") },
+                onClick = {
+                    if (onVerifyClick != null) {
+                        onVerifyClick()
+                    } else {
+                        openWeb?.invoke("https://linux.do/")
+                    }
+                },
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                modifier = Modifier.heightIn(min = 28.dp)
+                modifier = Modifier
+                    .heightIn(min = 28.dp)
+                    .then(
+                        if (!verifyActionTestTag.isNullOrBlank()) Modifier.testTag(verifyActionTestTag)
+                        else Modifier
+                    )
             ) {
                 Text(
                     text = LinDoCommonCopy.GO_VERIFY.text,
@@ -778,6 +1003,7 @@ fun LinDoLoadFailure(
         (errorKind == UiErrorKind.GUEST_LOGIN_REQUIRED || (!isAuthorized && message.isAuthOrPermissionError()))
     val highlightAction = isSiteVerify || isGuestLogin
     val actionColor = if (highlightAction) palette.activeChipText else secondaryText
+    Column(modifier = Modifier.fillMaxWidth()) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -845,5 +1071,15 @@ fun LinDoLoadFailure(
                 softWrap = false
             )
         }
+    }
+    if (!isGuestLogin && !isSiteVerify) {
+        InPlaceNetworkSwitchStrip(
+            errorMessage = message,
+            isCfChallenge = offerDualVerifyAndRetry,
+            compact = true,
+            onRetry = onRetry,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+        )
+    }
     }
 }

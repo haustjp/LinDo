@@ -56,10 +56,16 @@ class LinDoApplication : Application() {
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW &&
             level != ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
         ) {
+            runCatching {
+                coil3.SingletonImageLoader.get(this).memoryCache?.clear()
+            }
+            runCatching {
+                do_.linux.lindo.core.render.DiscourseAstParser.clearCache()
+            }
             LinDoDiagnosticLogger.warn(
                 DiagnosticCategory.SYSTEM,
                 "Memory",
-                "Android onTrimMemory(level=$level) · ${formatMemorySnapshot()}"
+                "Android onTrimMemory(level=$level) cleared memory caches · ${formatMemorySnapshot()}"
             )
         }
     }

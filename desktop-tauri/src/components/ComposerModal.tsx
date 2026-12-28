@@ -9,48 +9,31 @@ import { useImeSearchInput } from "../lib/imeSearch";
 import { setModalMotionPaused } from "../lib/scrollActivity";
 import {
   LinDoIcons,
-  resolveOfficialCategoryVisual,
-  resolveOfficialTagVisual,
 } from "./LinDoIcons";
 import type {
-  CategoryMeta,
   CloudDraftItem,
-  ComposerLaunchRequest,
   CustomEmojiItem,
   LocalDraftRecord,
   MentionUserCandidate,
-  PostItemModel,
   TagChoiceOption,
   TagChoiceResult,
-  UserProfile,
 } from "../lib/types";
+import { type CommunitySearchHit, fetchCategoryAllowedTags, recordForumTemplateUse, fetchRecentTopicsForLinkPicker, searchTopicsForLinkPicker, searchUsersForMention } from "../lib/search/api";
 import {
-  type CommunitySearchHit,
+  clearCloudDraftDiscardTombstone,
   deleteCloudDraft,
-  deleteLocalDraftInRust,
-  fetchCategoryAllowedTags,
-  fetchPostRawMarkdown,
-  recordForumTemplateUse,
-  fetchRecentTopicsForLinkPicker,
   fetchSingleCloudDraft,
-  fetchSiteCustomEmojis,
-  fetchTopicDetail,
-  getCachedTopicDetail,
-  hasViewerParticipatedInTopic,
-  isLotteryTopicTags,
-  lookupUploadShortUrls,
-  publishReply,
-  publishTopic,
+  isCloudDraftSuppressedByDiscard,
+  markCloudDraftDiscarded,
   saveCloudDraft,
-  saveLocalDraftInRust,
-  searchTopicsForLinkPicker,
-  searchUsersForMention,
-  SiteError,
-  updateExistingPost,
-  updateTopicMetadata,
-  uploadMediaToSite,
-  cancelSiteUploadInRust,
-} from "../lib/api";
+  updateCloudDraftDiscardedSeq,
+} from "../lib/drafts/api";
+import { deleteLocalDraftInRust, lookupUploadShortUrls, saveLocalDraftInRust, uploadMediaToSite, cancelSiteUploadInRust } from "../lib/bootstrap";
+import { fetchPostRawMarkdown, publishReply, publishTopic, updateExistingPost, updateTopicMetadata } from "../lib/posts/api";
+import { fetchSiteCustomEmojis, fetchTopicDetail } from "../lib/topics/api";
+import { getCachedTopicDetail } from "../lib/cache/topicDetailCache";
+import { hasViewerParticipatedInTopic, isLotteryTopicTags } from "../lib/mappers/discourseMappers";
+import { SiteError } from "../lib/session/desktopSessionContext";
 import { forumRecoveryAction } from "../lib/verificationStatus";
 import {
   buildUploadPlaceholder,
@@ -66,1248 +49,14 @@ import {
 } from "../lib/composerMedia";
 import { optimizePanguSpacing, prepareCookedHtml } from "../lib/cooked";
 import { renderDiscourseMarkdownPreview } from "../lib/markdownPreview";
-import { getCachedUploadShortUrl, observeCookedForumImages, useForumImageSrc } from "../lib/forumMedia";
-import { observeCookedRichContent } from "../lib/richDecorators";
-import { formatCompactCount, resolveCategoryVisual, resolveForumAssetUrl } from "../lib/palette";
-import { AvatarWithFlair, ConfirmDialog, isValidSearchQuery } from "./SecondaryScreens";
-
-interface ComposerModalProps {
-  request: ComposerLaunchRequest;
-  categories: CategoryMeta[];
-  currentUser?: UserProfile | null;
-  savedDraft?: LocalDraftRecord;
-  localDraftKey?: string;
-  presentation?: "modal" | "drawer";
-  onTogglePresentation?: () => void;
-  appendQuote?: { text: string; nonce: number } | null;
-  exitGuardRef?: React.MutableRefObject<((proceed: () => void) => void) | null>;
-  onClose: () => void;
-  onTopicEdited: (topicId: number, changes: { title?: string; categoryId?: number; tags?: string[] }) => void;
-  onPublished: (result: {
-    topicId?: number;
-    post?: PostItemModel | null;
-    pendingReview?: boolean;
-  }) => void;
-  lastVerifiedAtMs?: number | null;
-  onTriggerVerify: () => void;
-}
-
-function normalizeDraftText(text: string): string {
-  return (text || "").replace(/\r\n?/g, "\n").trim();
-}
-
-function normalizeDraftTagsKey(tags: string[]): string {
-  return [...tags]
-    .map((t) => t.trim().toLowerCase())
-    .filter(Boolean)
-    .sort()
-    .join(",");
-}
-
-function matchesCloudDraft(remote: CloudDraftItem, request: ComposerLaunchRequest, value: Pick<LocalDraftRecord, "raw" | "title" | "tags" | "categoryId">) {
-  if (remote.action !== request.action || normalizeDraftText(value.raw) !== normalizeDraftText(remote.raw)) return false;
-  if (request.action === "REPLY") return (remote.replyToPostNumber ?? null) === (request.replyToPostNumber ?? null);
-  return normalizeDraftText(value.title) === normalizeDraftText(remote.title) &&
-    (remote.categoryId == null || remote.categoryId <= 0 || remote.categoryId === value.categoryId) &&
-    normalizeDraftTagsKey(remote.tags) === normalizeDraftTagsKey(value.tags);
-}
-
-const DEFAULT_SHEET_HEIGHT_RATIO = 0.76;
-const MIN_SHEET_HEIGHT_RATIO = 0.45;
-const MAX_SHEET_HEIGHT_RATIO = 0.94;
-const SHEET_HEIGHT_STORAGE_KEY = "lindo_composer_sheet_ratio";
-const COMPOSER_VIEW_MODE_STORAGE_KEY = "lindo_composer_view_mode";
-const RECENT_MENTIONS_STORAGE_KEY = "lindo.recent_mentions.v1";
-
-function loadRecentMentionCandidates(): MentionUserCandidate[] {
-  try {
-    if (typeof localStorage === "undefined") return [];
-    const raw = localStorage.getItem(RECENT_MENTIONS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter((u): u is MentionUserCandidate => Boolean(u && typeof u.username === "string" && u.username.trim()))
-      .slice(0, 8);
-  } catch {
-    return [];
-  }
-}
-
-function rememberRecentMentionCandidate(user: MentionUserCandidate): void {
-  if (!user.username.trim()) return;
-  try {
-    if (typeof localStorage === "undefined") return;
-    const prev = loadRecentMentionCandidates().filter(
-      (u) => u.username.toLowerCase() !== user.username.toLowerCase()
-    );
-    const next = [
-      {
-        username: user.username,
-        name: user.name,
-        avatarTemplate: user.avatarTemplate || "",
-        isGroup: Boolean(user.isGroup),
-      },
-      ...prev,
-    ].slice(0, 8);
-    localStorage.setItem(RECENT_MENTIONS_STORAGE_KEY, JSON.stringify(next));
-  } catch {
-    // ignore storage quota errors
-  }
-}
-
-const QUICK_EMOJIS = [
-  "😀", "😂", "🤣", "😊", "😍", "🤔", "😎", "🥳",
-  "👍", "👏", "🙏", "🎉", "🔥", "❤️", "🚀", "💯",
-  "😭", "😅", "🫡", "🤝", "✨", "💡", "⚠️", "✅",
-  "🎉", "🙌", "💪", "🎯", "🧠", "⚡", "🐳", "🐧",
-];
-
-const SITE_SHORTCODE_EMOJIS: Array<{ code: string; label: string }> = [
-  { code: ":tieba_087:", label: "滑稽赞" },
-  { code: ":distorted_face:", label: "融化" },
-  { code: ":tada:", label: "庆祝" },
-  { code: ":rocket:", label: "火箭" },
-  { code: ":fire:", label: "火热" },
-  { code: ":eyes:", label: "围观" },
-  { code: ":thinking:", label: "思考" },
-  { code: ":saluting_face:", label: "致敬" },
-  { code: ":partying_face:", label: "撒花" },
-  { code: ":100:", label: "满分" },
-  { code: ":heart:", label: "爱心" },
-  { code: ":pray:", label: "感谢" },
-];
-
-export const COMPOSER_CODE_LANGUAGES = [
-  "bash",
-  "python",
-  "typescript",
-  "javascript",
-  "rust",
-  "kotlin",
-  "java",
-  "go",
-  "cpp",
-  "sql",
-  "json",
-  "yaml",
-  "html",
-  "css",
-  "dockerfile",
-  "diff",
-] as const;
-
-export const COMPOSER_CALLOUT_KINDS: Array<{
-  kind: "note" | "tip" | "info" | "warning" | "danger";
-  label: string;
-  color: string;
-}> = [
-  { kind: "note", label: "笔记", color: "#3B82F6" },
-  { kind: "tip", label: "技巧", color: "#10B981" },
-  { kind: "info", label: "信息", color: "#0EA5E9" },
-  { kind: "warning", label: "警告", color: "#F59E0B" },
-  { kind: "danger", label: "危险", color: "#EF4444" },
-];
-
-export function buildMarkdownTableSnippet(rows: number, cols: number): string {
-  const safeCols = Math.max(2, Math.min(6, cols));
-  const safeRows = Math.max(2, Math.min(8, rows));
-  const headers = Array.from({ length: safeCols }, (_, i) => `列 ${i + 1}`);
-  const sep = Array.from({ length: safeCols }, () => "---");
-  const bodyLines = Array.from({ length: safeRows - 1 }, (_, r) =>
-    `| ${Array.from({ length: safeCols }, (_c, c) => `行${r + 1}列${c + 1}`).join(" | ")} |`
-  );
-  return `| ${headers.join(" | ")} |\n| ${sep.join(" | ")} |\n${bodyLines.join("\n")}`;
-}
-
-export function buildDiscoursePollSnippet(params: {
-  type: "regular" | "multiple" | "number";
-  results: "always" | "on_vote" | "on_close";
-  publicVoters: boolean;
-  options: string[];
-  min?: number;
-  max?: number;
-}): string {
-  const attrs: string[] = [
-    `type=${params.type}`,
-    `results=${params.results}`,
-    `public=${params.publicVoters ? "true" : "false"}`,
-    "chartType=bar",
-  ];
-  if (params.type === "multiple") {
-    const cleanOpts = params.options.map((o) => o.trim()).filter(Boolean);
-    const minVal = Math.max(1, params.min ?? 1);
-    const maxVal = Math.max(minVal, Math.min(cleanOpts.length || 2, params.max ?? Math.max(2, cleanOpts.length)));
-    attrs.push(`min=${minVal}`, `max=${maxVal}`);
-  } else if (params.type === "number") {
-    const minVal = params.min ?? 1;
-    const maxVal = Math.max(minVal + 1, params.max ?? 10);
-    attrs.push(`min=${minVal}`, `max=${maxVal}`, "step=1");
-  }
-  const openTag = `[poll ${attrs.join(" ")}]`;
-  if (params.type === "number") {
-    return `${openTag}\n[/poll]`;
-  }
-  const lines = params.options
-    .map((o) => o.trim())
-    .filter(Boolean)
-    .map((o) => `* ${o}`);
-  const finalLines = lines.length >= 2 ? lines : ["* 选项一", "* 选项二"];
-  return `${openTag}\n${finalLines.join("\n")}\n[/poll]`;
-}
-
-const MIN_TITLE_LEN = 5;
-const MIN_BODY_LEN = 5;
-const MAX_TAGS = 5;
-export const COMPOSER_PREVIEW_DEBOUNCE_MS = 240;
-export const COMPOSER_LOCAL_DRAFT_DEBOUNCE_MS = 450;
-export const COMPOSER_UPLOAD_LOOKUP_SETTLE_MS = 100;
-export const INLINE_TRIGGER_LOOKBACK_CHARS = 64;
-
-export function computeComposerPreviewDebounceMs(textLength: number): number {
-  if (textLength > 10_000) return 440;
-  if (textLength > 2_500) return 340;
-  return COMPOSER_PREVIEW_DEBOUNCE_MS;
-}
-
-const RE_WHITESPACE_CHAR = /\s/;
-const RE_MENTION_PREV_BLOCK = /[A-Za-z0-9._%+-@＠]/;
-const RE_MENTION_TERMINATOR = /[\s@＠,，。！？!?；;：:、()（）【】[\]「」『』"'<>`]/;
-const RE_EMOJI_PREV_ALLOW = /[\s(（【]/;
-const RE_EMOJI_QUERY = /^[a-z0-9_+-]{2,20}$/i;
-
-function isTrimWhitespace(ch: string, code: number): boolean {
-  if (code <= 32) return code === 32 || code === 9 || code === 10 || code === 13 || code === 11 || code === 12;
-  if (code < 160) return false;
-  return RE_WHITESPACE_CHAR.test(ch);
-}
-
-/** Zero-allocation code-point count over trimmed text (matches `Array.from(text.trim()).length`). */
-export function countTrimmedCodePoints(text: string): number {
-  let start = 0;
-  let end = text.length;
-  while (start < end && isTrimWhitespace(text[start], text.charCodeAt(start))) start += 1;
-  while (end > start && isTrimWhitespace(text[end - 1], text.charCodeAt(end - 1))) end -= 1;
-  let count = 0;
-  for (let i = start; i < end; i += 1) {
-    const code = text.charCodeAt(i);
-    if (code >= 0xd800 && code <= 0xdbff && i + 1 < end) {
-      const next = text.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) i += 1;
-    }
-    count += 1;
-  }
-  return count;
-}
-
-/** O(minCount) trimmed remaining code-point check; stops scanning as soon as `minCount` is reached. */
-export function remainingTrimmedCodePoints(text: string, minCount: number): number {
-  let start = 0;
-  let end = text.length;
-  while (start < end && isTrimWhitespace(text[start], text.charCodeAt(start))) start += 1;
-  while (end > start && isTrimWhitespace(text[end - 1], text.charCodeAt(end - 1))) end -= 1;
-  if (start === end) return minCount;
-  // Fast path: every UTF-16 code point takes at most 2 code units
-  if (end - start >= minCount * 2) return 0;
-  let count = 0;
-  for (let i = start; i < end && count < minCount; i += 1) {
-    const code = text.charCodeAt(i);
-    if (code >= 0xd800 && code <= 0xdbff && i + 1 < end) {
-      const next = text.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) i += 1;
-    }
-    count += 1;
-  }
-  return Math.max(0, minCount - count);
-}
-
-export type InlineTriggerMatch =
-  | { kind: "MENTION"; query: string; startIdx: number; endIdx: number }
-  | { kind: "EMOJI"; query: string; startIdx: number; endIdx: number }
-  | null;
-
-/**
- * O(1) bounded-window trigger detector for inline `@mention` and `:emoji:` suggestions.
- * Slices at most `INLINE_TRIGGER_LOOKBACK_CHARS` before the caret and short-circuits immediately
- * when no trigger glyph (`@`, `＠`, `:`) exists near the cursor.
- */
-export function detectInlineComposerTrigger(val: string, caret: number): InlineTriggerMatch {
-  const safeCaret = Math.max(0, Math.min(caret, val.length));
-  if (safeCaret === 0) return null;
-  const windowStart = Math.max(0, safeCaret - INLINE_TRIGGER_LOOKBACK_CHARS);
-  const tail = val.slice(windowStart, safeCaret);
-
-  const lastAt = Math.max(tail.lastIndexOf("@"), tail.lastIndexOf("＠"));
-  if (lastAt >= 0 && tail.length - lastAt <= 25) {
-    const boundaryOk =
-      (lastAt === 0 && windowStart === 0) ||
-      (lastAt > 0 && !RE_MENTION_PREV_BLOCK.test(tail[lastAt - 1]));
-    if (boundaryOk) {
-      const query = tail.slice(lastAt + 1);
-      if (!RE_MENTION_TERMINATOR.test(query)) {
-        return {
-          kind: "MENTION",
-          query,
-          startIdx: windowStart + lastAt,
-          endIdx: safeCaret,
-        };
-      }
-    }
-  }
-
-  const lastColon = tail.lastIndexOf(":");
-  if (lastColon >= 0) {
-    const qLen = tail.length - lastColon - 1;
-    if (qLen >= 2 && qLen <= 20) {
-      const boundaryOk =
-        (lastColon === 0 && windowStart === 0) ||
-        (lastColon > 0 && RE_EMOJI_PREV_ALLOW.test(tail[lastColon - 1]));
-      if (boundaryOk) {
-        const q = tail.slice(lastColon + 1);
-        if (RE_EMOJI_QUERY.test(q)) {
-          return {
-            kind: "EMOJI",
-            query: q.toLowerCase(),
-            startIdx: windowStart + lastColon,
-            endIdx: safeCaret,
-          };
-        }
-      }
-    }
-  }
-
-  return null;
-}
-
-const PREVIEW_NODE_SIG_SYMBOL = Symbol.for("lindo.previewNodeSig");
-
-function getStoredPreviewSignature(node: Node): string | undefined {
-  return (node as unknown as Record<symbol, string | undefined>)[PREVIEW_NODE_SIG_SYMBOL];
-}
-
-function setStoredPreviewSignature(node: Node, sig: string): void {
-  (node as unknown as Record<symbol, string | undefined>)[PREVIEW_NODE_SIG_SYMBOL] = sig;
-}
-
-export function transferPreviewNodeSignature(from: Node, to: Node): void {
-  const sig = getStoredPreviewSignature(from);
-  if (sig !== undefined) {
-    setStoredPreviewSignature(to, sig);
-  }
-}
-
-function getPreviewNodeHtmlSignature(node: Node): string {
-  if (node.nodeType === Node.ELEMENT_NODE) {
-    return (node as Element).outerHTML;
-  }
-  return `#text:${node.nodeValue ?? ""}`;
-}
-
-/**
- * Incrementally reconciles top-level children of the `.lindo-cooked` preview root using prefix/suffix
- * matching keyed by pre-decorated HTML signatures. Untouched paragraphs, decoded `<img>` elements,
- * highlighted `<pre><code>` blocks, KaTeX math, and Mermaid diagrams stay mounted with zero flicker.
- */
-export function reconcileCookedPreviewChildren(container: HTMLElement, nextHtml: string): void {
-  const tpl = document.createElement("template");
-  tpl.innerHTML = nextHtml;
-  const nextNodes = Array.from(tpl.content.childNodes);
-  const nextSigs = nextNodes.map(getPreviewNodeHtmlSignature);
-
-  const curNodes = Array.from(container.childNodes);
-  const curSigs = curNodes.map((n) => getStoredPreviewSignature(n) ?? getPreviewNodeHtmlSignature(n));
-
-  if (curNodes.length === nextNodes.length && curSigs.every((sig, i) => sig === nextSigs[i])) {
-    return;
-  }
-
-  let prefix = 0;
-  const minLen = Math.min(curNodes.length, nextNodes.length);
-  while (prefix < minLen && curSigs[prefix] === nextSigs[prefix]) {
-    prefix += 1;
-  }
-
-  let curEnd = curNodes.length - 1;
-  let nextEnd = nextNodes.length - 1;
-  while (curEnd >= prefix && nextEnd >= prefix && curSigs[curEnd] === nextSigs[nextEnd]) {
-    curEnd -= 1;
-    nextEnd -= 1;
-  }
-
-  for (let i = curEnd; i >= prefix; i -= 1) {
-    container.removeChild(curNodes[i]);
-  }
-
-  const anchor = curEnd + 1 < curNodes.length ? curNodes[curEnd + 1] : null;
-  const frag = document.createDocumentFragment();
-  for (let i = prefix; i <= nextEnd; i += 1) {
-    const node = nextNodes[i];
-    setStoredPreviewSignature(node, nextSigs[i]);
-    frag.appendChild(node);
-  }
-  container.insertBefore(frag, anchor);
-}
-
-const ComposerPreviewPane = React.memo<{
-  previewHtml: string;
-  viewMode: "SPLIT" | "PREVIEW";
-  isDrawer: boolean;
-  containerRef: React.RefObject<HTMLDivElement | null>;
-}>(function ComposerPreviewPane({ previewHtml, viewMode, isDrawer, containerRef }) {
-  const cookedRef = useRef<HTMLDivElement | null>(null);
-
-  useLayoutEffect(() => {
-    const cookedEl = cookedRef.current;
-    if (!cookedEl || !previewHtml) return;
-    reconcileCookedPreviewChildren(cookedEl, previewHtml);
-  }, [previewHtml]);
-
-  useEffect(() => {
-    if (!previewHtml) return;
-    const cleanupImgs = observeCookedForumImages(containerRef.current);
-    const cleanupRich = observeCookedRichContent(containerRef.current);
-    return () => {
-      cleanupImgs();
-      cleanupRich();
-    };
-  }, [previewHtml, containerRef]);
-
-  return (
-    <div
-      ref={containerRef}
-      onClick={(e) => {
-        const target = e.target as HTMLElement;
-        const spoiled = target.closest<HTMLElement>(".spoiled");
-        if (spoiled) {
-          spoiled.classList.toggle("revealed");
-          return;
-        }
-        if (target.closest("a")) {
-          e.preventDefault();
-        }
-      }}
-      className={`lindo-scroll h-full ${
-        viewMode === "SPLIT" ? "w-1/2" : "w-full"
-      } ${isDrawer ? "px-4 py-3 pb-10" : "px-6 py-5 pb-20"}`}
-      style={
-        viewMode === "SPLIT"
-          ? {
-              backgroundColor: "color-mix(in srgb, var(--subtle-surface) 38%, transparent)",
-              contain: "layout style paint",
-            }
-          : { contain: "layout style paint" }
-      }
-    >
-      {previewHtml ? (
-        <div ref={cookedRef} className="lindo-cooked" />
-      ) : (
-        <p className="text-[13px]" style={{ color: "var(--ink-tertiary)" }}>
-          {viewMode === "SPLIT"
-            ? "右侧将实时渲染 Markdown 预览..."
-            : "暂无内容可预览"}
-        </p>
-      )}
-    </div>
-  );
-});
-
-const COMPOSER_VIEW_MODES = [
-  { key: "SOURCE", label: "编辑", icon: LinDoIcons.Edit },
-  { key: "SPLIT", label: "分栏", icon: LinDoIcons.ColumnsSplit },
-  { key: "PREVIEW", label: "预览", icon: LinDoIcons.Eye },
-] as const;
-
-type ComposerPickerKind =
-  | "NONE"
-  | "CATEGORY"
-  | "TAG"
-  | "EMOJI"
-  | "MENTION"
-  | "LINK"
-  | "HEADING"
-  | "CODE"
-  | "CALLOUT"
-  | "TABLE"
-  | "POLL"
-  | "MORE"
-  | "FORUM_TEMPLATE"
-  | "FORUM_DATE";
-
-const ComposerHeader = React.memo<{
-  isDrawer: boolean;
-  headerTitle: string;
-  drawerSubtitle: string;
-  thumbnail?: string;
-  showDrawerAvatar: boolean;
-  effectiveReplyUsername: string;
-  effectiveAvatarTemplate: string;
-  effectiveAnimatedAvatar: string | null;
-  viewMode: "SOURCE" | "SPLIT" | "PREVIEW";
-  sheetHeightRatio: number;
-  submitting: boolean;
-  publishDisabled: boolean;
-  publishTitle: string;
-  publishAriaBusy: boolean;
-  actionLabel: string;
-  requestAction: ComposerLaunchRequest["action"];
-  onCloseClick: () => void;
-  onSelectViewMode: (mode: "SOURCE" | "SPLIT" | "PREVIEW") => void;
-  onToggleSheetExpanded: () => void;
-  onTogglePresentation?: () => void;
-  onPublishClick: () => void;
-}>(function ComposerHeader({
-  isDrawer,
-  headerTitle,
-  drawerSubtitle,
-  thumbnail,
-  showDrawerAvatar,
-  effectiveReplyUsername,
-  effectiveAvatarTemplate,
-  effectiveAnimatedAvatar,
-  viewMode,
-  sheetHeightRatio,
-  submitting,
-  publishDisabled,
-  publishTitle,
-  publishAriaBusy,
-  actionLabel,
-  requestAction,
-  onCloseClick,
-  onSelectViewMode,
-  onToggleSheetExpanded,
-  onTogglePresentation,
-  onPublishClick,
-}) {
-  return (
-    <header
-      className={`flex shrink-0 items-center justify-between gap-3 ${
-        isDrawer ? "lindo-hairline-b h-[44px] px-4" : "h-[50px] px-5"
-      }`}
-    >
-      <div className="flex min-w-0 items-center gap-2">
-        {!isDrawer && (
-          <button
-            type="button"
-            onClick={onCloseClick}
-            disabled={submitting}
-            title="关闭"
-            className="lindo-interactive flex h-7 w-7 shrink-0 items-center justify-center rounded-full"
-            style={{ color: "var(--ink-secondary)" }}
-          >
-            <LinDoIcons.Close size={16} />
-          </button>
-        )}
-        {showDrawerAvatar && (
-          <AvatarWithFlair
-            username={effectiveReplyUsername}
-            avatarTemplate={effectiveAvatarTemplate}
-            animatedAvatar={effectiveAnimatedAvatar}
-            sizePx={18}
-            className="shrink-0"
-          />
-        )}
-        <span
-          className={`truncate font-semibold ${isDrawer ? "text-[14px]" : "text-[15px]"}`}
-          style={{ color: "var(--ink-primary)" }}
-        >
-          {headerTitle}
-        </span>
-        {isDrawer && thumbnail && <img src={thumbnail} className="size-7 shrink-0 rounded object-cover object-top" alt="原楼缩略图" />}
-        {isDrawer && drawerSubtitle && (
-          <span
-            className="hidden sm:inline-block max-w-[260px] truncate text-[12px]"
-            style={{ color: "var(--ink-tertiary)" }}
-          >
-            · {drawerSubtitle}
-          </span>
-        )}
-      </div>
-
-      <div className="flex shrink-0 items-center gap-1.5">
-        <div
-          className="flex items-center rounded-lg p-0.5 text-[12px]"
-          style={{
-            backgroundColor: "var(--subtle-surface)",
-            border: "0.5px solid var(--hairline)",
-          }}
-        >
-          {COMPOSER_VIEW_MODES.map((mode) => {
-            const active = viewMode === mode.key;
-            return (
-              <button
-                key={mode.key}
-                type="button"
-                onClick={() => onSelectViewMode(mode.key)}
-                title={mode.label}
-                aria-label={mode.label}
-                aria-pressed={active}
-                className="flex h-7 w-8 items-center justify-center rounded-md transition-colors cursor-pointer"
-                style={{
-                  backgroundColor: active ? "var(--card-surface)" : "transparent",
-                  color: active ? "var(--ink-primary)" : "var(--ink-tertiary)",
-                }}
-              >
-                <mode.icon size={16} aria-hidden="true" />
-              </button>
-            );
-          })}
-        </div>
-
-        {!isDrawer && (
-          <button
-            type="button"
-            onClick={onToggleSheetExpanded}
-            title={sheetHeightRatio >= 0.88 ? "恢复 3/4 屏高度" : "展开至大屏编辑"}
-            aria-label={sheetHeightRatio >= 0.88 ? "恢复 3/4 屏高度" : "展开至大屏编辑"}
-            className="lindo-interactive flex h-7 w-7 items-center justify-center rounded-full"
-            style={{ color: "var(--ink-secondary)" }}
-          >
-            {sheetHeightRatio >= 0.88 ? <LinDoIcons.Minimize size={15} /> : <LinDoIcons.Maximize size={15} />}
-          </button>
-        )}
-
-        {onTogglePresentation && (
-          <button
-            type="button"
-            onClick={onTogglePresentation}
-            title={isDrawer ? "展开为居中弹窗" : "停靠为底部半屏抽屉"}
-            className="lindo-interactive flex h-7 w-7 items-center justify-center rounded-full"
-            style={{ color: "var(--ink-secondary)" }}
-          >
-            {isDrawer ? <LinDoIcons.Maximize size={15} /> : <LinDoIcons.Minimize size={15} />}
-          </button>
-        )}
-
-        {isDrawer && (
-          <button
-            type="button"
-            onClick={onCloseClick}
-            disabled={submitting}
-            title="收起并保留草稿"
-            className="lindo-interactive flex h-7 w-7 items-center justify-center rounded-full"
-            style={{ color: "var(--ink-secondary)" }}
-          >
-            <LinDoIcons.Close size={15} />
-          </button>
-        )}
-
-        <button
-          type="button"
-          disabled={publishDisabled}
-          onClick={onPublishClick}
-          title={publishTitle}
-          aria-label={submitting ? "提交中" : actionLabel}
-          aria-busy={publishAriaBusy}
-          className="ml-0.5 flex h-8 w-8 items-center justify-center rounded-full transition-opacity hover:opacity-90 cursor-pointer disabled:opacity-45"
-          style={{
-            backgroundColor: "var(--publish-btn-bg)",
-            color: "var(--publish-btn-fg)",
-          }}
-        >
-          {submitting ? (
-            <LinDoIcons.Refresh size={16} className="motion-safe:animate-spin" aria-hidden="true" />
-          ) : requestAction === "EDIT" ? (
-            <LinDoIcons.Check size={17} aria-hidden="true" />
-          ) : (
-            <LinDoIcons.Send size={16} aria-hidden="true" />
-          )}
-        </button>
-      </div>
-    </header>
-  );
-});
-
-const ComposerReplyContext = React.memo<{
-  action: ComposerLaunchRequest["action"];
-  replyToPostNumber?: number;
-  replyToSnippet?: string;
-  thumbnail?: string;
-  effectiveTopicTitle: string;
-  effectiveReplyUsername: string;
-  effectiveReplyDisplayName?: string;
-  effectiveAvatarTemplate: string;
-  effectiveAnimatedAvatar: string | null;
-  expanded: boolean;
-  onToggleExpand: () => void;
-}>(function ComposerReplyContext({
-  action,
-  replyToPostNumber,
-  replyToSnippet,
-  thumbnail,
-  effectiveTopicTitle,
-  effectiveReplyUsername,
-  effectiveReplyDisplayName,
-  effectiveAvatarTemplate,
-  effectiveAnimatedAvatar,
-  expanded,
-  onToggleExpand,
-}) {
-  const isFloorReply = action === "REPLY" && Boolean(replyToPostNumber);
-  const replyDisplay =
-    effectiveReplyDisplayName?.trim() ||
-    (effectiveReplyUsername ? `@${effectiveReplyUsername}` : "");
-  const hasTargetAvatar = Boolean(effectiveReplyUsername);
-  const quoteText = isFloorReply
-    ? (replyToSnippet || "").trim() || (thumbnail ? "" : effectiveTopicTitle)
-    : effectiveTopicTitle;
-  const canExpandQuote = quoteText.length > 68;
-
-  return (
-    <div className="lindo-hairline-b shrink-0 px-5 pb-3 pt-0.5">
-      <div
-        role={canExpandQuote ? "button" : undefined}
-        tabIndex={canExpandQuote ? 0 : undefined}
-        onClick={() => {
-          if (canExpandQuote) onToggleExpand();
-        }}
-        onKeyDown={(e) => {
-          if (canExpandQuote && (e.key === "Enter" || e.key === " ")) {
-            e.preventDefault();
-            onToggleExpand();
-          }
-        }}
-        aria-expanded={canExpandQuote ? expanded : undefined}
-        className={`relative rounded-r-lg px-3 py-2.5 transition-colors before:pointer-events-none before:absolute before:start-0 before:top-2.5 before:h-6 before:w-0.5 before:bg-[var(--brand-gold)] ${
-          canExpandQuote ? "cursor-pointer" : ""
-        }`}
-        style={{
-          backgroundColor: "var(--subtle-surface)",
-        }}
-      >
-        <div className="flex items-center justify-between gap-2 text-[12px]">
-          <div className="flex min-w-0 items-center gap-1.5">
-            {hasTargetAvatar && (
-              <AvatarWithFlair
-                username={effectiveReplyUsername}
-                avatarTemplate={effectiveAvatarTemplate}
-                animatedAvatar={effectiveAnimatedAvatar}
-                sizePx={19}
-                className="shrink-0"
-              />
-            )}
-            {isFloorReply && effectiveReplyUsername ? (
-              <>
-                <span className="shrink-0" style={{ color: "var(--ink-tertiary)" }}>
-                  回复
-                </span>
-                <span
-                  className="truncate font-semibold"
-                  style={{ color: "var(--ink-primary)" }}
-                >
-                  {replyDisplay}
-                </span>
-                <span
-                  className="shrink-0 tabular-nums"
-                  style={{ color: "var(--ink-tertiary)" }}
-                >
-                  · #{replyToPostNumber} 楼
-                </span>
-              </>
-            ) : (
-              <>
-                <span
-                  className="shrink-0 font-medium"
-                  style={{ color: "var(--ink-tertiary)" }}
-                >
-                  {action === "EDIT" ? "所属话题" : "回复话题"}
-                </span>
-                {replyDisplay && (
-                  <>
-                    <span className="shrink-0" style={{ color: "var(--ink-tertiary)" }}>
-                      ·
-                    </span>
-                    <span
-                      className="truncate font-semibold"
-                      style={{ color: "var(--ink-primary)" }}
-                    >
-                      {replyDisplay}
-                    </span>
-                  </>
-                )}
-              </>
-            )}
-          </div>
-          {thumbnail && <img src={thumbnail} className="size-9 shrink-0 rounded-md object-cover object-top" alt="原楼缩略图" />}
-          {canExpandQuote && (
-            <span
-              className="inline-flex shrink-0 items-center gap-0.5 text-[11px]"
-              style={{ color: "var(--ink-tertiary)" }}
-            >
-              {expanded ? <LinDoIcons.ChevronUp size={13} /> : <LinDoIcons.ChevronDown size={13} />}
-            </span>
-          )}
-        </div>
-        {quoteText && (
-          <p
-            className={`mt-1.5 ${hasTargetAvatar ? "pl-[25px]" : ""} text-[12.5px] leading-[1.52] ${
-              expanded ? "line-clamp-6" : "line-clamp-2"
-            }`}
-            style={{ color: "var(--ink-secondary)" }}
-          >
-            {quoteText}
-          </p>
-        )}
-      </div>
-    </div>
-  );
-});
-
-const ComposerToolbar = React.memo<{
-  isDrawer: boolean;
-  isNonMac: boolean;
-  activePicker: ComposerPickerKind;
-  moreToolsOpen: boolean;
-  uploading: boolean;
-  activeUploadKind: "image" | "attachment" | null;
-  uploadProgressLabel: string;
-  showBodyError: boolean;
-  bodyErrorMsg: string | null;
-  imageInputRef: React.RefObject<HTMLInputElement | null>;
-  attachmentInputRef: React.RefObject<HTMLInputElement | null>;
-  onImageFileChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
-  onAttachmentFileChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
-  onTogglePicker: (picker: ComposerPickerKind) => void;
-  onOpenLinkPicker: () => void;
-  onInsertAroundSelection: (before: string, after?: string, placeholder?: string) => void;
-  onPrefixSelectedLines: (prefix: string, placeholder: string) => void;
-  onInsertBlockSnippet: (block: string, selectToken?: string) => void;
-  onOptimizePangu: () => void;
-  onToggleMoreTools: () => void;
-}>(function ComposerToolbar({
-  isDrawer,
-  isNonMac,
-  activePicker,
-  moreToolsOpen,
-  uploading,
-  activeUploadKind,
-  uploadProgressLabel,
-  showBodyError,
-  bodyErrorMsg,
-  imageInputRef,
-  attachmentInputRef,
-  onImageFileChange,
-  onAttachmentFileChange,
-  onTogglePicker,
-  onOpenLinkPicker,
-  onInsertAroundSelection,
-  onPrefixSelectedLines,
-  onInsertBlockSnippet,
-  onOptimizePangu,
-  onToggleMoreTools,
-}) {
-  return (
-    <div
-      className={`flex min-w-0 shrink-0 flex-col transition-colors ${
-        isDrawer ? "px-3.5 py-1" : "px-4 py-1.5"
-      }`}
-      style={{
-        borderBottom: showBodyError
-          ? "0.5px solid var(--error-border)"
-          : "0.5px solid var(--hairline)",
-      }}
-    >
-      <div role="group" aria-label="插入内容" className="lindo-composer-tools no-scrollbar">
-        <input
-          ref={imageInputRef}
-          type="file"
-          accept="image/*,.heic,.heif"
-          multiple
-          aria-label="选择图片文件"
-          className="hidden"
-          onChange={onImageFileChange}
-        />
-        <input
-          ref={attachmentInputRef}
-          type="file"
-          multiple
-          aria-label="选择附件文件"
-          className="hidden"
-          onChange={onAttachmentFileChange}
-        />
-        <button
-          type="button"
-          disabled={uploading}
-          title="上传图片（仅支持图片格式，支持粘贴 / 拖拽）"
-          aria-label="上传图片"
-          onClick={() => imageInputRef.current?.click()}
-          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-          style={{
-            color:
-              uploading && activeUploadKind === "image"
-                ? "var(--brand-gold)"
-                : "var(--ink-secondary)",
-          }}
-        >
-          <LinDoIcons.Image size={17.5} />
-        </button>
-        <button
-          type="button"
-          disabled={uploading}
-          title="上传附件（文档、压缩包、音视频等，支持拖拽）"
-          aria-label="上传附件"
-          onClick={() => attachmentInputRef.current?.click()}
-          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-          style={{
-            color:
-              uploading && activeUploadKind === "attachment"
-                ? "var(--brand-gold)"
-                : "var(--ink-secondary)",
-          }}
-        >
-          <LinDoIcons.FileUpload size={17.5} />
-        </button>
-        <button
-          type="button"
-          title="插入表情与社区热梗"
-          onClick={() => onTogglePicker("EMOJI")}
-          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-          style={{ color: activePicker === "EMOJI" ? "var(--brand-gold)" : "var(--ink-secondary)" }}
-        >
-          <LinDoIcons.Smile size={17.5} />
-        </button>
-        <button
-          type="button"
-          title="搜索并提及 @用户"
-          onClick={() => onTogglePicker("MENTION")}
-          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-          style={{
-            color: activePicker === "MENTION" ? "var(--brand-gold)" : "var(--ink-secondary)",
-          }}
-        >
-          <LinDoIcons.AtSign size={17.5} />
-        </button>
-        <button
-          type="button"
-          title={isNonMac ? "引用社区帖子或插入链接 (Ctrl+K)" : "引用社区帖子或插入链接 (⌘+K)"}
-          onClick={onOpenLinkPicker}
-          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-          style={{ color: activePicker === "LINK" ? "var(--brand-gold)" : "var(--ink-secondary)" }}
-        >
-          <LinDoIcons.Link size={17.5} />
-        </button>
-        <button
-          type="button"
-          title="可视化插入表格 (行 × 列)"
-          onClick={() => onTogglePicker("TABLE")}
-          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-          style={{
-            color: activePicker === "TABLE" ? "var(--brand-gold)" : "var(--ink-secondary)",
-          }}
-        >
-          <LinDoIcons.Table size={17.5} />
-        </button>
-        <button
-          type="button"
-          title="可视化投票构造器"
-          onClick={() => onTogglePicker("POLL")}
-          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-          style={{
-            color: activePicker === "POLL" ? "var(--brand-gold)" : "var(--ink-secondary)",
-          }}
-        >
-          <LinDoIcons.BarChartPoll size={17.5} />
-        </button>
-        <button
-          type="button"
-          title="折叠详情"
-          onClick={() =>
-            onInsertBlockSnippet('[details="摘要"]\n详细内容\n[/details]', "摘要")
-          }
-          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-          style={{ color: "var(--ink-secondary)" }}
-        >
-          <LinDoIcons.ChevronDown size={16.5} />
-        </button>
-        <button
-          type="button"
-          title="剧透模糊"
-          onClick={() => onInsertAroundSelection("[spoiler]", "[/spoiler]", "剧透内容")}
-          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-          style={{ color: "var(--ink-secondary)" }}
-        >
-          <LinDoIcons.EyeOff size={17.5} />
-        </button>
-        <button
-          type="button"
-          title="插入提示卡片 (5 种 Callout)"
-          onClick={() => onTogglePicker("CALLOUT")}
-          className="lindo-interactive flex h-9 shrink-0 items-center justify-center rounded-lg px-2 text-[12px] font-medium"
-          style={{
-            color: activePicker === "CALLOUT" ? "var(--brand-gold)" : "var(--ink-secondary)",
-          }}
-        >
-          <LinDoIcons.InfoCircle size={17.5} />
-          <span className="sr-only">提示框</span>
-        </button>
-      </div>
-      <div role="group" aria-label="设置格式" className="lindo-composer-tools no-scrollbar">
-        <button
-          type="button"
-          title={isNonMac ? "粗体 (Ctrl+B)" : "粗体 (⌘+B)"}
-          onClick={() => onInsertAroundSelection("**", "**", "粗体文字")}
-          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-          style={{ color: "var(--ink-secondary)" }}
-        >
-          <LinDoIcons.Bold size={17.5} />
-        </button>
-        <button
-          type="button"
-          title={isNonMac ? "斜体 (Ctrl+I)" : "斜体 (⌘+I)"}
-          onClick={() => onInsertAroundSelection("*", "*", "斜体文字")}
-          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-          style={{ color: "var(--ink-secondary)" }}
-        >
-          <LinDoIcons.Italic size={17.5} />
-        </button>
-        <button
-          type="button"
-          title="删除线"
-          onClick={() => onInsertAroundSelection("~~", "~~", "删除文字")}
-          className="lindo-interactive flex h-9 shrink-0 items-center justify-center rounded-lg px-2 text-[12.5px] font-medium line-through"
-          style={{ color: "var(--ink-secondary)" }}
-        >
-          S
-        </button>
-        <button
-          type="button"
-          title="标题级别 (H1–H4)"
-          onClick={() => onTogglePicker("HEADING")}
-          className="lindo-interactive flex h-9 shrink-0 items-center justify-center rounded-lg px-2 text-[12px] font-semibold"
-          style={{
-            color: activePicker === "HEADING" ? "var(--brand-gold)" : "var(--ink-secondary)",
-          }}
-        >
-          <LinDoIcons.Heading size={17.5} />
-          <span className="sr-only">H1–4</span>
-        </button>
-        <button
-          type="button"
-          title={isNonMac ? "代码 / 16 语言代码块 (Ctrl+E)" : "代码 / 16 语言代码块 (⌘+E)"}
-          onClick={() => onTogglePicker("CODE")}
-          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-          style={{
-            color: activePicker === "CODE" ? "var(--brand-gold)" : "var(--ink-secondary)",
-          }}
-        >
-          <LinDoIcons.Code size={17.5} />
-        </button>
-        <button
-          type="button"
-          title="引用块"
-          onClick={() => onPrefixSelectedLines("> ", "引用内容")}
-          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-          style={{ color: "var(--ink-secondary)" }}
-        >
-          <LinDoIcons.Quote size={17.5} />
-        </button>
-        <button
-          type="button"
-          title="无序列表"
-          onClick={() => onPrefixSelectedLines("- ", "列表项")}
-          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-          style={{ color: "var(--ink-secondary)" }}
-        >
-          <LinDoIcons.ListBullet size={17.5} />
-        </button>
-        <button
-          type="button"
-          title="有序列表"
-          onClick={() => onPrefixSelectedLines("1. ", "步骤内容")}
-          className="lindo-interactive flex h-9 shrink-0 items-center justify-center rounded-lg px-2 text-[12px] font-medium tabular-nums"
-          style={{ color: "var(--ink-secondary)" }}
-        >
-          1.
-        </button>
-        <button
-          type="button"
-          title="任务清单"
-          onClick={() => onPrefixSelectedLines("- [ ] ", "待办事项")}
-          className="lindo-interactive flex h-9 shrink-0 items-center justify-center rounded-lg px-2 text-[12px] font-medium"
-          style={{ color: "var(--ink-secondary)" }}
-        >
-          <LinDoIcons.CheckSquare size={17} />
-          <span className="sr-only">任务清单</span>
-        </button>
-        <button
-          type="button"
-          title="盘古之白 · 自动优化中英数字空格"
-          onClick={onOptimizePangu}
-          className="lindo-interactive flex h-9 shrink-0 items-center gap-1 rounded-lg px-2 text-[12px] font-medium"
-          style={{ color: "var(--ink-secondary)" }}
-        >
-          <LinDoIcons.TypeAa size={16} />
-          <span className="sr-only">中英空格</span>
-        </button>
-        <button
-          type="button"
-          title="更多创作工具"
-          aria-label="更多创作工具"
-          aria-expanded={moreToolsOpen}
-          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-          style={{ color: moreToolsOpen ? "var(--brand-gold)" : "var(--ink-secondary)" }}
-          onClick={onToggleMoreTools}
-        >
-          <LinDoIcons.AppsGrid size={18} />
-        </button>
-      </div>
-      {(uploading || showBodyError) && (
-        <div role="status" className="flex flex-wrap items-center gap-x-2 px-2 pb-1 text-[12px]">
-          {uploading && <span className="tabular-nums" style={{ color: "var(--brand-gold)" }}>
-            {uploadProgressLabel || "正在上传..."}
-          </span>}
-          {showBodyError && <span className="font-medium" style={{ color: "var(--error-fg)" }}>
-            {bodyErrorMsg}
-          </span>}
-        </div>
-      )}
-    </div>
-  );
-});
-
-const ComposerMetaRow = React.memo<{
-  activeCategory: CategoryMeta | undefined;
-  catDotColor: string;
-  tags: string[];
-  showTagError: boolean;
-  tagErrorMsg: string | null;
-  onToggleCategoryPicker: () => void;
-  onRemoveTag: (tag: string) => void;
-  onToggleTagPicker: () => void;
-}>(function ComposerMetaRow({
-  activeCategory,
-  catDotColor,
-  tags,
-  showTagError,
-  tagErrorMsg,
-  onToggleCategoryPicker,
-  onRemoveTag,
-  onToggleTagPicker,
-}) {
-  const activeOffVis = useMemo(
-    () =>
-      resolveOfficialCategoryVisual(
-        activeCategory?.name || "",
-        catDotColor,
-        undefined,
-        activeCategory?.readRestricted
-      ),
-    [activeCategory?.name, catDotColor, activeCategory?.readRestricted]
-  );
-  const ActiveCatIcon = activeOffVis.Icon;
-
-  return (
-    <div className="lindo-hairline-b flex shrink-0 flex-wrap items-center gap-2.5 px-5 py-2.5">
-      <button
-        type="button"
-        onClick={onToggleCategoryPicker}
-        className="lindo-interactive flex items-center gap-1.5 rounded-md px-2 py-1 text-[13.5px] font-semibold"
-        style={{ color: "var(--ink-primary)" }}
-      >
-        <ActiveCatIcon size={13} style={{ color: activeOffVis.color }} />
-        {activeCategory?.readRestricted && (
-          <LinDoIcons.FaLock size={10.5} style={{ color: "var(--ink-secondary)" }} />
-        )}
-        <span>{activeCategory?.displayName || "选择版块"}</span>
-        <LinDoIcons.ChevronDown size={12.5} style={{ color: "var(--ink-secondary)" }} />
-      </button>
-
-      <span className="h-3.5 w-[0.5px]" style={{ backgroundColor: "var(--hairline)" }} />
-
-      {tags.map((tg) => {
-        const tVis = resolveOfficialTagVisual(tg);
-        const TagIcon = tVis ? tVis.Icon : LinDoIcons.FaTag;
-        return (
-          <button
-            key={tg}
-            type="button"
-            onClick={() => onRemoveTag(tg)}
-            className="lindo-interactive flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[12px] font-medium"
-            style={{
-              backgroundColor: "var(--tonal-pill)",
-              color: "var(--ink-primary)",
-            }}
-          >
-            <TagIcon
-              size={10.5}
-              style={{ color: tVis ? tVis.color : "var(--ink-tertiary)" }}
-            />
-            <span>{tg}</span>
-            <LinDoIcons.Close size={11} style={{ color: "var(--ink-tertiary)" }} />
-          </button>
-        );
-      })}
-
-      <button
-        type="button"
-        onClick={onToggleTagPicker}
-        className="lindo-interactive flex items-center gap-1 rounded-md px-2.5 py-1 text-[13px] font-medium"
-        style={{
-          backgroundColor: showTagError ? "var(--error-bg)" : "transparent",
-          border: showTagError ? "0.5px solid var(--error-border)" : "0.5px solid transparent",
-          color: showTagError ? "var(--error-fg)" : "var(--ink-secondary)",
-        }}
-      >
-        <LinDoIcons.Plus size={13} />
-        <span>
-          {showTagError
-            ? tagErrorMsg
-            : tags.length === 0
-              ? "选择标签"
-              : `管理标签 (${tags.length}/${MAX_TAGS})`}
-        </span>
-      </button>
-    </div>
-  );
-});
-
-const ComposerFooter = React.memo<{
-  statusText: string;
-  showDiscard: boolean;
-  discardDisabled: boolean;
-  charCount: number;
-  submitShortcutLabel: string;
-  actionLabel: string;
-  onRequestDiscard: () => void;
-}>(function ComposerFooter({
-  statusText,
-  showDiscard,
-  discardDisabled,
-  charCount,
-  submitShortcutLabel,
-  actionLabel,
-  onRequestDiscard,
-}) {
-  return (
-    <footer
-      className="flex h-[36px] shrink-0 items-center justify-between gap-3 px-6 text-[11.5px] select-none"
-      style={{
-        borderTop: "0.5px solid var(--hairline-soft)",
-        color: "var(--ink-tertiary)",
-      }}
-    >
-      <div className="flex min-w-0 items-center gap-3">
-        <span className="truncate">{statusText}</span>
-        {showDiscard && (
-          <button
-            type="button"
-            disabled={discardDisabled}
-            onClick={onRequestDiscard}
-            title="放弃草稿"
-            aria-label="放弃草稿"
-            className="lindo-interactive inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-[11.5px] font-medium transition-colors hover:opacity-100 disabled:opacity-40"
-            style={{ color: "var(--ink-secondary)" }}
-          >
-            <LinDoIcons.Trash size={12.5} aria-hidden="true" />
-            <span>放弃草稿</span>
-          </button>
-        )}
-      </div>
-      <span className="shrink-0 tabular-nums">
-        {charCount} 字 · {submitShortcutLabel} {actionLabel}
-      </span>
-    </footer>
-  );
-});
+import { getCachedUploadShortUrl, useForumImageSrc } from "../lib/forumMedia";
+import { resolveCategoryVisual, resolveForumAssetUrl } from "../lib/palette";
+import { AvatarWithFlair } from "../screens/sharedUi";
+import { ConfirmDialog } from "../screens/AuthModals";
+import { isValidSearchQuery } from "../screens/SearchScreen";
+import { ComposerCategoryPickerPanel, ComposerTagPickerPanel } from "./composer/ComposerCategoryTagPickers";
+import { COMPOSER_CALLOUT_KINDS, COMPOSER_CODE_LANGUAGES, COMPOSER_LOCAL_DRAFT_DEBOUNCE_MS, COMPOSER_UPLOAD_LOOKUP_SETTLE_MS, COMPOSER_VIEW_MODE_STORAGE_KEY, ComposerFooter, ComposerHeader, ComposerMetaRow, type ComposerModalProps, type ComposerPickerKind, ComposerPreviewPane, ComposerReplyContext, ComposerToolbar, DEFAULT_SHEET_HEIGHT_RATIO, MAX_SHEET_HEIGHT_RATIO, MAX_TAGS, MIN_BODY_LEN, MIN_SHEET_HEIGHT_RATIO, MIN_TITLE_LEN, QUICK_EMOJIS, SHEET_HEIGHT_STORAGE_KEY, SITE_SHORTCODE_EMOJIS, buildDiscoursePollSnippet, buildMarkdownTableSnippet, computeComposerPreviewDebounceMs, countTrimmedCodePoints, detectInlineComposerTrigger, loadRecentMentionCandidates, matchesCloudDraft, remainingTrimmedCodePoints, rememberRecentMentionCandidate } from "./composer/composerSections";
+export { COMPOSER_CALLOUT_KINDS, COMPOSER_CODE_LANGUAGES, COMPOSER_LOCAL_DRAFT_DEBOUNCE_MS, COMPOSER_PREVIEW_DEBOUNCE_MS, COMPOSER_UPLOAD_LOOKUP_SETTLE_MS, INLINE_TRIGGER_LOOKBACK_CHARS, type InlineTriggerMatch, buildDiscoursePollSnippet, buildMarkdownTableSnippet, computeComposerPreviewDebounceMs, countTrimmedCodePoints, detectInlineComposerTrigger, reconcileCookedPreviewChildren, remainingTrimmedCodePoints, transferPreviewNodeSignature } from "./composer/composerSections";
 
 export const ComposerModal: React.FC<ComposerModalProps> = ({
   request,
@@ -1382,7 +131,15 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
   const [title, setTitle] = useState<string>(savedDraft?.title ?? request.initialTitle ?? "");
   const [raw, setRaw] = useState<string>(savedDraft?.raw ?? request.initialRaw ?? "");
   const [lastAppliedTemplate, setLastAppliedTemplate] = useState<string>("");
-  const [tags, setTags] = useState<string[]>(savedDraft?.tags ?? request.initialTags ?? []);
+  const [tags, setTags] = useState<string[]>(() => {
+    if (savedDraft?.tags) {
+      if (!savedDraft.categoryId || savedDraft.categoryId === defaultCatId) {
+        return savedDraft.tags;
+      }
+      return [];
+    }
+    return request.initialTags ?? [];
+  });
   const [viewMode, setViewMode] = useState<"SOURCE" | "SPLIT" | "PREVIEW">(() => {
     try {
       const saved = localStorage.getItem(COMPOSER_VIEW_MODE_STORAGE_KEY);
@@ -1451,9 +208,12 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
   const tagQuery = tagQueryInput.committedValue;
   const [tagChoices, setTagChoices] = useState<TagChoiceResult>({ options: [] });
   const [tagsLoading, setTagsLoading] = useState(false);
+  const [tagsRefreshing, setTagsRefreshing] = useState(false);
   const [tagsError, setTagsError] = useState<string | null>(null);
   const [tagsRetryNonce, setTagsRetryNonce] = useState(0);
-  const [categoryHadRequiredGroup, setCategoryHadRequiredGroup] = useState(false);
+  const [categorySwitchNotice, setCategorySwitchNotice] = useState<string | null>(null);
+  const tagChoicesCatRef = useRef<number>(categoryId);
+  const tagChoicesLenRef = useRef<number>(0);
   const tagIdMapRef = useRef<Record<string, number>>({});
   const tagReqGenRef = useRef(0);
   const tagsLoadingHintShownRef = useRef(false);
@@ -1490,6 +250,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
   // Submit-time validation state
   const [submitAttempted, setSubmitAttempted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [discarding, setDiscarding] = useState(false);
   const publishInFlight = useRef(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [uploadingCount, setUploadingCount] = useState(0);
@@ -1528,14 +289,13 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
   cloudSavedContentRef.current = cloudSavedContent;
   const [cloudReady, setCloudReady] = useState(false);
   const cloudSave = useRef<Promise<void>>(Promise.resolve());
-  const cloudLookup = useRef<Promise<void>>(Promise.resolve());
+  const cloudLookup = useRef<Promise<{ draft: CloudDraftItem | null; sequence: number } | null>>(Promise.resolve(null));
   const checkedCloudAtOpen = useRef(false);
   const knownCloudSequence = useRef<number | null>(null);
   const localWrite = useRef<Promise<void>>(Promise.resolve());
   const localCopies = useRef(new Set(savedDraft ? [draftKey] : []));
   const closingDraft = useRef(false);
   const mounted = useRef(true);
-  const [clearFailure, setClearFailure] = useState<"local" | "cloud" | null>(null);
   const [cloudSequence, setCloudSequence] = useState(savedDraft?.sequence ?? 0);
   const [submitNeedsVerification, setSubmitNeedsVerification] = useState(false);
   const [rawRetry, setRawRetry] = useState(0);
@@ -1621,7 +381,6 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
     if (
       request.action === "EDIT" ||
       submitting ||
-      clearFailure ||
       closingDraft.current ||
       isBodyComposingRef.current ||
       !editedText.current ||
@@ -1633,7 +392,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
     const seq = cloudDraftSeqRef.current;
     if (lastSavedLocalRef.current?.snap === snap && lastSavedLocalRef.current?.seq === seq) return;
     void saveCurrentLocal().catch(() => {});
-  }, [request.action, submitting, clearFailure, saveCurrentLocal]);
+  }, [request.action, submitting, saveCurrentLocal]);
 
   // Pause background backdrop-filter blurs & infinite avatar animations on macOS WebKit
   // while the composer is open, and revoke locally created preview blob URLs on close.
@@ -1850,66 +609,82 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
 
   useEffect(() => {
     setSubmitAttempted(false);
-    setCategoryHadRequiredGroup(false);
+    setSubmitError(null);
   }, [categoryId]);
 
-  // Clear transient "checking tag rules" hint as soon as tag validation finishes
   useEffect(() => {
-    if (!tagsLoading && tagsLoadingHintShownRef.current) {
+    if (!categorySwitchNotice) return;
+    const t = setTimeout(() => setCategorySwitchNotice(null), 3600);
+    return () => clearTimeout(t);
+  }, [categorySwitchNotice]);
+
+  // Clear transient "checking tag rules" hint as soon as tag validation finishes
+  const tagsSyncing = tagsLoading || tagsRefreshing;
+  useEffect(() => {
+    if (!tagsSyncing && tagsLoadingHintShownRef.current) {
       tagsLoadingHintShownRef.current = false;
       setSubmitError((prev) =>
         prev === "正在核验当前版块标签规则，请稍候再点发布" ? null : prev
       );
     }
-  }, [tagsLoading]);
+  }, [tagsSyncing]);
 
-  // Fetch allowed tags & required_tag_group for current category.
-  // Re-query on selected tags whenever a required_tag_group is active OR was active for this category
-  // (so removing a required tag immediately re-validates).
-  const requiredGroupSelectedKey =
-    tagChoices.requiredGroup || categoryHadRequiredGroup ? tags.join(",") : "";
+  // Always re-validate allowed tags & group rules whenever categoryId, query, OR selected tags change
+  // (catches one_per_topic conflicts, child tags, and removing required tags on restored drafts/edits).
+  // Keep current options visible via `tagsRefreshing` so multi-tap selection never flashes blank.
+  const selectedTagsKey = useMemo(
+    () => tags.map((t) => t.trim().toLowerCase()).filter(Boolean).join(","),
+    [tags]
+  );
   useEffect(() => {
     if (!hasMetaControls || !categoryId) {
       setTagsLoading(false);
+      setTagsRefreshing(false);
       return;
     }
     let cancelled = false;
     const reqGen = ++tagReqGenRef.current;
-    const timer = setTimeout(
-      () => {
-        if (cancelled || reqGen !== tagReqGenRef.current) return;
+    const sameCategoryHasOptions =
+      tagChoicesCatRef.current === categoryId && tagChoicesLenRef.current > 0;
+    const delayMs = tagQuery.trim() ? 220 : sameCategoryHasOptions ? 120 : 0;
+    const timer = setTimeout(() => {
+      if (cancelled || reqGen !== tagReqGenRef.current) return;
+      if (sameCategoryHasOptions) {
+        setTagsRefreshing(true);
+      } else {
         setTagsLoading(true);
-        setTagsError(null);
-        fetchCategoryAllowedTags(categoryId, tagQuery, tags, tagIdMapRef.current)
-          .then((res) => {
-            if (cancelled || reqGen !== tagReqGenRef.current) return;
-            for (const opt of res.options) {
-              if (typeof opt.id === "number" && Number.isInteger(opt.id) && opt.id > 0) {
-                tagIdMapRef.current[opt.name] = opt.id;
-                tagIdMapRef.current[opt.name.toLowerCase()] = opt.id;
-              }
+      }
+      setTagsError(null);
+      fetchCategoryAllowedTags(categoryId, tagQuery, tags, tagIdMapRef.current)
+        .then((res) => {
+          if (cancelled || reqGen !== tagReqGenRef.current) return;
+          for (const opt of res.options) {
+            if (typeof opt.id === "number" && Number.isInteger(opt.id) && opt.id > 0) {
+              tagIdMapRef.current[opt.name] = opt.id;
+              tagIdMapRef.current[opt.name.toLowerCase()] = opt.id;
             }
-            if (res.requiredGroup) setCategoryHadRequiredGroup(true);
-            setTagChoices(res);
-          })
-          .catch((err: any) => {
-            if (!cancelled && reqGen === tagReqGenRef.current) {
-              setTagsError(err?.message || "标签加载失败，请重试");
-            }
-          })
-          .finally(() => {
-            if (reqGen === tagReqGenRef.current) {
-              setTagsLoading(false);
-            }
-          });
-      },
-      tagQuery.trim() ? 220 : 0
-    );
+          }
+          tagChoicesCatRef.current = categoryId;
+          tagChoicesLenRef.current = res.options.length;
+          setTagChoices(res);
+        })
+        .catch((err: any) => {
+          if (!cancelled && reqGen === tagReqGenRef.current) {
+            setTagsError(err?.message || "标签加载失败，请重试");
+          }
+        })
+        .finally(() => {
+          if (reqGen === tagReqGenRef.current) {
+            setTagsLoading(false);
+            setTagsRefreshing(false);
+          }
+        });
+    }, delayMs);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [hasMetaControls, categoryId, tagQuery, requiredGroupSelectedKey, tagsRetryNonce]);
+  }, [hasMetaControls, categoryId, tagQuery, selectedTagsKey, tagsRetryNonce]);
 
   // Live @mention search
   useEffect(() => {
@@ -2002,7 +777,9 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
     knownCloudSequence.current = null;
     if (!cloudDraftKey || request.action === "EDIT") return;
     let alive = true;
-    cloudLookup.current = fetchSingleCloudDraft(cloudDraftKey)
+    const lookupPromise = fetchSingleCloudDraft(cloudDraftKey);
+    cloudLookup.current = lookupPromise.catch(() => null);
+    void lookupPromise
       .then(({ draft: remote, sequence }) => {
         if (!alive) return;
         checkedCloudAtOpen.current = true;
@@ -2013,6 +790,23 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
         }
         if (remote.action !== request.action) return;
         if (request.action === "REPLY" && (remote.replyToPostNumber ?? null) !== (request.replyToPostNumber ?? null)) return;
+        const ownerTag = currentUser?.username ?? "";
+        if (
+          isCloudDraftSuppressedByDiscard(
+            ownerTag,
+            cloudDraftKey,
+            sequence,
+            remote.replyToPostNumber ?? null
+          )
+        ) {
+          setCloudReady(true);
+          void deleteCloudDraft(cloudDraftKey, sequence, true)
+            .then(() => {
+              clearCloudDraftDiscardTombstone(ownerTag, cloudDraftKey);
+            })
+            .catch(() => {});
+          return;
+        }
         setCloudReady(true);
         const curRaw = rawRef.current.trim();
         const curTitle = liveMeta.current.title.trim();
@@ -2045,10 +839,19 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
           setCloudSequence(cloudDraftSeqRef.current);
         } else if (!matchesOpening) {
           const localBaseSeq = savedDraft?.sequence ?? 0;
-          if (savedDraft && localBaseSeq > 0 && sequence <= localBaseSeq) {
-            // Cloud draft has NOT advanced on another device (`remote.sequence <= savedDraft.sequence`):
-            // local draft is simply a newer unsynced continuation from this device, so keep it silently
-            // and let auto-sync push the newer revision without a false conflict banner!
+          const normCurRaw = curRaw.replace(/\r\n?/g, "\n");
+          const normRemoteRaw = remoteRaw.replace(/\r\n?/g, "\n");
+          const normCurTitle = curTitle.replace(/\r\n?/g, "\n");
+          const normRemoteTitle = remoteTitle.replace(/\r\n?/g, "\n");
+          const isStrictContinuation =
+            Boolean(normRemoteRaw) &&
+            normCurRaw.length > normRemoteRaw.length &&
+            normCurRaw.startsWith(normRemoteRaw) &&
+            (!isNewTopic || !normRemoteTitle || normCurTitle === normRemoteTitle || normCurTitle.startsWith(normRemoteTitle));
+          if ((savedDraft && localBaseSeq > 0 && sequence <= localBaseSeq) || isStrictContinuation) {
+            // Cloud draft has NOT advanced on another device (`remote.sequence <= savedDraft.sequence`)
+            // OR local content is strictly a continuation of remote: keep local silently and let
+            // background auto-sync push the newer revision without a false conflict banner!
             knownCloudSequence.current = sequence;
             cloudDraftSeqRef.current = Math.max(localBaseSeq, sequence);
             setCloudSequence(cloudDraftSeqRef.current);
@@ -2067,7 +870,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
 
   // Persist local draft quietly on edit (preserving real server sequence, paused during IME composition!)
   useEffect(() => {
-    if (request.action === "EDIT" || submitting || clearFailure || closingDraft.current) return;
+    if (request.action === "EDIT" || submitting || closingDraft.current) return;
     if (!hasDraftContent) {
       lastSavedLocalRef.current = null;
       if (localCopies.current.has(draftKey)) void writeLocal(null).catch(() => {});
@@ -2076,6 +879,9 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
       return;
     }
     hadDraftContent.current = true;
+    if (cloudDraftKey) {
+      clearCloudDraftDiscardTombstone(currentUser?.username ?? "", cloudDraftKey);
+    }
     if (isBodyComposing) return;
     if (
       lastSavedLocalRef.current?.snap === draftContent &&
@@ -2094,7 +900,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
       void saveCurrentLocal().catch(() => {});
     }, COMPOSER_LOCAL_DRAFT_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [request.action, hasDraftContent, draftContent, isBodyComposing, saveCurrentLocal, writeLocal, submitting, clearFailure, cloudSequence, draftKey]);
+  }, [request.action, hasDraftContent, draftContent, isBodyComposing, saveCurrentLocal, writeLocal, submitting, cloudSequence, draftKey]);
 
   const buildCloudDraftPayload = useCallback(
     (snap: { raw: string; title: string; categoryId: number; tags: string[] }) =>
@@ -2123,7 +929,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
   // Best-effort bidirectional Discourse cloud draft sync (debounced 2.8s, strictly non-blocking)
   useEffect(() => {
     if (request.action === "EDIT") return;
-    if (!hasDraftContent || clearFailure || closingDraft.current) return;
+    if (!hasDraftContent || closingDraft.current) return;
     if (!cloudDraftKey || !cloudReady || cloudDraftConflict || submitting || cloudSavedContent === draftContent) return;
     let active = true;
     const timer = setTimeout(() => {
@@ -2131,6 +937,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
       cloudSave.current = cloudSave.current.then(async () => {
         if (!active || closingDraft.current) return;
         const nextSeq = await saveCloudDraft({ draftKey: cloudDraftKey, sequence: cloudDraftSeqRef.current, data: payload });
+        clearCloudDraftDiscardTombstone(currentUser?.username ?? "", cloudDraftKey);
         if (currentFloor.current === request.replyToPostNumber) {
           cloudDraftSeqRef.current = nextSeq;
           knownCloudSequence.current = nextSeq;
@@ -2142,7 +949,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
       }).catch(() => {});
     }, 2800);
     return () => { active = false; clearTimeout(timer); };
-  }, [cloudDraftKey, cloudReady, cloudDraftConflict, request, categoryId, title, raw, tags, submitting, hasDraftContent, clearFailure, draftContent, cloudSavedContent, buildCloudDraftPayload]);
+  }, [cloudDraftKey, cloudReady, cloudDraftConflict, request, categoryId, title, raw, tags, submitting, hasDraftContent, draftContent, cloudSavedContent, buildCloudDraftPayload]);
 
   // Local instant mention candidates (current topic participants + recently mentioned users)
   const localMentionCandidates = useMemo(() => {
@@ -2250,19 +1057,6 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
     [categories, categoryId, postableTopCategories]
   );
 
-  const focusedParent = useMemo(
-    () =>
-      postableTopCategories.find((c) => c.id === focusedParentId) ??
-      postableTopCategories[0] ??
-      null,
-    [postableTopCategories, focusedParentId]
-  );
-
-  const focusedSubCategories = useMemo(
-    () => (focusedParent ? getPostableSubsForParent(focusedParent.id) : []),
-    [focusedParent, getPostableSubsForParent]
-  );
-
   // Validation computations (displayed ONLY after submitAttempted === true)
   const titleRemaining = remainingTrimmedCodePoints(title, MIN_TITLE_LEN);
   const titleHasNonWs = titleRemaining < MIN_TITLE_LEN;
@@ -2279,7 +1073,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
         : null;
 
   const tagErrorMsg =
-    !validateTags || tagsLoading
+    !validateTags || tagsSyncing
       ? null
       : tagChoices.forbiddenMessage
         ? tagChoices.forbiddenMessage
@@ -2340,39 +1134,68 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
   const discardAndClose = useCallback(async () => {
     if (closingDraft.current) return;
     closingDraft.current = true;
-    setSubmitting(true);
-    setClearFailure(null);
+    // Never toggle `submitting` while discarding/closing — the Send button must ONLY spin
+    // when the user is actually publishing a post/reply.
+    setDiscarding(true);
     setShowExitConfirm(false);
-    let step: "local" | "cloud" = "local";
+    setShowDiscardConfirm(false);
     try {
-      await writeLocal(null);
-      step = "cloud";
+      await writeLocal(null).catch(() => {});
       if (cloudDraftKey && request.action !== "EDIT") {
-        // A restored draft can be cleared before its cloud lookup or its last write finishes.
+        const ownerTag = currentUser?.username ?? "";
+        const targetKey = cloudDraftKey;
         const opened = openingDraft.current;
-        const openedWithContent = opened.floor === request.replyToPostNumber &&
+        const openedWithContent =
+          opened.floor === request.replyToPostNumber &&
           Boolean(opened.raw.trim() || (isNewTopic && opened.title.trim()));
-        if (openedWithContent) await cloudLookup.current;
-        await cloudSave.current;
-        if (!mounted.current) return;
-        if (openedWithContent && !checkedCloudAtOpen.current && knownCloudSequence.current === null) {
-          const lookup = await fetchSingleCloudDraft(cloudDraftKey);
-          if (lookup.draft && matchesCloudDraft(lookup.draft, request, opened)) knownCloudSequence.current = lookup.sequence;
-          checkedCloudAtOpen.current = true;
-        }
-        if (mounted.current && knownCloudSequence.current !== null) {
-          await deleteCloudDraft(cloudDraftKey, knownCloudSequence.current, true);
-          knownCloudSequence.current = null;
-        }
+        const replyFloor = request.action === "REPLY" ? (request.replyToPostNumber ?? null) : null;
+        const pendingLookup = openedWithContent ? cloudLookup.current : Promise.resolve(null);
+        const pendingSave = cloudSave.current;
+        const alreadyChecked = checkedCloudAtOpen.current;
+        const seqRef = knownCloudSequence;
+        const reqSnapshot = request;
+
+        // Immediately record an in-memory tombstone so closing can happen at 0ms while the
+        // cloud DELETE runs detached in the background; reopening before DELETE finishes (or
+        // after an offline error) will never resurrect the discarded draft.
+        const discardToken = markCloudDraftDiscarded(ownerTag, targetKey, seqRef.current, replyFloor);
+
+        void (async () => {
+          try {
+            const lookupResult = await pendingLookup.catch(() => null);
+            await pendingSave.catch(() => {});
+            let targetSeq = seqRef.current;
+            if (targetSeq === null && openedWithContent) {
+              if (lookupResult?.draft && matchesCloudDraft(lookupResult.draft, reqSnapshot, opened)) {
+                targetSeq = lookupResult.sequence;
+                seqRef.current = targetSeq;
+              } else if (lookupResult === null && !alreadyChecked) {
+                const retryLookup = await fetchSingleCloudDraft(targetKey);
+                if (retryLookup.draft && matchesCloudDraft(retryLookup.draft, reqSnapshot, opened)) {
+                  targetSeq = retryLookup.sequence;
+                  seqRef.current = targetSeq;
+                }
+              }
+            }
+            if (targetSeq !== null) {
+              updateCloudDraftDiscardedSeq(ownerTag, targetKey, discardToken, targetSeq);
+              await deleteCloudDraft(targetKey, targetSeq, true);
+              seqRef.current = null;
+              clearCloudDraftDiscardTombstone(ownerTag, targetKey, discardToken);
+            } else {
+              clearCloudDraftDiscardTombstone(ownerTag, targetKey, discardToken);
+            }
+          } catch {
+            // Keep tombstone active so reopen suppresses the stale remote copy & retries silently.
+          }
+        })();
       }
       if (mounted.current) finishExit();
-    } catch {
-      setClearFailure(step);
     } finally {
       closingDraft.current = false;
-      setSubmitting(false);
+      if (mounted.current) setDiscarding(false);
     }
-  }, [cloudDraftKey, request, isNewTopic, writeLocal, finishExit]);
+  }, [cloudDraftKey, currentUser?.username, request, isNewTopic, writeLocal, finishExit]);
 
   const saveDraftAndCloseSilently = useCallback(async () => {
     if (closingDraft.current) return;
@@ -2388,6 +1211,9 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
       const currentSnap = draftContentRef.current;
       const snapshot = { ...currentSnap };
       const baseSeq = cloudDraftSeqRef.current;
+      if (cloudDraftKey) {
+        clearCloudDraftDiscardTombstone(currentUser?.username ?? "", cloudDraftKey);
+      }
       await saveCurrentLocal();
       // Flush pending cloud sync in the background so closing within 2.8s never desyncs cloud vs local!
       if (
@@ -2431,7 +1257,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
 
   const requestClose = useCallback(
     (afterProceed?: () => void, confirmedAttachmentLoss = false, confirmedActiveUploadAbort = false) => {
-      if (submitting || closingDraft.current || clearFailure) return;
+      if (submitting || closingDraft.current) return;
       if (!afterProceed && activePicker !== "NONE") {
         setActivePicker("NONE");
         return;
@@ -2472,7 +1298,6 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
       discardAndClose,
       saveDraftAndCloseSilently,
       finishExit,
-      clearFailure,
       request.action,
       loadingRawEdit,
       restoringEdit,
@@ -3258,6 +2083,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
           raw,
           categoryId,
           tags,
+          tagIds: tagIdMapRef.current,
           typingDurationMs,
           composerOpenDurationMs,
         });
@@ -3288,11 +2114,14 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
       } else if (request.action === "EDIT" && request.postId && request.topicId) {
         if (isEditingOp) {
           const before = originalMeta.current;
-          const changes: { title?: string; categoryId?: number; tags?: string[] } = {};
+          const changes: { title?: string; categoryId?: number; tags?: string[]; tagIds?: Record<string, number> } = {};
           if (title.trim() !== before.title.trim()) changes.title = title.trim();
           if (!isCategorylessEdit) {
             if (categoryId !== before.categoryId && before.categoryId != null) changes.categoryId = categoryId;
-            if (tags.join(",") !== before.tags.join(",")) changes.tags = tags;
+            if (tags.join(",") !== before.tags.join(",")) {
+              changes.tags = tags;
+              changes.tagIds = tagIdMapRef.current;
+            }
           }
           if (Object.keys(changes).length) {
             const serverTitle = await updateTopicMetadata(request.topicId, changes);
@@ -3358,8 +2187,15 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
       setSubmitError("附件仍在上传，请等待完成或取消上传后再发送");
       return;
     }
-    if (cloudDraftConflict || submitting || blockedUploads.length > 0 || rawReadFailed || loadingRawEdit) return;
-    if (validateTags && tagsLoading) {
+    if (submitting || discarding || blockedUploads.length > 0 || rawReadFailed || loadingRawEdit) return;
+    if (cloudDraftConflict) {
+      const nextSeq = Math.max(cloudDraftSeqRef.current, cloudDraftConflict.sequence);
+      cloudDraftSeqRef.current = nextSeq;
+      knownCloudSequence.current = cloudDraftConflict.sequence;
+      setCloudSequence(nextSeq);
+      setCloudDraftConflict(null);
+    }
+    if (validateTags && tagsSyncing) {
       tagsLoadingHintShownRef.current = true;
       setSubmitError("正在核验当前版块标签规则，请稍候再点发布");
       return;
@@ -3429,29 +2265,14 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
       });
   }, [tags, tagChoices.options, cleanTagQuery]);
 
+  const effectiveMaxTags = tagChoices.maxTagsPerTopic ?? MAX_TAGS;
   const canCreateNewTag =
     Boolean(tagChoices.canCreateTag) &&
     cleanTagQuery.length > 0 &&
     !mergedTagOptions.some((o) => o.name.toLowerCase() === cleanTagQuery.toLowerCase()) &&
     !tagChoices.forbiddenMessage &&
     !tagChoices.requiredGroup &&
-    tags.length < MAX_TAGS;
-
-  const categoryRows = useMemo(() => {
-    const rows: CategoryMeta[][] = [];
-    for (let i = 0; i < postableTopCategories.length; i += 3) {
-      rows.push(postableTopCategories.slice(i, i + 3));
-    }
-    return rows;
-  }, [postableTopCategories]);
-
-  const tagRows = useMemo(() => {
-    const rows: TagChoiceOption[][] = [];
-    for (let i = 0; i < mergedTagOptions.length; i += 3) {
-      rows.push(mergedTagOptions.slice(i, i + 3));
-    }
-    return rows;
-  }, [mergedTagOptions]);
+    tags.length < effectiveMaxTags;
 
   const headerTitle =
     request.action === "NEW_TOPIC"
@@ -3525,16 +2346,86 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
   const handleToggleReplyQuoteExpanded = useCallback(() => {
     setReplyQuoteExpanded((v) => !v);
   }, []);
+  const handleConfirmCategory = useCallback(
+    (nextCategoryId: number) => {
+      if (nextCategoryId !== categoryId) {
+        const hadTags = liveMeta.current.tags.length > 0;
+        tagIdMapRef.current = {};
+        tagChoicesCatRef.current = nextCategoryId;
+        tagChoicesLenRef.current = 0;
+        setTagChoices({ options: [] });
+        setTagsError(null);
+        tagQueryInput.setDirect("");
+        setCategoryId(nextCategoryId);
+        setTags([]);
+        setSubmitError(null);
+        if (hadTags) {
+          setCategorySwitchNotice("已切换版块，原标签已清空");
+        }
+      }
+      setActivePicker("NONE");
+    },
+    [categoryId, tagQueryInput]
+  );
   const handleToggleCategoryPicker = useCallback(() => {
     setFocusedParentId(activeCategory?.parentId ?? activeCategory?.id ?? 4);
     setActivePicker((p) => (p === "CATEGORY" ? "NONE" : "CATEGORY"));
   }, [activeCategory?.parentId, activeCategory?.id]);
   const handleRemoveTag = useCallback((tg: string) => {
-    setTags((prev) => prev.filter((x) => x !== tg));
+    setSubmitError(null);
+    setTags((prev) => prev.filter((x) => x.toLowerCase() !== tg.toLowerCase()));
   }, []);
+  const handleClearAllTags = useCallback(() => {
+    setSubmitError(null);
+    setTags([]);
+  }, []);
+  const handleToggleTagOption = useCallback(
+    (opt: TagChoiceOption) => {
+      setSubmitError(null);
+      if (typeof opt.id === "number" && Number.isInteger(opt.id) && opt.id > 0) {
+        tagIdMapRef.current[opt.name] = opt.id;
+        tagIdMapRef.current[opt.name.toLowerCase()] = opt.id;
+      }
+      setTags((prev) => {
+        const exists = prev.some((x) => x.toLowerCase() === opt.name.toLowerCase());
+        if (exists) {
+          return prev.filter((x) => x.toLowerCase() !== opt.name.toLowerCase());
+        }
+        if (prev.length >= effectiveMaxTags || opt.disabled) {
+          return prev;
+        }
+        return [...prev, opt.name];
+      });
+    },
+    [effectiveMaxTags]
+  );
+  const handleCreateTag = useCallback(
+    (name: string) => {
+      const clean = name.trim().replace(/^#/, "").trim();
+      if (!clean) return;
+      setSubmitError(null);
+      setTags((prev) => {
+        if (prev.length >= effectiveMaxTags || prev.some((x) => x.toLowerCase() === clean.toLowerCase())) {
+          return prev;
+        }
+        return [...prev, clean];
+      });
+    },
+    [effectiveMaxTags]
+  );
+  const handleCloseTagPicker = useCallback(() => {
+    tagQueryInput.setDirect("");
+    setActivePicker("NONE");
+  }, [tagQueryInput]);
   const handleToggleTagPicker = useCallback(() => {
-    setActivePicker((p) => (p === "TAG" ? "NONE" : "TAG"));
-  }, []);
+    setActivePicker((p) => {
+      if (p === "TAG") {
+        tagQueryInput.setDirect("");
+        return "NONE";
+      }
+      return "TAG";
+    });
+  }, [tagQueryInput]);
   const handleTogglePicker = useCallback((picker: ComposerPickerKind) => {
     setActivePicker((p) => (p === picker ? "NONE" : picker));
   }, []);
@@ -3567,23 +2458,21 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
   );
   const footerStatusText = uploading
     ? uploadProgressLabel || "正在上传..."
-    : cloudSavedContent === draftContent && localSavedContent === draftContent && request.action !== "EDIT"
-      ? "草稿已同步至云端与本地 · 关闭自动保留"
-      : localSavedContent === draftContent && request.action !== "EDIT"
-        ? "草稿已自动保存 · 关闭自动保留"
-        : "支持 Markdown、Callout、代码高亮、公式与粘贴/拖拽图片或附件";
+    : (localSavedContent === draftContent || cloudSavedContent === draftContent) && request.action !== "EDIT"
+      ? "草稿已自动保存"
+      : "支持 Markdown、Callout、代码高亮、公式与粘贴/拖拽图片或附件";
   const showDiscardButton =
     request.action !== "EDIT" &&
     (hasDraftContent || localCopies.current.has(draftKey) || knownCloudSequence.current !== null || Boolean(cloudDraftConflict));
-  const publishDisabled = Boolean(cloudDraftConflict) || submitting || uploading || hasUnfinishedPlaceholder || blockedUploads.length > 0 || rawReadFailed || loadingRawEdit;
+  const publishDisabled = submitting || discarding || uploading || hasUnfinishedPlaceholder || blockedUploads.length > 0 || rawReadFailed || loadingRawEdit;
   const publishTitle = submitting
     ? "提交中"
     : uploading || hasUnfinishedPlaceholder
       ? "附件仍在上传，请等待完成或取消上传后再发送"
-      : validateTags && tagsLoading
+      : validateTags && tagsSyncing
         ? "正在核验版块标签规则，请稍候"
         : actionLabel;
-  const publishAriaBusy = submitting || (validateTags && tagsLoading);
+  const publishAriaBusy = submitting || (validateTags && tagsSyncing);
   const showDrawerAvatar = Boolean(
     isDrawer && effectiveReplyUsername && (request.action === "REPLY" || (request.action === "EDIT" && !isEditingOp))
   );
@@ -3722,445 +2611,53 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
               activeCategory={activeCategory}
               catDotColor={catVis.dotColor}
               tags={tags}
+              maxTags={effectiveMaxTags}
               showTagError={showTagError}
               tagErrorMsg={tagErrorMsg}
+              quickTagOptions={tagChoices.options}
+              showQuickTags={activePicker === "NONE" && !tagsError}
+              categorySwitchNotice={categorySwitchNotice}
               onToggleCategoryPicker={handleToggleCategoryPicker}
               onRemoveTag={handleRemoveTag}
+              onQuickAddTag={handleToggleTagOption}
               onToggleTagPicker={handleToggleTagPicker}
             />
           )}
 
-          {/* 展开版块 Bento 3 列选择面板（1:1 对齐 ComposerPickers.kt：官方矢量图标 + 中文正统名称 + 主版块/Lv1-Lv3 切换条） */}
           {hasMetaControls && activePicker === "CATEGORY" && (
-            <div
-              className="lindo-hairline-b shrink-0 px-5 py-3"
-              style={{ backgroundColor: "var(--subtle-surface)" }}
-            >
-              <div className="mb-2 flex items-center justify-between">
-                <span className="text-[14px] font-bold" style={{ color: "var(--ink-primary)" }}>
-                  选择发布版块
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setActivePicker("NONE")}
-                  className="lindo-interactive rounded-full p-1"
-                  style={{ color: "var(--ink-secondary)" }}
-                >
-                  <LinDoIcons.Close size={15} />
-                </button>
-              </div>
-
-              <div className="lindo-divider" />
-
-              {/* 二级子版块 / 信任等级单行内联选择条 */}
-              {focusedParent && focusedSubCategories.length > 0 && (
-                <>
-                  <div className="no-scrollbar flex items-center gap-4 overflow-x-auto py-2">
-                    <span
-                      className="shrink-0 text-[12px] font-medium"
-                      style={{ color: "var(--ink-secondary)" }}
-                    >
-                      {focusedParent.name}：
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (focusedParent.id !== categoryId) {
-                          setCategoryId(focusedParent.id);
-                          setTags([]);
-                        }
-                        setActivePicker("NONE");
-                      }}
-                      className="relative flex shrink-0 flex-col items-center px-1.5 py-0.5 cursor-pointer"
-                    >
-                      <span
-                        className="flex items-center gap-1 text-[12.5px] font-medium"
-                        style={{
-                          color:
-                            categoryId === focusedParent.id
-                              ? "var(--active-chip-text)"
-                              : "var(--ink-primary)",
-                        }}
-                      >
-                        {focusedParent.readRestricted && <LinDoIcons.FaLock size={10} />}
-                        <span>主版块</span>
-                      </span>
-                      <span
-                        className="mt-0.5 h-[2px] w-3.5 rounded-full"
-                        style={{
-                          backgroundColor:
-                            categoryId === focusedParent.id ? "var(--tab-indicator)" : "transparent",
-                        }}
-                      />
-                    </button>
-
-                    {focusedSubCategories.map((sub) => {
-                      const subSelected = categoryId === sub.id;
-                      return (
-                        <button
-                          key={sub.id}
-                          type="button"
-                          onClick={() => {
-                            if (sub.id !== categoryId) {
-                              setCategoryId(sub.id);
-                              setTags([]);
-                            }
-                            setActivePicker("NONE");
-                          }}
-                          className="relative flex shrink-0 flex-col items-center px-1.5 py-0.5 cursor-pointer"
-                        >
-                          <span
-                            className="flex items-center gap-1 text-[12.5px] font-medium"
-                            style={{
-                              color: subSelected ? "var(--active-chip-text)" : "var(--ink-primary)",
-                            }}
-                          >
-                            {(sub.readRestricted || sub.trustLevel != null) && (
-                              <LinDoIcons.FaLock size={10} />
-                            )}
-                            <span>{sub.subLabel || sub.name}</span>
-                          </span>
-                          <span
-                            className="mt-0.5 h-[2px] w-3.5 rounded-full"
-                            style={{
-                              backgroundColor: subSelected ? "var(--tab-indicator)" : "transparent",
-                            }}
-                          />
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <div className="lindo-divider" />
-                </>
-              )}
-
-              {/* 3 列 Bento 网格 + 0.5px 精细分隔线 */}
-              <div
-                className="mt-2 max-h-[248px] rounded-xl overflow-hidden lindo-scroll"
-                style={{
-                  backgroundColor: "var(--card-surface)",
-                  border: "0.5px solid var(--hairline)",
-                }}
-              >
-                {categoryRows.map((row, rowIdx) => (
-                  <React.Fragment key={rowIdx}>
-                    <div className="grid grid-cols-3">
-                      {row.map((cat, colIdx) => {
-                        const subs = getPostableSubsForParent(cat.id);
-                        const activeSub = subs.find((s) => s.id === categoryId);
-                        const selected = categoryId === cat.id || Boolean(activeSub);
-                        const cv = resolveCategoryVisual(cat.name, cat.colorHex);
-                        const offVis = resolveOfficialCategoryVisual(
-                          cat.name,
-                          cv.dotColor,
-                          undefined,
-                          cat.readRestricted
-                        );
-                        const CatIcon = offVis.Icon;
-                        const lvs = subs
-                          .map((s) => s.trustLevel)
-                          .filter((n): n is number => typeof n === "number")
-                          .sort((a, b) => a - b);
-                        const subHint =
-                          lvs.length >= 2
-                            ? `Lv${lvs[0]}–Lv${lvs[lvs.length - 1]}`
-                            : subs.length > 0
-                              ? subs.map((s) => s.subLabel || s.name).join("/")
-                              : null;
-
-                        return (
-                          <div key={cat.id} className="relative flex items-center">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (subs.length > 0 && focusedParentId !== cat.id) {
-                                  setFocusedParentId(cat.id);
-                                  if (cat.id !== categoryId) {
-                                    setCategoryId(cat.id);
-                                    setTags([]);
-                                  }
-                                } else {
-                                  if (cat.id !== categoryId) {
-                                    setCategoryId(cat.id);
-                                    setTags([]);
-                                  }
-                                  setActivePicker("NONE");
-                                }
-                              }}
-                              className="lindo-interactive flex h-[44px] w-full items-center justify-between gap-2 px-3.5 text-left"
-                              style={{
-                                backgroundColor: selected
-                                  ? "color-mix(in srgb, var(--brand-gold) 8%, transparent)"
-                                  : "transparent",
-                              }}
-                            >
-                              <span className="flex min-w-0 items-center gap-2">
-                                <CatIcon size={12.5} style={{ color: offVis.color }} />
-                                {cat.readRestricted && (
-                                  <LinDoIcons.FaLock
-                                    size={10}
-                                    style={{ color: "var(--ink-tertiary)" }}
-                                  />
-                                )}
-                                <span
-                                  className="truncate text-[13.5px] font-medium"
-                                  style={{
-                                    color: selected ? "var(--active-chip-text)" : "var(--ink-primary)",
-                                  }}
-                                >
-                                  {cat.name}
-                                </span>
-                              </span>
-
-                              {activeSub ? (
-                                <span
-                                  className="flex shrink-0 items-center gap-0.5 text-[11px] font-bold"
-                                  style={{ color: "var(--active-chip-text)" }}
-                                >
-                                  {activeSub.readRestricted && <LinDoIcons.FaLock size={9} />}
-                                  <span>{activeSub.subLabel || activeSub.name}</span>
-                                </span>
-                              ) : subHint ? (
-                                <span
-                                  className="shrink-0 text-[10.8px]"
-                                  style={{
-                                    color: selected ? "var(--active-chip-text)" : "var(--ink-tertiary)",
-                                  }}
-                                >
-                                  {subHint}
-                                </span>
-                              ) : categoryId === cat.id ? (
-                                <LinDoIcons.Check
-                                  size={14}
-                                  style={{ color: "var(--active-chip-text)" }}
-                                />
-                              ) : null}
-                            </button>
-                            {colIdx < 2 && (
-                              <span
-                                className="h-5 w-[0.5px] shrink-0"
-                                style={{ backgroundColor: "var(--hairline)" }}
-                              />
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                    {rowIdx < categoryRows.length - 1 && <div className="lindo-divider" />}
-                  </React.Fragment>
-                ))}
-              </div>
-            </div>
+            <ComposerCategoryPickerPanel
+              postableTopCategories={postableTopCategories}
+              getPostableSubsForParent={getPostableSubsForParent}
+              categoryId={categoryId}
+              focusedParentId={focusedParentId}
+              onFocusParent={setFocusedParentId}
+              onConfirmCategory={handleConfirmCategory}
+              onClose={() => setActivePicker("NONE")}
+            />
           )}
 
-          {/* 展开标签 Bento 3 列选择面板（1:1 对齐 ComposerTagPicker） */}
           {hasMetaControls && activePicker === "TAG" && (
-            <div
-              className="lindo-hairline-b shrink-0 px-5 py-3 flex flex-col"
-              style={{ backgroundColor: "var(--subtle-surface)" }}
-            >
-              <div className="mb-2 flex items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-2 text-[13px]">
-                  <span className="text-[14px] font-bold" style={{ color: "var(--ink-primary)" }}>
-                    选择话题标签
-                  </span>
-                  <span style={{ color: "var(--ink-secondary)" }}>
-                    已选 {tags.length}/{MAX_TAGS}
-                  </span>
-                  {(tagChoices.forbiddenMessage || tagChoices.requiredGroup) && (
-                    <span className="truncate font-medium" style={{ color: "var(--brand-gold)" }}>
-                      ·{" "}
-                      {tagChoices.forbiddenMessage ||
-                        `需选标签组：${tagChoices.requiredGroup}`}
-                    </span>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setActivePicker("NONE")}
-                  className="lindo-interactive rounded-full p-1"
-                  style={{ color: "var(--ink-secondary)" }}
-                >
-                  <LinDoIcons.Close size={15} />
-                </button>
-              </div>
-
-              <div
-                className="mb-2.5 flex h-[36px] items-center gap-2 rounded-lg px-3"
-                style={{
-                  backgroundColor: "var(--card-surface)",
-                  border: "0.5px solid var(--hairline)",
-                }}
-              >
-                <LinDoIcons.Search size={14.5} style={{ color: "var(--ink-tertiary)" }} />
-                <input
-                  type="text"
-                  {...tagQueryInput.inputProps}
-                  placeholder="搜索标签..."
-                  className="flex-1 bg-transparent text-[13px] outline-none"
-                  style={{ color: "var(--ink-primary)" }}
-                />
-                {tagQueryInput.inputValue && (
-                  <button
-                    type="button"
-                    onClick={() => tagQueryInput.setDirect("")}
-                    className="rounded-full p-0.5 opacity-70 hover:opacity-100 cursor-pointer"
-                  >
-                    <LinDoIcons.Close size={12.5} style={{ color: "var(--ink-tertiary)" }} />
-                  </button>
-                )}
-              </div>
-
-              <div
-                className="max-h-[220px] rounded-xl overflow-hidden lindo-scroll"
-                style={{
-                  backgroundColor: "var(--card-surface)",
-                  border: "0.5px solid var(--hairline)",
-                }}
-              >
-                {tagsLoading ? (
-                  <div
-                    className="py-8 text-center text-[12.5px]"
-                    style={{ color: "var(--ink-secondary)" }}
-                  >
-                    正在加载当前版块可用标签...
-                  </div>
-                ) : tagsError ? (
-                  <div className="flex flex-col items-center justify-center gap-2 py-7 text-center">
-                    <span className="text-[12.5px]" style={{ color: "var(--ink-secondary)" }}>
-                      {tagsError}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (forumRecoveryAction(tagsError)) onTriggerVerify();
-                        else setTagsRetryNonce((n) => n + 1);
-                      }}
-                      className="inline-flex items-center gap-1 rounded-full px-3.5 py-1 text-[12px] font-semibold cursor-pointer"
-                      style={{
-                        backgroundColor: "var(--publish-btn-bg)",
-                        color: "var(--publish-btn-fg)",
-                      }}
-                    >
-                      <LinDoIcons.Refresh size={12.5} />
-                      <span>{forumRecoveryAction(tagsError) ?? "重试"}</span>
-                    </button>
-                  </div>
-                ) : (
-                  <>
-                    {canCreateNewTag && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const newTag = cleanTagQuery.slice(0, 20);
-                            setTags((prev) => [...prev, newTag]);
-                            tagQueryInput.setDirect("");
-                          }}
-                          className="lindo-interactive flex h-[42px] w-full items-center gap-2 px-3.5 text-left text-[13px] font-semibold"
-                          style={{ color: "var(--brand-gold)" }}
-                        >
-                          <LinDoIcons.Plus size={14} />
-                          <span>创建新标签「{cleanTagQuery.slice(0, 20)}」</span>
-                        </button>
-                        <div className="lindo-divider" />
-                      </>
-                    )}
-
-                    {tagRows.length === 0 && !canCreateNewTag ? (
-                      <div
-                        className="py-8 text-center text-[12.5px]"
-                        style={{ color: "var(--ink-tertiary)" }}
-                      >
-                        {cleanTagQuery
-                          ? `未找到匹配「${cleanTagQuery}」的可选标签`
-                          : "当前版块暂无可选标签"}
-                      </div>
-                    ) : (
-                      tagRows.map((row, rIdx) => (
-                        <React.Fragment key={rIdx}>
-                          <div className="grid grid-cols-3">
-                            {row.map((opt, cIdx) => {
-                              const checked = tags.includes(opt.name);
-                              const canClick =
-                                checked || (!opt.disabled && tags.length < MAX_TAGS);
-                              const tVis = resolveOfficialTagVisual(opt.name);
-                              const TagIcon = tVis ? tVis.Icon : LinDoIcons.FaTag;
-                              return (
-                                <div key={opt.name} className="relative flex items-center">
-                                  <button
-                                    type="button"
-                                    disabled={!canClick}
-                                    title={opt.reason || opt.name}
-                                    onClick={() => {
-                                      if (checked) {
-                                        setTags((prev) => prev.filter((x) => x !== opt.name));
-                                      } else if (tags.length < MAX_TAGS) {
-                                        setTags((prev) => [...prev, opt.name]);
-                                      }
-                                    }}
-                                    className="lindo-interactive flex h-[42px] w-full items-center justify-between gap-2 px-3.5 text-left disabled:opacity-40"
-                                    style={{
-                                      backgroundColor: checked
-                                        ? "color-mix(in srgb, var(--brand-gold) 10%, transparent)"
-                                        : "transparent",
-                                    }}
-                                  >
-                                    <span className="flex min-w-0 items-center gap-1.5">
-                                      <TagIcon
-                                        size={11.5}
-                                        style={{
-                                          color: checked
-                                            ? "var(--brand-gold)"
-                                            : tVis
-                                              ? tVis.color
-                                              : "var(--ink-tertiary)",
-                                        }}
-                                      />
-                                      <span
-                                        className="truncate text-[13px] font-medium"
-                                        style={{
-                                          color: checked
-                                            ? "var(--brand-gold)"
-                                            : "var(--ink-primary)",
-                                        }}
-                                      >
-                                        {opt.name}
-                                      </span>
-                                    </span>
-
-                                    {checked ? (
-                                      <LinDoIcons.Check
-                                        size={14}
-                                        style={{ color: "var(--brand-gold)" }}
-                                      />
-                                    ) : opt.count > 0 ? (
-                                      <span
-                                        className="shrink-0 text-[11px] tabular-nums"
-                                        style={{ color: "var(--ink-tertiary)" }}
-                                      >
-                                        {formatCompactCount(opt.count)}
-                                      </span>
-                                    ) : null}
-                                  </button>
-                                  {cIdx < 2 && (
-                                    <span
-                                      className="h-5 w-[0.5px] shrink-0"
-                                      style={{ backgroundColor: "var(--hairline)" }}
-                                    />
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-                          {rIdx < tagRows.length - 1 && <div className="lindo-divider" />}
-                        </React.Fragment>
-                      ))
-                    )}
-                  </>
-                )}
-              </div>
-            </div>
+            <ComposerTagPickerPanel
+              tags={tags}
+              maxTags={effectiveMaxTags}
+              tagChoices={tagChoices}
+              mergedTagOptions={mergedTagOptions}
+              cleanTagQuery={cleanTagQuery}
+              canCreateNewTag={canCreateNewTag}
+              tagsLoading={tagsLoading}
+              tagsRefreshing={tagsRefreshing}
+              tagsError={tagsError}
+              tagInputProps={tagQueryInput.inputProps}
+              tagInputValue={tagQueryInput.inputValue}
+              onClearQuery={() => tagQueryInput.setDirect("")}
+              onToggleTag={handleToggleTagOption}
+              onCreateTag={handleCreateTag}
+              onRemoveTag={handleRemoveTag}
+              onClearAllTags={handleClearAllTags}
+              onRetry={() => setTagsRetryNonce((n) => n + 1)}
+              onTriggerVerify={onTriggerVerify}
+              onDone={handleCloseTagPicker}
+            />
           )}
 
           {/* 3. 无边框话题标题栏 */}
@@ -5147,7 +3644,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
           }}
         >
           <span style={{ color: "var(--ink-primary)" }}>
-            检测到云端草稿与本地内容不同（其他设备有较新改动），请选择要保留的版本
+            其他设备有更新的草稿版本
           </span>
           <div className="flex shrink-0 items-center gap-1.5">
             <button
@@ -5186,7 +3683,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
                 color: "var(--publish-btn-fg)",
               }}
             >
-              使用云端草稿
+              恢复该版本
             </button>
             <button
               type="button"
@@ -5207,7 +3704,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
                 color: "var(--ink-secondary)",
               }}
             >
-              保留本地草稿
+              忽略
             </button>
           </div>
         </div>
@@ -5256,7 +3753,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
               {waitingVerify ? (
                 <button
                   type="button"
-                  onClick={onTriggerVerify}
+                  onClick={() => onTriggerVerify({ forceRefresh: true })}
                   className="lindo-interactive rounded-full px-3 py-1 font-semibold cursor-pointer"
                   style={{
                     backgroundColor: "var(--publish-btn-bg)",
@@ -5334,7 +3831,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
               {submitNeedsVerification && (
                 <button
                   type="button"
-                  onClick={onTriggerVerify}
+                  onClick={() => onTriggerVerify({ forceRefresh: true })}
                   className="lindo-interactive rounded-full px-3 py-1 font-semibold cursor-pointer"
                   style={{
                     backgroundColor: "var(--publish-btn-bg)",
@@ -5740,7 +4237,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
       <ComposerFooter
         statusText={footerStatusText}
         showDiscard={showDiscardButton}
-        discardDisabled={submitting || uploading}
+        discardDisabled={submitting || discarding || uploading}
         charCount={footerCharCount}
         submitShortcutLabel={submitShortcutLabel}
         actionLabel={actionLabel}
@@ -5844,14 +4341,6 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
           }}
         />
       )}
-      {clearFailure && <ConfirmDialog
-        title={clearFailure === "cloud" ? "云端草稿未清除" : "本机草稿未清除"}
-        detail="可以重试，也可以保留副本并退出。"
-        confirmLabel="重试" alternateLabel="直接退出"
-        onConfirm={() => void discardAndClose()}
-        onAlternate={finishExit}
-        onCancel={() => { pendingProceedRef.current = null; setClearFailure(null); }}
-      />}
     </>
   );
 
@@ -5875,7 +4364,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
     <div
       className="fixed inset-0 z-40 flex items-end justify-center bg-black/52"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget && !submitting) {
+        if (e.target === e.currentTarget && !submitting && !discarding) {
           requestClose();
         }
       }}

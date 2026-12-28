@@ -68,7 +68,7 @@ int main(int argc, char **argv) {
                 if ([phase isEqualToString:@"seed"]) {
                     prepareBridgeCookieStore(data, ^{ seed(store); });
                 } else if ([phase isEqualToString:@"upgrade"]) {
-                    clearForumClearance(data, ^{ checkCookies(store, NO, NO); });
+                    clearForumClearanceKeeping(data, nil, ^{ checkCookies(store, NO, NO); });
                 } else if ([phase isEqualToString:@"restart"]) {
                     prepareBridgeCookieStore(data, ^{ checkCookies(store, NO, NO); });
                 } else if ([phase isEqualToString:@"account"]) {

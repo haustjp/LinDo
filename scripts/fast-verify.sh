@@ -195,6 +195,9 @@ check_desktop_ts() {
 }
 
 check_desktop_rust() {
+  cd "$ROOT_DIR/crates/lindo-core" || return 1
+  cargo test --locked --lib --tests || return 1
+  cargo build --locked --lib || return 1
   cd "$ROOT_DIR/desktop-tauri/src-tauri" || return 1
   cargo test --locked --lib || return 1
 }
@@ -229,6 +232,8 @@ task_status() {
 
 check_android_unit() {
   cd "$ROOT_DIR" || return 1
+  cargo build --manifest-path "$ROOT_DIR/crates/lindo-core/Cargo.toml" --locked --lib || return 1
+  export LINDO_REQUIRE_CORE_JNI=1
   local log rc=0 rerun=()
   log="$(mktemp "${TMPDIR:-/tmp}/lindo-unit.XXXXXX")"
   if [[ "$FRESH" == "true" ]]; then rerun=(--rerun); fi
@@ -241,6 +246,8 @@ check_android_unit() {
 
 check_compose_ui_tests() {
   cd "$ROOT_DIR" || return 1
+  cargo build --manifest-path "$ROOT_DIR/crates/lindo-core/Cargo.toml" --locked --lib || return 1
+  export LINDO_REQUIRE_CORE_JNI=1
   local args=()
   local parts=()
   local pattern
@@ -282,6 +289,10 @@ check_dex_bytecode() {
   fi
   python3 scripts/verify_android_bytecode.py --skip-jvm --require-apk --apk "$target_apk" || return 1
 }
+
+# Always run Tier-0 Core Protection Guard first so any unintended edit to Auth/Verify/Session/ECH
+# files is surfaced loudly and verified against all 5 Core BDD invariant suites regardless of scope.
+run_gate "Tier-0 Core Boundary Protection Guard" "$ROOT_DIR/scripts/verify-core-boundary-guard.sh"
 
 if [[ "$RUN_DESKTOP_TS" == "true" ]]; then
   run_gate "Desktop TypeScript (tsc --noEmit) + Vitest" check_desktop_ts

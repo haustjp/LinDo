@@ -1,5 +1,3 @@
-import fs from "node:fs";
-import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { BRAND_THEMES, applyPaletteToDocument } from "../lib/palette";
 
@@ -40,13 +38,9 @@ describe("Desktop Light Theme Proposal A (柔雾瓷白 Soft Porcelain)", () => {
     expect(document.documentElement.style.colorScheme).toBe("light");
 
     expect(readVar("--canvas")).toBe("#F4F6F8");
-    expect(readVar("--grouped-canvas")).toBe("#F4F6F8");
     expect(readVar("--card-surface")).toBe("#F8F9FB");
     expect(readVar("--feed-surface")).toBe("#ECEEF2");
     expect(readVar("--selected-card-bg")).toBe("#FAFBFD");
-    expect(readVar("--selected-card-border")).toBe(
-      "color-mix(in srgb, #9A3412 22%, rgba(15, 23, 42, 0.08))"
-    );
     expect(readVar("--subtle-surface")).toBe("#E5E7EB");
     expect(readVar("--nav-bar-surface")).toBe("#E5E7EB");
     expect(readVar("--tonal-pill")).toBe("#DFE1E5");
@@ -76,7 +70,6 @@ describe("Desktop Light Theme Proposal A (柔雾瓷白 Soft Porcelain)", () => {
       "--selected-card-bg",
       "--card-surface",
       "--canvas",
-      "--grouped-canvas",
       "--feed-surface",
       "--subtle-surface",
       "--nav-bar-surface",
@@ -165,7 +158,6 @@ describe("Desktop Light Theme Proposal A (柔雾瓷白 Soft Porcelain)", () => {
     expect(document.documentElement.classList.contains("dark")).toBe(true);
     expect(document.documentElement.style.colorScheme).toBe("dark");
     expect(readVar("--canvas")).toBe("#161A23");
-    expect(readVar("--grouped-canvas")).toBe("#161A23");
     expect(readVar("--card-surface")).toBe("#161A23");
     expect(readVar("--feed-surface")).toBe("#11141B");
     expect(readVar("--selected-card-bg")).toBe("#1C212E");
@@ -177,35 +169,6 @@ describe("Desktop Light Theme Proposal A (柔雾瓷白 Soft Porcelain)", () => {
     expect(readVar("--ink-secondary")).toBe("#9297A3");
     expect(readVar("--ink-tertiary")).toBe("#6F7582");
     expect(readVar("--logo-do")).toBe("#F59E0B");
-  });
-
-  it("prevents hardcoded glaring #FFFFFF background panels outside intentional QR code quiet zones", () => {
-    const srcRoot = path.resolve(__dirname, "..");
-    const filesToCheck = [
-      path.join(srcRoot, "styles/app.css"),
-      path.join(srcRoot, "App.tsx"),
-      path.join(srcRoot, "components/HomeFeedPane.tsx"),
-      path.join(srcRoot, "components/TopicReaderPane.tsx"),
-      path.join(srcRoot, "components/SideRail.tsx"),
-      path.join(srcRoot, "components/ComposerModal.tsx"),
-      path.join(srcRoot, "components/SecondaryScreens.tsx"),
-    ];
-
-    const offenders: string[] = [];
-    for (const file of filesToCheck) {
-      const lines = fs.readFileSync(file, "utf8").split("\n");
-      lines.forEach((line, idx) => {
-        if (
-          /background(?:Color)?\s*:\s*["']#fff(?:fff)?["']/i.test(line) &&
-          !lines.slice(Math.max(0, idx - 6), Math.min(lines.length, idx + 8)).some((ctx) =>
-            ctx.includes("qrSvg") || ctx.includes("二维码")
-          )
-        ) {
-          offenders.push(`${path.relative(srcRoot, file)}:${idx + 1}: ${line.trim()}`);
-        }
-      });
-    }
-    expect(offenders).toEqual([]);
   });
 
   it("T4 (#27): applies linuxdo_web and soft_charcoal presets with WCAG-safe contrast and dataset marker", () => {

@@ -4,7 +4,8 @@ import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { expect, it, vi } from "vitest";
 import { App, normalizeDefaultFeedSort, resolveInitialFeedSort } from "../App";
 import { OpenTopicBar } from "../components/OpenTopicBar";
-import { clearTopicDetailCache, fetchTopicFeed } from "../lib/api";
+import { clearTopicDetailCache } from "../lib/cache/topicDetailCache";
+import { fetchTopicFeed } from "../lib/topics/api";
 import { discoverSectionOrder, navigationOrder } from "../lib/customization";
 import type { TopicSummary, UserPreferences } from "../lib/types";
 
@@ -31,24 +32,40 @@ it("applies customization immediately, drops background tabs on disable, and rel
   });
   let saved: UserPreferences | undefined;
   let topicReads = 0;
-  const topics = [{id: 711, title: "话题甲"}, {id: 712, title: "话题乙"}];
+  const topics = [
+    { id: 711, title: "话题甲", slug: "topic-711", postsCount: 1, highestPostNumber: 1, originalPoster: { userId: 7, username: "reader", avatarTemplate: "" } },
+    { id: 712, title: "话题乙", slug: "topic-712", postsCount: 1, highestPostNumber: 1, originalPoster: { userId: 7, username: "reader", avatarTemplate: "" } },
+  ];
   mockWindows("main");
   mockIPC((command, args: any) => {
     if (command === "bootstrap_state") return { platform: "macos", isAuthorized: true, state: {
       currentUser: { username: "reader", userId: 7 }, preferences: saved,
     } };
     if (command === "save_preferences") { saved = args.preferences; return; }
-    if (command === "site_request") {
-      const path = new URL(args.url).pathname;
-      const topic = topics.find(t => path.startsWith("/t/" + t.id));
-      if (topic) topicReads++;
-      const body = path === "/latest.json" ? {topic_list: {topics}} : topic ? {
-        ...topic, posts_count: 1, post_stream: {stream: [topic.id], posts: [
-          {id: topic.id, post_number: 1, username: "reader", cooked: "<p>正文</p>"},
-        ]},
-      } : {};
-      return {status: 200, body: JSON.stringify(body)};
+    if (command === "discourse_call") {
+      const op = String(args?.op || "");
+      if (op === "fetch_topic_feed") return { topics, hasMore: false };
+      if (op === "fetch_topic_detail") {
+        const topic = topics.find(t => t.id === Number(args?.params?.topicId));
+        if (topic) {
+          topicReads++;
+          return {
+            id: topic.id,
+            title: topic.title,
+            postsCount: 1,
+            highestPostNumber: 1,
+            stream: [topic.id],
+            posts: [{ id: topic.id, topicId: topic.id, postNumber: 1, username: "reader", cooked: "<p>正文</p>" }],
+          };
+        }
+        return {};
+      }
+      if (op === "fetch_site_categories") return { source: "site", canCreateTag: null, categories: [], rawRoot: {} };
+      if (op === "fetch_notifications_page") return { items: [], nextPageUrl: null, avatarWarmups: [] };
+      if (op === "fetch_chat_channels") return { rawRoot: { direct_message_channels: [], public_channels: [], tracking: { channel_tracking: {} } } };
+      return {};
     }
+    if (command === "site_request") return { status: 200, body: "{}" };
     return {};
   }, { shouldMockEvents: true });
   const el = document.body.appendChild(document.createElement("div"));
@@ -65,22 +82,61 @@ it("applies customization immediately, drops background tabs on disable, and rel
     expect(el.textContent).not.toContain("真诚 · 友善 · 团结 · 专业");
     await read(711);
     expect(bar()).toBeNull();
+    const openGroup = async (key: "appearance" | "reading" | "navigation" | "account" | "network") => {
+      if (el.querySelector(`[data-settings-subpage="${key}"]`)) {
+        return;
+      }
+      const backBtn = el.querySelector<HTMLButtonElement>('[data-testid="settings-subpage-back"]');
+      if (backBtn) {
+        await click(backBtn);
+      }
+      const btn = el.querySelector<HTMLButtonElement>(`[data-testid="settings-group-toggle-${key}"]`);
+      expect(btn).toBeTruthy();
+      await click(btn!);
+      expect(el.querySelector(`[data-settings-subpage="${key}"]`)).toBeTruthy();
+      // Dedicated secondary page must hide top-level group entries so Level-1 & Level-2 never mix
+      expect(el.querySelector('[data-testid="settings-group-toggle-appearance"]')).toBeNull();
+    };
+    const selectMultiTabOption = async (label: "关闭" | "新标签打开" | "当前页切换") => {
+      await openGroup("navigation");
+      const rowBtn = Array.from(el.querySelectorAll<HTMLButtonElement>("button")).find(
+        (b) => b.textContent?.includes("多标签页阅读")
+      )!;
+      expect(rowBtn).toBeTruthy();
+      if (rowBtn.getAttribute("aria-expanded") !== "true") {
+        await click(rowBtn);
+      }
+      const radio = Array.from(el.querySelectorAll<HTMLButtonElement>('button[role="radio"]')).find(
+        (b) => b.textContent?.trim() === label
+      )!;
+      expect(radio).toBeTruthy();
+      await click(radio);
+    };
     await settings();
     const settingsText = el.textContent ?? "";
-    expect(settingsText.indexOf("外观与动效")).toBeGreaterThan(-1);
-    expect(settingsText.indexOf("外观与动效")).toBeLessThan(settingsText.indexOf("阅读与排版"));
+    expect(settingsText.indexOf("外观与主题")).toBeGreaterThan(-1);
+    expect(settingsText.indexOf("外观与主题")).toBeLessThan(settingsText.indexOf("阅读与排版"));
     expect(settingsText.indexOf("阅读与排版")).toBeLessThan(settingsText.indexOf("导航与交互"));
-    expect(settingsText.indexOf("导航与交互")).toBeLessThan(settingsText.indexOf("网络与系统"));
-    // Clicking info icon expands explanation without toggling switch
-    const mottoInfoBtn = Array.from(el.querySelectorAll<HTMLButtonElement>("button[data-setting-info-btn]"))
-      .find(b => b.getAttribute("aria-label")?.includes("首页顶部标语"))!;
-    expect(mottoInfoBtn).toBeTruthy();
-    await click(mottoInfoBtn);
-    expect(el.querySelector("[data-setting-info-panel]")?.textContent).toContain("真诚 · 友善 · 团结 · 专业");
+    expect(settingsText.indexOf("导航与交互")).toBeLessThan(settingsText.indexOf("账号与社区"));
+    expect(settingsText.indexOf("账号与社区")).toBeLessThan(settingsText.indexOf("网络与系统"));
+    for (const key of ["appearance", "reading", "navigation", "account", "network"] as const) {
+      expect(el.querySelector(`[data-testid="settings-group-toggle-${key}"]`)).toBeTruthy();
+    }
+    await openGroup("appearance");
+    // Clicking info icon on a non-obvious toggle expands explanation without toggling switch
+    const motionInfoBtn = Array.from(el.querySelectorAll<HTMLButtonElement>("button[data-setting-info-btn]"))
+      .find(b => b.getAttribute("aria-label")?.includes("动态头像与高耗能特效"))!;
+    expect(motionInfoBtn).toBeTruthy();
+    await click(motionInfoBtn);
+    expect(el.querySelector("[data-setting-info-panel]")?.textContent).toContain("基础界面过渡与加载动画默认保持开启");
+    expect(button("动态头像与高耗能特效").getAttribute("aria-checked")).toBe("false");
+    expect(
+      Array.from(el.querySelectorAll<HTMLButtonElement>("button[data-setting-info-btn]"))
+        .find(b => b.getAttribute("aria-label")?.includes("首页顶部标语"))
+    ).toBeUndefined();
     expect(button("首页顶部标语").getAttribute("aria-checked")).toBe("false");
-    expect(button("多标签页阅读").getAttribute("aria-checked")).toBe("false");
     await click(button("首页顶部标语"));
-    await click(button("多标签页阅读"));
+    await selectMultiTabOption("新标签打开");
     expect(el.querySelector("[data-nav-item]")).toBeNull();
     const editOrder = el.querySelector<HTMLButtonElement>('button[aria-label="主导航栏排序"]')!;
     expect(editOrder.getAttribute("aria-expanded")).toBe("false");
@@ -125,12 +181,12 @@ it("applies customization immediately, drops background tabs on disable, and rel
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 200)); });
     expect(topicReads).toBe(beforeSwitch);
     await settings();
-    await click(button("多标签页阅读"));
+    await selectMultiTabOption("关闭");
     await click(button("首页"));
     expect(bar()).toBeNull();
     expect(el.querySelector('[data-selected="true"]')?.getAttribute("data-topic-id")).toBe("711");
     await settings();
-    await click(button("多标签页阅读"));
+    await selectMultiTabOption("新标签打开");
     await click(button("首页"));
     expect(bar()?.textContent).toBe("话题甲");
     const closeTopic = (name: string) => click(bar()!.querySelector<HTMLButtonElement>(`[aria-label="关闭帖子：${name}"]`)!);
@@ -204,9 +260,9 @@ it("respects the saved first-topic preference and keeps an explicitly closed rea
   vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("innerWidth", 1200);
   const topics = [
-    { id: 901, title: "置顶公告", pinned: true },
-    { id: 902, title: "第一篇普通话题" },
-    { id: 903, title: "另一篇话题" },
+    { id: 901, title: "置顶公告", slug: "topic-901", pinned: true, postsCount: 1, highestPostNumber: 1, originalPoster: { userId: 7, username: "reader", avatarTemplate: "" } },
+    { id: 902, title: "第一篇普通话题", slug: "topic-902", postsCount: 1, highestPostNumber: 1, originalPoster: { userId: 7, username: "reader", avatarTemplate: "" } },
+    { id: 903, title: "另一篇话题", slug: "topic-903", postsCount: 1, highestPostNumber: 1, originalPoster: { userId: 7, username: "reader", avatarTemplate: "" } },
   ];
   let preferences: UserPreferences | undefined;
   const detailRequests: number[] = [];
@@ -216,17 +272,34 @@ it("respects the saved first-topic preference and keeps an explicitly closed rea
     if (command === "bootstrap_state") return { platform: "macos", isAuthorized: true,
       state: { currentUser: { username: "reader", userId: 7 }, preferences } };
     if (command === "save_preferences") { preferences = args.preferences; return; }
-    if (command !== "site_request") return {};
-    const path = new URL(args.url).pathname;
-    if (path === "/latest.json") feedReads++;
-    const topic = topics.find(t => path === `/t/${t.id}.json`);
-    if (topic) detailRequests.push(topic.id);
-    const body = path === "/latest.json" ? { topic_list: { topics } } : topic ? {
-      ...topic, posts_count: 1, post_stream: { stream: [topic.id], posts: [
-        { id: topic.id, post_number: 1, username: "reader", cooked: "<p>正文</p>" },
-      ] },
-    } : {};
-    return {status: 200, body: JSON.stringify(body)};
+    if (command === "discourse_call") {
+      const op = String(args?.op || "");
+      if (op === "fetch_topic_feed") {
+        if (args?.params?.sort === "latest") feedReads++;
+        return { topics, hasMore: false };
+      }
+      if (op === "fetch_topic_detail") {
+        const topic = topics.find(t => t.id === Number(args?.params?.topicId));
+        if (topic) {
+          detailRequests.push(topic.id);
+          return {
+            id: topic.id,
+            title: topic.title,
+            postsCount: 1,
+            highestPostNumber: 1,
+            stream: [topic.id],
+            posts: [{ id: topic.id, topicId: topic.id, postNumber: 1, username: "reader", cooked: "<p>正文</p>" }],
+          };
+        }
+        return {};
+      }
+      if (op === "fetch_site_categories") return { source: "site", canCreateTag: null, categories: [], rawRoot: {} };
+      if (op === "fetch_notifications_page") return { items: [], nextPageUrl: null, avatarWarmups: [] };
+      if (op === "fetch_chat_channels") return { rawRoot: { direct_message_channels: [], public_channels: [], tracking: { channel_tracking: {} } } };
+      return {};
+    }
+    if (command === "site_request") return { status: 200, body: "{}" };
+    return {};
   }, { shouldMockEvents: true });
   const el = document.body.appendChild(document.createElement("div"));
   let root = createRoot(el);
@@ -244,6 +317,10 @@ it("respects the saved first-topic preference and keeps an explicitly closed rea
   const close = () => click(select('[aria-label="关闭当前帖子"]'));
   const toggle = async () => {
     await click(button("我的"));
+    const navGroupBtn = el.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-navigation"]');
+    if (navGroupBtn && navGroupBtn.getAttribute("aria-expanded") !== "true") {
+      await click(navGroupBtn);
+    }
     await click(button("启动后自动打开首帖"));
     await click(button("首页"));
   };
@@ -269,7 +346,7 @@ it("respects the saved first-topic preference and keeps an explicitly closed rea
     await settle();
     expect(current()).toBeUndefined();
     expect(empty()).toBe(true);
-    expect(el.querySelector('img[src*="lindo_mascot_reading"]')).toBeTruthy();
+    expect(el.querySelector('.lindo-reader-pages [data-brand-mark]')).toBeTruthy();
 
     await toggle();
     expect(preferences?.autoOpenFirstTopic).toBe(false);
@@ -329,13 +406,30 @@ it("reorders Discover sections live from 佬友定制, persists via save_prefere
       saved = args.preferences;
       return;
     }
+    if (command === "discourse_call") {
+      const op = String(args?.op || "");
+      if (op === "fetch_topic_feed") {
+        return {
+          topics: [{
+            id: 801,
+            title: "热门示例话题",
+            slug: "hot-801",
+            postsCount: 10,
+            highestPostNumber: 10,
+            views: 500,
+            originalPoster: { userId: 7, username: "reader", avatarTemplate: "" },
+          }],
+          hasMore: false,
+        };
+      }
+      if (op === "fetch_site_categories") return { source: "site", canCreateTag: null, categories: [], rawRoot: {} };
+      if (op === "fetch_notifications_page") return { items: [], nextPageUrl: null, avatarWarmups: [] };
+      if (op === "fetch_chat_channels") return { rawRoot: { direct_message_channels: [], public_channels: [], tracking: { channel_tracking: {} } } };
+      if (op === "fetch_user_actions") return { items: [], rawActions: [] };
+      return {};
+    }
     if (command === "site_request") {
-      return {
-        status: 200,
-        body: JSON.stringify({
-          topic_list: { topics: [{ id: 801, title: "热门示例话题", posts_count: 10, views: 500 }] },
-        }),
-      };
+      return { status: 200, body: "{}" };
     }
     return {};
   }, { shouldMockEvents: true });
@@ -366,6 +460,9 @@ it("reorders Discover sections live from 佬友定制, persists via save_prefere
     expect(el.querySelector('[data-testid="profile-workbench-pane"]')).toBeTruthy();
     await click(Array.from(el.querySelectorAll<HTMLButtonElement>("aside button")).find(b => b.textContent === "我的")!);
     expect(el.querySelector('[data-testid="profile-workbench-pane"]')).toBeNull();
+    const navGroupToggle = el.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-navigation"]')!;
+    expect(navGroupToggle).toBeTruthy();
+    await click(navGroupToggle);
     const orderToggle = el.querySelector<HTMLButtonElement>('button[aria-label="发现页板块排序"]')!;
     expect(orderToggle).toBeTruthy();
     expect(orderToggle.getAttribute("aria-expanded")).toBe("false");
@@ -413,6 +510,10 @@ it("reorders Discover sections live from 佬友定制, persists via save_prefere
 
     // 7. Reset back to default order via 恢复默认顺序
     await click(button("我的"));
+    const navToggleReset = el.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-navigation"]')!;
+    if (navToggleReset.getAttribute("aria-expanded") !== "true") {
+      await click(navToggleReset);
+    }
     await click(el.querySelector<HTMLButtonElement>('button[aria-label="发现页板块排序"]')!);
     await click(button("恢复默认顺序"));
     expect(saved?.discoverSectionOrder).toEqual(["hot-topics", "categories", "tags", "ecosystem"]);
@@ -445,11 +546,11 @@ it("resolves defaultFeedSort safely, sends order=created, and filters zero-reply
       disconnect() {}
     }
   );
-  const requestedUrls: string[] = [];
+  const feedCalls: Array<{ sort?: string; order?: string | null }> = [];
   const sampleTopics = [
-    { id: 901, title: "置顶公告", posts_count: 1, pinned: true },
-    { id: 902, title: "零回复新帖", posts_count: 1, pinned: false },
-    { id: 903, title: "已有回复帖", posts_count: 3, pinned: false },
+    { id: 901, title: "置顶公告", slug: "topic-901", postsCount: 1, replyCount: 0, highestPostNumber: 1, pinned: true, originalPoster: { userId: 7, username: "reader", avatarTemplate: "" } },
+    { id: 902, title: "零回复新帖", slug: "topic-902", postsCount: 1, replyCount: 0, highestPostNumber: 1, pinned: false, originalPoster: { userId: 7, username: "reader", avatarTemplate: "" } },
+    { id: 903, title: "已有回复帖", slug: "topic-903", postsCount: 3, replyCount: 2, highestPostNumber: 3, pinned: false, originalPoster: { userId: 7, username: "reader", avatarTemplate: "" } },
   ];
   mockWindows("main");
   mockIPC(
@@ -464,9 +565,19 @@ it("resolves defaultFeedSort safely, sends order=created, and filters zero-reply
           },
         };
       }
+      if (command === "discourse_call") {
+        const op = String(args?.op || "");
+        if (op === "fetch_topic_feed") {
+          feedCalls.push({ sort: args?.params?.sort, order: args?.params?.order ?? null });
+          return { topics: sampleTopics, hasMore: false };
+        }
+        if (op === "fetch_site_categories") return { source: "site", canCreateTag: null, categories: [], rawRoot: {} };
+        if (op === "fetch_notifications_page") return { items: [], nextPageUrl: null, avatarWarmups: [] };
+        if (op === "fetch_chat_channels") return { rawRoot: { direct_message_channels: [], public_channels: [], tracking: { channel_tracking: {} } } };
+        return {};
+      }
       if (command === "site_request") {
-        requestedUrls.push(String(args.url));
-        return { status: 200, body: JSON.stringify({ topic_list: { topics: sampleTopics }, users: [] }) };
+        return { status: 200, body: "{}" };
       }
       return {};
     },
@@ -475,13 +586,13 @@ it("resolves defaultFeedSort safely, sends order=created, and filters zero-reply
 
   // Direct API check for order=created
   await fetchTopicFeed({ sort: "latest", order: "created", bypassShortCache: true });
-  expect(requestedUrls.some((u) => u.includes("/latest.json") && u.includes("order=created"))).toBe(true);
+  expect(feedCalls.some((c) => c.sort === "latest" && c.order === "created")).toBe(true);
   clearTopicDetailCache();
 
   const el = document.body.appendChild(document.createElement("div"));
   const root = createRoot(el);
   try {
-    requestedUrls.length = 0;
+    feedCalls.length = 0;
     await act(async () => root.render(React.createElement(App)));
     // Secondary sort pills stay collapsed off the feed row until the active tab is clicked
     expect(document.body.querySelector('[data-testid="latest-subfilter-created"]')).toBeNull();
@@ -495,18 +606,18 @@ it("resolves defaultFeedSort safely, sends order=created, and filters zero-reply
     const createdBtn = document.body.querySelector<HTMLButtonElement>('[data-testid="latest-subfilter-created"]')!;
     expect(createdBtn).toBeTruthy();
     await act(async () => createdBtn.click());
-    const afterCreatedUrls = requestedUrls.filter((u) => u.includes("order=created")).length;
-    expect(afterCreatedUrls).toBeGreaterThanOrEqual(1);
+    const afterCreatedCalls = feedCalls.filter((c) => c.sort === "latest" && c.order === "created").length;
+    expect(afterCreatedCalls).toBeGreaterThanOrEqual(1);
     expect(document.body.querySelector('[data-testid="latest-subfilter-dropdown-menu"]')).toBeNull();
     expect(latestTab.textContent).toContain("·发帖");
-    const countBeforeUnanswered = requestedUrls.length;
+    const countBeforeUnanswered = feedCalls.length;
 
     await act(async () => latestTab.click());
     const unansweredBtn = document.body.querySelector<HTMLButtonElement>('[data-testid="latest-subfilter-unanswered"]')!;
     expect(unansweredBtn).toBeTruthy();
     await act(async () => unansweredBtn.click());
     // Switching created -> unanswered reuses loaded order=created topics with 0 extra network requests
-    expect(requestedUrls.length).toBe(countBeforeUnanswered);
+    expect(feedCalls.length).toBe(countBeforeUnanswered);
     expect(el.textContent).toContain("零回复新帖");
     expect(el.querySelector('[data-topic-id="901"]')).toBeNull();
     expect(el.querySelector('[data-topic-id="903"]')).toBeNull();

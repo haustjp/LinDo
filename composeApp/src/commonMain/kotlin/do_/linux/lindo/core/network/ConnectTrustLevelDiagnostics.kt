@@ -1,0 +1,217 @@
+// @contract
+// Owned state:    none (LinuxDoRepository extension functions; state/locks remain on LinuxDoRepository)
+// Inputs/Events:  fetchConnectTrustLevelReport, fetchConnectTrustLevelReportInternal
+// Forbidden:      changing lock/mutex acquisition order or introducing shadow state
+// Log tag:        [net.connect_report]
+// Targeted test:  scripts/fast-verify.sh --compose-only
+
+package do_.linux.lindo.core.network
+
+import do_.linux.lindo.core.cf.*
+import do_.linux.lindo.core.session.*
+import do_.linux.lindo.core.network.LinuxDoRepository.ConnectRequest
+import do_.linux.lindo.core.connect.ConnectStatsParser
+import do_.linux.lindo.core.connect.ConnectTrustLevelReport
+import do_.linux.lindo.core.connect.ScreenTrackEngine
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.statement.bodyAsText
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.*
+
+
+suspend fun LinuxDoRepository.fetchConnectTrustLevelReportImpl(
+    allowInteractiveEscalation: Boolean = false
+): ConnectTrustLevelReport = withContext(Dispatchers.IO) {
+    if (!UserApiKeyAuthManager.isAuthorized()) return@withContext ConnectStatsParser.buildSessionBaselineReport(0, 0)
+    val key = ConnectRequest(UserApiKeyAuthManager.sessionGeneration, UserApiKeyAuthManager.currentUser?.username, allowInteractiveEscalation)
+    val result = kotlinx.coroutines.CompletableDeferred<ConnectTrustLevelReport>()
+    connectRequests.putIfAbsent(key, result)?.let { return@withContext it.await() }
+    try {
+        val report = fetchConnectTrustLevelReportInternal(key)
+        if (UserApiKeyAuthManager.sessionGeneration != key.generation) throw CancellationException("Connect account changed")
+        result.complete(report)
+        report
+    } catch (error: Throwable) {
+        result.completeExceptionally(error)
+        throw error
+    } finally {
+        connectRequests.remove(key, result)
+    }
+}
+
+internal suspend fun LinuxDoRepository.fetchConnectTrustLevelReportInternalImpl(request: ConnectRequest): ConnectTrustLevelReport {
+    val initialUsername = request.username?.trim().orEmpty()
+
+    suspend fun parseAndCacheLiveHtml(html: String): ConnectTrustLevelReport? {
+        if (html.isBlank() || looksLikeCloudflareChallenge(html)) return null
+        val parsed = ConnectStatsParser.parseConnectHtml(html) ?: run {
+            val level = ConnectStatsParser.promotionLevel(html) ?: return null
+            if (initialUsername.isBlank()) return null
+            val url = "https://linux.do/u/${encodeUrlSegment(initialUsername)}/summary.json"
+            val summary = readApiObject(executeHttp(url, preserveFailure = true))["user_summary"] as? JsonObject ?: return null
+            fun count(field: String) = (summary[field] as? JsonPrimitive)?.intOrNull?.takeIf { it >= 0 }
+            val baseline = do_.linux.lindo.core.connect.ConnectProfileBaselineSummary(
+                trustLevel = level,
+                daysVisited = count("days_visited") ?: return null,
+                topicsEntered = count("topics_entered") ?: return null,
+                postsReadCount = count("posts_read_count") ?: return null,
+                postCount = count("post_count") ?: return null,
+                likesGiven = count("likes_given") ?: return null,
+                likesReceived = count("likes_received") ?: return null,
+                timeReadSeconds = count("time_read") ?: return null
+            )
+            ConnectStatsParser.parseConnectHtml(html, baseline) ?: return null
+        }
+        if (UserApiKeyAuthManager.sessionGeneration == request.generation) {
+            do_.linux.lindo.core.connect.ConnectReportCache.put(initialUsername, parsed)
+        }
+        return parsed
+    }
+
+    val topLevelConnectFetcher = UserApiKeyAuthManager.webViewConnectHtmlFetcher
+    val browserExec = UserApiKeyAuthManager.webViewHttpExecutor
+    if (topLevelConnectFetcher != null) {
+        try {
+            val html = topLevelConnectFetcher(request.interactive)
+            if (!html.isNullOrBlank()) {
+                parseAndCacheLiveHtml(html)?.let { return it }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+        }
+    } else if (browserExec != null) {
+        try {
+            val res = browserExec(
+                "https://connect.linux.do/",
+                "GET",
+                null,
+                mapOf("Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            )
+            if (res != null && res.first in 200..299) {
+                parseAndCacheLiveHtml(res.second)?.let { return it }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+        }
+    }
+
+    if (browserExec == null && topLevelConnectFetcher == null && !UserApiKeyAuthManager.requireBrowserTransportOnly) {
+        try {
+            val allowedHosts = setOf("connect.linux.do", "linux.do")
+            val redirectStatuses = setOf(301, 302, 303, 307, 308)
+            var currentUri = java.net.URI("https://connect.linux.do/")
+            var clickedLogin = false
+            var clickedApprove = false
+            for (hop in 0..8) {
+                val scheme = currentUri.scheme?.lowercase().orEmpty()
+                val currentHost = currentUri.host?.lowercase().orEmpty()
+                if (scheme != "https" || currentHost !in allowedHosts) break
+                val cookieHeader = CookieSentinel.buildCookieHeader(targetHost = currentHost)
+                val response = connectOAuthClient.get(currentUri.toString()) {
+                    header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                    UserApiKeyAuthManager.customUserAgent?.takeIf { it.isNotBlank() }?.let {
+                        header("User-Agent", it)
+                    }
+                    if (cookieHeader.isNotEmpty()) {
+                        header("Cookie", cookieHeader)
+                    }
+                }
+                response.headers.getAll("Set-Cookie")?.forEach { setCookie ->
+                    ingestSetCookieHeader(setCookie, domain = currentHost)
+                }
+                val status = response.status.value
+                if (status in redirectStatuses) {
+                    val location = response.headers["Location"]?.trim()?.takeIf { it.isNotEmpty() } ?: break
+                    currentUri = runCatching { currentUri.resolve(location) }.getOrNull() ?: break
+                    continue
+                }
+                if (status in 200..299) {
+                    val html = response.bodyAsText()
+                    if (!looksLikeCloudflareChallenge(html)) {
+                        parseAndCacheLiveHtml(html)?.let { return it }
+                        val doc = runCatching { org.jsoup.Jsoup.parse(html) }.getOrNull()
+                        val approveHref = if (!clickedApprove) {
+                            doc?.selectFirst("""a[href*="/oauth2/approve/"]""")?.attr("href")?.trim()?.takeIf { it.isNotEmpty() }
+                        } else null
+                        if (approveHref != null) {
+                            clickedApprove = true
+                            currentUri = runCatching { currentUri.resolve(approveHref) }.getOrNull() ?: break
+                            continue
+                        }
+                        val loginHref = if (!clickedLogin && currentHost == "connect.linux.do") {
+                            doc?.selectFirst("""a[href*="/login"], a[href*="/oauth"], a[href*="/auth"], a[href*="/oidc"]""")
+                                ?.attr("href")?.trim()?.takeIf { it.isNotEmpty() }
+                        } else null
+                        if (loginHref != null) {
+                            clickedLogin = true
+                            currentUri = runCatching { currentUri.resolve(loginHref) }.getOrNull() ?: break
+                            continue
+                        }
+                    }
+                }
+                break
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+        }
+    }
+
+    // 若当前账号已有缓存的 Connect 真实周期数据，优先以已知 username 直接零网络请求命中返回，避免在 429/风控波动时再连发 3 个 Profile 请求
+    val knownUsername = initialUsername.ifBlank {
+        UserApiKeyAuthManager.currentUser?.username?.trim()
+            ?: UserApiKeyAuthManager.fullProfileCache?.username?.trim().orEmpty()
+    }
+    if (knownUsername.isNotBlank()) {
+        do_.linux.lindo.core.connect.ConnectReportCache.get(knownUsername)?.let { cachedLive ->
+            return cachedLive
+        }
+    }
+
+    // The Connect document was unavailable or the user left the consent page.
+    // Community lifetime totals are a separate dataset from the Connect report.
+    if (topLevelConnectFetcher != null) return ConnectStatsParser.buildSessionBaselineReport(0, 0)
+
+    val realProfile = try {
+        fetchCurrentUserProfile() ?: UserApiKeyAuthManager.fullProfileCache
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        UserApiKeyAuthManager.fullProfileCache
+    }
+    val effectiveUsername = knownUsername.ifBlank {
+        realProfile?.username?.trim().orEmpty()
+    }
+    if (effectiveUsername.isNotBlank() && effectiveUsername != knownUsername) {
+        do_.linux.lindo.core.connect.ConnectReportCache.get(effectiveUsername)?.let { cachedLive ->
+            return cachedLive
+        }
+    }
+
+    if (realProfile != null) {
+        return ConnectStatsParser.buildRealProfileConnectReport(
+            username = realProfile.username,
+            trustLevel = realProfile.trustLevel ?: 1,
+            daysVisited = realProfile.daysVisited,
+            topicsEntered = realProfile.topicsEntered,
+            postsReadCount = realProfile.postsReadCount,
+            topicCount = realProfile.topicCount,
+            postCount = realProfile.postCount,
+            likesGiven = realProfile.likesGiven,
+            likesReceived = realProfile.likesReceived,
+            timeReadSeconds = realProfile.timeReadSeconds
+        )
+    }
+
+    return ConnectStatsParser.buildSessionBaselineReport(
+        sessionTopicsEntered = ScreenTrackEngine.sessionTopicsEntered,
+        sessionPostsRead = ScreenTrackEngine.sessionPostsRead
+    )
+}
+
+

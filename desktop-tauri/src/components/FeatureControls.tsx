@@ -1,6 +1,6 @@
 import { DiagnosticTimeRange } from "./DiagnosticTimeRange";
 import { copyTextSafely } from "../lib/clipboard";
-import { DiagnosticSendError, LINDO_AUTHOR_USERNAME, sendDiagnosticReport } from "../lib/api";
+import { DiagnosticSendError, LINDO_AUTHOR_USERNAME, sendDiagnosticReport } from "../lib/chat/api";
 import {useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode} from "react";
 import {createPortal} from "react-dom";
 import {destinations, featureMarkdown, readGuestChoice, writeGuestChoice, type Destination} from "../lib/guestAndLinks";
@@ -312,11 +312,32 @@ export function DiagnosticExportModal({
         </label>
       )}
 
-      {localNotice && (
-        <p role="status" className="mt-2.5 text-[12px]" style={{ color: "var(--ink-secondary)" }}>
-          {localNotice}
-        </p>
-      )}
+      {localNotice && (() => {
+        const isFailureNotice = /未发送|失败|验证|已切换|异常/.test(localNotice);
+        return (
+          <div
+            role="status"
+            className="mt-2.5 flex items-center gap-2 rounded-lg px-3 py-2 text-[12.5px] leading-snug"
+            style={
+              isFailureNotice
+                ? {
+                    backgroundColor: "rgba(239, 68, 68, 0.10)",
+                    border: "1px solid rgba(239, 68, 68, 0.35)",
+                    color: "#EF4444",
+                    fontWeight: 500,
+                  }
+                : {
+                    backgroundColor: "var(--subtle-surface)",
+                    border: "0.5px solid var(--hairline)",
+                    color: "var(--ink-secondary)",
+                  }
+            }
+          >
+            {isFailureNotice && <I.InfoCircle size={14} className="shrink-0" />}
+            <span>{localNotice}</span>
+          </div>
+        );
+      })()}
 
       <div className="lindo-settings-actions">
         <button type="button" className="lindo-settings-button" disabled={busy} onClick={safeClose}>
@@ -348,16 +369,4 @@ export function DiagnosticExportButton({authorized, user, onChat, notify, label,
       />
     )}
   </>;
-}
-
-export function DiagnosticEntry(props: ExportProps) {
-  const [notice,setNotice]=useState("");
-  return <div className="text-sm">
-    <p className="text-[12.5px] leading-relaxed" style={{ color: "var(--ink-secondary)" }}>
-      导出本地运行日志用于问题排查，已自动过滤 Cookie、Token 等隐私信息。
-    </p>
-    <DiagnosticExportButton key={props.authorized ? props.user : ""} {...props} notify={setNotice} label="导出日志"
-      className="lindo-settings-button is-primary mt-3.5"/>
-    {notice && <p role="status" className="mt-2 text-[12px]" style={{ color: "var(--ink-secondary)" }}>{notice}</p>}
-  </div>;
 }

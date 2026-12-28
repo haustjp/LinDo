@@ -1,5 +1,14 @@
+// @contract
+// Owned state:    floor/reply jump scroll coordination
+// Inputs/Events:  PostReplyJumpController
+// Forbidden:      holding WebView references
+// Log tag:        [ui.reply_jump]
+// Targeted test:  scripts/fast-verify.sh --compose-only
+
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.ui.reader.*
+import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -691,7 +700,7 @@ internal fun handleTopicReplyPublished(
     )
 
     if (plan.needsTailFetch && plan.tailFetchIds.isNotEmpty()) {
-        scope.launch {
+        scope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
             val fetchedTail = try {
                 val knownAuthorBadges = plan.updatedDetail.posts.associate { it.userId to it.authorBadges }
                 LinuxDoRepository.fetchMoreTopicPosts(topicId, plan.tailFetchIds, knownAuthorBadges)
@@ -714,7 +723,7 @@ internal fun handleTopicReplyPublished(
             onDetailUpdated(mergedDetail)
         }
     } else if (wasFiltered && !hasCachedAll) {
-        scope.launch {
+        scope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
             val refreshed = try {
                 LinuxDoRepository.fetchTopicDetail(
                     topicId = topicId,
@@ -977,8 +986,24 @@ internal fun TopicReaderTargetAndHistoryEffects(
         !changingReaderFilter &&
         posts.isNotEmpty() &&
         (targetPostNumber == null || (targetPostNumber <= 1 && !targetPostFooter) || jumpedToTargetFloor)
+    // LD-225: Track whether the user genuinely scrolled or moved away from floor #1 in this
+    // topic visit so passive floor #1 on initial render/quick exit NEVER overwrites a saved
+    // floor >1 or poisons serverLastRead, while explicit scroll/jump back to #1 is always saved.
+    val userScrolledRef = remember(topicId) { BooleanArray(1) }
+    val sawFloorAboveOneRef = remember(topicId) { BooleanArray(1) }
+    LaunchedEffect(topicId, readerListState) {
+        snapshotFlow { readerListState.isScrollInProgress }
+            .collect { scrolling ->
+                if (scrolling) userScrolledRef[0] = true
+            }
+    }
+    val pendingFloorSlot = remember(topicId) { IntArray(2) } // [floor, explicit(0/1)]
     LaunchedEffect(topicId, canPersistReadingFloor, readerListState, floorByPostId, posts.firstOrNull()?.postNumber) {
-        if (!canPersistReadingFloor) return@LaunchedEffect
+        if (!canPersistReadingFloor) {
+            pendingFloorSlot[0] = 0
+            pendingFloorSlot[1] = 0
+            return@LaunchedEffect
+        }
         val firstLoadedFloor = posts.firstOrNull()?.postNumber
         snapshotFlow {
             val layout = readerListState.layoutInfo
@@ -999,14 +1024,35 @@ internal fun TopicReaderTargetAndHistoryEffects(
             )
         }.collectLatest { anchorFloor ->
             if (anchorFloor != null && anchorFloor > 0) {
-                TopicLastViewedFloorStore.record(topicId, anchorFloor)
+                if (anchorFloor > 1) {
+                    sawFloorAboveOneRef[0] = true
+                }
+                val explicitTop = anchorFloor <= 1 && (userScrolledRef[0] || sawFloorAboveOneRef[0])
+                if (anchorFloor <= 1 && !explicitTop) {
+                    pendingFloorSlot[0] = 0
+                    pendingFloorSlot[1] = 0
+                    return@collectLatest
+                }
+                pendingFloorSlot[0] = anchorFloor
+                pendingFloorSlot[1] = if (explicitTop) 1 else 0
+                // Debounce BEFORE synchronous JNI `TopicLastViewedFloorStore.record` during inertial flinging.
                 delay(450L)
+                TopicLastViewedFloorStore.record(topicId, anchorFloor, explicit = explicitTop)
+                pendingFloorSlot[0] = 0
+                pendingFloorSlot[1] = 0
                 TopicLastViewedFloorStore.flushPendingPersist()
             }
         }
     }
     DisposableEffect(topicId) {
         onDispose {
+            val pending = pendingFloorSlot[0]
+            val explicitTop = pendingFloorSlot[1] == 1
+            if (pending > 0 && (pending > 1 || explicitTop)) {
+                pendingFloorSlot[0] = 0
+                pendingFloorSlot[1] = 0
+                TopicLastViewedFloorStore.record(topicId, pending, explicit = explicitTop)
+            }
             TopicLastViewedFloorStore.flushPendingPersist()
         }
     }

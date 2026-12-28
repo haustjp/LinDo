@@ -1,5 +1,6 @@
 package do_.linux.lindo.core.network
 
+import do_.linux.lindo.core.NativeLindoCoreBridge
 import do_.linux.lindo.core.diagnostics.DiagnosticCategory
 import do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger
 import java.net.Inet4Address
@@ -9,10 +10,13 @@ import java.net.UnknownHostException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -88,32 +92,33 @@ object SmartDohDns : Dns {
     }
 
     /**
-     * Detects RFC 2544 / Clash / Mihomo / Sing-box Fake-IP (`198.18.0.0/15`).
-     * Returned by OS DNS when the device sits behind an upstream transparent Fake-IP soft-router
-     * (e.g., OpenWrt/Mihomo 旁路由) even when Android itself has no active local VPN interface.
+     * Single-track delegation to Rust `crates/lindo-core` (`ug_classify_direct_ip`):
+     * classifies proxy Fake-IP ranges (`198.18.0.0/15`, `198.51.100.0/24`, `fdfe:dcba:9876::/48`)
+     * and poisoned direct bogon/ULA/TEST-NET addresses without duplicating CIDR tables in Kotlin.
      */
-    internal fun isFakeIpV4(addr: InetAddress): Boolean {
-        if (addr !is Inet4Address) return false
-        val b = addr.address
-        val o0 = b[0].toInt() and 0xFF
-        val o1 = b[1].toInt() and 0xFF
-        return o0 == 198 && (o1 == 18 || o1 == 19)
+    private fun classifyDirectIp(addr: InetAddress): Pair<Boolean, Boolean> {
+        val hostIp = addr.hostAddress?.trim().orEmpty()
+        if (hostIp.isNotEmpty() && NativeLindoCoreBridge.loaded) {
+            val obj = NativeLindoCoreBridge.callSyncObjectOrNull(
+                "ug_classify_direct_ip",
+                buildJsonObject { put("ip", hostIp) }
+            )
+            if (obj != null) {
+                val isFake = obj["isFakeIp"]?.jsonPrimitive?.booleanOrNull ?: false
+                val isPoisoned = obj["isPoisonedDirect"]?.jsonPrimitive?.booleanOrNull ?: true
+                return isFake to isPoisoned
+            }
+        }
+        val basicInvalid = addr.isAnyLocalAddress ||
+            addr.isLoopbackAddress ||
+            addr.isLinkLocalAddress ||
+            addr.isMulticastAddress
+        return false to basicInvalid
     }
 
-    internal fun isPoisonedDirectIp(addr: InetAddress): Boolean {
-        if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress || addr.isMulticastAddress) {
-            return true
-        }
-        if (addr is Inet4Address) {
-            val b = addr.address
-            val o0 = b[0].toInt() and 0xFF
-            // RFC 2544 benchmark / Clash Fake-IP range (198.18.0.0/15) is invalid in public DoH answers
-            if (isFakeIpV4(addr)) return true
-            // Reserved documentation / 0.x / 240+ bogons
-            if (o0 == 0 || o0 >= 240) return true
-        }
-        return false
-    }
+    internal fun isFakeIpV4(addr: InetAddress): Boolean = classifyDirectIp(addr).first
+
+    internal fun isPoisonedDirectIp(addr: InetAddress): Boolean = classifyDirectIp(addr).second
 
     private fun lookupSystem(hostname: String): List<InetAddress> =
         (systemLookupOverride ?: Dns.SYSTEM::lookup).invoke(hostname)
@@ -165,7 +170,7 @@ object SmartDohDns : Dns {
             return dohResolved
         }
 
-        if (!systemResolved.isNullOrEmpty()) {
+        if (!systemResolved.isNullOrEmpty() && systemResolved.none(::isFakeIpV4)) {
             return systemResolved
         }
         throw UnknownHostException("Unable to resolve host $hostname via system DNS or DoH")

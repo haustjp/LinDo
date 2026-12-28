@@ -221,6 +221,7 @@ if base_ref:
     changed.update(git_lines("diff", "--name-only", base_ref))
 changed.update(git_lines("diff", "--name-only"))
 changed.update(git_lines("diff", "--cached", "--name-only"))
+changed.update(git_lines("ls-files", "--others", "--exclude-standard"))
 
 # Ignore pure lockstep version-bump lines so a manifest bump alone does not force unrelated stacks.
 VERSION_LINE_PATTERNS = {
@@ -228,6 +229,8 @@ VERSION_LINE_PATTERNS = {
     "desktop-tauri/src-tauri/tauri.conf.json": re.compile(r'^\s*"(version|bundleVersion)"\s*:\s*"[^"]+",?\s*$'),
     "desktop-tauri/src-tauri/Cargo.toml": re.compile(r'^\s*version\s*=\s*"[^"]+"\s*$'),
     "desktop-tauri/src-tauri/Cargo.lock": re.compile(r'^\s*version\s*=\s*"[^"]+"\s*$'),
+    "crates/lindo-core/Cargo.toml": re.compile(r'^\s*version\s*=\s*"[^"]+"\s*$'),
+    "crates/lindo-core/Cargo.lock": re.compile(r'^\s*version\s*=\s*"[^"]+"\s*$'),
     "desktop-tauri/src/lib/diagnostics.ts": re.compile(r'^\s*export const DESKTOP_APP_VERSION\s*=\s*"[^"]+";\s*$'),
     "composeApp/build.gradle.kts": re.compile(r'^\s*(versionCode\s*=\s*\d+|versionName\s*=\s*"[^"]+"|package(Build)?Version\s*=\s*"[^"]+")\s*$'),
     "composeApp/src/commonMain/kotlin/do_/linux/lindo/core/diagnostics/LinDoDiagnosticLogger.kt":
@@ -265,10 +268,21 @@ desktop_ts = all_stacks or any(
     f.startswith("desktop-tauri/") and not f.startswith("desktop-tauri/src-tauri/")
     for f in substantive
 )
-desktop_rust = all_stacks or any(f.startswith("desktop-tauri/src-tauri/") for f in substantive)
+desktop_rust = all_stacks or any(
+    f.startswith(("desktop-tauri/src-tauri/", "crates/lindo-core/", "native-ech/"))
+    for f in substantive
+)
 native_ech = all_stacks or any(f.startswith("native-ech/") for f in substantive)
 compose = all_stacks or any(
-    f.startswith(("composeApp/", "buildSrc/", "gradle/")) or f in ("build.gradle.kts", "settings.gradle.kts", "gradle.properties")
+    f.startswith(("composeApp/", "crates/lindo-core/", "native-ech/", "buildSrc/", "gradle/")) or f in ("build.gradle.kts", "settings.gradle.kts", "gradle.properties")
+    for f in substantive
+)
+harmony = all_stacks or any(
+    f.startswith(("harmony-app/", "crates/lindo-core/", "native-ech/"))
+    for f in substantive
+)
+lindo_ui = all_stacks or any(
+    f.startswith("lindo-ui/")
     for f in substantive
 )
 
@@ -329,57 +343,76 @@ def collect_kt_diff_signals(rel_path: str):
             if sym not in COMMON_COMPOSE_CALLS and not sym.endswith(("Exception", "Error")):
                 touched_composables.add(sym)
 
+ui_prod_stems = set()
 for f in substantive:
     if f.startswith("composeApp/src/") and "/kotlin/" in f and f.endswith(".kt") and "Test.kt" not in f:
         stem = pathlib.Path(f).stem.split(".")[0]
+        is_ui_source = "/ui/" in f
         if len(stem) >= 4 and stem not in ("Main", "MainActivity", "LinDoApp", "LinDoNetworkStack", "LinDoDiagnosticLogger"):
             prod_stems.add(stem.lower())
-            try:
-                for tm in re.finditer(r'testTag\(\s*"([^"]+)"\s*\)', (root / f).read_text(errors="ignore")):
-                    touched_tags.add(tm.group(1))
-            except OSError:
-                pass
-        collect_kt_diff_signals(f)
+            if is_ui_source:
+                ui_prod_stems.add(stem.lower())
+                try:
+                    for tm in re.finditer(r'testTag\(\s*"([^"]+)"\s*\)', (root / f).read_text(errors="ignore")):
+                        touched_tags.add(tm.group(1))
+                except OSError:
+                    pass
+        if is_ui_source:
+            collect_kt_diff_signals(f)
 
-# Resolve indirect testTags defined inside touched custom Composable functions (e.g. LindoReaderMiniTimelinePill -> reader_mini_timeline)
+# Keep only genuine @Composable symbols (excluding the root LinDoApp shell) and resolve their indirect testTags
+verified_composables = set()
 if touched_composables:
     common_ui_dir = root / "composeApp/src/commonMain/kotlin"
     if common_ui_dir.is_dir():
-        sym_pat = re.compile(r'\bfun\s+(' + "|".join(re.escape(s) for s in sorted(touched_composables)) + r')\b')
+        sym_pat = re.compile(
+            r'@Composable[\s\S]{0,160}?\bfun\s+('
+            + "|".join(re.escape(s) for s in sorted(touched_composables))
+            + r')\b'
+        )
         for kp in common_ui_dir.rglob("*.kt"):
             try:
                 txt = kp.read_text(errors="ignore")
             except OSError:
                 continue
             for m in sym_pat.finditer(txt):
+                sym_name = m.group(1)
+                if sym_name != "LinDoApp":
+                    verified_composables.add(sym_name)
                 window = txt[m.start():m.start() + 2400]
                 for tm in re.finditer(r'testTag\(\s*"([^"]+)"\s*\)', window):
                     touched_tags.add(tm.group(1))
+touched_composables = verified_composables
 
-if prod_stems or touched_tags or touched_composables:
+if prod_stems or ui_prod_stems or touched_tags or touched_composables:
     for up in unit_prefixes:
         base_dir = root / up
-        if base_dir.is_dir():
+        if base_dir.is_dir() and prod_stems:
             for p in base_dir.rglob("*Test.kt"):
                 name_low = p.stem.lower()
                 if any(s in name_low for s in prod_stems):
                     changed_unit.add(kt_path_to_fqn(up, str(p.relative_to(root)).replace(os.sep, "/")))
     ui_dir = root / desktop_ui_prefix
-    if ui_dir.is_dir():
+    if ui_dir.is_dir() and (ui_prod_stems or touched_tags or touched_composables):
         tag_literals = [f'"{t}"' for t in sorted(touched_tags)]
         comp_tokens = sorted(touched_composables)
+        comp_call_pat = (
+            re.compile(r'\b(?:' + "|".join(re.escape(s) for s in comp_tokens) + r')\s*\(')
+            if comp_tokens
+            else None
+        )
         for p in ui_dir.rglob("*Test.kt"):
             rel_fqn = kt_path_to_fqn(desktop_ui_prefix, str(p.relative_to(root)).replace(os.sep, "/"))
             name_low = p.stem.lower()
-            if any(s in name_low for s in prod_stems):
+            if ui_prod_stems and any(s in name_low for s in ui_prod_stems):
                 changed_ui.add(rel_fqn)
                 continue
-            if tag_literals or comp_tokens:
+            if tag_literals or comp_call_pat:
                 try:
                     test_txt = p.read_text(errors="ignore")
                 except OSError:
                     continue
-                if any(lit in test_txt for lit in tag_literals) or any(sym in test_txt for sym in comp_tokens):
+                if any(lit in test_txt for lit in tag_literals) or (comp_call_pat and comp_call_pat.search(test_txt)):
                     changed_ui.add(rel_fqn)
 
 if any(f.startswith("composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/") for f in substantive):
@@ -391,6 +424,8 @@ print(f"DESKTOP_TS_CHANGED={'true' if desktop_ts else 'false'}")
 print(f"DESKTOP_RUST_CHANGED={'true' if desktop_rust else 'false'}")
 print(f"NATIVE_ECH_CHANGED={'true' if native_ech else 'false'}")
 print(f"COMPOSE_CHANGED={'true' if compose else 'false'}")
+print(f"HARMONY_CHANGED={'true' if harmony else 'false'}")
+print(f"LINDO_UI_CHANGED={'true' if lindo_ui else 'false'}")
 print(f"CHANGED_UNIT_TESTS={shlex.quote(' '.join(sorted(changed_unit)))}")
 print(f"CHANGED_DESKTOP_UI_TESTS={shlex.quote(' '.join(sorted(changed_ui)))}")
 PYDIFF
@@ -400,14 +435,31 @@ echo "Pre-release scope: mode=$([[ "$FULL_MODE" == "true" ]] && echo full || ech
 
 check_manifest_versions() {
   cd "$ROOT_DIR"
-  local pkg_ver tauri_ver cargo_ver lock_ver diag_ver gradle_ver gradle_code kt_ver kt_code
+  local pkg_ver tauri_ver cargo_ver core_ver core_lock_ver lock_ver desktop_core_lock_ver diag_ver gradle_ver gradle_code kt_ver kt_code
   pkg_ver=$(python3 -c "import json; print(json.load(open('desktop-tauri/package.json'))['version'])")
   tauri_ver=$(python3 -c "import json; print(json.load(open('desktop-tauri/src-tauri/tauri.conf.json'))['version'])")
   cargo_ver=$(grep -E '^version = "' desktop-tauri/src-tauri/Cargo.toml | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+  core_ver=$(grep -E '^version = "' crates/lindo-core/Cargo.toml | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+  core_lock_ver=$(python3 -c "
+import pathlib, re
+p = pathlib.Path('crates/lindo-core/Cargo.lock')
+if not p.is_file():
+    print('')
+else:
+    txt = p.read_text()
+    m = re.search(r'\[\[package\]\]\s+name\s*=\s*\"lindo-core\"\s+version\s*=\s*\"([^\"]+)\"', txt)
+    print(m.group(1) if m else '')
+")
   lock_ver=$(python3 -c "
 import pathlib, re
 txt = pathlib.Path('desktop-tauri/src-tauri/Cargo.lock').read_text()
 m = re.search(r'\[\[package\]\]\s+name\s*=\s*\"lindo-desktop\"\s+version\s*=\s*\"([^\"]+)\"', txt)
+print(m.group(1) if m else '')
+")
+  desktop_core_lock_ver=$(python3 -c "
+import pathlib, re
+txt = pathlib.Path('desktop-tauri/src-tauri/Cargo.lock').read_text()
+m = re.search(r'\[\[package\]\]\s+name\s*=\s*\"lindo-core\"\s+version\s*=\s*\"([^\"]+)\"', txt)
 print(m.group(1) if m else '')
 ")
   diag_ver=$(grep -E 'DESKTOP_APP_VERSION = "' desktop-tauri/src/lib/diagnostics.ts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
@@ -415,16 +467,105 @@ print(m.group(1) if m else '')
   gradle_code=$(grep -E 'versionCode = ' composeApp/build.gradle.kts | head -n1 | sed -E 's/.*= *([0-9]+).*/\1/')
   kt_ver=$(grep -E 'DEFAULT_APP_VERSION_NAME: String = "' composeApp/src/commonMain/kotlin/do_/linux/lindo/core/diagnostics/LinDoDiagnosticLogger.kt | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
   kt_code=$(grep -E 'DEFAULT_APP_BUILD: Int = ' composeApp/src/commonMain/kotlin/do_/linux/lindo/core/diagnostics/LinDoDiagnosticLogger.kt | head -n1 | sed -E 's/.*= *([0-9]+).*/\1/')
-  echo "Manifest versions: pkg=$pkg_ver tauri=$tauri_ver cargo=$cargo_ver cargoLock=$lock_ver diag=$diag_ver gradle=$gradle_ver(code=$gradle_code) kt=$kt_ver(code=$kt_code)"
-  for v in "$tauri_ver" "$cargo_ver" "$lock_ver" "$diag_ver" "$gradle_ver" "$kt_ver"; do
+  echo "Manifest versions: pkg=$pkg_ver tauri=$tauri_ver cargo=$cargo_ver core=$core_ver coreLock=${core_lock_ver:-none} cargoLock=$lock_ver desktopCoreLock=${desktop_core_lock_ver:-none} diag=$diag_ver gradle=$gradle_ver(code=$gradle_code) kt=$kt_ver(code=$kt_code)"
+  for v in "$tauri_ver" "$cargo_ver" "$core_ver" "$lock_ver" "$desktop_core_lock_ver" "$diag_ver" "$gradle_ver" "$kt_ver"; do
     if [[ "$v" != "$pkg_ver" ]]; then
       echo "ERROR: Version mismatch across manifests ($v != $pkg_ver)" >&2
       return 1
     fi
   done
+  if [[ -n "$core_lock_ver" && "$core_lock_ver" != "$pkg_ver" ]]; then
+    echo "ERROR: crates/lindo-core/Cargo.lock version ($core_lock_ver) != $pkg_ver" >&2
+    return 1
+  fi
   if [[ "$gradle_code" != "$kt_code" ]]; then
     echo "ERROR: Android versionCode ($gradle_code) != DEFAULT_APP_BUILD ($kt_code)" >&2
     return 1
+  fi
+  if [[ -f "harmony-app/AppScope/app.json5" ]]; then
+    python3 - \
+      "$pkg_ver" \
+      "$gradle_code" \
+      harmony-app/AppScope/app.json5 \
+      harmony-app/oh-package.json5 \
+      harmony-app/entry/oh-package.json5 \
+      harmony-app/entry/src/main/ets/core/copy/LinDoCopy.ets \
+      harmony-app/entry/src/main/ets/core/update/AppUpdateManager.ets \
+      harmony-app/entry/src/main/ets/core/diagnostics/DiagnosticLogger.ets <<'PYHARM'
+import json, re, sys
+
+def load_json5(path: str):
+    text = open(path, encoding="utf-8").read()
+    out = []
+    i = 0
+    n = len(text)
+    in_str = None
+    escaped = False
+    while i < n:
+        ch = text[i]
+        if in_str is not None:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            in_str = ch
+            out.append(ch)
+            i += 1
+        elif ch == "/" and i + 1 < n and text[i + 1] == "/":
+            i += 2
+            while i < n and text[i] != "\n":
+                i += 1
+        elif ch == "/" and i + 1 < n and text[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
+                i += 1
+            i += 2
+        else:
+            out.append(ch)
+            i += 1
+    cleaned = re.sub(r",(\s*[}\]])", r"\1", "".join(out))
+    return json.loads(cleaned)
+
+target_ver = sys.argv[1].strip()
+target_build = int(sys.argv[2])
+app_cfg = load_json5(sys.argv[3])["app"]
+root_pkg = load_json5(sys.argv[4])
+entry_pkg = load_json5(sys.argv[5])
+copy_src = open(sys.argv[6], encoding="utf-8").read()
+upd_src = open(sys.argv[7], encoding="utf-8").read()
+diag_src = open(sys.argv[8], encoding="utf-8").read()
+
+ver_core = str(app_cfg["versionName"]).strip()
+vcode = int(app_cfg["versionCode"])
+assert str(root_pkg["version"]).strip() == ver_core, f"harmony oh-package mismatch: {root_pkg['version']} != {ver_core}"
+assert str(entry_pkg["version"]).strip() == ver_core, f"harmony entry oh-package mismatch: {entry_pkg['version']} != {ver_core}"
+
+copy_ver = re.search(r"VERSION_LABEL\s*:\s*string\s*=\s*'([^']+)'", copy_src).group(1).lstrip("v")
+copy_bld = int(re.search(r"BUILD_NUMBER\s*:\s*number\s*=\s*(\d+)", copy_src).group(1))
+upd_ver = re.search(r"static readonly CURRENT_VERSION\s*:\s*string\s*=\s*'([^']+)'", upd_src).group(1).lstrip("v")
+upd_bld = int(re.search(r"static readonly CURRENT_BUILD_NUMBER\s*:\s*number\s*=\s*(\d+)", upd_src).group(1))
+upd_vcode = int(re.search(r"static readonly CURRENT_HARMONY_VERSION_CODE\s*:\s*number\s*=\s*(\d+)", upd_src).group(1))
+diag_ver = re.search(r"DEFAULT_APP_VERSION_NAME\s*:\s*string\s*=\s*'([^']+)'", diag_src).group(1).lstrip("v")
+diag_bld = int(re.search(r"DEFAULT_APP_BUILD\s*:\s*number\s*=\s*(\d+)", diag_src).group(1))
+
+target_core = target_ver.split("-", 1)[0].split("+", 1)[0]
+assert ver_core == target_core, f"Harmony versionName ({ver_core}) != {target_core}"
+assert copy_ver == upd_ver == diag_ver == target_ver, f"Harmony display versions differ: {copy_ver}, {upd_ver}, {diag_ver}, expected {target_ver}"
+assert copy_ver.split("-", 1)[0].split("+", 1)[0] == ver_core, f"Harmony core mismatch: {copy_ver} vs {ver_core}"
+assert copy_bld == upd_bld == diag_bld == target_build, f"Harmony build numbers mismatch: {copy_bld}, {upd_bld}, {diag_bld}, expected {target_build}"
+parts = [int(x) for x in ver_core.split(".")[:2]]
+expected_vcode = parts[0] * 1_000_000 + parts[1] * 1_000 + copy_bld
+assert vcode == upd_vcode == expected_vcode, f"Harmony versionCode mismatch: app={vcode} upd={upd_vcode} expected={expected_vcode}"
+print(f"Harmony manifests: ver={upd_ver} core={ver_core} build={copy_bld} versionCode={vcode}")
+PYHARM
+    python3 scripts/validate_harmony_version_json.py --self-test || return 1
+    python3 scripts/validate_harmony_version_json.py website/public/harmony-version.json || return 1
   fi
 }
 
@@ -457,11 +598,11 @@ check_compose_compile_and_bytecode() {
 check_linux_webkit_scripts() {
   cd "$ROOT_DIR" || return 1
   node --test \
-    scripts/test-android-webview-bridge.mjs \
     scripts/test-desktop-webview-bridge.mjs \
     scripts/test-passive-session-expiry.mjs \
     scripts/test-web-verification-probe.mjs \
-    scripts/test-web-login-session-probe.mjs || return 1
+    scripts/test-web-login-session-probe.mjs \
+    scripts/test-android-login-frame-layout.mjs || return 1
   bash -n scripts/test-linux-webkit.sh || return 1
   python3 -m py_compile scripts/fixtures/linux-webkit/run.py || return 1
   node --check scripts/fixtures/linux-webkit/journey.js || return 1
@@ -480,6 +621,9 @@ check_desktop_frontend() {
 }
 
 check_desktop_rust() {
+  cd "$ROOT_DIR/crates/lindo-core" || return 1
+  cargo test --locked --lib --tests || return 1
+  cargo build --locked --lib || return 1
   cd "$ROOT_DIR/desktop-tauri/src-tauri" || return 1
   cargo test --locked --lib || return 1
 }
@@ -510,6 +654,8 @@ PYJUNIT
 
 check_android_unit() {
   cd "$ROOT_DIR" || return 1
+  cargo build --manifest-path "$ROOT_DIR/crates/lindo-core/Cargo.toml" --locked --lib || return 1
+  export LINDO_REQUIRE_CORE_JNI=1
   acquire_gradle_lock || return 1
   local rc=0
   local unit_classes=()
@@ -530,7 +676,7 @@ check_android_unit() {
       unit_classes+=(
         "do_.linux.lindo.TopicLastViewedFloorStoreTest"
         "do_.linux.lindo.EchRecoveryAndWebViewPolicyTest"
-        "do_.linux.lindo.V1165FeaturesUnitTest"
+        "do_.linux.lindo.TopicExportAndDeepLinkUnitTest"
       )
     fi
     local args=()
@@ -547,6 +693,8 @@ check_android_unit() {
 
 check_compose_ui_e2e() {
   cd "$ROOT_DIR" || return 1
+  cargo build --manifest-path "$ROOT_DIR/crates/lindo-core/Cargo.toml" --locked --lib || return 1
+  export LINDO_REQUIRE_CORE_JNI=1
   acquire_gradle_lock || return 1
   local rc=0
   local ui_classes=()
@@ -607,6 +755,7 @@ run_gate "Cross-platform manifest version consistency (incl. Cargo.lock)" check_
 run_gate "Desktop TypeScript typecheck (tsc --noEmit)" check_desktop_ts_typecheck
 run_gate "Compose Kotlin compile + Android 64KB/DEX D8 bytecode check" check_compose_compile_and_bytecode
 run_gate "WebView bridge & verification probe JS contract tests" check_linux_webkit_scripts
+run_gate "Tier-0 Core Boundary Protection Guard" "$ROOT_DIR/scripts/verify-core-boundary-guard.sh" --base "$DETECTED_BASE_REF"
 
 # ---- Phase 2: Diff-Scoped Test Suites (CI release.yml runs full 4-OS regression before publish) -
 if [[ "$DESKTOP_TS_CHANGED" == "true" ]]; then
@@ -636,6 +785,41 @@ else
   CHANGED_UNIT_TESTS=""
   run_gate "Android JVM manifest smoke (:composeApp:testDebugUnitTest)" check_android_unit
   skip_gate "Compose Desktop UI regressions (:composeApp:desktopTest)" "no non-version Compose changes since $DETECTED_BASE_REF"
+fi
+
+check_harmony_gates() {
+  cd "$ROOT_DIR" || return 1
+  if [[ ! -d "$ROOT_DIR/harmony-app" ]]; then
+    echo "harmony-app/ not present; skipping Harmony gates."
+    return 0
+  fi
+  node scripts/test-harmony-typecheck.cjs || return 1
+  ./scripts/build_host_core_napi.sh || return 1
+  node scripts/test-harmony-hypium-offline.cjs || return 1
+  node scripts/test-harmony-regressions.cjs || return 1
+  node scripts/test-harmony-parity-probes.cjs || return 1
+  node scripts/test-harmony-static-gates.mjs || return 1
+}
+
+check_lindo_ui_ssot() {
+  cd "$ROOT_DIR/lindo-ui" || return 1
+  if [[ ! -f "package.json" ]]; then
+    return 0
+  fi
+  npm run verify:ssot || return 1
+  npm run test:ssot || return 1
+}
+
+if [[ "$HARMONY_CHANGED" == "true" ]]; then
+  run_gate "HarmonyOS typecheck + N-API + Hypium + regressions + parity + DevEco ArkTS/CodeLinter" check_harmony_gates
+else
+  skip_gate "HarmonyOS typecheck + N-API + Hypium + regressions + parity + DevEco ArkTS/CodeLinter" "no non-version Harmony changes since $DETECTED_BASE_REF"
+fi
+
+if [[ "$LINDO_UI_CHANGED" == "true" ]]; then
+  run_gate "lindo-ui Design System SSOT verification & tests" check_lindo_ui_ssot
+else
+  skip_gate "lindo-ui Design System SSOT verification & tests" "no non-version lindo-ui changes since $DETECTED_BASE_REF"
 fi
 
 if [[ "$WITH_DESKTOP_SCREENSHOTS" == "true" ]]; then

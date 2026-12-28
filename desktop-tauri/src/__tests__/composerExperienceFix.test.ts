@@ -24,7 +24,7 @@ import {
   getCachedUploadShortUrl,
   rememberUploadShortUrl,
 } from "../lib/forumMedia";
-import { lookupUploadShortUrls } from "../lib/api";
+import { lookupUploadShortUrls } from "../lib/bootstrap";
 import { renderDiscourseMarkdownPreview } from "../lib/markdownPreview";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -183,15 +183,15 @@ describe("Feishu clipboard paste & upload:// live preview", () => {
     const cdnUrl = "https://cdn3.ldstatic.com/original/4X/b/y/y/bYY1pnnffq5i73U6CGeZCe0KLuY.jpeg";
 
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd === "site_request" && args.url === "https://linux.do/uploads/lookup-urls") {
-        expect(args.method).toBe("POST");
-        expect(args.form).toEqual({ "short_urls[0]": shortUrl });
-        return jsonResponse([{ short_url: shortUrl, url: cdnUrl }]);
+      if (cmd === "discourse_call" && args?.op === "fetch_upload_short_urls") {
+        expect(args.params?.shortUrls).toEqual([shortUrl]);
+        expect(args.params?.background).toBe(true);
+        return { resolved: { [shortUrl]: cdnUrl } };
       }
       if (cmd === "site_fetch_media") {
         throw new Error("should not call site_fetch_media for CDN-resolved short-url");
       }
-      return jsonResponse({});
+      return {};
     });
 
     const mapped = await lookupUploadShortUrls([shortUrl]);
@@ -215,13 +215,18 @@ describe("Feishu clipboard paste & upload:// live preview", () => {
     rememberUploadShortUrl("upload://cached123.png", "https://cdn3.ldstatic.com/original/4X/cached123.png");
 
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd === "site_request" && args.url === "https://linux.do/uploads/lookup-urls") {
-        return jsonResponse([{ short_url: shortUrl, url: cdnUrl }]);
+      if (cmd === "discourse_call") {
+        if (args?.op === "fetch_upload_short_urls") {
+          return { resolved: { [shortUrl]: cdnUrl } };
+        }
+        if (args?.op === "fetch_cloud_draft_by_key") {
+          return { sequence: 0, draft: null };
+        }
+        if (args?.op === "fetch_category_allowed_tags") {
+          return { options: [], requiredGroup: null, forbiddenMessage: null, forbidden: false, maxTagsPerTopic: 5 };
+        }
       }
-      if (cmd === "site_request" && String(args.url).includes("/drafts/")) {
-        return jsonResponse({ draft: null, draft_sequence: 0 });
-      }
-      return jsonResponse({ results: [] });
+      return {};
     });
 
     const el = mount(
@@ -266,19 +271,25 @@ describe("Draft sync reconciliation & 3/4-screen bottom sheet composer", () => {
     };
 
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
-      if (cmd === "site_request" && String(args.url).includes("/drafts/new_topic.json")) {
-        return jsonResponse({
-          draft: JSON.stringify({
+      if (cmd === "discourse_call" && args?.op === "fetch_cloud_draft_by_key") {
+        return {
+          sequence: 12,
+          draft: {
+            draftKey: "new_topic",
+            sequence: 12,
             action: "createTopic",
+            actionCode: "NEW_TOPIC",
             title: "本地更新后的标题",
-            reply: "旧版云端正文（3秒前）",
+            raw: "旧版云端正文（3秒前）",
             categoryId: 4,
             tags: ["LINUX-DO", "开源推广"],
-          }),
-          draft_sequence: 12,
-        });
+          },
+        };
       }
-      return jsonResponse({ results: [] });
+      if (cmd === "discourse_call" && args?.op === "fetch_category_allowed_tags") {
+        return { options: [], requiredGroup: null, forbiddenMessage: null, forbidden: false, maxTagsPerTopic: 5 };
+      }
+      return {};
     });
 
     const el = mount(
@@ -294,11 +305,11 @@ describe("Draft sync reconciliation & 3/4-screen bottom sheet composer", () => {
     );
 
     await flush(8);
-    expect(el.textContent).not.toContain("检测到云端草稿与本地内容不同");
+    expect(el.textContent).not.toContain("其他设备有更新的草稿版本");
     expect(el.querySelector("textarea")!.value).toBe("本地刚刚粘贴完三张图的最新正文");
   });
 
-  it("flushes both local and cloud draft silently on close and advances sequence when choosing 保留本地草稿", async () => {
+  it("flushes both local and cloud draft silently on close and advances sequence when choosing 忽略", async () => {
     let savedCloudPayloads: any[] = [];
     const savedLocalCalls: any[] = [];
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
@@ -306,21 +317,24 @@ describe("Draft sync reconciliation & 3/4-screen bottom sheet composer", () => {
         savedLocalCalls.push(args.draft);
         return {};
       }
-      if (cmd === "site_request" && args.method === "GET" && String(args.url).includes("/drafts/new_topic.json")) {
-        return jsonResponse({
-          draft: JSON.stringify({
+      if (cmd === "discourse_call" && args?.op === "fetch_cloud_draft_by_key") {
+        return {
+          sequence: 9,
+          draft: {
+            draftKey: "new_topic",
+            sequence: 9,
             action: "createTopic",
+            actionCode: "NEW_TOPIC",
             title: "另一台设备的云端草稿",
-            reply: "云端更新的正文",
+            raw: "云端更新的正文",
             categoryId: 4,
             tags: ["开源推广"],
-          }),
-          draft_sequence: 9,
-        });
+          },
+        };
       }
-      if (cmd === "site_request" && args.method === "POST" && String(args.url).endsWith("/drafts.json")) {
-        savedCloudPayloads.push(args.form);
-        return jsonResponse({ draft_sequence: 10 });
+      if (cmd === "discourse_call" && args?.op === "save_cloud_draft") {
+        savedCloudPayloads.push(args.params);
+        return { draftSequence: 10 };
       }
       return jsonResponse({ results: [] });
     });
@@ -350,15 +364,15 @@ describe("Draft sync reconciliation & 3/4-screen bottom sheet composer", () => {
     );
 
     await flush(8);
-    expect(el.textContent).toContain("检测到云端草稿与本地内容不同");
+    expect(el.textContent).toContain("其他设备有更新的草稿版本");
 
-    // Pick 保留本地草稿 -> sequence advances to 9, then closing immediately flushes cloud with sequence=9!
+    // Pick 忽略 -> sequence advances to 9, then closing immediately flushes cloud with sequence=9!
     const keepLocalBtn = Array.from(el.querySelectorAll("button")).find((b) =>
-      b.textContent?.includes("保留本地草稿")
+      b.textContent?.trim() === "忽略"
     )!;
     act(() => keepLocalBtn.click());
     await flush(4);
-    expect(el.textContent).not.toContain("检测到云端草稿与本地内容不同");
+    expect(el.textContent).not.toContain("其他设备有更新的草稿版本");
 
     act(() => {
       el.querySelector<HTMLButtonElement>('button[title="关闭"]')!.click();
@@ -367,12 +381,20 @@ describe("Draft sync reconciliation & 3/4-screen bottom sheet composer", () => {
 
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(el.textContent).not.toContain("保存草稿？");
-    expect(savedCloudPayloads.some((f) => f.sequence === "9" && String(f.data).includes("本机编辑的正文内容"))).toBe(true);
+    expect(savedCloudPayloads.some((p) => p.sequence === 9 && String(p.replyRaw).includes("本机编辑的正文内容"))).toBe(true);
     expect(savedLocalCalls.some((d) => d?.sequence === 10)).toBe(true);
   });
 
   it("renders a full-width 3/4-screen bottom sheet container with centered editorial max-width and height expand toggle", async () => {
-    invokeMock.mockResolvedValue(jsonResponse({ draft: null, draft_sequence: 0 }));
+    invokeMock.mockImplementation(async (cmd: string, args: any) => {
+      if (cmd === "discourse_call" && args?.op === "fetch_cloud_draft_by_key") {
+        return { sequence: 0, draft: null };
+      }
+      if (cmd === "discourse_call" && args?.op === "fetch_category_allowed_tags") {
+        return { options: [], requiredGroup: null, forbiddenMessage: null, forbidden: false, maxTagsPerTopic: 5 };
+      }
+      return {};
+    });
 
     const el = mount(
       React.createElement(ComposerModal, {
@@ -414,25 +436,31 @@ describe("Draft sync reconciliation & 3/4-screen bottom sheet composer", () => {
     vi.useFakeTimers();
     vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
     try {
-      const searchUrls: string[] = [];
+      const searchCalls: Array<Record<string, unknown>> = [];
       invokeMock.mockImplementation(async (cmd: string, args: any) => {
-        if (cmd === "site_request") {
-          const url = String(args?.url || "");
-          if (url.includes("/u/search/users.json")) {
-            searchUrls.push(url);
-            if (url.includes("term=neo")) {
-              return jsonResponse({
-                users: [{ username: "Neo", name: "始皇", avatar_template: "/a.png" }],
+        if (cmd === "discourse_call") {
+          if (args?.op === "search_mention_users") {
+            const params = (args?.params ?? {}) as Record<string, unknown>;
+            searchCalls.push(params);
+            if (params.term === "neo") {
+              return {
+                users: [{ username: "Neo", name: "始皇", avatarTemplate: "/a.png" }],
                 groups: [],
-              });
+              };
             }
-            return jsonResponse({
-              users: [{ username: "alice", name: "Alice", avatar_template: "/b.png" }],
+            return {
+              users: [{ username: "alice", name: "Alice", avatarTemplate: "/b.png" }],
               groups: [],
-            });
+            };
+          }
+          if (args?.op === "fetch_cloud_draft_by_key") {
+            return { sequence: 0, draft: null };
+          }
+          if (args?.op === "fetch_category_allowed_tags") {
+            return { options: [], requiredGroup: null, forbiddenMessage: null, forbidden: false, maxTagsPerTopic: 5 };
           }
         }
-        return jsonResponse({ draft: null, draft_sequence: 0, results: [] });
+        return {};
       });
 
       const el = mount(
@@ -462,7 +490,7 @@ describe("Draft sync reconciliation & 3/4-screen bottom sheet composer", () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(185);
       });
-      expect(searchUrls.some((u) => u.includes("term=&") && u.includes("include_mentionable_groups=true"))).toBe(true);
+      expect(searchCalls.some((p) => p.term === "" && p.background === true)).toBe(true);
       expect(el.textContent).toContain("@alice");
 
       // 2. Typing Chinese immediately followed by '@neo' (no space) triggers mention search and inserts cleanly
@@ -499,7 +527,13 @@ describe("Draft sync reconciliation & 3/4-screen bottom sheet composer", () => {
           height: args.mime.startsWith("image/") ? 200 : 0,
         });
       }
-      return jsonResponse({ draft: null, draft_sequence: 0, results: [] });
+      if (cmd === "discourse_call" && args?.op === "fetch_cloud_draft_by_key") {
+        return { sequence: 0, draft: null };
+      }
+      if (cmd === "discourse_call" && args?.op === "fetch_category_allowed_tags") {
+        return { options: [], requiredGroup: null, forbiddenMessage: null, forbidden: false, maxTagsPerTopic: 5 };
+      }
+      return {};
     });
 
     const el = mount(

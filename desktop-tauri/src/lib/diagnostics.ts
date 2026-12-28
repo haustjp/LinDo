@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getVersion as getTauriAppVersion } from "@tauri-apps/api/app";
 import type { DiagRuntimeSnapshot } from "./types";
 
-export const DESKTOP_APP_VERSION = "1.1.76";
+export const DESKTOP_APP_VERSION = "1.2.0";
 
 export type DiagCategory = "NETWORK" | "AUTH" | "ERROR" | "SYSTEM";
 export type DiagLevel = "INFO" | "WARN" | "ERROR";
@@ -529,10 +529,24 @@ function ensureDiagUnloadHook(): void {
   }
 }
 
+function scheduleIdleDiagFlush(): void {
+  if (typeof window !== "undefined" && typeof (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback === "function") {
+    (window as Window & { requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback(
+      () => flushDiagPersistenceNow(),
+      { timeout: 1500 }
+    );
+  } else {
+    flushDiagPersistenceNow();
+  }
+}
+
 function scheduleDiagPersistenceOnly(): void {
   ensureDiagUnloadHook();
   if (persistTimer === null) {
-    persistTimer = setTimeout(flushDiagPersistenceNow, PERSIST_DEBOUNCE_MS);
+    persistTimer = setTimeout(() => {
+      persistTimer = null;
+      scheduleIdleDiagFlush();
+    }, PERSIST_DEBOUNCE_MS);
   }
 }
 
@@ -541,7 +555,10 @@ function persistAndNotify(immediate = false): void {
   if (immediate) {
     flushDiagPersistenceNow();
   } else if (persistTimer === null) {
-    persistTimer = setTimeout(flushDiagPersistenceNow, PERSIST_DEBOUNCE_MS);
+    persistTimer = setTimeout(() => {
+      persistTimer = null;
+      scheduleIdleDiagFlush();
+    }, PERSIST_DEBOUNCE_MS);
   }
   listeners.forEach((fn) => fn());
 }
