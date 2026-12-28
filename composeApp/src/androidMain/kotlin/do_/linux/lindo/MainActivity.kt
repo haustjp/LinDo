@@ -2409,6 +2409,11 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                 },
+                                onMessageBadgeChanged = { totalBadge, _ ->
+                                    if (totalBadge <= 0) {
+                                        AndroidLocalNotificationBridge.clearAllDelivered(applicationContext)
+                                    }
+                                },
                                 addPlatformImageDecoders = {
                                     if (android.os.Build.VERSION.SDK_INT >= 28) add(coil3.gif.AnimatedImageDecoder.Factory())
                                     else add(coil3.gif.GifDecoder.Factory())

@@ -88,7 +88,7 @@ import type {
 } from "./lib/types";
 import { addAccountWebLoginInRust, clearExpiredNoticeInRust, currentRecoveryEpoch, extractTauriErrorMessage, logoutAccount, markManualRetryIntent, removeSavedAccountInRust, setApiDarkTheme, siteVerify, SiteError, serverRetryDeadline, type InteractiveVerifyOptions, startBrowserOneClickAuth, switchSavedAccount, triggerInteractiveVerifyOnce } from "./lib/session/desktopSessionContext";
 import { clearTopicDetailCache, fetchSiteCategories, getCachedCategories, getCachedTopicDetail, putCachedTopicDetail, recordLocalTopicVisit } from "./lib/cache/topicDetailCache";
-import { bootstrapApp, checkBetaAppUpdateInRust, deleteLocalDraftInRust, downloadAndInstallUpdateInRust, downloadAndOpenSiteAttachment, fetchPinnedTopicOpMetadata, isSiteAttachmentUrl, MAX_PINNED_TOPICS, normalizePinnedTopicList, openInAppForumPanel, recordReadFloorInRust, savePinnedTopicsInRust, savePreferencesToRust, setDesktopAppIcon, setChatBadgeInRust } from "./lib/bootstrap";
+import { bootstrapApp, checkBetaAppUpdateInRust, deleteLocalDraftInRust, downloadAndInstallUpdateInRust, downloadAndOpenSiteAttachment, fetchPinnedTopicOpMetadata, isSiteAttachmentUrl, MAX_PINNED_TOPICS, normalizePinnedTopicList, openInAppForumPanel, recordReadFloorInRust, savePinnedTopicsInRust, savePreferencesToRust, setDesktopAppIcon, setChatBadgeInRust, setUnreadBadgeInRust } from "./lib/bootstrap";
 import { deleteCloudDraft } from "./lib/drafts/api";
 import { desktopScreenTrack, flushTopicTimingsNow, pauseAndDropPendingTimings, resumeTimingsAfterVerify } from "./lib/timings/api";
 import { resetNotificationReadState, drainPendingMarkReads, getShortCachedUnreadCount, getLatestCachedUnreadNotification, invalidateNotificationShortCache, recordConfirmedTopicFloorForNotifications } from "./lib/notifications/api";
@@ -260,7 +260,11 @@ export const App: React.FC = () => {
     id: number;
     actor: string;
     title: string;
+    seq: number;
   } | null>(null);
+  const [pushNotifSeq, setPushNotifSeq] = useState(0);
+  const lastEvaluatedPushSeqRef = useRef(0);
+  const lastSyncedForumBadgeRef = useRef<{ owner: string; count: number } | null>(null);
 
   // Layout & navigation
   const [currentTab, setCurrentTab] = useState<MainTab>("HOME");
@@ -747,6 +751,18 @@ export const App: React.FC = () => {
     void setChatBadgeInRust(communityOwner, chatUnreadCount).catch(() => {});
   }, [communityOwner, chatUnreadCount, switchingBusy]);
 
+  // Authoritative Dock/App-icon forum badge reconciliation: never let a stale startup
+  // persisted count or invalidated cache leave the macOS/Windows badge stuck non-zero after reading.
+  useEffect(() => {
+    if (!isAuthorized || !currentUser?.username || !homeReady || switchingBusy) return;
+    const ownerLower = currentUser.username.trim().toLowerCase();
+    const forumBadgeTotal = Math.max(0, notifications + privateMessages);
+    const prev = lastSyncedForumBadgeRef.current;
+    if (prev && prev.owner === ownerLower && prev.count === forumBadgeTotal) return;
+    lastSyncedForumBadgeRef.current = { owner: ownerLower, count: forumBadgeTotal };
+    void setUnreadBadgeInRust(forumBadgeTotal).catch(() => {});
+  }, [isAuthorized, currentUser?.username, homeReady, switchingBusy, notifications, privateMessages]);
+
   const localNotifyContextRef = useRef({
     currentTab,
     viewingChat,
@@ -758,6 +774,8 @@ export const App: React.FC = () => {
     if (!isAuthorized || !currentUser?.username) {
       setRequestedMessagesSubTab(null);
       latestPushNotifRef.current = null;
+      lastEvaluatedPushSeqRef.current = 0;
+      lastSyncedForumBadgeRef.current = null;
       lastMessageBusUserIdRef.current = null;
       if (localNotifyOwnerRef.current) {
         localNotifyOwnerRef.current = "";
@@ -795,6 +813,12 @@ export const App: React.FC = () => {
           ? pushNotif
           : cachedNotif
         : cachedNotif ?? pushNotif;
+    const fromLivePush = Boolean(
+      pushNotif && pushNotif.seq > lastEvaluatedPushSeqRef.current && latestNotif === pushNotif
+    );
+    if (pushNotif && pushNotif.seq > lastEvaluatedPushSeqRef.current) {
+      lastEvaluatedPushSeqRef.current = pushNotif.seq;
+    }
     void evaluateAndNotifyMessages({
       owner,
       notifications,
@@ -808,6 +832,7 @@ export const App: React.FC = () => {
       latestNotificationId: latestNotif?.id ?? 0,
       latestActor: latestNotif?.actor ?? "",
       latestTitle: latestNotif?.title ?? "",
+      fromLivePush,
     });
   }, [
     isAuthorized,
@@ -819,6 +844,10 @@ export const App: React.FC = () => {
     chatUnreadCount,
     chatList.ready,
     uiSignals.notifRefreshSeq,
+    pushNotifSeq,
+    currentTab,
+    viewingChat,
+    messagesActiveSubTab,
   ]);
   const [siteWindowRescue, setSiteWindowRescue] = useState<SiteWindowRescueEvent | null>(null);
   const [rescueSwitching, setRescueSwitching] = useState(false);
@@ -3372,7 +3401,9 @@ export const App: React.FC = () => {
               const plainTopic = decodePlain(String(d.topic_title || ""));
               const plainFancy = decodePlain(String(rawLast.fancy_title || ""));
               const title = plainTopic || plainFancy;
-              latestPushNotifRef.current = { owner: ownerLower, id: nId, actor, title };
+              const nextSeq = (latestPushNotifRef.current?.seq ?? 0) + 1;
+              latestPushNotifRef.current = { owner: ownerLower, id: nId, actor, title, seq: nextSeq };
+              setPushNotifSeq((s) => s + 1);
             }
           }
         }

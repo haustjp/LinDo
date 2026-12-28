@@ -785,6 +785,8 @@ static void clearAccountSubdomains(WKWebsiteDataStore *data, dispatch_block_t do
     }, done);
 }
 
+static void lindo_macos_clear_delivered_notifications_on_main(NSArray<NSString *> * _Nullable slots);
+
 __attribute__((visibility("default"))) void lindo_bridge_command(long long request, const char *raw, LindoBridgeReply callback) {
     NSString *input = raw ? [NSString stringWithUTF8String:raw] : @"{}";
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -795,6 +797,10 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
         if ([method isEqualToString:@"setDockBadge"]) {
             NSString *label = [p[@"label"] isKindOfClass:NSString.class] ? p[@"label"] : @"";
             [NSApp.dockTile setBadgeLabel:label.length > 0 ? label : nil];
+            [NSApp.dockTile display];
+            if (label.length == 0) {
+                lindo_macos_clear_delivered_notifications_on_main(nil);
+            }
             sendReply(callback, request, @{}, nil);
             return;
         }
@@ -1625,6 +1631,106 @@ __attribute__((visibility("default"))) void lindo_macos_set_notification_click_c
 }
 
 static bool gNotifPermissionRequested = false;
+static bool gNotifDeniedLogged = false;
+static unsigned long long gNotifSeq = 0;
+
+static void lindo_macos_deliver_osascript_fallback(NSString * _Nonnull title, NSString * _Nonnull body) {
+    NSString *safeTitle = title ?: @"Lindo";
+    NSString *safeBody = body ?: @"";
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        @try {
+            NSTask *task = [[NSTask alloc] init];
+            task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/osascript"];
+            task.arguments = @[
+                @"-e",
+                @"on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run",
+                @"--",
+                safeTitle,
+                safeBody
+            ];
+            NSFileHandle *devNull = [NSFileHandle fileHandleWithNullDevice];
+            task.standardInput = devNull;
+            task.standardOutput = devNull;
+            task.standardError = devNull;
+            NSError *launchErr = nil;
+            if ([task launchAndReturnError:&launchErr]) {
+                [task waitUntilExit];
+            }
+        } @catch (NSException * _Nullable ex) {
+            (void)ex;
+        }
+    });
+}
+
+static void lindo_macos_clear_delivered_notifications_on_main(NSArray<NSString *> * _Nullable slots) {
+    if (!lindo_macos_is_bundled_app()) {
+        return;
+    }
+    @try {
+        UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
+        BOOL clearAll = (slots == nil || slots.count == 0);
+        if (!clearAll) {
+            for (NSString *slot in slots) {
+                if ([slot isEqualToString:@"*"]) {
+                    clearAll = YES;
+                    break;
+                }
+            }
+        }
+        [center getDeliveredNotificationsWithCompletionHandler:^(NSArray<UNNotification *> * _Nonnull delivered) {
+            if (delivered.count == 0) {
+                return;
+            }
+            NSMutableArray<NSString *> *toRemove = [NSMutableArray array];
+            for (UNNotification *notif in delivered) {
+                NSString *ident = notif.request.identifier ?: @"";
+                if (![ident hasPrefix:@"lindo.msg."]) {
+                    continue;
+                }
+                if (clearAll) {
+                    [toRemove addObject:ident];
+                    continue;
+                }
+                for (NSString *slot in slots) {
+                    NSString *exactId = [NSString stringWithFormat:@"lindo.msg.%@", slot];
+                    NSString *prefixId = [NSString stringWithFormat:@"lindo.msg.%@.", slot];
+                    if ([ident isEqualToString:exactId] || [ident hasPrefix:prefixId]) {
+                        [toRemove addObject:ident];
+                        break;
+                    }
+                }
+            }
+            if (toRemove.count > 0) {
+                [center removeDeliveredNotificationsWithIdentifiers:toRemove];
+            }
+        }];
+    } @catch (NSException * _Nullable ex) {
+        (void)ex;
+    }
+}
+
+__attribute__((visibility("default"))) void lindo_macos_clear_delivered_notifications(
+    const char * _Nullable slots_csv_utf8
+) {
+    NSString *raw = slots_csv_utf8 ? [NSString stringWithUTF8String:slots_csv_utf8] : @"*";
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSString *trimmed = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (trimmed.length == 0 || [trimmed isEqualToString:@"*"]) {
+            lindo_macos_clear_delivered_notifications_on_main(nil);
+            return;
+        }
+        NSMutableArray<NSString *> *slots = [NSMutableArray array];
+        for (NSString *part in [trimmed componentsSeparatedByString:@","]) {
+            NSString *clean = [part stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (clean.length > 0) {
+                [slots addObject:clean];
+            }
+        }
+        if (slots.count > 0) {
+            lindo_macos_clear_delivered_notifications_on_main(slots);
+        }
+    });
+}
 
 static bool lindo_macos_notification_status_allows_delivery(UNAuthorizationStatus status) {
     if (status == UNAuthorizationStatusAuthorized) {
@@ -1649,7 +1755,7 @@ __attribute__((visibility("default"))) void lindo_macos_request_notification_per
         @try {
             lindo_macos_ensure_notification_delegate_on_main();
             UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
-            [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+            [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings * _Nonnull settings) {
                 UNAuthorizationStatus status = settings.authorizationStatus;
                 dispatch_async(dispatch_get_main_queue(), ^{
                     if (gNotifPermissionRequested) {
@@ -1659,8 +1765,11 @@ __attribute__((visibility("default"))) void lindo_macos_request_notification_per
                     if (status == UNAuthorizationStatusNotDetermined) {
                         [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge)
                                               completionHandler:^(BOOL granted, NSError * _Nullable err) {
-                            (void)granted;
-                            (void)err;
+                            if (err != nil) {
+                                NSLog(@"[LindoMacBridge] notification authorization request failed: %@", err.localizedDescription);
+                            } else if (!granted) {
+                                NSLog(@"[LindoMacBridge] user declined macOS notification authorization");
+                            }
                         }];
                     }
                 });
@@ -1691,37 +1800,68 @@ __attribute__((visibility("default"))) bool lindo_macos_show_local_notification(
             lindo_macos_ensure_notification_delegate_on_main();
             UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
             void (^deliver)(void) = ^{
+                gNotifSeq += 1;
+                NSString *reqId = [NSString stringWithFormat:@"lindo.msg.%@.%llu", routeTab, gNotifSeq];
+                NSString *legacyId = [NSString stringWithFormat:@"lindo.msg.%@", routeTab];
+                NSString *slotPrefix = [NSString stringWithFormat:@"lindo.msg.%@.", routeTab];
+
+                // Remove older delivered banners for the same slot while using a fresh unique reqId
+                // so async removal inside macOS usernoted NEVER races with and drops the new banner.
+                [center getDeliveredNotificationsWithCompletionHandler:^(NSArray<UNNotification *> * _Nonnull delivered) {
+                    NSMutableArray<NSString *> *stale = [NSMutableArray array];
+                    for (UNNotification *notif in delivered) {
+                        NSString *ident = notif.request.identifier ?: @"";
+                        if (([ident isEqualToString:legacyId] || [ident hasPrefix:slotPrefix]) && ![ident isEqualToString:reqId]) {
+                            [stale addObject:ident];
+                        }
+                    }
+                    if (stale.count > 0) {
+                        [center removeDeliveredNotificationsWithIdentifiers:stale];
+                    }
+                }];
+
                 UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
                 content.title = title;
                 content.body = body;
                 content.sound = [UNNotificationSound defaultSound];
+                content.threadIdentifier = legacyId;
                 content.userInfo = @{ @"routeTab": routeTab };
-                NSString *reqId = [NSString stringWithFormat:@"lindo.msg.%@", routeTab];
-                // Remove any still-present delivered notification for this slot first so macOS Sequoia
-                // always presents a fresh banner + sound instead of silently updating in-list.
-                [center removeDeliveredNotificationsWithIdentifiers:@[reqId]];
+                if (@available(macOS 12.0, *)) {
+                    content.interruptionLevel = UNNotificationInterruptionLevelActive;
+                }
                 UNNotificationRequest *req = [UNNotificationRequest requestWithIdentifier:reqId content:content trigger:nil];
-                [center addNotificationRequest:req withCompletionHandler:nil];
+                [center addNotificationRequest:req withCompletionHandler:^(NSError * _Nullable error) {
+                    if (error != nil) {
+                        NSLog(@"[LindoMacBridge] addNotificationRequest failed (%@): %@; using osascript fallback", reqId, error.localizedDescription);
+                        lindo_macos_deliver_osascript_fallback(title, body);
+                    }
+                }];
             };
-            [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+            [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings * _Nonnull settings) {
                 UNAuthorizationStatus status = settings.authorizationStatus;
                 dispatch_async(dispatch_get_main_queue(), ^{
                     gNotifPermissionRequested = true;
                     if (lindo_macos_notification_status_allows_delivery(status)) {
+                        gNotifDeniedLogged = false;
                         deliver();
                     } else if (status == UNAuthorizationStatusNotDetermined) {
                         [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge)
                                               completionHandler:^(BOOL granted, NSError * _Nullable err) {
-                            (void)err;
                             if (granted) {
                                 dispatch_async(dispatch_get_main_queue(), deliver);
+                            } else if (err != nil) {
+                                NSLog(@"[LindoMacBridge] notification authorization error: %@", err.localizedDescription);
                             }
                         }];
+                    } else if (status == UNAuthorizationStatusDenied && !gNotifDeniedLogged) {
+                        gNotifDeniedLogged = true;
+                        NSLog(@"[LindoMacBridge] macOS notification permission is denied in System Settings");
                     }
                 });
             }];
         } @catch (NSException * _Nullable ex) {
-            (void)ex;
+            NSLog(@"[LindoMacBridge] notification exception: %@", ex.reason);
+            lindo_macos_deliver_osascript_fallback(title, body);
         }
     });
     return true;

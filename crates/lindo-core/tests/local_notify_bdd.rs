@@ -560,3 +560,146 @@ fn bdd_cross_channel_merge_surfaces_logout_relogin_ntp_and_invalid_payload() {
     assert_eq!(after_reset["shouldNotify"], false);
     assert_eq!(after_reset["reason"], "baseline_seeded");
 }
+
+#[test]
+fn bdd_reading_notifications_emits_badge_clear_and_slot_cancellation_directives() {
+    let scope = "bdd_local_notify_badge_clear";
+    reset(scope);
+
+    // Given: user starts with 1 unread notification + 1 unread PM
+    let boot = eval(
+        scope,
+        json!({
+            "owner": "jedilus",
+            "notifications": 1,
+            "privateMessages": 1,
+            "chatUnread": 0,
+            "appInForeground": true,
+            "activeSurface": "other",
+            "nowMs": 600_000,
+            "latestNotificationId": 800
+        }),
+    );
+    assert_eq!(boot["badgeCount"], 2);
+    assert_eq!(boot["clearAllDelivered"], false);
+    assert_eq!(boot["clearDeliveredSlots"], json!(["chat"]));
+
+    // When: user opens Messages -> Notifications tab in foreground (before unread even finishes draining)
+    let viewing = eval(
+        scope,
+        json!({
+            "owner": "jedilus",
+            "notifications": 1,
+            "privateMessages": 1,
+            "chatUnread": 0,
+            "appInForeground": true,
+            "activeSurface": "messages_notifications",
+            "nowMs": 605_000,
+            "latestNotificationId": 800
+        }),
+    );
+    assert_eq!(viewing["shouldNotify"], false);
+    assert_eq!(viewing["badgeCount"], 2);
+    assert_eq!(viewing["clearAllDelivered"], false);
+    assert_eq!(viewing["clearDeliveredSlots"], json!(["notifications", "chat"]));
+
+    // When: user finishes reading all notifications AND PM -> total unread drops to 0
+    let all_read = eval(
+        scope,
+        json!({
+            "owner": "jedilus",
+            "notifications": 0,
+            "privateMessages": 0,
+            "chatUnread": 0,
+            "appInForeground": true,
+            "activeSurface": "messages_pm",
+            "nowMs": 610_000,
+            "latestNotificationId": 0
+        }),
+    );
+    assert_eq!(all_read["shouldNotify"], false);
+    assert_eq!(all_read["badgeCount"], 0);
+    assert_eq!(all_read["clearAllDelivered"], true);
+    assert_eq!(all_read["clearDeliveredSlots"], json!(["notifications", "pm", "chat"]));
+
+    // Logout also forces badgeCount = 0 + clearAllDelivered = true
+    let logged_out = eval(
+        scope,
+        json!({
+            "owner": "",
+            "notifications": 3,
+            "privateMessages": 0,
+            "chatUnread": 0,
+            "nowMs": 620_000
+        }),
+    );
+    assert_eq!(logged_out["badgeCount"], 0);
+    assert_eq!(logged_out["clearAllDelivered"], true);
+}
+
+#[test]
+fn bdd_live_push_same_count_replacement_alerts_even_before_cold_list_open() {
+    let scope = "bdd_local_notify_live_push_replace";
+    reset(scope);
+
+    // Given: cold start with 1 pre-existing unread notification, user never opened Notifications list (`latestNotificationId = 0`)
+    let cold = eval(
+        scope,
+        json!({
+            "owner": "jedilus",
+            "notifications": 1,
+            "privateMessages": 0,
+            "chatUnread": 0,
+            "appInForeground": false,
+            "activeSurface": "other",
+            "nowMs": 700_000,
+            "latestNotificationId": 0
+        }),
+    );
+    assert_eq!(cold["shouldNotify"], false);
+    assert_eq!(cold["reason"], "baseline_seeded");
+
+    // When: a real-time MessageBus push arrives carrying a fresh unread notification id=905 while count stays 1 (1->1 replacement)
+    let pushed = eval(
+        scope,
+        json!({
+            "owner": "jedilus",
+            "notifications": 1,
+            "privateMessages": 0,
+            "chatUnread": 0,
+            "appInForeground": false,
+            "activeSurface": "other",
+            "nowMs": 710_000,
+            "latestNotificationId": 905,
+            "latestActor": "alice",
+            "latestTitle": "实时推送标题",
+            "fromLivePush": true
+        }),
+    );
+
+    // Then: MUST emit rich notification with actor & title even though list cache was never opened on cold start
+    assert_eq!(pushed["shouldNotify"], true);
+    assert_eq!(pushed["routeTab"], "notifications");
+    assert_eq!(pushed["badgeCount"], 1);
+    assert_eq!(pushed["body"], "@alice · 实时推送标题");
+
+    // Duplicate delivery of the same pushed id=905 MUST NOT double-notify
+    let dup = eval(
+        scope,
+        json!({
+            "owner": "jedilus",
+            "notifications": 1,
+            "privateMessages": 0,
+            "chatUnread": 0,
+            "appInForeground": false,
+            "activeSurface": "other",
+            "nowMs": 720_000,
+            "latestNotificationId": 905,
+            "latestActor": "alice",
+            "latestTitle": "实时推送标题",
+            "fromLivePush": true
+        }),
+    );
+    assert_eq!(dup["shouldNotify"], false);
+    assert_eq!(dup["reason"], "no_increase");
+}

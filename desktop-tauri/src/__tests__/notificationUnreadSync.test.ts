@@ -835,9 +835,14 @@ describe("Foreground unread notification parsing and live badge sync", () => {
   it("forwards local OS notification IPC with forumReady/chatReady, filters cached unread notification, and drains pending click route", async () => {
     mockWindows("main");
     const calls: Array<{ cmd: string; args: any }> = [];
+    const badgeWrites: number[] = [];
     let pendingRoute: string | null = "CHAT";
     mockIPC((cmd, args: any) => {
       calls.push({ cmd, args });
+      if (cmd === "set_unread_badge" && typeof args?.count === "number") {
+        badgeWrites.push(args.count);
+        return null;
+      }
       if (cmd === "evaluate_and_notify_messages") {
         return { shouldNotify: true, title: "Lindo · 新消息通知", body: "@neo · 你好", routeTab: "notifications", totalDelta: 1, reason: "notify" };
       }
@@ -845,6 +850,9 @@ describe("Foreground unread notification parsing and live badge sync", () => {
         const val = pendingRoute;
         pendingRoute = null;
         return val;
+      }
+      if (cmd === "discourse_call" && args?.op === "mark_notifications_read") {
+        return { success: true };
       }
       if (cmd === "discourse_call" && args?.op === "fetch_notifications_page") {
         return {
@@ -889,11 +897,23 @@ describe("Foreground unread notification parsing and live badge sync", () => {
       latestNotificationId: 102,
       latestActor: "neo",
       latestTitle: "未读回复主题",
+      fromLivePush: true,
     });
     expect(decision?.shouldNotify).toBe(true);
     const evalCall = calls.find((c) => c.cmd === "evaluate_and_notify_messages")!;
     expect(evalCall.args.payload.forumReady).toBe(true);
     expect(evalCall.args.payload.chatReady).toBe(false);
+    expect(evalCall.args.payload.fromLivePush).toBe(true);
+
+    // Even when shortNotifCache was invalidated by MessageBus, reading the topic floor still
+    // reconciles lastKnownNotifSnapshot and drops unread badge all the way to 0 cleanly.
+    invalidateNotificationShortCache();
+    const markedNormal = recordConfirmedTopicFloorForNotifications(3, 4);
+    expect(markedNormal).toBe(1);
+    expect(badgeWrites[badgeWrites.length - 1]).toBe(1);
+    const markedPm = recordConfirmedTopicFloorForNotifications(1, 1);
+    expect(markedPm).toBe(1);
+    expect(badgeWrites[badgeWrites.length - 1]).toBe(0);
 
     expect(await takePendingOpenMessagesTab()).toBe("chat");
     expect(await takePendingOpenMessagesTab()).toBeNull();

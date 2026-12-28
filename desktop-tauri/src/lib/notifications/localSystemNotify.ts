@@ -22,6 +22,7 @@ export interface LocalNotificationObservationInput {
   latestNotificationId?: number;
   latestActor?: string;
   latestTitle?: string;
+  fromLivePush?: boolean;
 }
 
 export interface LocalNotificationDecisionResult {
@@ -31,6 +32,9 @@ export interface LocalNotificationDecisionResult {
   routeTab: LocalNotificationRouteTab | "";
   totalDelta: number;
   reason: string;
+  badgeCount?: number;
+  clearAllDelivered?: boolean;
+  clearDeliveredSlots?: LocalNotificationRouteTab[];
 }
 
 export function normalizeLocalNotificationRouteTab(raw: unknown): LocalNotificationRouteTab {
@@ -56,6 +60,7 @@ export async function evaluateAndNotifyMessages(
         latestNotificationId: obs.latestNotificationId ?? 0,
         latestActor: obs.latestActor ?? "",
         latestTitle: obs.latestTitle ?? "",
+        fromLivePush: obs.fromLivePush === true,
       },
     });
   } catch {

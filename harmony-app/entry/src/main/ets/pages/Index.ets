@@ -100,7 +100,7 @@ import {
 import { AppUpdateManager, UpdateCheckInfo } from '../core/update/AppUpdateManager';
 import { CustomTopRangeConfig } from '../ui/CustomTopRangeBar';
 import { HarmonyLocalNotificationBridge, HarmonyMessagesRouteTab } from '../core/notify/HarmonyLocalNotificationBridge';
-import { HarmonyMessageBusClient } from '../core/network/HarmonyMessageBusClient';
+import { HarmonyMessageBusClient, HarmonyPushedNotificationMeta } from '../core/network/HarmonyMessageBusClient';
 import { TopicTimingsQueue } from './topic/TopicTimingsQueue';
 import EntryAbility, {
   APP_STORAGE_APP_IN_FOREGROUND,
@@ -427,6 +427,10 @@ struct Index {
   private pendingForcedChatPoll: boolean = false;
   private messageCenterReadySeq: number = -1;
   private lastChatUnreadPollMs: number = 0;
+  private latestPushNotif: HarmonyPushedNotificationMeta | null = null;
+  private latestPushNotifOwner: string = '';
+  private latestPushNotifSeq: number = 0;
+  private lastEvaluatedPushNotifSeq: number = 0;
   private warmupTimerIds: number[] = [];
 
   // 应用更新、验证引导与图标定制弹窗
@@ -682,7 +686,21 @@ struct Index {
   private startForegroundPollTimers(): void {
     this.stopForegroundPollTimers();
     HarmonyMessageBusClient.shared().bindCallbacks({
-      onNotificationEvent: (pushedPmUnread: number) => {
+      onNotificationEvent: (pushedPmUnread: number, pushedNotif?: HarmonyPushedNotificationMeta | null) => {
+        if (this.currentUser !== null && pushedNotif !== undefined && pushedNotif !== null) {
+          const ownerLower: string = this.currentUser.username.trim().toLowerCase();
+          if (pushedNotif.read) {
+            if (this.latestPushNotif !== null && this.latestPushNotifOwner === ownerLower && this.latestPushNotif.id === pushedNotif.id) {
+              this.latestPushNotif = null;
+            }
+          } else if (!pushedNotif.isPm && ownerLower.length > 0) {
+            if (this.latestPushNotif === null || this.latestPushNotifOwner !== ownerLower || pushedNotif.id >= this.latestPushNotif.id) {
+              this.latestPushNotif = pushedNotif;
+              this.latestPushNotifOwner = ownerLower;
+              this.latestPushNotifSeq += 1;
+            }
+          }
+        }
         if (pushedPmUnread >= 0 && this.currentUser !== null) {
           const curPm: number = Math.max(0, this.currentUser.unreadPrivateMessages);
           const canApplyPmHint: boolean = !this.pmInitialized || pushedPmUnread > curPm;
@@ -1041,6 +1059,7 @@ struct Index {
     if (this.currentUser === null) {
       return;
     }
+    this.evaluateLocalMessageNotifications();
     if (this.messagesSubTab === 'chat') {
       this.chatTopSignal += 1;
       if (!ChatRuntimeStore.hasFreshSnapshot(this.currentUser.username, 30000, nowMs)) {
@@ -2506,6 +2525,7 @@ struct Index {
     if (owner.length === 0) {
       return;
     }
+    const ownerLower: string = owner.toLowerCase();
     const activeSurface: string = this.isChatViewActive()
       ? 'messages_chat'
       : this.activeTab !== 'messages'
@@ -2515,6 +2535,9 @@ struct Index {
           : 'messages_notifications';
     const pmCount: number = Math.max(0, this.currentUser.unreadPrivateMessages);
     const notifCount: number = Math.max(0, this.currentUser.effectiveUnreadCount - pmCount);
+    if (notifCount <= 0 || this.latestPushNotifOwner !== ownerLower) {
+      this.latestPushNotif = null;
+    }
     let latestNotifId: number = 0;
     let latestActor: string = '';
     let latestTitle: string = '';
@@ -2530,7 +2553,21 @@ struct Index {
         }
       }
     }
-    const chatReady: boolean = ChatRuntimeStore.getOwner() === owner.toLowerCase() &&
+    let fromLivePush: boolean = false;
+    if (notifCount > 0 && this.latestPushNotif !== null && this.latestPushNotifOwner === ownerLower) {
+      if (this.latestPushNotif.id > latestNotifId) {
+        latestNotifId = this.latestPushNotif.id;
+        latestActor = this.latestPushNotif.actor;
+        latestTitle = this.latestPushNotif.title;
+        if (this.latestPushNotifSeq > this.lastEvaluatedPushNotifSeq) {
+          fromLivePush = true;
+        }
+      }
+      if (this.latestPushNotifSeq > this.lastEvaluatedPushNotifSeq) {
+        this.lastEvaluatedPushNotifSeq = this.latestPushNotifSeq;
+      }
+    }
+    const chatReady: boolean = ChatRuntimeStore.getOwner() === ownerLower &&
       ChatRuntimeStore.lastSnapshotAtMs > 0;
     HarmonyLocalNotificationBridge.evaluateAndDeliver({
       owner: owner,
@@ -2544,7 +2581,8 @@ struct Index {
       chatReady: chatReady,
       latestNotificationId: latestNotifId,
       latestActor: latestActor,
-      latestTitle: latestTitle
+      latestTitle: latestTitle,
+      fromLivePush: fromLivePush
     });
   }
 
@@ -4675,6 +4713,8 @@ struct Index {
         nextUser.unreadPrivateMessages = 0;
         this.currentUser = nextUser;
       }
+      this.latestPushNotif = null;
+      this.evaluateLocalMessageNotifications();
       this.showToast('已全部标为已读');
     } else if (res.challengeRequired) {
       this.openWebModal('verify', LinDoCopy.WEB_MODAL_VERIFY_TITLE, 'https://linux.do/challenge', false, true);
@@ -5772,6 +5812,10 @@ struct Index {
     this.userBadgesLoaded = false;
     this.userBadgesAttempted = false;
     this.chatUnreadCount = 0;
+    this.latestPushNotif = null;
+    this.latestPushNotifOwner = '';
+    this.latestPushNotifSeq = 0;
+    this.lastEvaluatedPushNotifSeq = 0;
     HarmonyLocalNotificationBridge.reset();
     HarmonyMessageBusClient.shared().resetForSession();
     this.chatPollFailureStreak = 0;

@@ -49,6 +49,7 @@ pub(crate) fn take_pending_open_messages_tab_inner() -> Option<String> {
 extern "C" {
     fn lindo_macos_set_notification_click_callback(cb: Option<extern "C" fn(*const c_char)>);
     fn lindo_macos_request_notification_permission();
+    fn lindo_macos_clear_delivered_notifications(slots_csv_utf8: *const c_char);
     fn lindo_macos_show_local_notification(
         title_utf8: *const c_char,
         body_utf8: *const c_char,
@@ -111,6 +112,91 @@ pub(crate) fn escape_markup_and_strip_ctrl(raw: &str) -> String {
     out
 }
 
+#[cfg(target_os = "windows")]
+const WINDOWS_TOAST_AUMID: &str = "do.linux.lindo";
+#[cfg(target_os = "windows")]
+const WINDOWS_TOAST_GROUP: &str = "lindo.msg";
+
+fn clear_os_delivered_notifications(clear_all: bool, clear_slots: Vec<String>) {
+    if !clear_all && clear_slots.is_empty() {
+        return;
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let csv = if clear_all {
+            "*".to_string()
+        } else {
+            clear_slots
+                .iter()
+                .map(|s| normalize_route_tab(s))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        if let Ok(c_csv) = CString::new(csv.replace('\0', "")) {
+            unsafe {
+                lindo_macos_clear_delivered_notifications(c_csv.as_ptr());
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let slots_csv = if clear_all {
+            "*".to_string()
+        } else {
+            clear_slots
+                .iter()
+                .map(|s| normalize_route_tab(s))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let script = r#"
+$ErrorActionPreference = 'Stop'
+try {
+    [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+    $aumid = $env:LINDO_TOAST_AUMID
+    $group = $env:LINDO_TOAST_GROUP
+    $slots = $env:LINDO_TOAST_CLEAR_SLOTS
+    if ($slots -eq '*') {
+        [Windows.UI.Notifications.ToastNotificationManager]::History.RemoveGroup($group, $aumid)
+    } else {
+        foreach ($slot in ($slots -split ',')) {
+            if ($slot) {
+                [Windows.UI.Notifications.ToastNotificationManager]::History.Remove($slot, $group, $aumid)
+            }
+        }
+    }
+} catch {
+}
+"#;
+        let _ = std::process::Command::new("powershell.exe")
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                script,
+            ])
+            .env("LINDO_TOAST_AUMID", WINDOWS_TOAST_AUMID)
+            .env("LINDO_TOAST_GROUP", WINDOWS_TOAST_GROUP)
+            .env("LINDO_TOAST_CLEAR_SLOTS", slots_csv)
+            .status();
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = (clear_all, clear_slots);
+    }
+}
+
 fn dispatch_os_local_notification(title: String, body: String, route_tab: String) {
     if title.trim().is_empty() && body.trim().is_empty() {
         return;
@@ -147,29 +233,67 @@ fn dispatch_os_local_notification(title: String, body: String, route_tab: String
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let _ = route_tab;
+        let safe_tag = normalize_route_tab(&route_tab);
         let xml = format!(
             "<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual></toast>",
             escape_markup_and_strip_ctrl(&title),
             escape_markup_and_strip_ctrl(&body)
         );
+        let exe_path = std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        // Ensure current-user AppUserModelId registration exists (standard documented HKCU Win32
+        // desktop toast registration, zero admin rights required) so portable & installer builds
+        // never silently drop Toasts in CreateToastNotifier().
         let script = r#"
-$ErrorActionPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'Stop'
+$aumid = $env:LINDO_TOAST_AUMID
+$regPath = "HKCU:\Software\Classes\AppUserModelId\$aumid"
+if (-not (Test-Path $regPath)) {
+    New-Item -Path $regPath -Force | Out-Null
+}
+New-ItemProperty -Path $regPath -Name 'DisplayName' -Value 'Lindo' -PropertyType String -Force | Out-Null
+if ($env:LINDO_TOAST_ICON) {
+    New-ItemProperty -Path $regPath -Name 'IconUri' -Value $env:LINDO_TOAST_ICON -PropertyType String -Force | Out-Null
+}
 [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
 [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
 $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
 $xml.LoadXml($env:LINDO_TOAST_XML)
 $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
-[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('do.linux.lindo').Show($toast)
+$toast.Tag = $env:LINDO_TOAST_TAG
+$toast.Group = $env:LINDO_TOAST_GROUP
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($aumid).Show($toast)
 "#;
-        let _ = std::process::Command::new("powershell.exe")
+        if let Ok(output) = std::process::Command::new("powershell.exe")
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script])
+            .stderr(Stdio::piped())
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                script,
+            ])
+            .env("LINDO_TOAST_AUMID", WINDOWS_TOAST_AUMID)
+            .env("LINDO_TOAST_GROUP", WINDOWS_TOAST_GROUP)
+            .env("LINDO_TOAST_TAG", safe_tag)
+            .env("LINDO_TOAST_ICON", exe_path)
             .env("LINDO_TOAST_XML", xml)
-            .status();
+            .output()
+        {
+            if !output.status.success() {
+                let err_msg = String::from_utf8_lossy(&output.stderr);
+                log::warn!(
+                    "[desktop.commands.notifications] Windows toast failed (code={:?}): {}",
+                    output.status.code(),
+                    err_msg.trim()
+                );
+            }
+        }
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -218,6 +342,25 @@ pub async fn evaluate_and_notify_messages(
     )
     .unwrap_or_else(|| json!({ "shouldNotify": false, "reason": "unavailable" }));
 
+    let clear_all = decision
+        .get("clearAllDelivered")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let clear_slots: Vec<String> = decision
+        .get("clearDeliveredSlots")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    if clear_all || !clear_slots.is_empty() {
+        tauri::async_runtime::spawn_blocking(move || {
+            clear_os_delivered_notifications(clear_all, clear_slots);
+        });
+    }
+
     if decision
         .get("shouldNotify")
         .and_then(Value::as_bool)
@@ -253,6 +396,9 @@ pub async fn reset_local_notification_state() -> Result<(), String> {
         &json!({ "scope": "desktop" }),
     );
     let _ = take_pending_open_messages_tab_inner();
+    tauri::async_runtime::spawn_blocking(|| {
+        clear_os_delivered_notifications(true, Vec::new());
+    });
     Ok(())
 }
 

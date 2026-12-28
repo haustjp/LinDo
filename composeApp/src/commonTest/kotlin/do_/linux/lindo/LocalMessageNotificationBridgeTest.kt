@@ -16,6 +16,8 @@ class LocalMessageNotificationBridgeTest {
     @BeforeTest
     fun setUp() {
         LocalMessageNotificationBridge.onDeliver = null
+        LocalMessageNotificationBridge.onDeliverWithBadge = null
+        LocalMessageNotificationBridge.onSyncBadgeAndClear = null
         LocalMessageNotificationBridge.consumeOpenMessagesRoute()
         LocalMessageNotificationBridge.reset(scope = testScope)
     }
@@ -23,6 +25,8 @@ class LocalMessageNotificationBridgeTest {
     @AfterTest
     fun tearDown() {
         LocalMessageNotificationBridge.onDeliver = null
+        LocalMessageNotificationBridge.onDeliverWithBadge = null
+        LocalMessageNotificationBridge.onSyncBadgeAndClear = null
         LocalMessageNotificationBridge.consumeOpenMessagesRoute()
         LocalMessageNotificationBridge.reset(scope = testScope)
     }
@@ -171,5 +175,64 @@ class LocalMessageNotificationBridgeTest {
         LocalMessageNotificationBridge.publishOpenMessagesRoute("unknown_value")
         assertEquals("notifications", LocalMessageNotificationBridge.consumeOpenMessagesRoute())
         assertNull(LocalMessageNotificationBridge.consumeOpenMessagesRoute())
+    }
+
+    @Test
+    fun clearingAllUnreadOrViewingMessagesEmitsBadgeClearCallback() {
+        val syncEvents = mutableListOf<Triple<Int, Boolean, List<String>>>()
+        LocalMessageNotificationBridge.onSyncBadgeAndClear = { badge, clearAll, slots ->
+            syncEvents.add(Triple(badge, clearAll, slots))
+        }
+
+        // Seed 1 unread notification
+        LocalMessageNotificationBridge.evaluateAndDeliver(
+            owner = "jedilus",
+            notifications = 1,
+            privateMessages = 0,
+            chatUnread = 0,
+            appInForeground = true,
+            activeSurface = "other",
+            latestNotificationId = 301L,
+            nowMs = 2_000_000L,
+            scope = testScope
+        )
+        syncEvents.clear()
+
+        // User opens Messages -> Notifications tab -> cancels notifications slot immediately
+        val viewing = assertNotNull(
+            LocalMessageNotificationBridge.evaluateAndDeliver(
+                owner = "jedilus",
+                notifications = 1,
+                privateMessages = 0,
+                chatUnread = 0,
+                appInForeground = true,
+                activeSurface = "messages_notifications",
+                latestNotificationId = 301L,
+                nowMs = 2_002_000L,
+                scope = testScope
+            )
+        )
+        assertFalse(viewing.clearAllDelivered)
+        assertTrue(viewing.clearDeliveredSlots.contains("notifications"))
+        assertTrue(syncEvents.last().third.contains("notifications"))
+
+        // User marks all read -> badge=0 + clearAllDelivered=true removes launcher red dot
+        val cleared = assertNotNull(
+            LocalMessageNotificationBridge.evaluateAndDeliver(
+                owner = "jedilus",
+                notifications = 0,
+                privateMessages = 0,
+                chatUnread = 0,
+                appInForeground = true,
+                activeSurface = "messages_notifications",
+                latestNotificationId = 0L,
+                nowMs = 2_005_000L,
+                scope = testScope
+            )
+        )
+        assertEquals(0, cleared.badgeCount)
+        assertTrue(cleared.clearAllDelivered)
+        assertEquals(0, syncEvents.last().first)
+        assertTrue(syncEvents.last().second)
     }
 }

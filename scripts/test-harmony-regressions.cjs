@@ -4319,9 +4319,13 @@ async function verifySessionStabilityAndCoreGovernance() {
         const { HarmonyLocalNotificationBridge } = load('core/notify/HarmonyLocalNotificationBridge')
         const scope = 'harmony_test_local_notify'
         const delivered = []
+        const badgeClears = []
         HarmonyLocalNotificationBridge.reset(scope)
         HarmonyLocalNotificationBridge.setCustomDeliverHook((title, body, routeTab) => {
           delivered.push({ title, body, routeTab })
+        })
+        HarmonyLocalNotificationBridge.setCustomBadgeClearHook((badgeCount, clearAll, clearSlots) => {
+          badgeClears.push({ badgeCount, clearAll, clearSlots })
         })
         try {
           // Cold start baseline never spams
@@ -4340,7 +4344,9 @@ async function verifySessionStabilityAndCoreGovernance() {
           })
           assert.equal(seed.shouldNotify, false)
           assert.equal(seed.reason, 'baseline_seeded')
+          assert.equal(seed.badgeCount, 4)
           assert.equal(delivered.length, 0)
+          assert.equal(badgeClears[badgeClears.length - 1].badgeCount, 4)
 
           // New notification while on Home delivers rich copy routed to notifications
           const inc = HarmonyLocalNotificationBridge.evaluateAndDeliver({
@@ -4361,7 +4367,7 @@ async function verifySessionStabilityAndCoreGovernance() {
           assert.equal(delivered.length, 1)
           assert.ok(delivered[0].body.includes('@bob'))
 
-          // Foreground active surface suppresses notification alerts, while chat arrival still alerts
+          // Foreground active surface suppresses notification alerts AND clears notifications slot, while chat arrival still alerts
           const sup = HarmonyLocalNotificationBridge.evaluateAndDeliver({
             scope,
             owner: 'jedilus',
@@ -4375,6 +4381,7 @@ async function verifySessionStabilityAndCoreGovernance() {
           })
           assert.equal(sup.shouldNotify, false)
           assert.equal(sup.reason, 'active_surface_suppressed')
+          assert.ok(sup.clearDeliveredSlots.includes('notifications'))
 
           const chatAlert = HarmonyLocalNotificationBridge.evaluateAndDeliver({
             scope,
@@ -4390,12 +4397,31 @@ async function verifySessionStabilityAndCoreGovernance() {
           assert.equal(chatAlert.routeTab, 'chat')
           assert.equal(delivered.length, 2)
 
+          // Reading all messages clears launcher app icon badge to 0 and cancels all delivered notifications
+          const cleared = HarmonyLocalNotificationBridge.evaluateAndDeliver({
+            scope,
+            owner: 'jedilus',
+            notifications: 0,
+            privateMessages: 0,
+            chatUnread: 0,
+            appInForeground: true,
+            activeSurface: 'messages_notifications',
+            latestNotificationId: 0,
+            nowMs: 2_040_000,
+          })
+          assert.equal(cleared.badgeCount, 0)
+          assert.equal(cleared.clearAllDelivered, true)
+          const lastSync = badgeClears[badgeClears.length - 1]
+          assert.equal(lastSync.badgeCount, 0)
+          assert.equal(lastSync.clearAll, true)
+
           // Route signal encoding/parsing round-trips cleanly
           const sig = HarmonyLocalNotificationBridge.encodePendingRouteSignal('PM', 123456)
           assert.equal(HarmonyLocalNotificationBridge.parsePendingRouteSignal(sig), 'pm')
           assert.equal(HarmonyLocalNotificationBridge.parsePendingRouteSignal(''), null)
         } finally {
           HarmonyLocalNotificationBridge.setCustomDeliverHook(null)
+          HarmonyLocalNotificationBridge.setCustomBadgeClearHook(null)
           HarmonyLocalNotificationBridge.reset(scope)
         }
 

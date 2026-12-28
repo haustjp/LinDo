@@ -21,8 +21,16 @@ function generateHarmonyMessageBusClientId(): string {
   return out;
 }
 
+export interface HarmonyPushedNotificationMeta {
+  id: number;
+  read: boolean;
+  actor: string;
+  title: string;
+  isPm: boolean;
+}
+
 export interface HarmonyMessageBusCallbacks {
-  onNotificationEvent: (pushedPmUnread: number) => void;
+  onNotificationEvent: (pushedPmUnread: number, pushedNotif?: HarmonyPushedNotificationMeta | null) => void;
   onChatEvent: () => void;
   canPollNow: () => boolean;
 }
@@ -268,6 +276,7 @@ export class HarmonyMessageBusClient {
       const rawMessages: Object | undefined = dataRec['messages'];
       let notifyTriggered: boolean = false;
       let pushedPmUnread: number = -1;
+      let pushedNotif: HarmonyPushedNotificationMeta | null = null;
       let chatTriggered: boolean = false;
       if (Array.isArray(rawMessages)) {
         const list: Object[] = rawMessages as Object[];
@@ -311,6 +320,61 @@ export class HarmonyMessageBusClient {
                 if (typeof pmRaw === 'number' && Number.isFinite(pmRaw) && pmRaw >= 0) {
                   pushedPmUnread = Math.floor(pmRaw);
                 }
+                const lastObj: Object | undefined = payloadRec['last_notification'];
+                if (lastObj !== null && typeof lastObj === 'object') {
+                  const lastRec: Record<string, Object> = lastObj as Record<string, Object>;
+                  const nestedObj: Object | undefined = lastRec['notification'];
+                  const rowRec: Record<string, Object> =
+                    nestedObj !== null && typeof nestedObj === 'object'
+                      ? (nestedObj as Record<string, Object>)
+                      : lastRec;
+                  const nIdRaw: Object | undefined = rowRec['id'];
+                  const nId: number = typeof nIdRaw === 'number' && Number.isFinite(nIdRaw) ? Math.floor(nIdRaw) : 0;
+                  if (nId > 0) {
+                    const isRead: boolean = rowRec['read'] === true;
+                    const nTypeRaw: Object | undefined = rowRec['notification_type'];
+                    const nType: number = typeof nTypeRaw === 'number' ? Math.floor(nTypeRaw) : 0;
+                    const isPm: boolean =
+                      rowRec['is_private_message'] === true ||
+                      rowRec['topic_archetype'] === 'private_message' ||
+                      nType === 6 ||
+                      nType === 7;
+                    const dObj: Object | undefined = rowRec['data'];
+                    const dRec: Record<string, Object> | null =
+                      dObj !== null && typeof dObj === 'object' ? (dObj as Record<string, Object>) : null;
+                    let actor: string = '';
+                    if (dRec !== null && typeof dRec['display_username'] === 'string') {
+                      actor = (dRec['display_username'] as string).trim();
+                    } else if (dRec !== null && typeof dRec['original_username'] === 'string') {
+                      actor = (dRec['original_username'] as string).trim();
+                    } else if (typeof rowRec['acting_user_name'] === 'string') {
+                      actor = (rowRec['acting_user_name'] as string).trim();
+                    }
+                    let rawTitle: string = '';
+                    if (dRec !== null && typeof dRec['topic_title'] === 'string') {
+                      rawTitle = dRec['topic_title'] as string;
+                    } else if (typeof rowRec['fancy_title'] === 'string') {
+                      rawTitle = rowRec['fancy_title'] as string;
+                    }
+                    const cleanTitle: string = rawTitle
+                      .replace(/<[^>]+>/g, '')
+                      .replace(/&quot;|&#34;/g, '"')
+                      .replace(/&apos;|&#39;|&#x27;/gi, '\'')
+                      .replace(/&lt;/g, '<')
+                      .replace(/&gt;/g, '>')
+                      .replace(/&amp;/g, '&')
+                      .trim();
+                    if (pushedNotif === null || nId >= pushedNotif.id) {
+                      pushedNotif = {
+                        id: nId,
+                        read: isRead,
+                        actor: actor,
+                        title: cleanTitle,
+                        isPm: isPm
+                      };
+                    }
+                  }
+                }
               }
             }
           } else if (ch.startsWith('/chat/')) {
@@ -320,7 +384,7 @@ export class HarmonyMessageBusClient {
       }
       if (this.callbacks !== null) {
         if (notifyTriggered) {
-          this.callbacks.onNotificationEvent(pushedPmUnread);
+          this.callbacks.onNotificationEvent(pushedPmUnread, pushedNotif);
         }
         if (chatTriggered) {
           this.callbacks.onChatEvent();

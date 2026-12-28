@@ -128,6 +128,8 @@ declare module '@kit.NotificationKit' {
     export interface NotificationRequest {
       id?: number;
       notificationSlotType?: SlotType;
+      badgeNumber?: number;
+      isAlertOnce?: boolean;
       tapDismissed?: boolean;
       wantAgent?: any;
       content: NotificationContent;
@@ -135,6 +137,8 @@ declare module '@kit.NotificationKit' {
     export function isNotificationEnabled(): Promise<boolean>;
     export function requestEnableNotification(context: any): Promise<void>;
     export function publish(request: NotificationRequest): Promise<void>;
+    export function cancel(id: number, label?: string): Promise<void>;
+    export function setBadgeNumber(badgeNumber: number): Promise<void>;
   }
 }
 declare module '@kit.ArkData' {

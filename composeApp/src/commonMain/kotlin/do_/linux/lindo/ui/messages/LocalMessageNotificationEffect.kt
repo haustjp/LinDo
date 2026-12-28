@@ -18,6 +18,7 @@ import androidx.compose.runtime.setValue
 import do_.linux.lindo.core.connect.UserPresenceService
 import do_.linux.lindo.core.copy.MessagesSubTab
 import do_.linux.lindo.core.network.LinuxDoRepository
+import do_.linux.lindo.core.notify.LivePushNotificationMeta
 import do_.linux.lindo.core.notify.LocalMessageNotificationBridge
 import do_.linux.lindo.ui.CommunityPage
 import do_.linux.lindo.ui.navigation.MainTab
@@ -33,17 +34,16 @@ internal fun LinDoLocalMessageNotificationEffect(
     forumReady: Boolean,
     chatReady: Boolean,
     unreadSyncGeneration: Long,
+    latestPushNotification: LivePushNotificationMeta? = null,
     currentTab: MainTab,
     messagesSubTab: MessagesSubTab,
     communityPage: CommunityPage?,
     onOpenMessagesRoute: (MessagesSubTab) -> Unit
 ) {
-    val latestTab by rememberUpdatedState(currentTab)
-    val latestSubTab by rememberUpdatedState(messagesSubTab)
-    val latestCommunityPage by rememberUpdatedState(communityPage)
     val latestOpenRoute by rememberUpdatedState(onOpenMessagesRoute)
 
     var activeOwner by remember { mutableStateOf("") }
+    var lastEvaluatedPushSeq by remember { mutableStateOf(0L) }
 
     LaunchedEffect(isAuthorized, homeReady) {
         if (isAuthorized && homeReady) {
@@ -60,10 +60,15 @@ internal fun LinDoLocalMessageNotificationEffect(
         chatUnreadCount,
         forumReady,
         chatReady,
-        unreadSyncGeneration
+        unreadSyncGeneration,
+        latestPushNotification?.seq ?: 0L,
+        currentTab,
+        messagesSubTab,
+        communityPage
     ) {
         val cleanOwner = username.trim()
         if (!isAuthorized || cleanOwner.isEmpty()) {
+            lastEvaluatedPushSeq = 0L
             if (activeOwner.isNotEmpty()) {
                 activeOwner = ""
                 LocalMessageNotificationBridge.reset()
@@ -71,19 +76,33 @@ internal fun LinDoLocalMessageNotificationEffect(
             return@LaunchedEffect
         }
         if (!homeReady) return@LaunchedEffect
+        val ownerLower = cleanOwner.lowercase()
         activeOwner = cleanOwner
         val activeSurface = when {
-            latestCommunityPage == CommunityPage.CHAT -> "messages_chat"
-            latestTab != MainTab.MESSAGES -> "other"
-            latestSubTab == MessagesSubTab.CHAT -> "messages_chat"
-            latestSubTab == MessagesSubTab.PRIVATE_MESSAGES -> "messages_pm"
+            communityPage == CommunityPage.CHAT -> "messages_chat"
+            currentTab != MainTab.MESSAGES -> "other"
+            messagesSubTab == MessagesSubTab.CHAT -> "messages_chat"
+            messagesSubTab == MessagesSubTab.PRIVATE_MESSAGES -> "messages_pm"
             else -> "messages_notifications"
         }
-        val latestNotif = if (notificationCount > 0) {
+        val cachedNotif = if (notificationCount > 0) {
             LinuxDoRepository.getCachedRecentNotifications(cleanOwner)
                 .firstOrNull { !it.read && !it.isPrivateMessage }
         } else {
             null
+        }
+        val pushNotif = if (notificationCount > 0) {
+            latestPushNotification?.takeIf { it.owner == ownerLower }
+        } else {
+            null
+        }
+        val usePush = pushNotif != null && (cachedNotif == null || pushNotif.id > cachedNotif.id.toLong())
+        val latestId = if (usePush) pushNotif!!.id else (cachedNotif?.id?.toLong() ?: 0L)
+        val latestActor = if (usePush) pushNotif!!.actor else cachedNotif?.actorUsername.orEmpty()
+        val latestTitle = if (usePush) pushNotif!!.title else cachedNotif?.title.orEmpty()
+        val fromLivePush = usePush && pushNotif!!.seq > lastEvaluatedPushSeq
+        if (pushNotif != null && pushNotif.seq > lastEvaluatedPushSeq) {
+            lastEvaluatedPushSeq = pushNotif.seq
         }
         LocalMessageNotificationBridge.evaluateAndDeliver(
             owner = cleanOwner,
@@ -95,9 +114,10 @@ internal fun LinDoLocalMessageNotificationEffect(
             enabled = true,
             forumReady = forumReady,
             chatReady = chatReady,
-            latestNotificationId = latestNotif?.id?.toLong() ?: 0L,
-            latestActor = latestNotif?.actorUsername.orEmpty(),
-            latestTitle = latestNotif?.title.orEmpty()
+            latestNotificationId = latestId,
+            latestActor = latestActor,
+            latestTitle = latestTitle,
+            fromLivePush = fromLivePush
         )
     }
 

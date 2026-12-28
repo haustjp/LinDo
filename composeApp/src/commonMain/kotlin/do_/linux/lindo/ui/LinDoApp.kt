@@ -2613,14 +2613,23 @@ internal fun LinDoApp(
             do_.linux.lindo.core.network.discourseMessageBus.onForegroundResumed()
         }
     }
+    var latestPushNotification by remember {
+        mutableStateOf<do_.linux.lindo.core.notify.LivePushNotificationMeta?>(null)
+    }
     DisposableEffect(isAuthorized, msgBusUserId, homeReady) {
         if (!homeReady || !isAuthorized || msgBusUserId == null) {
+            latestPushNotification = null
             onDispose { }
         } else {
             do_.linux.lindo.core.network.discourseMessageBus.resetForSession()
             val unsub = do_.linux.lindo.core.network.discourseMessageBus.subscribe(
                 channel = "/notification/$msgBusUserId"
-            ) { _, _ ->
+            ) { payload, _ ->
+                if (payload != null) {
+                    val owner = fullUserProfile?.username ?: currentUser?.username.orEmpty()
+                    latestPushNotification = do_.linux.lindo.core.notify.LocalMessageNotificationBridge
+                        .extractPushNotificationFromMessageBus(owner, payload, latestPushNotification)
+                }
                 // Push aggregates cannot distinguish a stale read from a new row; force immediate
                 // background verification unless an explicit server 429 Retry-After wait is active.
                 if (!LinuxDoRepository.hasActiveServerRateLimitWait()) {
@@ -3483,6 +3492,7 @@ internal fun LinDoApp(
         forumReady = forumCounts != null,
         chatReady = community.channels != null,
         unreadSyncGeneration = forumUnread.version.toLong(),
+        latestPushNotification = latestPushNotification,
         currentTab = feed.currentTab,
         messagesSubTab = feed.messagesSubTab,
         communityPage = community.page,

@@ -28,6 +28,7 @@ export interface LocalNotificationObservation {
   latestNotificationId?: number;
   latestActor?: string;
   latestTitle?: string;
+  fromLivePush?: boolean;
   nowMs?: number;
   scope?: string;
 }
@@ -39,23 +40,42 @@ export interface LocalNotificationDecision {
   routeTab: string;
   totalDelta: number;
   reason: string;
+  badgeCount: number;
+  clearAllDelivered: boolean;
+  clearDeliveredSlots: string[];
 }
 
 export type LocalNotificationDeliverHook = (title: string, body: string, routeTab: HarmonyMessagesRouteTab) => void;
+export type LocalNotificationBadgeClearHook = (badgeCount: number, clearAll: boolean, clearSlots: string[]) => void;
 
-const LINDO_LOCAL_NOTIFY_ID: number = 0x4C440101;
-const LINDO_LOCAL_NOTIFY_REQ_CODE: number = 0x4C440101;
+const LINDO_LOCAL_NOTIFY_ID_NOTIFICATIONS: number = 0x4C440101;
+const LINDO_LOCAL_NOTIFY_ID_PM: number = 0x4C440102;
+const LINDO_LOCAL_NOTIFY_ID_CHAT: number = 0x4C440103;
+const LINDO_LOCAL_NOTIFY_REQ_CODE_BASE: number = 0x4C440101;
+
+function notificationIdForSlot(slot: string): number {
+  const norm: HarmonyMessagesRouteTab = HarmonyLocalNotificationBridge.normalizeRouteTab(slot);
+  if (norm === 'pm') {
+    return LINDO_LOCAL_NOTIFY_ID_PM;
+  }
+  if (norm === 'chat') {
+    return LINDO_LOCAL_NOTIFY_ID_CHAT;
+  }
+  return LINDO_LOCAL_NOTIFY_ID_NOTIFICATIONS;
+}
 
 /**
  * Single-track ArkTS thin adapter for `crates/lindo-core`'s `LocalNotificationPolicyState`.
  *
  * Baseline seeding, per-channel delta computation, 1->1 unread replacement tracking,
- * foreground-surface suppression, coalescing cooldown, and Chinese copy are computed once in Rust Core.
+ * foreground-surface suppression, coalescing cooldown, badge clear directives, and Chinese copy
+ * are computed once in Rust Core.
  */
 export class HarmonyLocalNotificationBridge {
   private static abilityContext: common.UIAbilityContext | null = null;
   private static permissionRequested: boolean = false;
   private static customDeliverHook: LocalNotificationDeliverHook | null = null;
+  private static customBadgeClearHook: LocalNotificationBadgeClearHook | null = null;
 
   static init(context: common.UIAbilityContext): void {
     HarmonyLocalNotificationBridge.abilityContext = context;
@@ -69,6 +89,10 @@ export class HarmonyLocalNotificationBridge {
 
   static setCustomDeliverHook(hook: LocalNotificationDeliverHook | null): void {
     HarmonyLocalNotificationBridge.customDeliverHook = hook;
+  }
+
+  static setCustomBadgeClearHook(hook: LocalNotificationBadgeClearHook | null): void {
+    HarmonyLocalNotificationBridge.customBadgeClearHook = hook;
   }
 
   static normalizeRouteTab(raw: string): HarmonyMessagesRouteTab {
@@ -124,6 +148,30 @@ export class HarmonyLocalNotificationBridge {
     }
   }
 
+  static syncBadgeAndClearDelivered(badgeCount: number, clearAll: boolean, clearSlots: string[]): void {
+    const safeBadge: number = Math.max(0, Math.floor(badgeCount));
+    if (HarmonyLocalNotificationBridge.customBadgeClearHook !== null) {
+      HarmonyLocalNotificationBridge.customBadgeClearHook(safeBadge, clearAll, clearSlots);
+      return;
+    }
+    try {
+      notificationManager.setBadgeNumber(safeBadge).catch(() => {
+        // Ignore on devices/simulators where launcher badge API is restricted.
+      });
+      if (clearAll || safeBadge <= 0) {
+        notificationManager.cancel(LINDO_LOCAL_NOTIFY_ID_NOTIFICATIONS).catch(() => {});
+        notificationManager.cancel(LINDO_LOCAL_NOTIFY_ID_PM).catch(() => {});
+        notificationManager.cancel(LINDO_LOCAL_NOTIFY_ID_CHAT).catch(() => {});
+      } else {
+        for (let i: number = 0; i < clearSlots.length; i++) {
+          notificationManager.cancel(notificationIdForSlot(clearSlots[i])).catch(() => {});
+        }
+      }
+    } catch (_err) {
+      // Ignore in non-device environments.
+    }
+  }
+
   static evaluateAndDeliver(obs: LocalNotificationObservation): LocalNotificationDecision | null {
     const args: Record<string, Object> = {
       'scope': obs.scope !== undefined && obs.scope.length > 0 ? obs.scope : 'harmony',
@@ -139,6 +187,7 @@ export class HarmonyLocalNotificationBridge {
       'latestNotificationId': Math.max(0, Math.floor(obs.latestNotificationId ?? 0)),
       'latestActor': obs.latestActor ?? '',
       'latestTitle': obs.latestTitle ?? '',
+      'fromLivePush': obs.fromLivePush === true,
       'nowMs': obs.nowMs !== undefined ? Math.max(0, Math.floor(obs.nowMs)) : Date.now()
     };
     const rec: Record<string, Object> | null = HarmonyRustSync.callObj(
@@ -148,21 +197,48 @@ export class HarmonyLocalNotificationBridge {
     if (rec === null) {
       return null;
     }
+    const rawSlots: Object | undefined = rec['clearDeliveredSlots'];
+    const clearSlots: string[] = [];
+    if (Array.isArray(rawSlots)) {
+      const slotArr: Object[] = rawSlots as Object[];
+      for (let i: number = 0; i < slotArr.length; i++) {
+        if (typeof slotArr[i] === 'string') {
+          const cleanSlot: string = (slotArr[i] as string).trim();
+          if (cleanSlot.length > 0) {
+            clearSlots.push(cleanSlot);
+          }
+        }
+      }
+    }
     const decision: LocalNotificationDecision = {
       shouldNotify: readBool(rec, 'shouldNotify', false),
       title: readStr(rec, 'title', ''),
       body: readStr(rec, 'body', ''),
       routeTab: readStr(rec, 'routeTab', ''),
       totalDelta: Math.floor(readNum(rec, 'totalDelta', 0)),
-      reason: readStr(rec, 'reason', '')
+      reason: readStr(rec, 'reason', ''),
+      badgeCount: Math.floor(readNum(rec, 'badgeCount', -1)),
+      clearAllDelivered: readBool(rec, 'clearAllDelivered', false),
+      clearDeliveredSlots: clearSlots
     };
+    if (decision.badgeCount >= 0) {
+      HarmonyLocalNotificationBridge.syncBadgeAndClearDelivered(
+        decision.badgeCount,
+        decision.clearAllDelivered,
+        decision.clearDeliveredSlots
+      );
+    }
     if (decision.shouldNotify && decision.body.length > 0) {
       const title: string = decision.title.length > 0 ? decision.title : 'Lindo 消息中心';
       const routeTab: HarmonyMessagesRouteTab = HarmonyLocalNotificationBridge.normalizeRouteTab(decision.routeTab);
       if (HarmonyLocalNotificationBridge.customDeliverHook !== null) {
         HarmonyLocalNotificationBridge.customDeliverHook(title, decision.body, routeTab);
       } else {
-        HarmonyLocalNotificationBridge.publishSystemNotification(title, decision.body, routeTab);
+        HarmonyLocalNotificationBridge.publishSystemNotification(
+          title,
+          decision.body,
+          routeTab
+        );
       }
     }
     return decision;
@@ -171,6 +247,7 @@ export class HarmonyLocalNotificationBridge {
   static reset(scope: string = 'harmony'): void {
     const args: Record<string, Object> = { 'scope': scope };
     HarmonyRustSync.callRawOk('ug_local_notify_reset', JSON.stringify(args));
+    HarmonyLocalNotificationBridge.syncBadgeAndClearDelivered(0, true, ['notifications', 'pm', 'chat']);
   }
 
   private static publishSystemNotification(
@@ -187,6 +264,7 @@ export class HarmonyLocalNotificationBridge {
         const bundleName: string = ctx !== null && ctx.abilityInfo !== undefined && ctx.abilityInfo.bundleName.length > 0
           ? ctx.abilityInfo.bundleName
           : 'do.linux.lindo';
+        const notifId: number = notificationIdForSlot(routeTab);
         const wantParams: Record<string, Object> = {};
         wantParams[EXTRA_OPEN_MESSAGES_SUBTAB_KEY] = routeTab;
         const targetWant: Want = {
@@ -197,13 +275,14 @@ export class HarmonyLocalNotificationBridge {
         const agentInfo: wantAgent.WantAgentInfo = {
           wants: [targetWant],
           actionType: wantAgent.OperationType.START_ABILITY,
-          requestCode: LINDO_LOCAL_NOTIFY_REQ_CODE,
+          requestCode: LINDO_LOCAL_NOTIFY_REQ_CODE_BASE + (notifId - LINDO_LOCAL_NOTIFY_ID_NOTIFICATIONS),
           actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
         };
         wantAgent.getWantAgent(agentInfo).then((agent: WantAgent) => {
           const req: notificationManager.NotificationRequest = {
-            id: LINDO_LOCAL_NOTIFY_ID,
+            id: notifId,
             notificationSlotType: notificationManager.SlotType.SOCIAL_COMMUNICATION,
+            isAlertOnce: false,
             tapDismissed: true,
             wantAgent: agent,
             content: {
@@ -219,8 +298,9 @@ export class HarmonyLocalNotificationBridge {
           });
         }).catch(() => {
           const fallbackReq: notificationManager.NotificationRequest = {
-            id: LINDO_LOCAL_NOTIFY_ID,
+            id: notifId,
             notificationSlotType: notificationManager.SlotType.SOCIAL_COMMUNICATION,
+            isAlertOnce: false,
             tapDismissed: true,
             content: {
               notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,

@@ -43,6 +43,11 @@ pub struct LocalNotificationObservation {
     pub forum_ready: bool,
     #[serde(default = "default_true")]
     pub chat_ready: bool,
+    /// True ONLY when this evaluation was triggered directly by a live real-time MessageBus
+    /// `/notification/{uid}` push containing an unread `last_notification.id` (never true on
+    /// cold-start list cache backfill).
+    #[serde(default)]
+    pub from_live_push: bool,
 }
 
 fn default_true() -> bool {
@@ -58,6 +63,14 @@ pub struct LocalNotificationDecision {
     pub route_tab: String,
     pub total_delta: i32,
     pub reason: String,
+    /// Authoritative total unread badge count (`>= 0`, or `-1` on malformed/invalid payload meaning "no change").
+    pub badge_count: i32,
+    /// True when all unread messages are cleared (or logged out / notifications disabled) and the host
+    /// MUST clear all delivered OS notifications & remove the app icon badge/red dot immediately.
+    pub clear_all_delivered: bool,
+    /// Specific notification slots (`"notifications"`, `"pm"`, `"chat"`) whose delivered OS banners
+    /// MUST be cancelled because their unread count dropped to 0 or the user is actively viewing them.
+    pub clear_delivered_slots: Vec<String>,
 }
 
 impl LocalNotificationDecision {
@@ -69,6 +82,28 @@ impl LocalNotificationDecision {
             route_tab: String::new(),
             total_delta: 0,
             reason: reason.to_string(),
+            badge_count: -1,
+            clear_all_delivered: false,
+            clear_delivered_slots: Vec::new(),
+        }
+    }
+
+    fn suppressed_with_reconcile(
+        reason: &str,
+        badge_count: i32,
+        clear_all_delivered: bool,
+        clear_delivered_slots: Vec<String>,
+    ) -> Self {
+        Self {
+            should_notify: false,
+            title: String::new(),
+            body: String::new(),
+            route_tab: String::new(),
+            total_delta: 0,
+            reason: reason.to_string(),
+            badge_count,
+            clear_all_delivered,
+            clear_delivered_slots,
         }
     }
 }
@@ -131,7 +166,16 @@ impl LocalNotificationPolicyState {
         let owner_norm = obs.owner.trim().to_ascii_lowercase();
         if owner_norm.is_empty() {
             self.reset();
-            return LocalNotificationDecision::suppressed("logged_out");
+            return LocalNotificationDecision::suppressed_with_reconcile(
+                "logged_out",
+                0,
+                true,
+                vec![
+                    "notifications".to_string(),
+                    "pm".to_string(),
+                    "chat".to_string(),
+                ],
+            );
         }
 
         let notifications = obs.notifications.max(0);
@@ -171,14 +215,18 @@ impl LocalNotificationPolicyState {
                 let raw_notif_delta = (notifications - self.prev_notifications).max(0);
                 // Only treat same-or-higher count with a strictly higher, unseen notification ID as a
                 // 1->1 replacement. Reading a top notification (`notifications` decreases and exposes an
-                // older lower ID) or cold-start cache backfill (`max_seen_notification_id == 0`) must
-                // NEVER trigger a false alert.
+                // older lower ID) or cold-start cache backfill (`max_seen_notification_id == 0` with
+                // `from_live_push == false`) must NEVER trigger a false alert; however, an explicit live
+                // MessageBus push (`from_live_push == true`) carrying an unseen unread ID MUST notify
+                // even if the user never opened the Notifications list after cold start.
+                let id_is_unseen = obs.latest_notification_id > 0
+                    && obs.latest_notification_id > self.max_seen_notification_id
+                    && !self.seen_notification_ids.contains(&obs.latest_notification_id);
                 let is_true_id_replacement = raw_notif_delta == 0
                     && notifications > 0
                     && notifications >= self.prev_notifications
-                    && self.max_seen_notification_id > 0
-                    && obs.latest_notification_id > self.max_seen_notification_id
-                    && !self.seen_notification_ids.contains(&obs.latest_notification_id);
+                    && id_is_unseen
+                    && (self.max_seen_notification_id > 0 || obs.from_live_push);
                 notif_delta = if raw_notif_delta > 0 {
                     raw_notif_delta
                 } else if is_true_id_replacement {
@@ -206,21 +254,74 @@ impl LocalNotificationPolicyState {
             }
         }
 
+        let eff_notifications = if obs.forum_ready {
+            notifications
+        } else {
+            self.prev_notifications
+        };
+        let eff_pm = if obs.forum_ready {
+            private_messages
+        } else {
+            self.prev_private_messages
+        };
+        let eff_chat = if obs.chat_ready {
+            chat_unread
+        } else {
+            self.prev_chat_unread
+        };
+        let badge_count = eff_notifications
+            .saturating_add(eff_pm)
+            .saturating_add(eff_chat);
+        let active_surface = obs.active_surface.trim();
+        let clear_all_delivered = !obs.enabled || badge_count == 0;
+        let mut clear_delivered_slots: Vec<String> = Vec::with_capacity(3);
+        if clear_all_delivered {
+            clear_delivered_slots.push("notifications".to_string());
+            clear_delivered_slots.push("pm".to_string());
+            clear_delivered_slots.push("chat".to_string());
+        } else {
+            if (obs.forum_ready && notifications == 0)
+                || (obs.app_in_foreground && active_surface == "messages_notifications")
+            {
+                clear_delivered_slots.push("notifications".to_string());
+            }
+            if (obs.forum_ready && private_messages == 0)
+                || (obs.app_in_foreground && active_surface == "messages_pm")
+            {
+                clear_delivered_slots.push("pm".to_string());
+            }
+            if (obs.chat_ready && chat_unread == 0)
+                || (obs.app_in_foreground && active_surface == "messages_chat")
+            {
+                clear_delivered_slots.push("chat".to_string());
+            }
+        }
+
         if !obs.enabled {
-            return LocalNotificationDecision::suppressed("disabled");
+            return LocalNotificationDecision::suppressed_with_reconcile(
+                "disabled",
+                badge_count,
+                clear_all_delivered,
+                clear_delivered_slots,
+            );
         }
 
         let raw_total = notif_delta.saturating_add(pm_delta).saturating_add(chat_delta);
         if raw_total <= 0 {
-            return LocalNotificationDecision::suppressed(if seeded_any {
-                "baseline_seeded"
-            } else {
-                "no_increase"
-            });
+            return LocalNotificationDecision::suppressed_with_reconcile(
+                if seeded_any {
+                    "baseline_seeded"
+                } else {
+                    "no_increase"
+                },
+                badge_count,
+                clear_all_delivered,
+                clear_delivered_slots,
+            );
         }
 
         if obs.app_in_foreground {
-            match obs.active_surface.trim() {
+            match active_surface {
                 "messages_notifications" => notif_delta = 0,
                 "messages_pm" => pm_delta = 0,
                 "messages_chat" => chat_delta = 0,
@@ -230,14 +331,24 @@ impl LocalNotificationPolicyState {
 
         let total_delta = notif_delta.saturating_add(pm_delta).saturating_add(chat_delta);
         if total_delta <= 0 {
-            return LocalNotificationDecision::suppressed("active_surface_suppressed");
+            return LocalNotificationDecision::suppressed_with_reconcile(
+                "active_surface_suppressed",
+                badge_count,
+                clear_all_delivered,
+                clear_delivered_slots,
+            );
         }
 
         if self.last_notified_at_ms > 0
             && now_ms >= self.last_notified_at_ms
             && (now_ms - self.last_notified_at_ms) < cooldown_ms
         {
-            return LocalNotificationDecision::suppressed("cooldown");
+            return LocalNotificationDecision::suppressed_with_reconcile(
+                "cooldown",
+                badge_count,
+                clear_all_delivered,
+                clear_delivered_slots,
+            );
         }
 
         self.last_notified_at_ms = now_ms;
@@ -299,6 +410,9 @@ impl LocalNotificationPolicyState {
             route_tab: route_tab.to_string(),
             total_delta,
             reason: "emit".to_string(),
+            badge_count,
+            clear_all_delivered: false,
+            clear_delivered_slots,
         }
     }
 }

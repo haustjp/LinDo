@@ -188,10 +188,17 @@ function applySingleNotifReadLocally(notificationId: number, clicked?: Notificat
   if (transitioned && shortNotifCache) {
     forum.list(shortNotifCache.items, forumTotal(forum.badges) - 1);
     publishForumBadges("read");
-  } else if (addedToLedger && clicked && !clicked.read && !isPrivateNotice(clicked)) {
-    // The first page may have expired while the row was still on screen.
-    forum.readNotification();
-    publishForumBadges("read");
+  } else if (addedToLedger && clicked && !clicked.read) {
+    if (isPrivateNotice(clicked)) {
+      if (clicked.topicId && clicked.topicId > 0) {
+        forum.readThrough(clicked.topicId, clicked.postNumber ?? 1);
+        publishForumBadges("pm-read");
+      }
+    } else {
+      // The first page may have expired while the row was still on screen.
+      forum.readNotification();
+      publishForumBadges("read");
+    }
   }
 }
 
@@ -214,22 +221,41 @@ export function recordConfirmedTopicFloorForNotifications(topicId: number, floor
   }
   const before = forum.badges;
   forum.readThrough(topicId, updatedFloor);
+  let newlyMarkedSnapshot = 0;
+  let newlyMarkedNonPmSnapshot = 0;
   if (lastKnownNotifSnapshot && lastKnownNotifSnapshot.owner === forum) {
     lastKnownNotifSnapshot = {
       ...lastKnownNotifSnapshot,
-      items: lastKnownNotifSnapshot.items.map((item) =>
-        !item.read &&
-        isNotifAutoReadableByTopicFloor(item) &&
-        item.topicId === topicId &&
-        updatedFloor >= (item.postNumber ?? 0)
-          ? { ...item, read: true }
-          : item
-      ),
+      items: lastKnownNotifSnapshot.items.map((item) => {
+        if (
+          !item.read &&
+          isNotifAutoReadableByTopicFloor(item) &&
+          item.topicId === topicId &&
+          updatedFloor >= (item.postNumber ?? 0)
+        ) {
+          if (!shortNotifCache || shortNotifCache.items.length === 0) {
+            newlyMarkedSnapshot += 1;
+            if (!isPrivateNotice(item)) newlyMarkedNonPmSnapshot += 1;
+            addBoundedSetId(locallyReadNotifIds, item.id, MAX_TRACKED_NOTIF_IDS);
+            addBoundedSetId(pendingMarkReadNotifIds, item.id, MAX_PENDING_MARK_READ_IDS);
+          }
+          return { ...item, read: true };
+        }
+        return item;
+      }),
     };
   }
   if (!shortNotifCache || shortNotifCache.items.length === 0) {
-    if (before !== forum.badges) publishForumBadges("pm-read");
-    return 0;
+    if (newlyMarkedNonPmSnapshot > 0) {
+      for (let i = 0; i < newlyMarkedNonPmSnapshot; i += 1) {
+        forum.readNotification();
+      }
+    }
+    if (newlyMarkedSnapshot > 0) {
+      void drainPendingMarkReads();
+    }
+    if (before !== forum.badges) publishForumBadges(newlyMarkedSnapshot > 0 ? "floor" : "pm-read");
+    return newlyMarkedSnapshot;
   }
   let newlyMarked = 0;
   shortNotifCache = {
