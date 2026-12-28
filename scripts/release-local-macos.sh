@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# Fast local-hybrid release publisher for Lindo:
-#   1. Builds macOS arm64 + x64 (.dmg & .zip) locally on Apple Silicon Mac (~4 min, zero queue)
+# Fast local-hybrid release publisher for Lindo (zero macOS queue, zero 250MB residential re-upload):
+#   1. Builds macOS arm64 + x64 (.dmg & .zip, ~48 MB) locally on Apple Silicon Mac (~4 min)
 #      using the exact same build/codesign/ditto/DMG pipeline as .github/workflows/release.yml.
-#   2. Waits for (if running) & downloads the 5 cloud-built non-macOS artifacts from release.yml
-#      (Windows x64/arm64, Linux x64/arm64, Android Release APK — zero queue, ~7–9 min).
-#   3. Merges all 15 binaries, renders latest.json / update-manifest.json / SHA256SUMS.txt /
-#      release-notes.md with scripts/render_download_matrix.py, publishes the GitHub Release
-#      atomically, and triggers website.yml refresh.
+#   2. Waits for release.yml to finish building Windows x64/arm64 + Linux x64/arm64 + Android APK
+#      and staging them into the Draft Release inside GitHub's datacenter (~3s upload, zero queue).
+#   3. Fast path (default): downloads ONLY the 1 KB `cloud-assets-meta.json` from the Draft Release,
+#      generates 100%-identical latest.json / update-manifest.json / SHA256SUMS.txt / release-notes.md,
+#      uploads ONLY the 4 macOS packages (~48 MB) + 3 tiny manifest files (~10 KB), removes
+#      cloud-assets-meta.json, flips --draft=false atomically, and refreshes website.yml.
+#   4. Fallback path (--run-id on older workflows without stage-cloud-draft): downloads the 5 cloud
+#      artifacts and uploads the full 18-asset Release.
 #
 # Usage:
 #   ./scripts/release-local-macos.sh v1.2.0-beta.7
@@ -29,10 +32,10 @@ usage() {
 Usage: ./scripts/release-local-macos.sh <vX.Y.Z[-beta.N]> [options]
 
 Options:
-  --run-id <id>          Explicit GitHub Actions release.yml run ID to pull Win/Linux/Android artifacts from
+  --run-id <id>          Explicit GitHub Actions release.yml run ID
   --skip-macos-build     Reuse existing macOS .dmg/.zip already in staging dir
   --notes-file <path>    Custom raw bullet release notes file (lines starting with "- ")
-  --dry-run              Build, merge, and generate manifests/SHA256SUMS without creating/uploading Release
+  --dry-run              Build and generate manifests/SHA256SUMS without modifying GitHub Release
   -h, --help             Show this help
 EOF
 }
@@ -112,8 +115,9 @@ fi
 
 STAGE_ROOT="/tmp/lindo-local-release-${TAG}"
 MACOS_DIR="${STAGE_ROOT}/macos"
-ASSETS_DIR="${STAGE_ROOT}/assets"
-mkdir -p "$MACOS_DIR" "$ASSETS_DIR"
+UPLOAD_DIR="${STAGE_ROOT}/upload"
+META_FILE="${STAGE_ROOT}/cloud-assets-meta.json"
+mkdir -p "$MACOS_DIR" "$UPLOAD_DIR"
 
 # 1. Build macOS arm64 + x64 locally (exact parity with .github/workflows/release.yml)
 if [[ "$SKIP_MACOS_BUILD" -eq 0 ]]; then
@@ -161,7 +165,7 @@ for f in \
   fi
 done
 
-# 2. Locate and wait for cloud Windows / Linux / Android artifacts
+# 2. Wait for cloud release.yml (Win/Linux/Android + stage-cloud-draft)
 if [[ -z "$RUN_ID" ]]; then
   echo "==> [2/4] Finding GitHub Actions release.yml run for ${TAG}..."
   TAG_SHA="$(git rev-list -n 1 "refs/tags/${TAG}")"
@@ -182,7 +186,6 @@ if [[ "$RUN_STATUS" != "completed" ]]; then
   gh run watch "$RUN_ID" --repo "$REPO" --interval 15 || true
 fi
 
-# Verify all 5 required cloud build jobs succeeded
 for job_name in \
   "Windows Tauri (x64 NSIS + MSI)" \
   "Windows Tauri (arm64 NSIS + MSI)" \
@@ -196,19 +199,25 @@ for job_name in \
   fi
 done
 
-# Verify regression (if it ran) did not fail
 REG_CONC="$(gh run view "$RUN_ID" --repo "$REPO" --json jobs --jq '[.jobs[] | select(.name == "regression / Regression gate summary")][0].conclusion // "skipped"')"
 if [[ "$REG_CONC" != "success" && "$REG_CONC" != "skipped" ]]; then
   echo "ERROR: Cloud regression gate in run #${RUN_ID} concluded '${REG_CONC}'." >&2
   exit 1
 fi
 
-rm -rf "$ASSETS_DIR" && mkdir -p "$ASSETS_DIR"
-for art in release-windows-x64 release-windows-arm64 release-linux-x64 release-linux-arm64 release-android-apk; do
-  echo "Downloading ${art} from run #${RUN_ID}..."
-  gh run download "$RUN_ID" --repo "$REPO" -n "$art" -D "$ASSETS_DIR"
-done
-cp -f "${MACOS_DIR}"/* "$ASSETS_DIR/"
+rm -rf "$UPLOAD_DIR" "$META_FILE" && mkdir -p "$UPLOAD_DIR"
+cp -f "${MACOS_DIR}"/* "$UPLOAD_DIR/"
+
+FAST_DRAFT_MODE=0
+if gh release download "$TAG" --repo "$REPO" -p "cloud-assets-meta.json" -O "$META_FILE" >/dev/null 2>&1 && [[ -s "$META_FILE" ]]; then
+  FAST_DRAFT_MODE=1
+  echo "Fast draft mode active: downloaded 1 KB cloud-assets-meta.json (skipping 250 MB binary download & re-upload!)."
+else
+  echo "Fallback mode: downloading 5 cloud artifact bundles from run #${RUN_ID}..."
+  for art in release-windows-x64 release-windows-arm64 release-linux-x64 release-linux-arm64 release-android-apk; do
+    gh run download "$RUN_ID" --repo "$REPO" -n "$art" -D "$UPLOAD_DIR"
+  done
+fi
 
 # 3. Render Release Notes, latest.json, update-manifest.json & SHA256SUMS.txt
 echo "==> [3/4] Generating release notes, manifests & SHA256SUMS.txt..."
@@ -244,31 +253,35 @@ else
   fi
 fi
 
+EXTRA_META_ARGS=()
+if [[ "$FAST_DRAFT_MODE" -eq 1 ]]; then
+  EXTRA_META_ARGS=(--extra-assets-meta "$META_FILE")
+fi
+
 python3 scripts/render_download_matrix.py \
   --mode release \
   --repo "$REPO" \
   --tag "$TAG" \
   --prev-tag "$PREV_TAG" \
-  --assets-dir "$ASSETS_DIR" \
+  --assets-dir "$UPLOAD_DIR" \
+  "${EXTRA_META_ARGS[@]}" \
   --raw-notes-file "$RAW_NOTES_FILE" \
   --notes-out "$NOTES_FILE" \
-  --manifest-out "${ASSETS_DIR}/latest.json" \
-  --update-manifest-out "${ASSETS_DIR}/update-manifest.json"
+  --manifest-out "${UPLOAD_DIR}/latest.json" \
+  --update-manifest-out "${UPLOAD_DIR}/update-manifest.json" \
+  --sha256sums-out "${UPLOAD_DIR}/SHA256SUMS.txt"
 
-rm -f "${ASSETS_DIR}/SHA256SUMS.txt"
-(cd "$ASSETS_DIR" && shasum -a 256 * > ../SHA256SUMS.txt && mv ../SHA256SUMS.txt ./SHA256SUMS.txt)
-
-ASSET_COUNT="$(ls -1 "$ASSETS_DIR" | wc -l | tr -d ' ')"
-echo "Prepared ${ASSET_COUNT} release assets in ${ASSETS_DIR}:"
-ls -lh "$ASSETS_DIR"
+UPLOAD_COUNT="$(ls -1 "$UPLOAD_DIR" | wc -l | tr -d ' ')"
+echo "Prepared ${UPLOAD_COUNT} local files to upload from ${UPLOAD_DIR}:"
+ls -lh "$UPLOAD_DIR"
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
   echo "DRY RUN complete. No GitHub Release was created or modified."
   exit 0
 fi
 
-# 4. Publish / update GitHub Release atomically using --verify-tag (works with standard 'repo' token scope)
-echo "==> [4/4] Publishing GitHub Release ${TAG}..."
+# 4. Upload local files (~48 MB in fast draft mode), clean temp meta, and publish atomically
+echo "==> [4/4] Uploading & publishing GitHub Release ${TAG}..."
 PRE_CREATE_FLAG=()
 PRE_EDIT_FLAG=()
 if [[ "$IS_PRERELEASE" == "true" ]]; then
@@ -285,14 +298,20 @@ if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
     "${PRE_CREATE_FLAG[@]}"
 fi
 
-gh release upload "$TAG" "${ASSETS_DIR}"/* --repo "$REPO" --clobber
+gh release upload "$TAG" "${UPLOAD_DIR}"/* --repo "$REPO" --clobber
+
+if [[ "$FAST_DRAFT_MODE" -eq 1 ]]; then
+  gh release delete-asset "$TAG" "cloud-assets-meta.json" --repo "$REPO" --yes >/dev/null 2>&1 || true
+fi
+
 gh release edit "$TAG" \
   --repo "$REPO" \
   --title "Lindo ${TAG}" \
   --notes-file "$NOTES_FILE" \
+  --draft=false \
   "${PRE_EDIT_FLAG[@]}"
 
 gh workflow run website.yml --repo "$REPO" --ref main || true
 
 echo "==> Published!"
-gh release view "$TAG" --repo "$REPO" --json url,tagName,isPrerelease,assets --jq '{url, tagName, isPrerelease, assetCount: (.assets | length)}'
+gh release view "$TAG" --repo "$REPO" --json url,tagName,isPrerelease,isDraft,assets --jq '{url, tagName, isPrerelease, isDraft, assetCount: (.assets | length)}'

@@ -198,19 +198,35 @@ def main() -> None:
     ap.add_argument("--tag", required=True)
     ap.add_argument("--prev-tag", default="")
     ap.add_argument("--assets-dir", default="")
+    ap.add_argument("--extra-assets-meta", default="")
     ap.add_argument("--asset-name", action="append", default=[])
     ap.add_argument("--raw-notes-file", default="")
     ap.add_argument("--notes-out", default="")
     ap.add_argument("--manifest-out", default="")
     ap.add_argument("--update-manifest-out", default="")
+    ap.add_argument("--sha256sums-out", default="")
     ap.add_argument("--readme", default="README.md")
     args = ap.parse_args()
 
+    extra_meta: list[dict[str, object]] = []
+    if args.extra_assets_meta and pathlib.Path(args.extra_assets_meta).is_file():
+        loaded = json.loads(pathlib.Path(args.extra_assets_meta).read_text(encoding="utf-8"))
+        if isinstance(loaded, list):
+            for entry in loaded:
+                if isinstance(entry, dict) and entry.get("name"):
+                    extra_meta.append(entry)
+
     asset_names: list[str] = list(args.asset_name)
+    for entry in extra_meta:
+        name = str(entry["name"])
+        if name not in asset_names:
+            asset_names.append(name)
     if args.assets_dir:
         p = pathlib.Path(args.assets_dir)
         if p.is_dir():
-            asset_names.extend(f.name for f in p.iterdir() if f.is_file())
+            for f in p.iterdir():
+                if f.is_file() and f.name not in asset_names:
+                    asset_names.append(f.name)
 
     urls = resolve_asset_urls(
         args.repo,
@@ -254,28 +270,45 @@ def main() -> None:
                 encoding="utf-8",
             )
 
-        if args.update_manifest_out and args.assets_dir:
+        skip_names = {"SHA256SUMS.txt", "update-manifest.json", "latest.json", "cloud-assets-meta.json"}
+        dl_prefix = f"https://github.com/{args.repo}/releases/download/{args.tag}"
+        merged_by_name: dict[str, dict[str, object]] = {}
+        for entry in extra_meta:
+            name = str(entry["name"])
+            if name in skip_names:
+                continue
+            sha = str(entry.get("sha256") or "").removeprefix("sha256:").strip()
+            size = int(entry.get("size") or 0)
+            merged_by_name[name] = {
+                "name": name,
+                "size": size,
+                "browser_download_url": f"{dl_prefix}/{name}",
+                "digest": f"sha256:{sha}",
+                "_sha256": sha,
+            }
+        if args.assets_dir:
             assets_dir_path = pathlib.Path(args.assets_dir)
+            for f in sorted(assets_dir_path.iterdir(), key=lambda x: x.name):
+                if not f.is_file() or f.name in skip_names:
+                    continue
+                sha = hashlib.sha256(f.read_bytes()).hexdigest()
+                merged_by_name[f.name] = {
+                    "name": f.name,
+                    "size": f.stat().st_size,
+                    "browser_download_url": f"{dl_prefix}/{f.name}",
+                    "digest": f"sha256:{sha}",
+                    "_sha256": sha,
+                }
+
+        if args.update_manifest_out and (args.assets_dir or extra_meta):
             clean_ver = args.tag.lstrip("vV")
             is_pre = "-" in clean_ver
             now_iso = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             today_str = now_iso[:10]
-            dl_prefix = f"https://github.com/{args.repo}/releases/download/{args.tag}"
-            release_assets: list[dict[str, object]] = []
-            for f in sorted(assets_dir_path.iterdir(), key=lambda x: x.name):
-                if not f.is_file():
-                    continue
-                if f.name in ("SHA256SUMS.txt", "update-manifest.json", "latest.json"):
-                    continue
-                sha = hashlib.sha256(f.read_bytes()).hexdigest()
-                release_assets.append(
-                    {
-                        "name": f.name,
-                        "size": f.stat().st_size,
-                        "browser_download_url": f"{dl_prefix}/{f.name}",
-                        "digest": f"sha256:{sha}",
-                    }
-                )
+            release_assets: list[dict[str, object]] = [
+                {k: v for k, v in merged_by_name[name].items() if not k.startswith("_")}
+                for name in sorted(merged_by_name.keys())
+            ]
             release_entry = {
                 "tag_name": args.tag,
                 "prerelease": is_pre,
@@ -301,6 +334,19 @@ def main() -> None:
                 json.dumps(update_manifest, ensure_ascii=False, indent=2) + "\n",
                 encoding="utf-8",
             )
+
+        if args.sha256sums_out:
+            sha_entries: dict[str, str] = {
+                name: str(info["_sha256"])
+                for name, info in merged_by_name.items()
+                if info.get("_sha256")
+            }
+            for extra_out in (args.manifest_out, args.update_manifest_out):
+                if extra_out and pathlib.Path(extra_out).is_file():
+                    p_out = pathlib.Path(extra_out)
+                    sha_entries[p_out.name] = hashlib.sha256(p_out.read_bytes()).hexdigest()
+            lines = [f"{sha_entries[name]}  {name}" for name in sorted(sha_entries.keys())]
+            pathlib.Path(args.sha256sums_out).write_text("\n".join(lines) + "\n", encoding="utf-8")
         return
 
     readme_path = pathlib.Path(args.readme)

@@ -779,6 +779,75 @@ jobs:
           name: release-android-apk
           path: dist-android/*.apk
 
+  stage-cloud-draft:
+    name: Stage Win/Linux/Android Draft Release (datacenter upload for local-hybrid macOS)
+    needs: [release-gate, regression, build-windows, build-linux, build-android]
+    if: >-
+      always()
+      && github.event.inputs.include_macos != 'true'
+      && (startsWith(github.ref, 'refs/tags/v') || github.event.inputs.release_tag != '')
+      && needs.release-gate.result == 'success'
+      && (needs.regression.result == 'success' || needs.regression.result == 'skipped')
+      && needs.build-windows.result == 'success'
+      && needs.build-linux.result == 'success'
+      && needs.build-android.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: cloud-assets
+          merge-multiple: true
+
+      - name: Compute cloud-assets-meta.json & upload cloud binaries to Draft Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          INPUT_TAG: ${{ github.event.inputs.release_tag }}
+          REF_NAME: ${{ github.ref_name }}
+          IS_PRE: ${{ github.event.inputs.prerelease }}
+        run: |
+          TARGET_TAG="${INPUT_TAG:-$REF_NAME}"
+          IS_PRERELEASE="false"
+          if [ "$IS_PRE" = "true" ] || [[ "$TARGET_TAG" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
+          python3 - <<'PY'
+          import hashlib, json, pathlib
+          p = pathlib.Path("cloud-assets")
+          entries = []
+          for f in sorted(p.iterdir(), key=lambda x: x.name):
+              if f.is_file() and f.name != "cloud-assets-meta.json":
+                  entries.append({
+                      "name": f.name,
+                      "size": f.stat().st_size,
+                      "sha256": hashlib.sha256(f.read_bytes()).hexdigest(),
+                  })
+          (p / "cloud-assets-meta.json").write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8")
+          print(f"Prepared cloud-assets-meta.json for {len(entries)} cloud assets")
+          PY
+
+          PRE_FLAG=""
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            PRE_FLAG="--prerelease"
+          fi
+          if ! gh release view "$TARGET_TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release create "$TARGET_TAG" cloud-assets/* \
+              --repo "$REPO" \
+              --target "$GITHUB_SHA" \
+              --title "Lindo ${TARGET_TAG}" \
+              --notes "Staging Win/Linux/Android cloud artifacts; awaiting local macOS merge via scripts/release-local-macos.sh." \
+              --draft \
+              $PRE_FLAG
+          else
+            gh release upload "$TARGET_TAG" cloud-assets/* --repo "$REPO" --clobber
+          fi
+          {
+            echo "### Cloud Draft Staged (Zero Local Re-Upload)"
+            echo "- Uploaded Win/Linux/Android binaries + \`cloud-assets-meta.json\` to Draft Release \`${TARGET_TAG}\` at datacenter speed."
+            echo "- Next: run \`./scripts/release-local-macos.sh ${TARGET_TAG}\` on Mac to upload ONLY the 4 macOS packages (~48 MB) and publish atomically."
+          } >> "$GITHUB_STEP_SUMMARY"
+
   publish-release:
     name: Publish GitHub Release
     needs: [release-gate, regression, build-macos, build-windows, build-linux, build-android]
