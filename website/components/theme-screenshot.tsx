@@ -10,7 +10,7 @@ type AppScreenshot = {
 
 export const APP_SCREENSHOTS = {
   desktop: {
-    light: "/shots/v1.1.62/desktop-light.webp?v=20261229-v5",
+    light: "/shots/v1.1.62/desktop-light.webp?v=20261229-v5b",
     dark: "/shots/v1.1.62/desktop-dark.webp?v=20261229-v5",
     width: 2480,
     height: 1640,
