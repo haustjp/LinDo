@@ -39,6 +39,7 @@ interface SideRailProps {
   onJumpToLatestMessage?: () => void;
   onOpenSearch?: () => void;
   onPublishClick: () => void;
+  onHomeAccountAction?: (action: "add" | "switch") => void;
   onToggleTheme: () => void;
   onTriggerVerify?: () => void;
 }
@@ -67,6 +68,7 @@ export const SideRail: React.FC<SideRailProps> = ({
   onJumpToLatestMessage,
   onOpenSearch,
   onPublishClick,
+  onHomeAccountAction,
   onToggleTheme,
   onTriggerVerify,
 }) => {
@@ -77,6 +79,26 @@ export const SideRail: React.FC<SideRailProps> = ({
     [appIconKey, hideMascot]
   );
   const [pinPopoverOpen, setPinPopoverOpen] = useState(false);
+  const [homeMenuPos, setHomeMenuPos] = useState<{ x: number; y: number } | null>(null);
+  const homeMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!homeMenuPos) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setHomeMenuPos(null);
+    };
+    const onMouseDown = (e: MouseEvent) => {
+      if (homeMenuRef.current?.contains(e.target as Node)) return;
+      setHomeMenuPos(null);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("mousedown", onMouseDown, true);
+    window.addEventListener("blur", () => setHomeMenuPos(null));
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("mousedown", onMouseDown, true);
+    };
+  }, [homeMenuPos]);
   const [drawerRect, setDrawerRect] = useState<PinnedDrawerAnchorRect>({
     left: isMacos ? 76 : 72,
     width: 420,
@@ -191,6 +213,18 @@ export const SideRail: React.FC<SideRailProps> = ({
                 : undefined
         }
         onDoubleClick={tab === "MESSAGES" && selected ? onJumpToLatestMessage : undefined}
+        onContextMenu={
+          tab === "HOME" && onHomeAccountAction
+            ? (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setHomeMenuPos({
+                  x: Math.min(e.clientX, window.innerWidth - 196),
+                  y: Math.min(e.clientY, window.innerHeight - 116),
+                });
+              }
+            : undefined
+        }
         onClick={() => tab === "SEARCH" ? onOpenSearch?.() : onSelectTab(tab)}
         className={`lindo-no-drag group relative flex ${
           isHomeMascot ? "h-[56px]" : "h-[52px]"
@@ -776,6 +810,45 @@ export const SideRail: React.FC<SideRailProps> = ({
         </div>
       </div>
       </div>
+      {homeMenuPos && onHomeAccountAction &&
+        createPortal(
+          <div
+            ref={homeMenuRef}
+            role="menu"
+            aria-label="账号快捷菜单"
+            className="fixed z-[90] w-[188px] rounded-xl p-1.5 shadow-2xl"
+            style={{
+              left: homeMenuPos.x,
+              top: homeMenuPos.y,
+              backgroundColor: "var(--card-surface)",
+              border: "0.5px solid var(--hairline)",
+            }}
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            {(
+              [
+                { action: "add" as const, label: "新增账号", icon: <LinDoIcons.UserPlus size={16} /> },
+                { action: "switch" as const, label: "切换账号", icon: <LinDoIcons.Users size={16} /> },
+              ]
+            ).map((item) => (
+              <button
+                key={item.action}
+                type="button"
+                role="menuitem"
+                className="lindo-interactive flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13.5px] font-medium cursor-pointer"
+                style={{ color: "var(--ink-primary)" }}
+                onClick={() => {
+                  setHomeMenuPos(null);
+                  onHomeAccountAction(item.action);
+                }}
+              >
+                <span style={{ color: "var(--ink-secondary)" }}>{item.icon}</span>
+                {item.label}
+              </button>
+            ))}
+          </div>,
+          document.body
+        )}
     </aside>
   );
 };
