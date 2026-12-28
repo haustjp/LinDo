@@ -40,6 +40,8 @@ const BROWSER_WINDOW_LABEL: &str = "lindo-forum-browser";
 /// 当前内置浏览器窗口的真实域名。窗口标题始终带域名前缀，
 /// 防止外站用伪造页面标题冒充 LINUX DO 授权页。
 static BROWSER_CURRENT_HOST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+static BRIDGE_CURRENT_HOST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+static BROWSER_ALLOW_EXTERNAL: AtomicBool = AtomicBool::new(false);
 
 fn remember_browser_host(url: &Url) {
     if let Some(host) = url.host_str() {
@@ -47,6 +49,23 @@ fn remember_browser_host(url: &Url) {
             *current = host.to_ascii_lowercase();
         }
     }
+}
+
+fn remember_bridge_host(url: &Url) {
+    if let Some(host) = url.host_str() {
+        if let Ok(mut current) = BRIDGE_CURRENT_HOST.lock() {
+            *current = host.to_ascii_lowercase();
+        }
+    }
+}
+
+fn current_window_host(window_label: &str) -> String {
+    let lock = if window_label == BROWSER_WINDOW_LABEL {
+        &BROWSER_CURRENT_HOST
+    } else {
+        &BRIDGE_CURRENT_HOST
+    };
+    lock.lock().map(|h| h.clone()).unwrap_or_default()
 }
 
 fn browser_title_with_host(title: &str) -> String {
@@ -323,13 +342,20 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
     let load_host = app.clone();
     builder
         .on_navigation(move |url| {
-            if window_label == BROWSER_WINDOW_LABEL {
-                remember_browser_host(url);
-            }
             if !matches!(url.scheme(), "discourse" | "lindo")
                 || !matches!(url.host_str(), Some("auth_redirect" | "qr-login"))
             {
+                if window_label == BROWSER_WINDOW_LABEL {
+                    let allow_ext = BROWSER_ALLOW_EXTERNAL.load(Ordering::Acquire);
+                    if !crate::platform_bridge::is_browser_navigation_allowed(url, allow_ext) {
+                        return false;
+                    }
+                    remember_browser_host(url);
+                }
                 if window_label == BRIDGE_WINDOW_LABEL {
+                    if matches!(url.scheme(), "https" | "http") {
+                        remember_bridge_host(url);
+                    }
                     // `observe_main_document`'s `NavigationStarting` handler runs after `on_navigation`
                     // and resets per-document challenge state via `CHALLENGE.begin_document()` before
                     // observing challenge URLs, so track post-challenge navs and wake verifier here.
@@ -348,6 +374,10 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
                     }
                 }
                 return true;
+            }
+            let current_host = current_window_host(window_label);
+            if !crate::platform_bridge::is_auth_callback_allowed(url, Some(&current_host)) {
+                return false;
             }
             let left_site_window = window_label == BRIDGE_WINDOW_LABEL;
             if left_site_window {
@@ -670,7 +700,9 @@ fn open_or_reuse_browser_window(
     target_url: Url,
     dark: bool,
     compact: bool,
+    allow_external: bool,
 ) -> Result<(), String> {
+    BROWSER_ALLOW_EXTERNAL.store(allow_external, Ordering::Release);
     let theme = if dark { Theme::Dark } else { Theme::Light };
     let (width, height, min_w, min_h) = if compact {
         (460.0, 680.0, 380.0, 520.0)
@@ -712,7 +744,10 @@ fn open_or_reuse_browser_window(
         }
     })
     .on_new_window(move |url, _features| {
-        if matches!(url.scheme(), "https" | "http") {
+        let allow_ext = BROWSER_ALLOW_EXTERNAL.load(Ordering::Acquire);
+        if matches!(url.scheme(), "https" | "http")
+            && crate::platform_bridge::is_browser_navigation_allowed(&url, allow_ext)
+        {
             // Dispatch asynchronously to avoid re-entrant WebView2 callback deadlocks on Windows.
             let host = new_win_app.clone();
             tauri::async_runtime::spawn(async move {
@@ -1131,7 +1166,7 @@ pub async fn native_call(
             }
             let dark = params.get("dark").and_then(|v| v.as_bool()).unwrap_or(true);
             let compact = params.get("compact").and_then(|v| v.as_bool()).unwrap_or(false);
-            open_or_reuse_browser_window(&app, parsed, dark, compact)?;
+            open_or_reuse_browser_window(&app, parsed, dark, compact, allow_external)?;
             Ok(json!({}))
         }
         "show" => {
