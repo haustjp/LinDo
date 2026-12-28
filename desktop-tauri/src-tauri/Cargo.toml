@@ -1,6 +1,6 @@
 [package]
 name = "lindo-desktop"
-version = "1.2.0"
+version = "1.2.1"
 description = "Lindo — Native-Grade High-Performance Linux.do Desktop Client"
 authors = ["Lindo Community"]
 license = "GPL-3.0-only"
@@ -57,3 +57,4 @@ tempfile = "3"
 winreg = "0.56"
 webview2-com = "0.39"
 windows-core = "0.62"
+windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_System_WinRT"] }

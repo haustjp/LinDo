@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use std::ffi::{CStr, CString};
 #[cfg(target_os = "macos")]
 use std::os::raw::c_char;
+#[cfg(not(target_os = "windows"))]
 use std::process::Stdio;
 use std::sync::OnceLock;
 #[cfg(target_os = "macos")]
@@ -116,6 +117,62 @@ pub(crate) fn escape_markup_and_strip_ctrl(raw: &str) -> String {
 const WINDOWS_TOAST_AUMID: &str = "do.linux.lindo";
 #[cfg(target_os = "windows")]
 const WINDOWS_TOAST_GROUP: &str = "lindo.msg";
+#[cfg(target_os = "windows")]
+static WINDOWS_AUMID_REGISTERED: OnceLock<()> = OnceLock::new();
+
+#[cfg(target_os = "windows")]
+struct WinRtApartmentGuard {
+    should_uninit: bool,
+}
+
+#[cfg(target_os = "windows")]
+impl WinRtApartmentGuard {
+    fn enter_mta() -> Self {
+        use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
+        let should_uninit = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
+        Self { should_uninit }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for WinRtApartmentGuard {
+    fn drop(&mut self) {
+        if self.should_uninit {
+            unsafe {
+                windows::Win32::System::WinRT::RoUninitialize();
+            }
+        }
+    }
+}
+
+/// Ensures current-user Win32 AppUserModelId registration exists once per process via native
+/// `winreg` (zero PowerShell child processes, zero admin privileges required) so portable and
+/// installer builds both display Toasts cleanly under `do.linux.lindo`.
+#[cfg(target_os = "windows")]
+fn ensure_windows_aumid_registered() {
+    WINDOWS_AUMID_REGISTERED.get_or_init(|| {
+        use winreg::enums::HKEY_CURRENT_USER;
+        use winreg::RegKey;
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let reg_path = format!("Software\\Classes\\AppUserModelId\\{}", WINDOWS_TOAST_AUMID);
+        match hkcu.create_subkey(&reg_path) {
+            Ok((key, _)) => {
+                if let Err(err) = key.set_value("DisplayName", &"Lindo") {
+                    log::warn!("[desktop.commands.notifications] HKCU AUMID DisplayName failed: {err}");
+                }
+                if let Ok(exe_path) = std::env::current_exe() {
+                    let icon_str = exe_path.display().to_string();
+                    if !icon_str.is_empty() {
+                        let _ = key.set_value("IconUri", &icon_str);
+                    }
+                }
+            }
+            Err(err) => {
+                log::warn!("[desktop.commands.notifications] HKCU AUMID registration failed: {err}");
+            }
+        }
+    });
+}
 
 fn clear_os_delivered_notifications(clear_all: bool, clear_slots: Vec<String>) {
     if !clear_all && clear_slots.is_empty() {
@@ -142,53 +199,34 @@ fn clear_os_delivered_notifications(clear_all: bool, clear_slots: Vec<String>) {
 
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let slots_csv = if clear_all {
-            "*".to_string()
-        } else {
-            clear_slots
-                .iter()
-                .map(|s| normalize_route_tab(s))
-                .collect::<Vec<_>>()
-                .join(",")
-        };
-        let script = r#"
-$ErrorActionPreference = 'Stop'
-try {
-    [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
-    $aumid = $env:LINDO_TOAST_AUMID
-    $group = $env:LINDO_TOAST_GROUP
-    $slots = $env:LINDO_TOAST_CLEAR_SLOTS
-    if ($slots -eq '*') {
-        [Windows.UI.Notifications.ToastNotificationManager]::History.RemoveGroup($group, $aumid)
-    } else {
-        foreach ($slot in ($slots -split ',')) {
-            if ($slot) {
-                [Windows.UI.Notifications.ToastNotificationManager]::History.Remove($slot, $group, $aumid)
+        let _com = WinRtApartmentGuard::enter_mta();
+        let aumid = windows_core::HSTRING::from(WINDOWS_TOAST_AUMID);
+        let group = windows_core::HSTRING::from(WINDOWS_TOAST_GROUP);
+        match windows::UI::Notifications::ToastNotificationManager::History() {
+            Ok(history) => {
+                if clear_all {
+                    if let Err(err) = history.RemoveGroupWithId(&group, &aumid) {
+                        log::warn!(
+                            "[desktop.commands.notifications] Windows Toast History RemoveGroupWithId failed: {err}"
+                        );
+                    }
+                } else {
+                    for slot in clear_slots {
+                        let tag = windows_core::HSTRING::from(normalize_route_tab(&slot));
+                        if let Err(err) = history.RemoveGroupedTagWithId(&tag, &group, &aumid) {
+                            log::warn!(
+                                "[desktop.commands.notifications] Windows Toast History RemoveGroupedTagWithId({slot}) failed: {err}"
+                            );
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                log::warn!(
+                    "[desktop.commands.notifications] Windows ToastNotificationManager::History failed: {err}"
+                );
             }
         }
-    }
-} catch {
-}
-"#;
-        let _ = std::process::Command::new("powershell.exe")
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-WindowStyle",
-                "Hidden",
-                "-Command",
-                script,
-            ])
-            .env("LINDO_TOAST_AUMID", WINDOWS_TOAST_AUMID)
-            .env("LINDO_TOAST_GROUP", WINDOWS_TOAST_GROUP)
-            .env("LINDO_TOAST_CLEAR_SLOTS", slots_csv)
-            .status();
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -231,68 +269,29 @@ fn dispatch_os_local_notification(title: String, body: String, route_tab: String
 
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        ensure_windows_aumid_registered();
+        let _com = WinRtApartmentGuard::enter_mta();
         let safe_tag = normalize_route_tab(&route_tab);
-        let xml = format!(
+        let xml_str = format!(
             "<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual></toast>",
             escape_markup_and_strip_ctrl(&title),
             escape_markup_and_strip_ctrl(&body)
         );
-        let exe_path = std::env::current_exe()
-            .map(|p| p.display().to_string())
-            .unwrap_or_default();
-        // Ensure current-user AppUserModelId registration exists (standard documented HKCU Win32
-        // desktop toast registration, zero admin rights required) so portable & installer builds
-        // never silently drop Toasts in CreateToastNotifier().
-        let script = r#"
-$ErrorActionPreference = 'Stop'
-$aumid = $env:LINDO_TOAST_AUMID
-$regPath = "HKCU:\Software\Classes\AppUserModelId\$aumid"
-if (-not (Test-Path $regPath)) {
-    New-Item -Path $regPath -Force | Out-Null
-}
-New-ItemProperty -Path $regPath -Name 'DisplayName' -Value 'Lindo' -PropertyType String -Force | Out-Null
-if ($env:LINDO_TOAST_ICON) {
-    New-ItemProperty -Path $regPath -Name 'IconUri' -Value $env:LINDO_TOAST_ICON -PropertyType String -Force | Out-Null
-}
-[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
-[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
-$xml = New-Object Windows.Data.Xml.Dom.XmlDocument
-$xml.LoadXml($env:LINDO_TOAST_XML)
-$toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
-$toast.Tag = $env:LINDO_TOAST_TAG
-$toast.Group = $env:LINDO_TOAST_GROUP
-[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($aumid).Show($toast)
-"#;
-        if let Ok(output) = std::process::Command::new("powershell.exe")
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-WindowStyle",
-                "Hidden",
-                "-Command",
-                script,
-            ])
-            .env("LINDO_TOAST_AUMID", WINDOWS_TOAST_AUMID)
-            .env("LINDO_TOAST_GROUP", WINDOWS_TOAST_GROUP)
-            .env("LINDO_TOAST_TAG", safe_tag)
-            .env("LINDO_TOAST_ICON", exe_path)
-            .env("LINDO_TOAST_XML", xml)
-            .output()
-        {
-            if !output.status.success() {
-                let err_msg = String::from_utf8_lossy(&output.stderr);
-                log::warn!(
-                    "[desktop.commands.notifications] Windows toast failed (code={:?}): {}",
-                    output.status.code(),
-                    err_msg.trim()
-                );
-            }
+        let send = (|| -> windows_core::Result<()> {
+            let doc = windows::Data::Xml::Dom::XmlDocument::new()?;
+            doc.LoadXml(&windows_core::HSTRING::from(xml_str))?;
+            let toast = windows::UI::Notifications::ToastNotification::CreateToastNotification(&doc)?;
+            toast.SetTag(&windows_core::HSTRING::from(safe_tag))?;
+            toast.SetGroup(&windows_core::HSTRING::from(WINDOWS_TOAST_GROUP))?;
+            let notifier = windows::UI::Notifications::ToastNotificationManager::CreateToastNotifierWithId(
+                &windows_core::HSTRING::from(WINDOWS_TOAST_AUMID),
+            )?;
+            notifier.Show(&toast)
+        })();
+        if let Err(err) = send {
+            log::warn!(
+                "[desktop.commands.notifications] Windows native WinRT Toast failed: {err}"
+            );
         }
     }
 
