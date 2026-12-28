@@ -1,0 +1,298 @@
+#!/usr/bin/env bash
+# Fast local-hybrid release publisher for Lindo:
+#   1. Builds macOS arm64 + x64 (.dmg & .zip) locally on Apple Silicon Mac (~4 min, zero queue)
+#      using the exact same build/codesign/ditto/DMG pipeline as .github/workflows/release.yml.
+#   2. Waits for (if running) & downloads the 5 cloud-built non-macOS artifacts from release.yml
+#      (Windows x64/arm64, Linux x64/arm64, Android Release APK — zero queue, ~7–9 min).
+#   3. Merges all 15 binaries, renders latest.json / update-manifest.json / SHA256SUMS.txt /
+#      release-notes.md with scripts/render_download_matrix.py, publishes the GitHub Release
+#      atomically, and triggers website.yml refresh.
+#
+# Usage:
+#   ./scripts/release-local-macos.sh v1.2.0-beta.7
+#   ./scripts/release-local-macos.sh v1.2.0-beta.7 --run-id 52300336660
+#   ./scripts/release-local-macos.sh v1.2.0-beta.7 --skip-macos-build --dry-run
+
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO="${LINDO_GITHUB_REPO:-lucaslus/LinDo}"
+
+TAG=""
+RUN_ID=""
+SKIP_MACOS_BUILD=0
+DRY_RUN=0
+CUSTOM_NOTES_FILE=""
+
+usage() {
+  cat <<'EOF'
+Usage: ./scripts/release-local-macos.sh <vX.Y.Z[-beta.N]> [options]
+
+Options:
+  --run-id <id>          Explicit GitHub Actions release.yml run ID to pull Win/Linux/Android artifacts from
+  --skip-macos-build     Reuse existing macOS .dmg/.zip already in staging dir
+  --notes-file <path>    Custom raw bullet release notes file (lines starting with "- ")
+  --dry-run              Build, merge, and generate manifests/SHA256SUMS without creating/uploading Release
+  -h, --help             Show this help
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --run-id)
+      RUN_ID="${2:?--run-id requires a value}"
+      shift 2
+      ;;
+    --skip-macos-build)
+      SKIP_MACOS_BUILD=1
+      shift
+      ;;
+    --notes-file)
+      CUSTOM_NOTES_FILE="${2:?--notes-file requires a path}"
+      shift 2
+      ;;
+    --dry-run)
+      DRY_RUN=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    -*)
+      echo "ERROR: Unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+    *)
+      if [[ -z "$TAG" ]]; then
+        TAG="$1"
+      else
+        echo "ERROR: Unexpected extra argument: $1" >&2
+        exit 2
+      fi
+      shift
+      ;;
+  esac
+done
+
+if [[ -z "$TAG" || "$TAG" != v* ]]; then
+  echo "ERROR: Release tag starting with 'v' is required (e.g. v1.2.0-beta.7)." >&2
+  usage >&2
+  exit 2
+fi
+
+if [[ "$(uname -s)" != "Darwin" ]]; then
+  echo "ERROR: scripts/release-local-macos.sh must run on macOS." >&2
+  exit 1
+fi
+
+export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$(ls -d "$HOME"/.nvm/versions/node/*/bin 2>/dev/null | sort -V | tail -n1):$PATH"
+
+for cmd in gh node pnpm rustup uv python3 shasum codesign ditto; do
+  if ! command -v "$cmd" >/dev/null 2>&1; then
+    echo "ERROR: Required tool not found in PATH: $cmd" >&2
+    exit 1
+  fi
+done
+
+cd "$ROOT_DIR"
+
+PKG_VER="$(node -p "require('./desktop-tauri/package.json').version")"
+TAG_VER="${TAG#v}"
+if [[ "$PKG_VER" != "$TAG_VER" ]]; then
+  echo "ERROR: desktop-tauri/package.json version ($PKG_VER) does not match tag $TAG ($TAG_VER)." >&2
+  exit 1
+fi
+
+if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null 2>&1; then
+  echo "ERROR: Local git tag ${TAG} not found. Create and push the tag first." >&2
+  exit 1
+fi
+
+STAGE_ROOT="/tmp/lindo-local-release-${TAG}"
+MACOS_DIR="${STAGE_ROOT}/macos"
+ASSETS_DIR="${STAGE_ROOT}/assets"
+mkdir -p "$MACOS_DIR" "$ASSETS_DIR"
+
+# 1. Build macOS arm64 + x64 locally (exact parity with .github/workflows/release.yml)
+if [[ "$SKIP_MACOS_BUILD" -eq 0 ]]; then
+  for target in aarch64-apple-darwin x86_64-apple-darwin; do
+    if ! rustup target list --installed | grep -Fxq "$target"; then
+      echo "Installing missing Rust target: $target"
+      rustup target add "$target"
+    fi
+  done
+
+  echo "==> [1/4] Building macOS arm64 + x64 locally for Lindo ${PKG_VER}..."
+  (
+    cd "${ROOT_DIR}/desktop-tauri"
+    pnpm build
+    for pair in "arm64:aarch64-apple-darwin" "x64:x86_64-apple-darwin"; do
+      ARCH="${pair%%:*}"
+      TARGET="${pair#*:}"
+      echo "--- Building Lindo.app (${ARCH} / ${TARGET}) ---"
+      pnpm tauri build --target "$TARGET" --bundles app --config '{"build":{"beforeBuildCommand":null}}' -- --locked
+      APP_PATH="src-tauri/target/${TARGET}/release/bundle/macos/Lindo.app"
+      codesign --force --deep --sign - "$APP_PATH"
+
+      ZIP_OUT="${MACOS_DIR}/Lindo-${PKG_VER}-macos-${ARCH}.zip"
+      DMG_OUT="${MACOS_DIR}/Lindo-${PKG_VER}-macos-${ARCH}.dmg"
+      rm -f "$ZIP_OUT" "$DMG_OUT"
+      ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "$ZIP_OUT"
+      uv run --with dmgbuild,pillow python3 ../scripts/build_macos_dmg.py \
+        --app "$APP_PATH" \
+        --icon src-tauri/icons/icon.icns \
+        --out "$DMG_OUT"
+    done
+  )
+else
+  echo "==> [1/4] Skipping macOS build (--skip-macos-build), reusing ${MACOS_DIR}"
+fi
+
+for f in \
+  "Lindo-${PKG_VER}-macos-arm64.dmg" \
+  "Lindo-${PKG_VER}-macos-arm64.zip" \
+  "Lindo-${PKG_VER}-macos-x64.dmg" \
+  "Lindo-${PKG_VER}-macos-x64.zip"; do
+  if [[ ! -s "${MACOS_DIR}/${f}" ]]; then
+    echo "ERROR: Missing built macOS artifact: ${MACOS_DIR}/${f}" >&2
+    exit 1
+  fi
+done
+
+# 2. Locate and wait for cloud Windows / Linux / Android artifacts
+if [[ -z "$RUN_ID" ]]; then
+  echo "==> [2/4] Finding GitHub Actions release.yml run for ${TAG}..."
+  TAG_SHA="$(git rev-list -n 1 "refs/tags/${TAG}")"
+  RUN_ID="$(gh run list --repo "$REPO" --workflow release.yml --branch "$TAG" --limit 5 --json databaseId --jq '.[0].databaseId // empty')"
+  if [[ -z "$RUN_ID" ]]; then
+    RUN_ID="$(gh run list --repo "$REPO" --workflow release.yml --commit "$TAG_SHA" --limit 5 --json databaseId --jq '.[0].databaseId // empty')"
+  fi
+  if [[ -z "$RUN_ID" ]]; then
+    echo "ERROR: Could not find a release.yml run for ${TAG} (${TAG_SHA:0:8}). Pass --run-id <id> explicitly." >&2
+    exit 1
+  fi
+fi
+
+echo "==> [2/4] Checking cloud release.yml run #${RUN_ID}..."
+RUN_STATUS="$(gh run view "$RUN_ID" --repo "$REPO" --json status --jq '.status')"
+if [[ "$RUN_STATUS" != "completed" ]]; then
+  echo "Waiting for Windows/Linux/Android cloud jobs in run #${RUN_ID} to finish..."
+  gh run watch "$RUN_ID" --repo "$REPO" --interval 15 || true
+fi
+
+# Verify all 5 required cloud build jobs succeeded
+for job_name in \
+  "Windows Tauri (x64 NSIS + MSI)" \
+  "Windows Tauri (arm64 NSIS + MSI)" \
+  "Linux Tauri (x64 AppImage + DEB + RPM)" \
+  "Linux Tauri (arm64 AppImage + DEB + RPM)" \
+  "Android APK (Release)"; do
+  CONC="$(gh run view "$RUN_ID" --repo "$REPO" --json jobs --jq --arg n "$job_name" '[.jobs[] | select(.name == $n)][0].conclusion // "missing"')"
+  if [[ "$CONC" != "success" ]]; then
+    echo "ERROR: Required cloud build job '${job_name}' in run #${RUN_ID} is '${CONC}' (expected 'success')." >&2
+    exit 1
+  fi
+done
+
+# Verify regression (if it ran) did not fail
+REG_CONC="$(gh run view "$RUN_ID" --repo "$REPO" --json jobs --jq '[.jobs[] | select(.name == "regression / Regression gate summary")][0].conclusion // "skipped"')"
+if [[ "$REG_CONC" != "success" && "$REG_CONC" != "skipped" ]]; then
+  echo "ERROR: Cloud regression gate in run #${RUN_ID} concluded '${REG_CONC}'." >&2
+  exit 1
+fi
+
+rm -rf "$ASSETS_DIR" && mkdir -p "$ASSETS_DIR"
+for art in release-windows-x64 release-windows-arm64 release-linux-x64 release-linux-arm64 release-android-apk; do
+  echo "Downloading ${art} from run #${RUN_ID}..."
+  gh run download "$RUN_ID" --repo "$REPO" -n "$art" -D "$ASSETS_DIR"
+done
+cp -f "${MACOS_DIR}"/* "$ASSETS_DIR/"
+
+# 3. Render Release Notes, latest.json, update-manifest.json & SHA256SUMS.txt
+echo "==> [3/4] Generating release notes, manifests & SHA256SUMS.txt..."
+IS_PRERELEASE="false"
+if [[ "$TAG" == *-* ]]; then
+  IS_PRERELEASE="true"
+fi
+
+if [[ "$IS_PRERELEASE" == "true" ]]; then
+  PREV_TAG="$(git tag --list 'v*' --sort=-version:refname | grep -Fxv "$TAG" | head -n1 || true)"
+else
+  PREV_TAG="$(git tag --list 'v*' --sort=-version:refname | grep -Fxv "$TAG" | grep -v -- '-' | head -n1 || true)"
+fi
+
+RAW_NOTES_FILE="${STAGE_ROOT}/raw-notes.md"
+NOTES_FILE="${STAGE_ROOT}/release-notes.md"
+if [[ -n "$CUSTOM_NOTES_FILE" ]]; then
+  cp -f "$CUSTOM_NOTES_FILE" "$RAW_NOTES_FILE"
+else
+  git for-each-ref --format='%(contents:body)' "refs/tags/${TAG}" | grep '^- ' > "$RAW_NOTES_FILE" || true
+  if [[ ! -s "$RAW_NOTES_FILE" ]]; then
+    if [[ -n "$PREV_TAG" ]] && git rev-parse "$PREV_TAG" >/dev/null 2>&1; then
+      git log "${PREV_TAG}..refs/tags/${TAG}" --no-merges --pretty=format:"- %s" \
+        | grep -Ev '^- (chore\(release\)|docs\(readme\)):' \
+        | head -n 8 > "$RAW_NOTES_FILE" || true
+    else
+      git log -n 6 --no-merges --pretty=format:"- %s" \
+        | grep -Ev '^- (chore\(release\)|docs\(readme\)):' > "$RAW_NOTES_FILE" || true
+    fi
+  fi
+  if [[ ! -s "$RAW_NOTES_FILE" ]]; then
+    echo "- 常规体验优化与问题修复" > "$RAW_NOTES_FILE"
+  fi
+fi
+
+python3 scripts/render_download_matrix.py \
+  --mode release \
+  --repo "$REPO" \
+  --tag "$TAG" \
+  --prev-tag "$PREV_TAG" \
+  --assets-dir "$ASSETS_DIR" \
+  --raw-notes-file "$RAW_NOTES_FILE" \
+  --notes-out "$NOTES_FILE" \
+  --manifest-out "${ASSETS_DIR}/latest.json" \
+  --update-manifest-out "${ASSETS_DIR}/update-manifest.json"
+
+rm -f "${ASSETS_DIR}/SHA256SUMS.txt"
+(cd "$ASSETS_DIR" && shasum -a 256 * > ../SHA256SUMS.txt && mv ../SHA256SUMS.txt ./SHA256SUMS.txt)
+
+ASSET_COUNT="$(ls -1 "$ASSETS_DIR" | wc -l | tr -d ' ')"
+echo "Prepared ${ASSET_COUNT} release assets in ${ASSETS_DIR}:"
+ls -lh "$ASSETS_DIR"
+
+if [[ "$DRY_RUN" -eq 1 ]]; then
+  echo "DRY RUN complete. No GitHub Release was created or modified."
+  exit 0
+fi
+
+# 4. Publish / update GitHub Release atomically using --verify-tag (works with standard 'repo' token scope)
+echo "==> [4/4] Publishing GitHub Release ${TAG}..."
+PRE_CREATE_FLAG=()
+PRE_EDIT_FLAG=()
+if [[ "$IS_PRERELEASE" == "true" ]]; then
+  PRE_CREATE_FLAG=(--prerelease)
+  PRE_EDIT_FLAG=(--prerelease=true)
+fi
+
+if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+  gh release create "$TAG" \
+    --verify-tag \
+    --repo "$REPO" \
+    --title "Lindo ${TAG}" \
+    --notes-file "$NOTES_FILE" \
+    "${PRE_CREATE_FLAG[@]}"
+fi
+
+gh release upload "$TAG" "${ASSETS_DIR}"/* --repo "$REPO" --clobber
+gh release edit "$TAG" \
+  --repo "$REPO" \
+  --title "Lindo ${TAG}" \
+  --notes-file "$NOTES_FILE" \
+  "${PRE_EDIT_FLAG[@]}"
+
+gh workflow run website.yml --repo "$REPO" --ref main || true
+
+echo "==> Published!"
+gh release view "$TAG" --repo "$REPO" --json url,tagName,isPrerelease,assets --jq '{url, tagName, isPrerelease, assetCount: (.assets | length)}'

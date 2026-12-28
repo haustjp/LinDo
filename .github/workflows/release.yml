@@ -20,8 +20,13 @@ on:
         required: false
         default: false
         type: boolean
+      include_macos:
+        description: "Build macOS on GitHub hosted runner (default false: build macOS locally via scripts/release-local-macos.sh for zero queue)"
+        required: false
+        default: false
+        type: boolean
       macos_runner:
-        description: "macOS runner label for build-macos (switch to macos-15-intel or macos-26 if macos-15 arm64 pool is congested)"
+        description: "macOS runner label when include_macos=true (switch to macos-15-intel or macos-26 if macos-15 arm64 pool is congested)"
         required: false
         default: "macos-15"
         type: choice
@@ -92,6 +97,11 @@ jobs:
             echo "### Release Regression Gate"
             echo "- Target: \`${TARGET_TAG}\` (\`${SHA:0:8}\`, prerelease=\`${IS_PRERELEASE}\`)"
             echo "- Run cloud 4-OS regression: \`${RUN_REG}\` (\`${REASON}\`)"
+            if [ "${{ github.event.inputs.include_macos }}" = "true" ]; then
+              echo "- macOS build mode: \`cloud (${{ github.event.inputs.macos_runner || 'macos-15' }})\`"
+            else
+              echo "- macOS build mode: \`local-hybrid\` — run \`./scripts/release-local-macos.sh ${TARGET_TAG}\` on Mac to build macOS arm64+x64 (~4 min, zero queue) and publish the complete 18-asset Release."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
   regression:
@@ -103,6 +113,7 @@ jobs:
 
   build-macos:
     name: macOS Tauri (arm64 + x64)
+    if: github.event.inputs.include_macos == 'true'
     runs-on: ${{ github.event.inputs.macos_runner || 'macos-15' }}
     timeout-minutes: 35
     steps:
