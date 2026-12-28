@@ -186,24 +186,30 @@ if [[ "$RUN_STATUS" != "completed" ]]; then
   gh run watch "$RUN_ID" --repo "$REPO" --interval 15 || true
 fi
 
-for job_name in \
-  "Windows Tauri (x64 NSIS + MSI)" \
-  "Windows Tauri (arm64 NSIS + MSI)" \
-  "Linux Tauri (x64 AppImage + DEB + RPM)" \
-  "Linux Tauri (arm64 AppImage + DEB + RPM)" \
-  "Android APK (Release)"; do
-  CONC="$(gh run view "$RUN_ID" --repo "$REPO" --json jobs --jq --arg n "$job_name" '[.jobs[] | select(.name == $n)][0].conclusion // "missing"')"
-  if [[ "$CONC" != "success" ]]; then
-    echo "ERROR: Required cloud build job '${job_name}' in run #${RUN_ID} is '${CONC}' (expected 'success')." >&2
-    exit 1
-  fi
-done
-
-REG_CONC="$(gh run view "$RUN_ID" --repo "$REPO" --json jobs --jq '[.jobs[] | select(.name == "regression / Regression gate summary")][0].conclusion // "skipped"')"
-if [[ "$REG_CONC" != "success" && "$REG_CONC" != "skipped" ]]; then
-  echo "ERROR: Cloud regression gate in run #${RUN_ID} concluded '${REG_CONC}'." >&2
-  exit 1
-fi
+JOBS_JSON="$(gh run view "$RUN_ID" --repo "$REPO" --json jobs)"
+python3 - "$JOBS_JSON" "$RUN_ID" <<'PY'
+import json, sys
+data = json.loads(sys.argv[1])
+run_id = sys.argv[2]
+jobs = {j.get("name", ""): (j.get("conclusion") or "missing") for j in data.get("jobs", [])}
+required = [
+    "Windows Tauri (x64 NSIS + MSI)",
+    "Windows Tauri (arm64 NSIS + MSI)",
+    "Linux Tauri (x64 AppImage + DEB + RPM)",
+    "Linux Tauri (arm64 AppImage + DEB + RPM)",
+    "Android APK (Release)",
+]
+for name in required:
+    conc = jobs.get(name, "missing")
+    if conc != "success":
+        print(f"ERROR: Required cloud build job '{name}' in run #{run_id} is '{conc}' (expected 'success').", file=sys.stderr)
+        sys.exit(1)
+reg_conc = jobs.get("regression / Regression gate summary", "skipped")
+if reg_conc not in ("success", "skipped"):
+    print(f"ERROR: Cloud regression gate in run #{run_id} concluded '{reg_conc}'.", file=sys.stderr)
+    sys.exit(1)
+print(f"Verified all 5 cloud build jobs + regression ({reg_conc}) in run #{run_id}.")
+PY
 
 rm -rf "$UPLOAD_DIR" "$META_FILE" && mkdir -p "$UPLOAD_DIR"
 cp -f "${MACOS_DIR}"/* "$UPLOAD_DIR/"
