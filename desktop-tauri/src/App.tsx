@@ -5114,6 +5114,7 @@ export const App: React.FC = () => {
             onHomeAccountAction={(action) => openAccountManagement(action === "add")}
             navOrder={preferences.navOrder}
             currentTab={currentTab}
+            currentUser={isAuthorized ? currentUser : null}
             isDark={isDark}
             chatUnread={chatUnread}
             unreadCount={messageBadgeCount}
