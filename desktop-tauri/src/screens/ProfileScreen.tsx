@@ -364,22 +364,33 @@ export const ProfileSettingsView: React.FC<{
   const [cacheClearedNotice, setCacheClearedNotice] = useState<string | null>(null);
   const [showArchiveConfirm, setShowArchiveConfirm] = useState(false);
 
-  // 「我的」页数据条：访问天数 / 已读帖子 / 获赞 / 发帖数，来自公开资料 summary（5 分钟内存缓存）。
+  // 「我的」页数据条：访问天数 / 已读帖子 / 获赞 / 发帖数，来自公开资料 summary（5 分钟内存缓存，支持手动刷新）。
   const [myStats, setMyStats] = useState<ProfileMyStats | null>(() =>
     isAuthorized ? readCachedMyStats(currentUser?.username) : null
   );
+  const [myStatsRefreshing, setMyStatsRefreshing] = useState(false);
+  const [myStatsRefreshNonce, setMyStatsRefreshNonce] = useState(0);
+  const handleRefreshMyStats = () => {
+    const username = currentUser?.username?.trim().toLowerCase();
+    if (!isAuthorized || !username || myStatsRefreshing) return;
+    myStatsCache.delete(username);
+    setMyStatsRefreshNonce((n) => n + 1);
+  };
   useEffect(() => {
     const username = currentUser?.username?.trim();
     if (!isAuthorized || !username) {
       setMyStats(null);
+      setMyStatsRefreshing(false);
       return;
     }
     const cached = readCachedMyStats(username);
     if (cached) {
       setMyStats(cached);
+      setMyStatsRefreshing(false);
       return;
     }
     let cancelled = false;
+    setMyStatsRefreshing(true);
     fetchPublicUserProfile(username)
       .then((profile) => {
         if (cancelled) return;
@@ -394,12 +405,15 @@ export const ProfileSettingsView: React.FC<{
         setMyStats(stats);
       })
       .catch(() => {
-        if (!cancelled) setMyStats(null);
+        if (!cancelled) setMyStats((prev) => prev);
+      })
+      .finally(() => {
+        if (!cancelled) setMyStatsRefreshing(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [isAuthorized, currentUser?.username]);
+  }, [isAuthorized, currentUser?.username, myStatsRefreshNonce]);
 
   useEffect(() => {
     if (
@@ -1035,27 +1049,40 @@ export const ProfileSettingsView: React.FC<{
               <div
                 role="group"
                 aria-label="我的社区数据"
-                className="mt-3 grid w-full grid-cols-4 rounded-2xl px-2 py-3"
+                className="mt-3 flex w-full items-center gap-1 rounded-2xl px-2 py-3"
                 style={{ backgroundColor: "var(--subtle-surface)" }}
               >
-                {[
-                  { label: "访问天数", value: myStats?.daysVisited },
-                  { label: "已读帖子", value: myStats?.postsReadCount },
-                  { label: "获赞", value: myStats?.likesReceived },
-                  { label: "发帖数", value: myStats?.postCount },
-                ].map((item) => (
-                  <div key={item.label} className="flex min-w-0 flex-col items-center gap-0.5">
-                    <span
-                      className="text-[17px] font-bold leading-tight tabular-nums"
-                      style={{ color: "var(--ink-primary)" }}
-                    >
-                      {item.value == null ? "—" : formatCompactCount(item.value)}
-                    </span>
-                    <span className="text-[11.5px]" style={{ color: "var(--ink-tertiary)" }}>
-                      {item.label}
-                    </span>
-                  </div>
-                ))}
+                <div className="grid flex-1 min-w-0 grid-cols-4">
+                  {[
+                    { label: "访问天数", value: myStats?.daysVisited },
+                    { label: "已读帖子", value: myStats?.postsReadCount },
+                    { label: "获赞", value: myStats?.likesReceived },
+                    { label: "发帖数", value: myStats?.postCount },
+                  ].map((item) => (
+                    <div key={item.label} className="flex min-w-0 flex-col items-center gap-0.5">
+                      <span
+                        className="text-[17px] font-bold leading-tight tabular-nums"
+                        style={{ color: "var(--ink-primary)" }}
+                      >
+                        {item.value == null ? "—" : formatCompactCount(item.value)}
+                      </span>
+                      <span className="text-[11.5px]" style={{ color: "var(--ink-tertiary)" }}>
+                        {item.label}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleRefreshMyStats}
+                  disabled={myStatsRefreshing}
+                  title="立即刷新社区数据"
+                  aria-label="刷新社区数据"
+                  className="lindo-interactive flex h-8 w-8 shrink-0 items-center justify-center rounded-full cursor-pointer disabled:opacity-50"
+                  style={{ color: "var(--ink-secondary)" }}
+                >
+                  <SmoothRefreshIcon spinning={myStatsRefreshing} size={15} />
+                </button>
               </div>
             )}
 
