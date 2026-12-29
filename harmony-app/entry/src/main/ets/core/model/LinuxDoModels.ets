@@ -924,7 +924,7 @@ export class EcosystemPortal {
 }
 
 export const OFFICIAL_PORTALS: EcosystemPortal[] = [
-  new EcosystemPortal('connect', 'Connect 中心', '保级 / 邮箱 / DeepLX', 'https://connect.linux.do/', true, 'ShieldCheck', '#3B82F6'),
+  new EcosystemPortal('connect', 'Connect 中心', '信任等级 / 邮箱 / DeepLX', 'https://connect.linux.do/', true, 'ShieldCheck', '#3B82F6'),
   new EcosystemPortal('badges', '全站徽章墙', '荣誉与成就徽章', 'https://linux.do/badges', false, 'AwardBadge', '#EAB308'),
   new EcosystemPortal('credit', 'Credit 积分', '积分流转与服务认证', 'https://credit.linux.do/', true, 'Coins', '#F59E0B'),
   new EcosystemPortal('cdk', 'CDK 分发', '社区福利领取与发布', 'https://cdk.linux.do/', true, 'Gift', '#EC4899'),

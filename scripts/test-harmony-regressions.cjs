@@ -2194,7 +2194,9 @@ async function repro(){
       queue.consolidateBatch(9,1000,new Map([[3,1000]]))
       await queue.drain()
       assert.equal(attempts,1)
-      assert.equal(queue.hasPending(),true)
+      // HTTP 429 drops cleanly without hoarding/replaying while honoring the 60s rate-limit block
+      assert.equal(queue.hasPending(),false)
+      queue.consolidateBatch(9,1000,new Map([[4,1000]]))
       now+=59000
       await queue.drain()
       assert.equal(attempts,1)

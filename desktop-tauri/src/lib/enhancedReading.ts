@@ -11,10 +11,18 @@ import type { PostItemModel, PostPollModel } from "./types";
 
 /** 单楼层累计可见停留达到该毫秒数后，才计入一次有效阅读上报。 */
 export const ENHANCED_READ_THRESHOLD_MS = 1500;
-/** 阅读进度定时刷新的间隔（毫秒）。 */
-export const ENHANCED_READ_FLUSH_INTERVAL_MS = 5_000;
+/** 阅读进度定时刷新的间隔（毫秒）：对齐 Discourse 官方 screen-track.js FLUSH_INTERVAL = 60000ms。 */
+export const ENHANCED_READ_FLUSH_INTERVAL_MS = 60_000;
+/** 超过 3 分钟无滚动/交互即暂停计时（对齐 Discourse 官方 PAUSE_UNLESS_SCROLLED = 180000ms）。 */
+export const ENHANCED_READ_IDLE_PAUSE_MS = 3 * 60 * 1000;
+/** 对齐 Discourse 官方 user-presence.js：仅在可见且 60s 内有交互时标记 isPresent=true。 */
+const ENHANCED_READ_USER_PRESENCE_MS = 60_000;
+/** 单次 tick 挂钟增量封顶，避免休眠唤醒产生大跳变。 */
+const MAX_ENHANCED_TICK_DELTA_MS = 5_000;
 /** 单个楼层最多累计 6 分钟停留，防止长时间挂机导致异常上报。 */
 const MAX_TRACKED_DWELL_PER_POST_MS = 6 * 60 * 1000;
+/** 单次失败批次最多重试 2 次后丢弃，不无限重放。 */
+const ENHANCED_READ_MAX_RETRIES = 2;
 
 /** 增强阅读弹窗中的嵌套回复节点（对应站内 `/n/-` 树形结构）。 */
 export interface EnhancedReplyNode {
@@ -827,6 +835,8 @@ export interface EnhancedReadTracker {
   setVisible(postNumber: number, visible: boolean): void;
   /** 清空全部可见楼层（例如关闭弹窗或重新挂载时）。 */
   clearVisible(): void;
+  /** 记录一次真实用户滚动/键鼠交互，刷新 3 分钟空闲停表与 60s 在岗窗口。 */
+  markUserActivity(nowMs?: number): void;
   /** 启动定时累计与定时上报。 */
   start(): void;
   /** 停止计时、取消监听，并尽量完成最后一次上报。 */
@@ -842,13 +852,15 @@ export interface EnhancedReadTracker {
 }
 
 /**
- * 弹窗专用阅读进度追踪器：与油猴脚本一致，仅对可见 ≥50% 的楼层累计真实停留时长，
- * 达到阈值后才上报 `/topics/timings`，隐藏窗口/后台时不计时。
+ * 弹窗专用阅读进度追踪器：严格对齐官方 Discourse `screen-track.js`——
+ * 仅对可见 ≥50% 的楼层累计真实停留时长，单挂钟计算 `topicTimeMs`（绝不按可见楼层数叠加注水），
+ * 窗口隐藏或超过 3 分钟无交互自动暂停计时，每 60 秒批量上报 `/topics/timings`，
+ * 遇 403/429/挑战直接丢弃、瞬时失败最多重试 2 次后丢弃。
  */
 export function createEnhancedReadTracker(
   opts: EnhancedReadTrackerOptions
 ): EnhancedReadTracker {
-  // 每个楼层累计达到阈值后才上报；刷新间隔至少 1 秒，避免过于频繁请求。
+  // 每个楼层累计达到阈值后才上报；刷新间隔至少 1 秒，默认 60s 对齐官方 screen-track.js。
   const thresholdMs = Math.max(0, opts.thresholdMs ?? ENHANCED_READ_THRESHOLD_MS);
   const flushIntervalMs = Math.max(
     1000,
@@ -859,11 +871,15 @@ export function createEnhancedReadTracker(
   const isDocumentVisible =
     opts.isDocumentVisible ??
     (() => (typeof document === "undefined" ? true : document.visibilityState !== "hidden"));
-  // 当前可见楼层集合、累计停留时长、已上报基准、最近一次结算时间。
+  // 当前可见楼层集合、累计停留时长、已上报基准、单挂钟 topicTime、最近一次结算与交互时间。
   const visible = new Set<number>();
   const dwell = new Map<number, number>();
   const reported = new Map<number, number>();
+  let pendingTopicTimeMs = 0;
   let lastTick = now();
+  let lastActivityAtMs = lastTick;
+  let consecutiveRetries = 0;
+  let blockedUntilMs = 0;
   // 1 秒累计定时器、定时上报定时器、进行中的上报 Promise。
   let tickTimer: ReturnType<typeof setInterval> | null = null;
   let flushTimer: ReturnType<typeof setInterval> | null = null;
@@ -872,17 +888,32 @@ export function createEnhancedReadTracker(
   let stopped = false;
   let wasVisible = isDocumentVisible();
 
-  // 将距上次结算的可见时间累加到所有可见楼层，单楼层封顶 6 分钟。
+  const markUserActivity = (nowMs = now()) => {
+    lastActivityAtMs = nowMs;
+  };
+
+  // 将距上次结算的可见时间累加到所有可见楼层（单楼层封顶 6 分钟），并按单挂钟推进 topicTime。
   const advanceDwell = (nowMs: number) => {
-    const delta = Math.max(0, nowMs - lastTick);
+    const rawDelta = Math.max(0, nowMs - lastTick);
     lastTick = nowMs;
-    if (delta <= 0 || visible.size === 0) return;
+    if (rawDelta <= 0 || visible.size === 0) return;
+    // 超过 3 分钟无滚动或交互自动停表（对齐 Discourse PAUSE_UNLESS_SCROLLED_MS）
+    if (nowMs - lastActivityAtMs > ENHANCED_READ_IDLE_PAUSE_MS) return;
+    const delta = Math.min(rawDelta, MAX_ENHANCED_TICK_DELTA_MS);
+    let accruedAny = false;
     for (const postNumber of visible) {
       const current = dwell.get(postNumber) ?? 0;
       if (current >= MAX_TRACKED_DWELL_PER_POST_MS) continue;
-      dwell.set(
-        postNumber,
-        Math.min(MAX_TRACKED_DWELL_PER_POST_MS, current + delta)
+      const next = Math.min(MAX_TRACKED_DWELL_PER_POST_MS, current + delta);
+      if (next > current) {
+        dwell.set(postNumber, next);
+        accruedAny = true;
+      }
+    }
+    if (accruedAny) {
+      pendingTopicTimeMs = Math.min(
+        MAX_TRACKED_DWELL_PER_POST_MS,
+        pendingTopicTimeMs + delta
       );
     }
   };
@@ -901,31 +932,76 @@ export function createEnhancedReadTracker(
     if (wasVisible) advanceDwell(nowMs);
     else lastTick = nowMs;
     wasVisible = isDocumentVisible();
+    if (wasVisible) {
+      lastActivityAtMs = nowMs;
+    }
     lastTick = nowMs;
   };
 
-  // 汇总达到阈值的楼层增量，发送 `/topics/timings`；失败可重试，成功或丢弃后才推进已上报基准。
-  const runFlush = async (nowMs: number) => {
+  const onWindowActivity = () => {
+    markUserActivity();
+  };
+
+  // 汇总达到阈值的楼层增量，发送 `/topics/timings`；按单挂钟 topicTimeMs 上报，
+  // 失败最多重试 2 次后丢弃，被丢弃（drop）时不推进 onReported 回调。
+  const runFlush = async (nowMs: number, isTimerFlush = false) => {
     tick(nowMs);
+    if (isTimerFlush && nowMs < blockedUntilMs) return;
     const timings: Record<number, number> = {};
     const pendingFloors: Array<{ postNumber: number; incrementMs: number }> = [];
-    let total = 0;
+    let maxIncrementMs = 0;
     for (const [postNumber, ms] of dwell.entries()) {
       if (ms < thresholdMs) continue;
       const inc = Math.round(ms - (reported.get(postNumber) ?? 0));
       if (inc <= 0) continue;
       timings[postNumber] = inc;
       pendingFloors.push({ postNumber, incrementMs: inc });
-      total += inc;
+      if (inc > maxIncrementMs) maxIncrementMs = inc;
     }
     if (pendingFloors.length === 0) return;
+    // 单挂钟 topicTimeMs：绝不把多个可见楼层的停留时间相加注水
+    const topicTimeMs = Math.max(
+      100,
+      Math.min(
+        MAX_TRACKED_DWELL_PER_POST_MS,
+        Math.round(Math.max(maxIncrementMs, pendingTopicTimeMs))
+      )
+    );
+    const isPresent =
+      isDocumentVisible() && nowMs - lastActivityAtMs < ENHANCED_READ_USER_PRESENCE_MS;
     const outcome = await opts.sendBatch({
       topicId: opts.topicId,
-      topicTimeMs: total,
+      topicTimeMs,
       timings,
-      isPresent: isDocumentVisible(),
+      isPresent,
     }).catch((): TimingSendOutcome => "retryable");
-    if (outcome === "retryable") return;
+    if (typeof outcome === "object") {
+      blockedUntilMs = Math.max(blockedUntilMs, now() + Math.max(5_000, outcome.deferMs));
+      consecutiveRetries += 1;
+      if (outcome.local && consecutiveRetries <= ENHANCED_READ_MAX_RETRIES) {
+        return;
+      }
+      consecutiveRetries = 0;
+      pendingTopicTimeMs = 0;
+      for (const item of pendingFloors) {
+        reported.set(item.postNumber, (reported.get(item.postNumber) ?? 0) + item.incrementMs);
+      }
+      return;
+    }
+    if (outcome === "retryable") {
+      consecutiveRetries += 1;
+      if (consecutiveRetries <= ENHANCED_READ_MAX_RETRIES) {
+        return;
+      }
+      consecutiveRetries = 0;
+      pendingTopicTimeMs = 0;
+      for (const item of pendingFloors) {
+        reported.set(item.postNumber, (reported.get(item.postNumber) ?? 0) + item.incrementMs);
+      }
+      return;
+    }
+    consecutiveRetries = 0;
+    pendingTopicTimeMs = 0;
     for (const item of pendingFloors) {
       reported.set(
         item.postNumber,
@@ -941,9 +1017,9 @@ export function createEnhancedReadTracker(
   };
 
   // 串行化上报：已有请求在途时复用同一个 Promise，防止重复提交相同增量。
-  const flush = (nowMs = now()): Promise<void> => {
+  const flush = (nowMs = now(), isTimerFlush = false): Promise<void> => {
     if (inFlight) return inFlight;
-    inFlight = runFlush(nowMs).finally(() => {
+    inFlight = runFlush(nowMs, isTimerFlush).finally(() => {
       inFlight = null;
     });
     return inFlight;
@@ -959,18 +1035,26 @@ export function createEnhancedReadTracker(
     clearVisible() {
       visible.clear();
     },
+    markUserActivity,
     // 启动累计、可见性监听与定时上报（幂等，重复调用不会创建多个定时器）。
     start() {
       if (tickTimer || flushTimer) return;
       stopped = false;
       lastTick = now();
+      lastActivityAtMs = lastTick;
       wasVisible = isDocumentVisible();
       if (typeof document !== "undefined") {
         document.addEventListener("visibilitychange", onVisibilityChange);
       }
+      if (typeof window !== "undefined") {
+        window.addEventListener("pointerdown", onWindowActivity, { passive: true });
+        window.addEventListener("keydown", onWindowActivity, { passive: true });
+        window.addEventListener("wheel", onWindowActivity, { passive: true });
+        window.addEventListener("touchstart", onWindowActivity, { passive: true });
+      }
       tickTimer = setInterval(() => tick(), 1000);
       flushTimer = setInterval(() => {
-        if (!stopped) void flush();
+        if (!stopped) void flush(now(), true);
       }, flushIntervalMs);
     },
     // 停止全部定时器与监听，等待在途上报结束后再补一次 flush。
@@ -983,11 +1067,17 @@ export function createEnhancedReadTracker(
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", onVisibilityChange);
       }
+      if (typeof window !== "undefined") {
+        window.removeEventListener("pointerdown", onWindowActivity);
+        window.removeEventListener("keydown", onWindowActivity);
+        window.removeEventListener("wheel", onWindowActivity);
+        window.removeEventListener("touchstart", onWindowActivity);
+      }
       if (inFlight) await inFlight.catch(() => {});
       await flush();
     },
     tick,
-    flush,
+    flush: (nowMs = now()) => flush(nowMs, false),
     // 导出当前累计停留时长快照（毫秒，四舍五入）。
     getDwellSnapshot() {
       const out: Record<number, number> = {};
