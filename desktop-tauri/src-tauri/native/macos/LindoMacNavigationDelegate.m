@@ -884,7 +884,10 @@
     if ([scheme isEqualToString:@"discourse"] || [scheme isEqualToString:@"lindo"]) {
         NSString *cbHost = url.host.lowercaseString ?: @"";
         BOOL isKnownCallback = ([scheme isEqualToString:@"discourse"] && [cbHost isEqualToString:@"auth_redirect"]) ||
-                               ([scheme isEqualToString:@"lindo"] && [cbHost isEqualToString:@"qr-login"]);
+                               ([scheme isEqualToString:@"lindo"] &&
+                                ([cbHost isEqualToString:@"auth_redirect"] ||
+                                 [cbHost isEqualToString:@"qr-login"] ||
+                                 (cbHost.length == 0 && [url.path hasPrefix:@"/qr-login"])));
         NSString *sourceHost = action.sourceFrame.securityOrigin.host.lowercaseString ?: @"";
         NSString *pageHost = webView.URL.host.lowercaseString ?: @"";
         if (isKnownCallback && (isForumHost(sourceHost) || isForumHost(pageHost))) {

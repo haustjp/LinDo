@@ -39,6 +39,7 @@
 | **桌面个人中心双栏分屏工作台** | `desktop-tauri/src/components/ProfileWorkbench.tsx` | 桌面宽屏左列表右阅读器工作台布局；移动端使用单页二级路由。 |
 | **macOS 应用内 DMG 覆盖升级 / Windows 便携版自更新** | `desktop-tauri/src-tauri/src/macos_update.rs`、`desktop-tauri/src/screens/UpdateNotice.tsx` | 桌面安装包分发与进程重启替换机制；Android 走 APK 安装器，HarmonyOS 走 AppGallery / AppTest。 |
 | **桌面系统托盘 / macOS Dock 未读角标 / 菜单栏适配** | `desktop-tauri/src-tauri/src/lib.rs`、`desktop-tauri/src-tauri/native/macos/` | 桌面操作系统任务栏/Dock 专属 API。 |
+| **左侧「首页」右键快捷账号菜单** | `desktop-tauri/src/features/pc-only/HomeAccountContextMenu.tsx`、`desktop-tauri/src/components/SideRail.tsx` | 依赖桌面鼠标右键上下文菜单与键盘 `Esc` 交互；移动端无左侧常驻导航栏与右键交互。 |
 
 > **新增 PC 独占功能模板**：
 > 新增目录后请在此表追加一行：`功能模块 | desktop-tauri/src/features/pc-only/...（及 src-tauri/src/pc_only/...） | 明确说明移动端为何刻意省略`。

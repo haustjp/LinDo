@@ -366,6 +366,7 @@ export const ProfileSettingsView: React.FC<{
   const [myStats, setMyStats] = useState<ProfileMyStats | null>(() =>
     isAuthorized ? readCachedMyStats(currentUser?.username) : null
   );
+  const prevStatsOwnerRef = useRef<string>("");
   const [myStatsRefreshing, setMyStatsRefreshing] = useState(false);
   const [myStatsRefreshNonce, setMyStatsRefreshNonce] = useState(0);
   const handleRefreshMyStats = () => {
@@ -377,15 +378,22 @@ export const ProfileSettingsView: React.FC<{
   useEffect(() => {
     const username = currentUser?.username?.trim();
     if (!isAuthorized || !username) {
+      prevStatsOwnerRef.current = "";
       setMyStats(null);
       setMyStatsRefreshing(false);
       return;
     }
+    const ownerKey = username.toLowerCase();
+    const ownerChanged = prevStatsOwnerRef.current !== ownerKey;
+    prevStatsOwnerRef.current = ownerKey;
     const cached = readCachedMyStats(username);
     if (cached) {
       setMyStats(cached);
       setMyStatsRefreshing(false);
       return;
+    }
+    if (ownerChanged) {
+      setMyStats(null);
     }
     let cancelled = false;
     setMyStatsRefreshing(true);

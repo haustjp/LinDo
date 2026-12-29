@@ -5016,6 +5016,7 @@ export const App: React.FC = () => {
             collapsed={sidebarCollapsed}
             onOpenSearch={() => setShowGlobalSearch(true)}
             onHomeAccountAction={(action) => openAccountManagement(action === "add")}
+            canSwitchAccount={isAuthorized || savedAccounts.length > 0}
             showInAppBrowserButton={preferences.showInAppBrowserRailButton === true}
             onOpenInAppBrowserLauncher={() => setShowInAppBrowserLauncher(true)}
             navOrder={preferences.navOrder}

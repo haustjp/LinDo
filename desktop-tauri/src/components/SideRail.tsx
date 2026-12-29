@@ -9,6 +9,12 @@ import { useDesktopAppIcon, useUiVisualMode } from "../lib/uiVisualMode";
 import { AppIconArtworkImg } from "./AppIconControls";
 import { LinDoCategoryBadge, LinDoIcons, LinDoTopicTagChip } from "./LinDoIcons";
 import { AvatarWithFlair } from "../screens/sharedUi";
+import {
+  clampHomeAccountMenuPos,
+  HomeAccountContextMenu,
+  type HomeAccountMenuAction,
+  type HomeAccountMenuPos,
+} from "../features/pc-only/HomeAccountContextMenu";
 
 export interface PinnedDrawerAnchorRect {
   left: number;
@@ -39,7 +45,8 @@ interface SideRailProps {
   onJumpToLatestMessage?: () => void;
   onOpenSearch?: () => void;
   onPublishClick: () => void;
-  onHomeAccountAction?: (action: "add" | "switch") => void;
+  onHomeAccountAction?: (action: HomeAccountMenuAction) => void;
+  canSwitchAccount?: boolean;
   showInAppBrowserButton?: boolean;
   onOpenInAppBrowserLauncher?: () => void;
   onToggleTheme: () => void;
@@ -71,6 +78,7 @@ export const SideRail: React.FC<SideRailProps> = ({
   onOpenSearch,
   onPublishClick,
   onHomeAccountAction,
+  canSwitchAccount = true,
   showInAppBrowserButton = false,
   onOpenInAppBrowserLauncher,
   onToggleTheme,
@@ -83,42 +91,7 @@ export const SideRail: React.FC<SideRailProps> = ({
     [appIconKey, hideMascot]
   );
   const [pinPopoverOpen, setPinPopoverOpen] = useState(false);
-  const [homeMenuPos, setHomeMenuPos] = useState<{ x: number; y: number } | null>(null);
-  const homeMenuRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (collapsed && homeMenuPos) {
-      setHomeMenuPos(null);
-    }
-  }, [collapsed, homeMenuPos]);
-
-  useEffect(() => {
-    if (!homeMenuPos) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (isImeComposingEvent(e)) return;
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        setHomeMenuPos(null);
-      }
-    };
-    const onMouseDown = (e: MouseEvent) => {
-      if (homeMenuRef.current?.contains(e.target as Node)) return;
-      setHomeMenuPos(null);
-    };
-    const onBlur = () => setHomeMenuPos(null);
-    const onResize = () => setHomeMenuPos(null);
-    window.addEventListener("keydown", onKeyDown, true);
-    document.addEventListener("mousedown", onMouseDown, true);
-    window.addEventListener("blur", onBlur);
-    window.addEventListener("resize", onResize);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown, true);
-      document.removeEventListener("mousedown", onMouseDown, true);
-      window.removeEventListener("blur", onBlur);
-      window.removeEventListener("resize", onResize);
-    };
-  }, [homeMenuPos]);
+  const [homeMenuPos, setHomeMenuPos] = useState<HomeAccountMenuPos | null>(null);
   const [drawerRect, setDrawerRect] = useState<PinnedDrawerAnchorRect>({
     left: isMacos ? 76 : 72,
     width: 420,
@@ -238,10 +211,7 @@ export const SideRail: React.FC<SideRailProps> = ({
             ? (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                setHomeMenuPos({
-                  x: Math.max(8, Math.min(e.clientX, window.innerWidth - 196)),
-                  y: Math.max(8, Math.min(e.clientY, window.innerHeight - 116)),
-                });
+                setHomeMenuPos(clampHomeAccountMenuPos(e.clientX, e.clientY));
               }
             : undefined
         }
@@ -849,45 +819,15 @@ export const SideRail: React.FC<SideRailProps> = ({
         </div>
       </div>
       </div>
-      {homeMenuPos && onHomeAccountAction &&
-        createPortal(
-          <div
-            ref={homeMenuRef}
-            role="menu"
-            aria-label="账号快捷菜单"
-            className="fixed z-[90] w-[188px] rounded-xl p-1.5 shadow-2xl"
-            style={{
-              left: homeMenuPos.x,
-              top: homeMenuPos.y,
-              backgroundColor: "var(--card-surface)",
-              border: "0.5px solid var(--hairline)",
-            }}
-            onContextMenu={(e) => e.preventDefault()}
-          >
-            {(
-              [
-                { action: "add" as const, label: "新增账号", icon: <LinDoIcons.UserPlus size={16} /> },
-                { action: "switch" as const, label: "切换账号", icon: <LinDoIcons.Users size={16} /> },
-              ]
-            ).map((item) => (
-              <button
-                key={item.action}
-                type="button"
-                role="menuitem"
-                className="lindo-interactive flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13.5px] font-medium cursor-pointer"
-                style={{ color: "var(--ink-primary)" }}
-                onClick={() => {
-                  setHomeMenuPos(null);
-                  onHomeAccountAction(item.action);
-                }}
-              >
-                <span style={{ color: "var(--ink-secondary)" }}>{item.icon}</span>
-                {item.label}
-              </button>
-            ))}
-          </div>,
-          document.body
-        )}
+      {onHomeAccountAction && (
+        <HomeAccountContextMenu
+          pos={homeMenuPos}
+          canSwitchAccount={canSwitchAccount}
+          collapsed={collapsed}
+          onAction={onHomeAccountAction}
+          onClose={() => setHomeMenuPos(null)}
+        />
+      )}
     </aside>
   );
 };

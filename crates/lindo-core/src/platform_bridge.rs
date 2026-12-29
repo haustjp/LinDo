@@ -12,14 +12,19 @@ pub fn is_forum_origin_host(host: Option<&str>) -> bool {
     lower == "linux.do" || lower.ends_with(".linux.do")
 }
 
-/// QR login (`lindo://qr-login`) and Discourse API-key auth (`discourse://auth_redirect`)
-/// callbacks are only valid when initiated by a genuine forum document. Reject any
-/// external page attempting to forge these custom-scheme redirects.
+/// QR login (`lindo://qr-login`, `lindo:///qr-login`) and Discourse API-key auth
+/// (`discourse://auth_redirect`, `lindo://auth_redirect`) callbacks are only valid when
+/// initiated by a genuine forum document. Reject any external page attempting to forge
+/// these custom-scheme redirects.
 #[cfg(any(target_os = "windows", target_os = "linux", test))]
 pub fn is_auth_callback_allowed(url: &url::Url, current_page_host: Option<&str>) -> bool {
-    matches!(url.scheme(), "discourse" | "lindo")
-        && matches!(url.host_str(), Some("auth_redirect" | "qr-login"))
-        && is_forum_origin_host(current_page_host)
+    let scheme_ok = matches!(url.scheme(), "discourse" | "lindo");
+    let host = url.host_str().unwrap_or("");
+    let is_auth_host = matches!(host, "auth_redirect" | "qr-login");
+    let is_triple_slash_qr = url.scheme() == "lindo"
+        && host.is_empty()
+        && (url.path() == "/qr-login" || url.path().starts_with("/qr-login/"));
+    scheme_ok && (is_auth_host || is_triple_slash_qr) && is_forum_origin_host(current_page_host)
 }
 
 /// Separate navigation policy by window type:
@@ -41,28 +46,6 @@ pub fn is_browser_navigation_allowed(url: &url::Url, allow_external: bool) -> bo
         "https" => true,
         "http" => !is_forum_origin_host(Some(host)),
         _ => false,
-    }
-}
-
-#[cfg(any(target_os = "windows", target_os = "linux", test))]
-pub struct WindowHostSlot(std::sync::Mutex<String>);
-
-#[cfg(any(target_os = "windows", target_os = "linux", test))]
-impl WindowHostSlot {
-    pub const fn new() -> Self {
-        Self(std::sync::Mutex::new(String::new()))
-    }
-
-    pub fn remember(&self, url: &url::Url) {
-        if let Some(host) = url.host_str() {
-            if let Ok(mut current) = self.0.lock() {
-                *current = host.to_ascii_lowercase();
-            }
-        }
-    }
-
-    pub fn current(&self) -> String {
-        self.0.lock().map(|h| h.clone()).unwrap_or_default()
     }
 }
 
@@ -791,12 +774,17 @@ mod tests {
     #[test]
     fn auth_callbacks_require_forum_origin_host() {
         let qr: url::Url = "lindo://qr-login?token=abc".parse().unwrap();
+        let qr_triple: url::Url = "lindo:///qr-login?token=abc".parse().unwrap();
         let auth: url::Url = "discourse://auth_redirect?payload=xyz".parse().unwrap();
+        let lindo_auth: url::Url = "lindo://auth_redirect?payload=xyz".parse().unwrap();
         let other: url::Url = "lindo://other?x=1".parse().unwrap();
 
         assert!(is_auth_callback_allowed(&qr, Some("linux.do")));
+        assert!(is_auth_callback_allowed(&qr_triple, Some("linux.do")));
         assert!(is_auth_callback_allowed(&auth, Some("connect.linux.do")));
+        assert!(is_auth_callback_allowed(&lindo_auth, Some("linux.do")));
         assert!(!is_auth_callback_allowed(&qr, Some("evil.example")));
+        assert!(!is_auth_callback_allowed(&qr_triple, Some("evil.example")));
         assert!(!is_auth_callback_allowed(&auth, Some("notlinux.do")));
         assert!(!is_auth_callback_allowed(&qr, None));
         assert!(!is_auth_callback_allowed(&other, Some("linux.do")));
@@ -834,18 +822,13 @@ mod tests {
     }
 
     #[test]
-    fn window_host_slot_and_title_prefix_work_consistently() {
-        let slot = WindowHostSlot::new();
-        assert_eq!(slot.current(), "");
-        let u: url::Url = "https://GitHub.com/login".parse().unwrap();
-        slot.remember(&u);
-        assert_eq!(slot.current(), "github.com");
+    fn browser_title_prefix_formats_real_host_consistently() {
         assert_eq!(
-            format_browser_title_with_host(&slot.current(), "Sign in"),
+            format_browser_title_with_host("github.com", "Sign in"),
             "github.com — Sign in"
         );
         assert_eq!(
-            format_browser_title_with_host(&slot.current(), "github.com"),
+            format_browser_title_with_host("github.com", "github.com"),
             "github.com"
         );
     }

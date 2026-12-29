@@ -44,21 +44,7 @@ use windows_core::{Interface, HSTRING, PCWSTR, PWSTR};
 const BRIDGE_WINDOW_LABEL: &str = "lindo-bridge-host";
 const BROWSER_WINDOW_LABEL: &str = "lindo-forum-browser";
 
-/// 当前内置浏览器窗口的真实域名。窗口标题始终带域名前缀，
-/// 防止外站用伪造页面标题冒充 LINUX DO 授权页。
-static BROWSER_CURRENT_HOST: crate::platform_bridge::WindowHostSlot =
-    crate::platform_bridge::WindowHostSlot::new();
-static BRIDGE_CURRENT_HOST: crate::platform_bridge::WindowHostSlot =
-    crate::platform_bridge::WindowHostSlot::new();
 static BROWSER_ALLOW_EXTERNAL: AtomicBool = AtomicBool::new(false);
-
-fn current_window_host(window_label: &str) -> String {
-    if window_label == BROWSER_WINDOW_LABEL {
-        BROWSER_CURRENT_HOST.current()
-    } else {
-        BRIDGE_CURRENT_HOST.current()
-    }
-}
 
 static BRIDGE_BROWSER_PROCESS_EXITED: AtomicBool = AtomicBool::new(false);
 static MAIN_MEMORY_LOW: AtomicBool = AtomicBool::new(false);
@@ -318,12 +304,8 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
                     if !crate::platform_bridge::is_browser_navigation_allowed(url, allow_ext) {
                         return false;
                     }
-                    BROWSER_CURRENT_HOST.remember(url);
                 }
                 if window_label == BRIDGE_WINDOW_LABEL {
-                    if matches!(url.scheme(), "https" | "http") {
-                        BRIDGE_CURRENT_HOST.remember(url);
-                    }
                     // `observe_main_document`'s `NavigationStarting` handler runs after `on_navigation`
                     // and resets per-document challenge state via `BRIDGE_RUNTIME_STATE.challenge.begin_document()` before
                     // observing challenge URLs, so track post-challenge navs and wake verifier here.
@@ -345,8 +327,11 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
                 }
                 return true;
             }
-            let current_host = current_window_host(window_label);
-            if !crate::platform_bridge::is_auth_callback_allowed(url, Some(&current_host)) {
+            let committed_host = host
+                .get_webview_window(window_label)
+                .and_then(|w| w.url().ok())
+                .and_then(|u| u.host_str().map(|s| s.to_string()));
+            if !crate::platform_bridge::is_auth_callback_allowed(url, committed_host.as_deref()) {
                 return false;
             }
             let left_site_window = window_label == BRIDGE_WINDOW_LABEL;
@@ -754,7 +739,6 @@ fn open_or_reuse_browser_window(
         (1120.0, 780.0, 720.0, 520.0)
     };
     let initial_title = target_url.host_str().unwrap_or("linux.do").to_string();
-    BROWSER_CURRENT_HOST.remember(&target_url);
     if let Some(existing) = app.get_webview_window(BROWSER_WINDOW_LABEL) {
         set_window_memory_low(&existing, false);
         let _ = existing.set_theme(Some(theme));
@@ -784,7 +768,11 @@ fn open_or_reuse_browser_window(
     .on_document_title_changed(|window, title| {
         let clean = title.trim();
         if !clean.is_empty() {
-            let host = BROWSER_CURRENT_HOST.current();
+            let host = window
+                .url()
+                .ok()
+                .and_then(|u| u.host_str().map(|s| s.to_string()))
+                .unwrap_or_default();
             let _ = window.set_title(&crate::platform_bridge::format_browser_title_with_host(&host, clean));
         }
     })
