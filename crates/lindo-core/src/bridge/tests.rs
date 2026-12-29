@@ -6094,3 +6094,195 @@
         assert!(BridgeEngine::prepare_in_app_browser_url("data:text/html,hi").is_err());
         assert!(BridgeEngine::prepare_in_app_browser_url("   ").is_err());
     }
+
+    #[test]
+    fn desktop_login_completion_preserves_live_document_and_defers_neutralize_until_settle() {
+        use crate::host::CoreHostBackend;
+
+        struct NoopHost;
+        impl CoreHostBackend for NoopHost {
+            fn emit_json(&self, _event: &str, _payload: Value) {}
+            fn open_external_url(&self, _url: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn bridge_engine(&self) -> Option<Arc<BridgeEngine>> {
+                None
+            }
+        }
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let engine = BridgeEngine::new(PersistedState::default());
+        let host = CoreHostHandle::from_arc(Arc::new(NoopHost));
+
+        let hide_keep_active = Arc::new(std::sync::Mutex::new(None::<bool>));
+        let hide_keep_active_hook = Arc::clone(&hide_keep_active);
+        let finalize_scripts = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let finalize_scripts_hook = Arc::clone(&finalize_scripts);
+        let parked_count = Arc::new(AtomicUsize::new(0));
+        let parked_count_hook = Arc::clone(&parked_count);
+        let rt_cookie_value = Arc::new(std::sync::Mutex::new("rt_initial_v1".to_string()));
+        let rt_cookie_hook = Arc::clone(&rt_cookie_value);
+
+        let hook: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
+            Arc::new(move |method, params| match method {
+            "init" | "navigate" | "show" | "resetAccountBrowser" | "sweepAuthCookies"
+            | "clearForumClearance" | "setRescueButton" | "setDockBadge" => Ok(json!({})),
+            "hide" => {
+                *hide_keep_active_hook.lock().unwrap() =
+                    params.get("keepActive").and_then(|v| v.as_bool());
+                Ok(json!({}))
+            }
+            "parkHiddenFrame" => {
+                parked_count_hook.fetch_add(1, Ordering::AcqRel);
+                Ok(json!({}))
+            }
+            "status" => Ok(json!({
+                "cancelled": false,
+                "loading": false,
+                "documentPending": false,
+                "originCommitted": true,
+                "mainFrameStatus": 200,
+                "mainFrameChallenge": false,
+                "url": "https://linux.do/",
+                "bridgeUa": "Mozilla/5.0 Chrome/159.0.0.0 Edg/159.0.0.0"
+            })),
+            "cookies" => {
+                let rt_val = rt_cookie_hook.lock().unwrap().clone();
+                Ok(json!({
+                    "cookies": [
+                        { "name": "_t", "value": "tok_desktop_login_1", "domain": "linux.do", "path": "/", "hostOnly": true },
+                        { "name": "_forum_session", "value": "fs_desktop_login_1", "domain": "linux.do", "path": "/", "hostOnly": true },
+                        { "name": "_rt", "value": rt_val, "domain": "linux.do", "path": "/", "hostOnly": true },
+                        { "name": "cf_clearance", "value": "cf_desktop_login_1", "domain": ".linux.do", "path": "/", "hostOnly": false }
+                    ]
+                }))
+            }
+            "evaluate" => {
+                let script = params["script"].as_str().unwrap_or("");
+                if script.contains("__lindoLeavingNonce") && script.contains("JSON.parse") {
+                    return Ok(json!({
+                        "state": "ready",
+                        "user": { "id": 77, "username": "win_tester", "trust_level": 2 }
+                    }));
+                }
+                if script.contains("__lindoUserWindow") || script.contains("__neutralizeBridgeDoc") {
+                    finalize_scripts_hook.lock().unwrap().push(script.to_string());
+                    return Ok(json!({ "ok": true, "mbConfig": null }));
+                }
+                Ok(json!(true))
+            }
+            _ => Ok(json!(true)),
+        });
+
+        let ok = rt.block_on(TEST_NATIVE_CALL_HOOK.scope(hook.clone(), async {
+            engine
+                .complete_site_window(&host, SiteWindow::Login, true, false, None)
+                .await
+                .unwrap()
+        }));
+        assert!(ok, "login flow must complete cleanly");
+        assert_eq!(
+            *hide_keep_active.lock().unwrap(),
+            Some(true),
+            "login hide must pass keepActive=true so Windows does not drop WebView2 to low-memory before settle"
+        );
+        assert_eq!(
+            parked_count.load(Ordering::Acquire),
+            0,
+            "login completion must NOT parkHiddenFrame before post-login settle completes"
+        );
+        {
+            let scripts = finalize_scripts.lock().unwrap();
+            assert_eq!(scripts.len(), 1);
+            assert!(
+                !scripts[0].contains("window.stop()"),
+                "login finalize must NOT call window.stop() / NEUTRALIZE_HIDDEN_BRIDGE_DOCUMENT_JS immediately"
+            );
+            assert!(
+                scripts[0].contains("MessageBus.stop"),
+                "login finalize should only quiet Discourse's duplicate MessageBus during settle"
+            );
+        }
+
+        // Now verify `run_post_login_settle_loop` aborts cleanly WITHOUT neutralizing when a new
+        // verification or session change supersedes the settle sequence.
+        let seq = engine.post_login_settle_seq.load(Ordering::Acquire);
+        let gen = engine.session_generation.load(Ordering::Acquire);
+        engine.inner.lock().unwrap().verifying = true;
+        let aborted = rt.block_on(TEST_NATIVE_CALL_HOOK.scope(hook, async {
+            engine
+                .run_post_login_settle_loop(
+                    &host,
+                    gen,
+                    seq,
+                    "rt_initial_v1".to_string(),
+                    true,
+                    Duration::ZERO,
+                )
+                .await
+        }));
+        engine.inner.lock().unwrap().verifying = false;
+        assert_eq!(aborted, None, "active verify must abort post-login settle without neutralizing");
+        assert_eq!(parked_count.load(Ordering::Acquire), 0);
+        assert_eq!(finalize_scripts.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn existing_open_login_window_is_refocused_instead_of_silently_failing() {
+        use crate::host::CoreHostBackend;
+
+        struct NoopHost;
+        impl CoreHostBackend for NoopHost {
+            fn emit_json(&self, _event: &str, _payload: Value) {}
+            fn open_external_url(&self, _url: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn bridge_engine(&self) -> Option<Arc<BridgeEngine>> {
+                None
+            }
+        }
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let engine = BridgeEngine::new(PersistedState::default());
+        let host = CoreHostHandle::from_arc(Arc::new(NoopHost));
+        engine.inner.lock().unwrap().login_window_open = true;
+
+        let shown_login = Arc::new(AtomicBool::new(false));
+        let shown_login_hook = Arc::clone(&shown_login);
+        let hook: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
+            Arc::new(move |method, params| {
+            if method == "show" && params["login"] == true {
+                shown_login_hook.store(true, Ordering::Release);
+            }
+            Ok(json!({}))
+        });
+
+        let res = rt.block_on(TEST_NATIVE_CALL_HOOK.scope(hook, async {
+            engine
+                .verify_or_login_with_url(&host, true, true, true, false, None)
+                .await
+        }));
+        assert_eq!(res.unwrap(), false);
+        assert!(
+            shown_login.load(Ordering::Acquire),
+            "re-clicking login while a login window is already open must bring it to front"
+        );
+    }
+
+    #[test]
+    fn reply_session_state_fields_survive_diagnostic_redaction() {
+        let sample = "window=abc tab=same accountGen=7 tState=same fsState=same rtState=changed cfState=same _t=secret_val _rt=secret_rt";
+        let redacted = crate::bridge::diagnostics::redact_native_diag_fragment(sample);
+        assert!(redacted.contains("tState=same"));
+        assert!(redacted.contains("fsState=same"));
+        assert!(redacted.contains("rtState=changed"));
+        assert!(redacted.contains("cfState=same"));
+        assert!(redacted.contains("_t=<REDACTED>"));
+        assert!(redacted.contains("_rt=<REDACTED>"));
+        assert!(!redacted.contains("secret_val"));
+        assert!(!redacted.contains("secret_rt"));
+    }

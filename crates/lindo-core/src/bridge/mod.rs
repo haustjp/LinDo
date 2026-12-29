@@ -120,6 +120,7 @@ pub struct BridgeEngine {
     message_bus_req_seq: AtomicU64,
     pending_silent_reading_sync: AtomicBool,
     silent_reading_sync_wakeup_seq: AtomicU64,
+    post_login_settle_seq: AtomicU64,
     warmup_spawned: AtomicBool,
     #[doc(hidden)]
     pub inner: StdMutex<BridgeRuntime>,
@@ -192,6 +193,7 @@ pub struct BridgeRuntime {
     pub verifying: bool,
     pub(super) verify_loop_active: bool,
     login_window_open: bool,
+    pending_post_login_settle: Option<(u64, String, bool)>,
     has_browser_rt_cookie: bool,
     pending_verified_csrf: Option<(String, String)>,
     pub pending_rsa: Option<PendingRsaGrant>,
@@ -478,6 +480,7 @@ impl BridgeEngine {
             message_bus_req_seq: AtomicU64::new(1),
             pending_silent_reading_sync: AtomicBool::new(false),
             silent_reading_sync_wakeup_seq: AtomicU64::new(0),
+            post_login_settle_seq: AtomicU64::new(0),
             warmup_spawned: AtomicBool::new(false),
             inner: StdMutex::new(BridgeRuntime {
                 last_user_window: None,
@@ -526,6 +529,7 @@ impl BridgeEngine {
                 verifying: false,
                 verify_loop_active: false,
                 login_window_open: false,
+                pending_post_login_settle: None,
                 has_browser_rt_cookie: false,
                 pending_verified_csrf: None,
                 pending_rsa: None,

@@ -373,7 +373,7 @@ impl BridgeEngine {
             _ => "unknown",
         };
         emit_diag(app, "INFO", "AUTH", "ReplySession", "回复发送前的浏览器会话",
-            Some(&format!("window={} tab={tab} accountGen={generation} _t={} _forum_session={} _rt={} cf_clearance={}",
+            Some(&format!("window={} tab={tab} accountGen={generation} tState={} fsState={} rtState={} cfState={}",
             baseline.window, state("_t"), state("_forum_session"), state("_rt"), state("cf_clearance"))));
         current.as_ref().map(|cookies| cookies.contains_key("_t") || has_host_api_key)
     }
