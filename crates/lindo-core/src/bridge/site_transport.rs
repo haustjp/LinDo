@@ -997,7 +997,6 @@ impl BridgeEngine {
                 let _ = handle.emit("lindo://reading-sync-verify-needed", false);
             }
         }
-        self.pending_silent_reading_sync.store(false, Ordering::Release);
     }
 
     pub fn dismiss_reading_sync_verify_hint(
@@ -1021,7 +1020,6 @@ impl BridgeEngine {
             st.dismiss_verify_hint(eff_cf, &net_sig, now_ms);
             prev
         };
-        self.pending_silent_reading_sync.store(false, Ordering::Release);
         if was_notified {
             if let Some(handle) = app {
                 let _ = handle.emit("lindo://reading-sync-verify-needed", false);
@@ -1032,7 +1030,6 @@ impl BridgeEngine {
     pub fn arm_reading_sync_force_verify(&self) {
         let rt = self.inner.lock().unwrap();
         rt.screentrack.lock().unwrap().arm_force_verify();
-        self.pending_silent_reading_sync.store(false, Ordering::Release);
     }
 
     pub fn consume_reading_sync_force_verify(&self) -> bool {
@@ -1070,7 +1067,6 @@ impl BridgeEngine {
             st.reset(clear_dismiss);
             prev
         };
-        self.pending_silent_reading_sync.store(false, Ordering::Release);
         if was_notified {
             if let Some(handle) = app {
                 let _ = handle.emit("lindo://reading-sync-verify-needed", false);
@@ -1505,7 +1501,6 @@ impl BridgeEngine {
                 Some(FgRequestGuard::enter(
                     &self.active_fg_requests,
                     &self.last_fg_activity_ms,
-                    &self.pending_silent_reading_sync,
                 ))
             } else {
                 None
@@ -2184,7 +2179,6 @@ impl BridgeEngine {
             self.note_timing_response(Instant::now(), is_challenge && !wait_only, rate_limited_ms);
             if is_challenge && !is_challenge_429 && !wait_only {
                 let _ = self.note_timings_hard_challenge();
-                self.maybe_spawn_silent_reading_sync_refresh(app);
             } else if (200..300).contains(&status) && !is_challenge {
                 self.clear_reading_sync_challenge_state(Some(app));
             }
@@ -3245,7 +3239,6 @@ impl BridgeEngine {
             let _fg = FgRequestGuard::enter(
                 &self.active_fg_requests,
                 &self.last_fg_activity_ms,
-                &self.pending_silent_reading_sync,
             );
             if let Some(guarded) = self.check_upload_runtime_guard()? {
                 return Ok(guarded);

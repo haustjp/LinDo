@@ -13,9 +13,6 @@ import do_.linux.lindo.core.network.LinuxDoRepository.ConnectRequest
 import do_.linux.lindo.core.connect.ConnectStatsParser
 import do_.linux.lindo.core.connect.ConnectTrustLevelReport
 import do_.linux.lindo.core.connect.ScreenTrackEngine
-import io.ktor.client.request.get
-import io.ktor.client.request.header
-import io.ktor.client.statement.bodyAsText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -93,68 +90,6 @@ internal suspend fun LinuxDoRepository.fetchConnectTrustLevelReportInternalImpl(
             )
             if (res != null && res.first in 200..299) {
                 parseAndCacheLiveHtml(res.second)?.let { return it }
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Throwable) {
-        }
-    }
-
-    if (browserExec == null && topLevelConnectFetcher == null && !UserApiKeyAuthManager.requireBrowserTransportOnly) {
-        try {
-            val allowedHosts = setOf("connect.linux.do", "linux.do")
-            val redirectStatuses = setOf(301, 302, 303, 307, 308)
-            var currentUri = java.net.URI("https://connect.linux.do/")
-            var clickedLogin = false
-            var clickedApprove = false
-            for (hop in 0..8) {
-                val scheme = currentUri.scheme?.lowercase().orEmpty()
-                val currentHost = currentUri.host?.lowercase().orEmpty()
-                if (scheme != "https" || currentHost !in allowedHosts) break
-                val cookieHeader = CookieSentinel.buildCookieHeader(targetHost = currentHost)
-                val response = connectOAuthClient.get(currentUri.toString()) {
-                    header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-                    UserApiKeyAuthManager.customUserAgent?.takeIf { it.isNotBlank() }?.let {
-                        header("User-Agent", it)
-                    }
-                    if (cookieHeader.isNotEmpty()) {
-                        header("Cookie", cookieHeader)
-                    }
-                }
-                response.headers.getAll("Set-Cookie")?.forEach { setCookie ->
-                    ingestSetCookieHeader(setCookie, domain = currentHost)
-                }
-                val status = response.status.value
-                if (status in redirectStatuses) {
-                    val location = response.headers["Location"]?.trim()?.takeIf { it.isNotEmpty() } ?: break
-                    currentUri = runCatching { currentUri.resolve(location) }.getOrNull() ?: break
-                    continue
-                }
-                if (status in 200..299) {
-                    val html = response.bodyAsText()
-                    if (!looksLikeCloudflareChallenge(html)) {
-                        parseAndCacheLiveHtml(html)?.let { return it }
-                        val doc = runCatching { org.jsoup.Jsoup.parse(html) }.getOrNull()
-                        val approveHref = if (!clickedApprove) {
-                            doc?.selectFirst("""a[href*="/oauth2/approve/"]""")?.attr("href")?.trim()?.takeIf { it.isNotEmpty() }
-                        } else null
-                        if (approveHref != null) {
-                            clickedApprove = true
-                            currentUri = runCatching { currentUri.resolve(approveHref) }.getOrNull() ?: break
-                            continue
-                        }
-                        val loginHref = if (!clickedLogin && currentHost == "connect.linux.do") {
-                            doc?.selectFirst("""a[href*="/login"], a[href*="/oauth"], a[href*="/auth"], a[href*="/oidc"]""")
-                                ?.attr("href")?.trim()?.takeIf { it.isNotEmpty() }
-                        } else null
-                        if (loginHref != null) {
-                            clickedLogin = true
-                            currentUri = runCatching { currentUri.resolve(loginHref) }.getOrNull() ?: break
-                            continue
-                        }
-                    }
-                }
-                break
             }
         } catch (cancelled: CancellationException) {
             throw cancelled

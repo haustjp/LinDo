@@ -637,7 +637,7 @@ describe("P1-2: Real dwell-time ScreenTrack engine & official Discourse headers"
     });
   });
 
-  it("tells native timing deferrals apart from a real 429, including a challenge with a wait", async () => {
+  it("drops timings cleanly on Cloudflare challenge, 429, 403, and 401 while deferring local cooldowns", async () => {
     const batch = { topicId: 1, topicTimeMs: 1000, timings: { 1: 1000 }, isPresent: true };
     invokeMock.mockResolvedValueOnce({
       ok: false, status: 429, isChallenge: false, isRateLimited: true, isUnauthenticated: false,
@@ -648,17 +648,17 @@ describe("P1-2: Real dwell-time ScreenTrack engine & official Discourse headers"
       ok: false, status: 429, isChallenge: true, isRateLimited: true, isUnauthenticated: false,
       localCooldown: false, retryAfterMs: 8000,
     });
-    expect(await sendTopicTimingsBatch(batch)).toEqual({ deferMs: 8000, local: false });
+    expect(await sendTopicTimingsBatch(batch)).toBe("drop");
     invokeMock.mockResolvedValueOnce({
       ok: false, status: 403, isChallenge: true, isRateLimited: false, isUnauthenticated: false,
       localCooldown: false,
     });
-    expect(await sendTopicTimingsBatch(batch)).toEqual({ deferMs: 90_000, local: true });
+    expect(await sendTopicTimingsBatch(batch)).toBe("drop");
     invokeMock.mockResolvedValueOnce({
       ok: false, status: 403, isChallenge: false, isRateLimited: false, isUnauthenticated: false,
       localCooldown: false,
     });
-    expect(await sendTopicTimingsBatch(batch)).toBe("retryable");
+    expect(await sendTopicTimingsBatch(batch)).toBe("drop");
     invokeMock.mockResolvedValueOnce({
       ok: false, status: 403, isChallenge: false, isRateLimited: false, isUnauthenticated: true,
       localCooldown: false,
@@ -2290,18 +2290,14 @@ describe("Composer Link Picker default tab (引用社区帖子 default + recents
       ctrl.tick(now);
       expect(ctrl.getCurrentTimingsSnapshot()[2]).toBe(2_000);
 
-      // Switch to bob: must consolidate & persist alice's active dwell on floor #2, clear reportedReadPosts,
-      // and restore bob's 3 batches with a SINGLE localStorage.setItem write for bob!
+      // Switch to bob: must reset in-memory timings cleanly without writing or restoring from localStorage
       setItemCalls = 0;
       const restored = ctrl.setAccountScope("bob");
-      expect(restored).toBe(3);
-      expect(ctrl.getPendingQueueLength()).toBe(3);
-      // 1 write for alice's consolidated queue + 1 write for bob's restored queue = 2 total (NOT 1 + 3 = 4)
-      expect(setItemCalls).toBe(2);
-      const savedAlice = JSON.parse(store.get("lindo_pending_timings_v1:alice") || "{}");
-      expect(savedAlice.batches).toHaveLength(1);
-      expect(savedAlice.batches[0].topicId).toBe(900);
-      expect(savedAlice.batches[0].timings["2"]).toBe(2_000);
+      expect(restored).toBe(0);
+      expect(ctrl.getPendingQueueLength()).toBe(0);
+      expect(setItemCalls).toBe(0);
+      expect(store.has("lindo_pending_timings_v1:alice")).toBe(false);
+      expect(store.has("lindo_pending_timings_v1:bob")).toBe(false);
 
       // Because reportedReadPosts was cleared on account switch, bob reading topic 900 floor #1 still triggers 1s rush!
       ctrl.onTopicEntered(900, [1], 0, now);
@@ -2312,7 +2308,7 @@ describe("Composer Link Picker default tab (引用社区帖子 default + recents
       await flushPromises();
       expect(sent.length).toBeGreaterThan(beforeBobRush);
 
-      // clearPersistedAccount("bob") must detach accountOwnerKey so a late onTopicExited cannot resurrect storage!
+      // clearPersistedAccount("bob") detaches accountOwnerKey and never writes to storage
       ctrl.clearPersistedAccount("bob");
       expect(store.has("lindo_pending_timings_v1:bob")).toBe(false);
       expect(ctrl.getAccountScope()).toBeNull();

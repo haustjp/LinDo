@@ -439,13 +439,6 @@ internal class AndroidLindoWebViewHost(
                     ScreenTrackEngine.clearSendBlock()
                 }
             }
-            "lindo://reading-sync-recovered" -> {
-                NetworkPolicyEngine.syncReadingSyncVerifyFromCore(false)
-                NetworkPolicyEngine.resetReadingSyncChallengeState(clearDismiss = false)
-                LinuxDoRepository.clearBackgroundChallengeCooldown(force = false)
-                LinuxDoRepository.clearReadingTimingsBackoff()
-                ScreenTrackEngine.clearSendBlock()
-            }
             "lindo://message-bus-recovered" -> {
                 do_.linux.lindo.core.network.discourseMessageBus.onVerifiedOrRecovered()
             }
@@ -903,9 +896,7 @@ internal class AndroidLindoWebViewHost(
                 .orEmpty()
             val isOriginChallenge404 = httpStatus == 404 && (
                 lowerPath == "/challenge" ||
-                    lowerPath == "/challenge/" ||
-                    lowerPath == "/__lindo_silent_challenge__" ||
-                    lowerPath == "/__lindo_silent_challenge__/"
+                    lowerPath == "/challenge/"
                 )
             origin404 = isOriginChallenge404
             if (isOriginChallenge404) {
@@ -1188,9 +1179,7 @@ $script
                                     livePath == "/session/otp" ||
                                     livePath.startsWith("/session/otp/")
                                 val isActiveChallenge = livePath == "/challenge" ||
-                                    livePath.startsWith("/challenge/") ||
-                                    livePath == "/__lindo_silent_challenge__" ||
-                                    livePath.startsWith("/__lindo_silent_challenge__/")
+                                    livePath.startsWith("/challenge/")
                                 if (wv != null && explicitParkHidden && liveUrl.endsWith("/__lindo_bridge__", ignoreCase = true)) {
                                     // 0-RTT post-verify fast path: `/challenge` 404 was already neutralized
                                     // and renamed via `history.replaceState(null, '', '/__lindo_bridge__')`.

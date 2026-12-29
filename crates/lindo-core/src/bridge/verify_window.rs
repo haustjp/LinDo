@@ -629,7 +629,6 @@ impl BridgeEngine {
             !rt.verifying
                 && !rt.login_window_open
                 && !rt.bridge_evicted_idle
-                && !rt.silent_reading_sync_active
         };
 
         loop {
@@ -769,7 +768,7 @@ impl BridgeEngine {
                 "isolated": true,
                 "script": format!(r#"(() => {{
                     if (location.origin !== 'https://linux.do' || document.readyState === 'loading') return false;
-                    if (/^\/(?:challenge|__lindo_silent_challenge__|login|session\/otp)(?:\/|$)/i.test(location.pathname || '')) return false;
+                    if (/^\/(?:challenge|login|session\/otp)(?:\/|$)/i.test(location.pathname || '')) return false;
                     if (!{allow_syn} && location.pathname === '/__lindo_bridge__') return false;
                     const page = ({FORUM_DOCUMENT})(document);
                     return !page.challenge && !!(page.forum || page.csrf || document.querySelector({ready_sel}));

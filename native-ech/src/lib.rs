@@ -547,14 +547,6 @@ pub fn set_third_party_proxy_spec(spec: proxy::SystemProxySpec) {
     proxy::set_third_party_proxy_spec(spec);
 }
 
-pub fn arm_silent_challenge_strip(old_clearances: Vec<String>) {
-    proxy::arm_silent_challenge_strip(old_clearances);
-}
-
-pub fn disarm_silent_challenge_strip() {
-    proxy::disarm_silent_challenge_strip();
-}
-
 pub fn probe_network_environment_blocking(
     opts: net_probe::NetProbeOptions,
 ) -> Result<net_probe::NetProbeReport, String> {

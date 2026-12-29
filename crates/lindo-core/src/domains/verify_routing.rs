@@ -22,7 +22,6 @@ pub fn is_challenge_route_url(raw_url: &str) -> bool {
     }
     let path = parsed.path().trim_end_matches('/');
     path.eq_ignore_ascii_case("/challenge")
-        || path.eq_ignore_ascii_case("/__lindo_silent_challenge__")
 }
 
 pub fn is_forum_root_url(raw_url: &str) -> bool {

@@ -611,31 +611,6 @@ pub fn reset_reading_sync_for_session_change(scope_hint: Option<&str>, clear_dis
     st.timing_backoff.reset();
 }
 
-/// Resets `timing_backoff` and pending silent-refresh flags across canonical and registered
-/// host scopes (Android / HarmonyOS / Desktop) after a silent `/challenge` renewal succeeds,
-/// leaving `consecutive_timings_hard_challenges` to be cleared by the real `POST /topics/timings` 2xx.
-pub fn reset_all_reading_sync_on_silent_recovery() {
-    {
-        let st_arc = canonical_screentrack();
-        let mut st = st_arc.lock().unwrap();
-        st.pending_silent_refresh = false;
-        st.silent_refresh_preempt_count = 0;
-        st.silent_refresh_retry_not_before_ms = 0;
-        st.reading_sync_verify_needed = false;
-        st.timing_backoff.reset();
-    }
-    let scopes: Vec<Arc<ScopeEngines>> = registry().scopes.lock().unwrap().values().cloned().collect();
-    for scope in scopes {
-        let st_arc = Arc::clone(&scope.net.lock().unwrap().screentrack);
-        let mut st = st_arc.lock().unwrap();
-        st.pending_silent_refresh = false;
-        st.silent_refresh_preempt_count = 0;
-        st.silent_refresh_retry_not_before_ms = 0;
-        st.reading_sync_verify_needed = false;
-        st.timing_backoff.reset();
-    }
-}
-
 pub(super) fn arg_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str)
 }

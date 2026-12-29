@@ -11,6 +11,7 @@ const MB_CLIENT_ID_CHARS: string = '0123456789abcdefghijklmnopqrstuvwxyz';
 const MB_MIN_GAP_MS: number = 1500;
 const MB_INITIAL_DELAY_MS: number = 4500;
 const MB_POLL_RPC_TIMEOUT_MS: number = 36000;
+const MB_USER_PRESENCE_IDLE_MS: number = 60000;
 
 function generateHarmonyMessageBusClientId(): string {
   let out: string = '';
@@ -48,6 +49,7 @@ export class HarmonyMessageBusClient {
   private readonly clientId: string = generateHarmonyMessageBusClientId();
   private userId: number = 0;
   private foreground: boolean = true;
+  private lastUserActivityAtMs: number = Date.now();
   private running: boolean = false;
   private inFlight: boolean = false;
   private endpointUnsupported: boolean = false;
@@ -71,9 +73,22 @@ export class HarmonyMessageBusClient {
     this.callbacks = callbacks;
   }
 
+  markUserActivity(nowMs: number = Date.now()): void {
+    if (this.foreground) {
+      this.lastUserActivityAtMs = nowMs;
+    }
+  }
+
+  private isUserPresent(nowMs: number = Date.now()): boolean {
+    return this.foreground && (nowMs - this.lastUserActivityAtMs) < MB_USER_PRESENCE_IDLE_MS;
+  }
+
   syncAccount(userId: number, foreground: boolean): void {
     const cleanUid: number = userId > 0 ? Math.floor(userId) : 0;
     this.foreground = foreground;
+    if (foreground) {
+      this.lastUserActivityAtMs = Date.now();
+    }
     if (cleanUid <= 0) {
       this.resetForSession();
       return;
@@ -134,6 +149,7 @@ export class HarmonyMessageBusClient {
       this.pauseLoop();
       return;
     }
+    this.lastUserActivityAtMs = Date.now();
     if (this.userId > 0 && !this.endpointUnsupported && !this.suspended) {
       this.ensureRunning(1500);
     }
@@ -228,7 +244,7 @@ export class HarmonyMessageBusClient {
     const params: Record<string, Object> = {};
     params['clientId'] = this.clientId;
     params['channels'] = channelsObj;
-    params['foreground'] = this.foreground;
+    params['foreground'] = this.isUserPresent();
     const rpcArgs: Record<string, Object> = {};
     rpcArgs['op'] = 'poll_message_bus';
     rpcArgs['params'] = params;

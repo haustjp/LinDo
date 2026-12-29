@@ -68,10 +68,10 @@ pub(crate) const DESKTOP_VERIFY_PAGE_PROBE_JS: &str = r#"(function inspectDeskto
         }
         return { challenge: true, guest, hasPreload, reason: 'widget' };
     }
-    if (location.pathname === '/challenge' || location.pathname === '/__lindo_silent_challenge__') {
+    if (location.pathname === '/challenge') {
         const navigation = performance.getEntriesByType('navigation')[0];
         const navPath = navigation?.name ? new URL(navigation.name).pathname : '';
-        if (navigation?.responseStatus === 404 && (navPath === '/challenge' || navPath === '/__lindo_silent_challenge__'))
+        if (navigation?.responseStatus === 404 && navPath === '/challenge')
             return { origin404: true };
     }
     return { forum: Boolean(hasPreload || renderedForum), guest, hasPreload };
@@ -113,7 +113,7 @@ pub(crate) const NEUTRALIZE_HIDDEN_BRIDGE_DOCUMENT_JS: &str = r#"try {
     const __isProtectedBridgeDoc = () => {
         if (location.origin !== 'https://linux.do' || location.hostname !== 'linux.do') return true;
         const __p = (location.pathname || '').toLowerCase();
-        if (/^\/(?:challenge|__lindo_silent_challenge__|login|session\/otp)(?:\/|$)/.test(__p)) return true;
+        if (/^\/(?:challenge|login|session\/otp)(?:\/|$)/.test(__p)) return true;
         if (document.querySelector('#challenge-running, #challenge-stage, #challenge-form, .cf-turnstile, iframe[src^="https://challenges.cloudflare.com/"]')) return true;
         if (/^(Just a moment|请稍候|Attention Required!?|Security Check)(?:\.{3}|…|\s*\|\s*Cloudflare)?$/i.test((document.title || '').trim())) return true;
         return false;
@@ -321,12 +321,19 @@ pub(crate) const DESKTOP_HTTP_BRIDGE_TEMPLATE_JS: &str = r#"(() => new Promise((
                 window.__lindoCsrfPromise = (async () => {
                     const sig = makeScopedSignal(csrfTimeoutMs);
                     try {
+                        const isBgReq = Object.keys(c.headers || {}).some((k) => k.toLowerCase() === 'discourse-background');
+                        const csrfHeaders = { 'Accept': 'application/json, text/javascript, */*; q=0.01', 'X-Requested-With': 'XMLHttpRequest' };
+                        if (isBgReq) {
+                            csrfHeaders['Discourse-Background'] = 'true';
+                        } else {
+                            csrfHeaders['Discourse-Present'] = 'true';
+                        }
                         const cr = await fetch('/session/csrf.json', {
                             credentials: 'include',
                             cache: 'no-store',
                             referrer: reqReferrer,
                             referrerPolicy: 'strict-origin-when-cross-origin',
-                            headers: { 'Accept': 'application/json, text/javascript, */*; q=0.01', 'X-Requested-With': 'XMLHttpRequest', 'Discourse-Present': 'true' },
+                            headers: csrfHeaders,
                             signal: sig.ctrl.signal
                         });
                         phase = 'csrf_body';

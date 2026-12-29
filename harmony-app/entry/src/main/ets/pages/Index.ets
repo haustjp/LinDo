@@ -542,12 +542,7 @@ struct Index {
         this.verifyAttentionNeeded = needed;
       },
       onReadingSyncVerifyChanged: (_needed: boolean) => {
-        // Product decision: retire user-facing "阅读计数受阻" nagging UI; Connect timings queue & recover silently.
-      },
-      onReadingSyncRecovered: () => {
-        ArkWebApiBridge.shared().clearBackgroundChallengeCooldown(false);
-        this.bumpMediaRecoveryEpoch();
-        TopicTimingsQueue.resumeAfterSilentRecovery();
+        // Retired non-blocking UI hint.
       },
       onMessageBusRecovered: () => {
         HarmonyMessageBusClient.shared().onVerifiedOrRecovered();
@@ -4954,7 +4949,6 @@ struct Index {
       this.postVerifyAuxWakeTimerId = -1;
       if (wakeVerifySessionSeq === this.accountSessionSeq) {
         HarmonyMessageBusClient.shared().onVerifiedOrRecovered();
-        TopicTimingsQueue.resumeAfterSilentRecovery();
       }
     }, 800);
     if (isSilent) {
