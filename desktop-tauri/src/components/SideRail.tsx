@@ -209,7 +209,7 @@ export const SideRail: React.FC<SideRailProps> = ({
         type="button"
         title={
           tab === "HOME"
-            ? "首页（双击回到顶部并刷新）"
+            ? "首页（双击回到顶部并刷新，右键切换/新增账号）"
             : tab === "SEARCH"
               ? isMacos
                 ? "搜索 (⌘K)"

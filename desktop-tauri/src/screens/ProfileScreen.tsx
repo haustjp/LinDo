@@ -142,6 +142,28 @@ export function resolveConnectQuickChipLabel(trustLevel?: number | null): string
   return "Connect";
 }
 
+interface ProfileMyStats {
+  daysVisited: number;
+  postsReadCount: number;
+  likesReceived: number;
+  postCount: number;
+}
+
+const MY_STATS_CACHE_TTL_MS = 5 * 60 * 1000;
+const myStatsCache = new Map<string, { stats: ProfileMyStats; fetchedAt: number }>();
+
+function readCachedMyStats(username?: string | null): ProfileMyStats | null {
+  const key = username?.trim().toLowerCase();
+  if (!key) return null;
+  const hit = myStatsCache.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.fetchedAt >= MY_STATS_CACHE_TTL_MS) {
+    myStatsCache.delete(key);
+    return null;
+  }
+  return hit.stats;
+}
+
 export const ProfileSettingsView: React.FC<{
   isAuthorized: boolean;
   isDark: boolean;
@@ -342,28 +364,34 @@ export const ProfileSettingsView: React.FC<{
   const [cacheClearedNotice, setCacheClearedNotice] = useState<string | null>(null);
   const [showArchiveConfirm, setShowArchiveConfirm] = useState(false);
 
-  // 「我的」页数据条：访问天数 / 已读帖子 / 获赞 / 发帖数，来自公开资料 summary。
-  const [myStats, setMyStats] = useState<{
-    daysVisited: number;
-    postsReadCount: number;
-    likesReceived: number;
-    postCount: number;
-  } | null>(null);
+  // 「我的」页数据条：访问天数 / 已读帖子 / 获赞 / 发帖数，来自公开资料 summary（5 分钟内存缓存）。
+  const [myStats, setMyStats] = useState<ProfileMyStats | null>(() =>
+    isAuthorized ? readCachedMyStats(currentUser?.username) : null
+  );
   useEffect(() => {
-    if (!isAuthorized || !currentUser?.username) {
+    const username = currentUser?.username?.trim();
+    if (!isAuthorized || !username) {
       setMyStats(null);
       return;
     }
+    const cached = readCachedMyStats(username);
+    if (cached) {
+      setMyStats(cached);
+      return;
+    }
     let cancelled = false;
-    fetchPublicUserProfile(currentUser.username)
+    fetchPublicUserProfile(username)
       .then((profile) => {
         if (cancelled) return;
-        setMyStats({
+        const stats: ProfileMyStats = {
           daysVisited: profile.daysVisited,
           postsReadCount: profile.postsReadCount,
           likesReceived: profile.likesReceived,
           postCount: profile.postCount,
-        });
+        };
+        if (myStatsCache.size >= 20) myStatsCache.clear();
+        myStatsCache.set(username.toLowerCase(), { stats, fetchedAt: Date.now() });
+        setMyStats(stats);
       })
       .catch(() => {
         if (!cancelled) setMyStats(null);

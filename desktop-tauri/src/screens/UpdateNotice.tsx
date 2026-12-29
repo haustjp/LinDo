@@ -324,8 +324,9 @@ export const DesktopUpdateModal: React.FC<{
   );
 };
 
+import { openInAppForumPanel } from "../lib/bootstrap";
+import { getApiDarkTheme } from "../lib/session/desktopSessionContext";
 import {
-  openExternalLinkWithChoice,
   normalizeInAppBrowserInputUrl,
   type ExternalLinkOpenChoice,
 } from "../lib/externalLinks";
@@ -515,7 +516,7 @@ export const InAppBrowserLauncherModal: React.FC<{
     setErrorMsg(null);
     setOpening(true);
     try {
-      await openExternalLinkWithChoice(res.url, "inApp");
+      await openInAppForumPanel(res.url, getApiDarkTheme(), { allowExternal: true });
       onClose();
     } catch (err: any) {
       setErrorMsg(String(err?.message || err || "无法打开链接"));

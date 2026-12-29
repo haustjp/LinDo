@@ -44,6 +44,37 @@ pub fn is_browser_navigation_allowed(url: &url::Url, allow_external: bool) -> bo
     }
 }
 
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
+pub struct WindowHostSlot(std::sync::Mutex<String>);
+
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
+impl WindowHostSlot {
+    pub const fn new() -> Self {
+        Self(std::sync::Mutex::new(String::new()))
+    }
+
+    pub fn remember(&self, url: &url::Url) {
+        if let Some(host) = url.host_str() {
+            if let Ok(mut current) = self.0.lock() {
+                *current = host.to_ascii_lowercase();
+            }
+        }
+    }
+
+    pub fn current(&self) -> String {
+        self.0.lock().map(|h| h.clone()).unwrap_or_default()
+    }
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
+pub fn format_browser_title_with_host(host: &str, title: &str) -> String {
+    if host.is_empty() || title == host || title.starts_with(&format!("{host} ")) {
+        title.to_string()
+    } else {
+        format!("{host} — {title}")
+    }
+}
+
 /// Only the forum's host and domain cookies belong to this migration. Subdomains
 /// retain their own sessions and their own clearance.
 pub fn is_forum_clearance(name: &str, domain: &str) -> bool {
@@ -800,5 +831,22 @@ mod tests {
         assert!(!is_browser_navigation_allowed(&connect_http, true));
         assert!(!is_browser_navigation_allowed(&file_url, true));
         assert!(!is_browser_navigation_allowed(&custom_scheme, true));
+    }
+
+    #[test]
+    fn window_host_slot_and_title_prefix_work_consistently() {
+        let slot = WindowHostSlot::new();
+        assert_eq!(slot.current(), "");
+        let u: url::Url = "https://GitHub.com/login".parse().unwrap();
+        slot.remember(&u);
+        assert_eq!(slot.current(), "github.com");
+        assert_eq!(
+            format_browser_title_with_host(&slot.current(), "Sign in"),
+            "github.com — Sign in"
+        );
+        assert_eq!(
+            format_browser_title_with_host(&slot.current(), "github.com"),
+            "github.com"
+        );
     }
 }

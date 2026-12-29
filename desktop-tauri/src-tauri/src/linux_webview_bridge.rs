@@ -17,44 +17,17 @@ const BROWSER_WINDOW_LABEL: &str = "lindo-forum-browser";
 
 /// 当前内置浏览器窗口的真实域名。窗口标题始终带域名前缀，
 /// 防止外站用伪造页面标题冒充 LINUX DO 授权页。
-static BROWSER_CURRENT_HOST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-static BRIDGE_CURRENT_HOST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+static BROWSER_CURRENT_HOST: crate::platform_bridge::WindowHostSlot =
+    crate::platform_bridge::WindowHostSlot::new();
+static BRIDGE_CURRENT_HOST: crate::platform_bridge::WindowHostSlot =
+    crate::platform_bridge::WindowHostSlot::new();
 static BROWSER_ALLOW_EXTERNAL: AtomicBool = AtomicBool::new(false);
 
-fn remember_browser_host(url: &Url) {
-    if let Some(host) = url.host_str() {
-        if let Ok(mut current) = BROWSER_CURRENT_HOST.lock() {
-            *current = host.to_ascii_lowercase();
-        }
-    }
-}
-
-fn remember_bridge_host(url: &Url) {
-    if let Some(host) = url.host_str() {
-        if let Ok(mut current) = BRIDGE_CURRENT_HOST.lock() {
-            *current = host.to_ascii_lowercase();
-        }
-    }
-}
-
 fn current_window_host(window_label: &str) -> String {
-    let lock = if window_label == BROWSER_WINDOW_LABEL {
-        &BROWSER_CURRENT_HOST
+    if window_label == BROWSER_WINDOW_LABEL {
+        BROWSER_CURRENT_HOST.current()
     } else {
-        &BRIDGE_CURRENT_HOST
-    };
-    lock.lock().map(|h| h.clone()).unwrap_or_default()
-}
-
-fn browser_title_with_host(title: &str) -> String {
-    let host = BROWSER_CURRENT_HOST
-        .lock()
-        .map(|h| h.clone())
-        .unwrap_or_default();
-    if host.is_empty() || title == host || title.starts_with(&format!("{host} ")) {
-        title.to_string()
-    } else {
-        format!("{host} — {title}")
+        BRIDGE_CURRENT_HOST.current()
     }
 }
 
@@ -611,9 +584,9 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
             if !crate::platform_bridge::is_browser_navigation_allowed(nav_url, allow_ext) {
                 return false;
             }
-            remember_browser_host(nav_url);
+            BROWSER_CURRENT_HOST.remember(nav_url);
         } else if window_label == BRIDGE_WINDOW_LABEL && matches!(nav_url.scheme(), "https" | "http") {
-            remember_bridge_host(nav_url);
+            BRIDGE_CURRENT_HOST.remember(nav_url);
         }
         if window_label == BRIDGE_WINDOW_LABEL
             && crate::platform_bridge::is_cloudflare_challenge_nav_url(nav_url)
@@ -686,7 +659,7 @@ fn open_or_reuse_browser_window(
         (1120.0, 780.0, 720.0, 520.0)
     };
     let initial_title = target_url.host_str().unwrap_or("linux.do").to_string();
-    remember_browser_host(&target_url);
+    BROWSER_CURRENT_HOST.remember(&target_url);
     let mode_pref = app
         .try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>()
         .map(|e| e.state.lock().unwrap().preferences.ech_routing_mode.clone())
@@ -725,7 +698,8 @@ fn open_or_reuse_browser_window(
     .on_document_title_changed(|window, title| {
         let clean = title.trim();
         if !clean.is_empty() {
-            let _ = window.set_title(&browser_title_with_host(clean));
+            let host = BROWSER_CURRENT_HOST.current();
+            let _ = window.set_title(&crate::platform_bridge::format_browser_title_with_host(&host, clean));
         }
     })
     .on_new_window(move |url, _features| {
