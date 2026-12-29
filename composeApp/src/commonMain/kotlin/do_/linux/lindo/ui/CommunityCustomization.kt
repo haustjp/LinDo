@@ -540,7 +540,8 @@ internal fun NavigationInteractionSettingsSection() {
     SettingsToggleRow(
         icon = LinDoIcons.Globe,
         title = "内置浏览器打开外链",
-        checked = prefs.openExternalLinksInAppTab
+        checked = prefs.openExternalLinksInAppTab,
+        info = "开启后点击站外网页将在应用内置浏览器中打开，可复用 Linux.do 登录态（便于公益站/福利站授权）；关闭后直接调用系统默认浏览器。"
     ) {
         CommunityCustomization.update(prefs.copy(openExternalLinksInAppTab = it))
     }

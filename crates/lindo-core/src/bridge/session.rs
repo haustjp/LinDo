@@ -2051,9 +2051,29 @@ impl BridgeEngine {
         self.verify_internal(app, SiteWindow::ImportedAccount(&cookie_str), is_dark, false, None).await
     }
 
+    pub fn prepare_in_app_browser_url(raw: &str) -> Result<String, String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+            return Err("无效的网页链接".to_string());
+        }
+        let parsed = url::Url::parse(trimmed).map_err(|_| "无效的网页链接".to_string())?;
+        if !matches!(parsed.scheme(), "https" | "http") || parsed.host_str().is_none() {
+            return Err("仅允许在内置浏览器打开 http/https 链接".to_string());
+        }
+        if matches!(
+            parsed.host_str().map(|h| h.to_ascii_lowercase()).as_deref(),
+            Some("www.linux.do")
+        ) && parsed.scheme() == "https"
+        {
+            Ok(Self::canonicalize_forum_url(trimmed).into_owned())
+        } else {
+            Ok(trimmed.to_string())
+        }
+    }
+
     pub async fn open_forum_web_panel(&self, url: &str, is_dark: bool, compact: bool) -> Result<(), String> {
         let _active_browser_op = self.enter_active_bridge_op();
-        let canonical = Self::canonicalize_forum_url(url.trim());
+        let target_url = Self::prepare_in_app_browser_url(url)?;
         let generation = self.session_generation.load(Ordering::Acquire);
         let initialized = self.inner.lock().unwrap().initialized;
         if !initialized {
@@ -2065,7 +2085,7 @@ impl BridgeEngine {
         if generation != self.session_generation.load(Ordering::Acquire) {
             return Err("账号已变更，请重新打开网页".into());
         }
-        native_call("openBrowser", json!({ "url": canonical.as_ref(), "dark": is_dark, "compact": compact }), 10).await?;
+        native_call("openBrowser", json!({ "url": target_url, "dark": is_dark, "compact": compact }), 10).await?;
         Ok(())
     }
 

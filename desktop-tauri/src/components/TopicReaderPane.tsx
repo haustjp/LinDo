@@ -150,6 +150,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   onSelectCategory,
   onSelectTag,
   onOpenInAppUrl,
+  openExternalLinksInAppWindow = false,
   onPmArchiveChanged,
   onRequestGuestLogin,
   onTriggerVerify,
@@ -1513,7 +1514,11 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           return;
         }
         if (assessment.tier === "TRUSTED") {
-          openUrl(assessment.normalizedUrl);
+          if (openExternalLinksInAppWindow && openInAppUrl && /^https?:\/\//i.test(assessment.normalizedUrl)) {
+            openInAppUrl(assessment.normalizedUrl, { forceInApp: true });
+          } else {
+            openUrl(assessment.normalizedUrl);
+          }
           return;
         }
         setPendingExternalLink(assessment);
@@ -2957,12 +2962,16 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         return;
       }
       if (assessment.tier === "TRUSTED") {
-        openUrl(assessment.normalizedUrl);
+        if (openExternalLinksInAppWindow && openInAppUrl && /^https?:\/\//i.test(assessment.normalizedUrl)) {
+          openInAppUrl(assessment.normalizedUrl, { forceInApp: true });
+        } else {
+          openUrl(assessment.normalizedUrl);
+        }
         return;
       }
       setPendingExternalLink(assessment);
     },
-    [summary?.id]
+    [summary?.id, openExternalLinksInAppWindow]
   );
 
   const handleToggleFlatParentPreview = useCallback(
@@ -7879,7 +7888,20 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           const modal = (
             <ExternalLinkSafetyModal
               assessment={pendingExternalLink}
+              preferInApp={openExternalLinksInAppWindow}
               onCancel={() => setPendingExternalLink(null)}
+              onConfirmInApp={
+                onOpenInAppUrl
+                  ? (rememberHost) => {
+                      const target = pendingExternalLink;
+                      setPendingExternalLink(null);
+                      if (rememberHost && target.canRememberHost && target.hostname) {
+                        rememberTrustedExternalHost(target.hostname);
+                      }
+                      onOpenInAppUrl(target.normalizedUrl, { forceInApp: true });
+                    }
+                  : undefined
+              }
               onConfirm={(rememberHost) => {
                 const target = pendingExternalLink;
                 setPendingExternalLink(null);

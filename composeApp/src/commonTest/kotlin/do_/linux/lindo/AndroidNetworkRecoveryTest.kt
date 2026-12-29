@@ -284,6 +284,11 @@ class AndroidNetworkRecoveryTest {
         assertFalse(AndroidVerificationEnginePolicy.shouldAllowModalNavigation(true, "http", "http://linux.do/"))
         assertFalse(AndroidVerificationEnginePolicy.shouldAllowModalNavigation(true, "intent", "intent://scan/#Intent;end"))
         assertFalse(AndroidVerificationEnginePolicy.shouldAllowModalNavigation(true, "discourse", "discourse://auth_redirect"))
+        // Browse mode may explicitly opt into http:// while still rejecting javascript:/file:/intent:.
+        assertTrue(AndroidVerificationEnginePolicy.shouldAllowModalNavigation(true, "http", "http://example.com/oauth", allowHttp = true))
+        assertFalse(AndroidVerificationEnginePolicy.shouldAllowModalNavigation(true, "javascript", "javascript:alert(1)", allowHttp = true))
+        assertFalse(AndroidVerificationEnginePolicy.shouldAllowModalNavigation(true, "file", "file:///etc/passwd", allowHttp = true))
+        assertFalse(AndroidVerificationEnginePolicy.shouldAllowModalNavigation(true, "intent", "intent://scan/#Intent;end", allowHttp = true))
     }
 
     @Test fun explicitVerifyPageUrlPreservesTopicAndIgnoresGenericRoot() {

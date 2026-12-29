@@ -3825,6 +3825,77 @@ async fn test_silent_challenge_sentinel_rewrites_path_and_strips_only_cf_clearan
         );
     }
 
+    // 1b. Armed single-shot strip & continuation protection (prevents 12s infinite challenge loop):
+    // - Request 1 (`GET /__lindo_silent_challenge__` with stale `old_cf`) strips `old_cf` once.
+    // - Challenge continuation (`POST /__lindo_silent_challenge__` or `?__cf_chl_...`) rewrites path
+    //   to `/challenge` WITHOUT stripping `cf_clearance`.
+    // - Post-challenge reload (`GET /__lindo_silent_challenge__` carrying freshly minted `fresh_cf`)
+    //   rewrites path to `/challenge` AND PRESERVES `fresh_cf`!
+    proxy::arm_silent_challenge_strip(vec!["stale_wifi_cf".to_string()]);
+    let mut armed_initial = http::Request::builder()
+        .uri("/__lindo_silent_challenge__")
+        .header(http::header::COOKIE, "_t=t1; cf_clearance=stale_wifi_cf")
+        .body(())
+        .unwrap();
+    assert!(proxy::rewrite_silent_challenge_request("linux.do", &mut armed_initial));
+    assert_eq!(armed_initial.uri().to_string(), "/challenge");
+    assert_eq!(
+        armed_initial.headers().get(http::header::COOKIE).unwrap().to_str().unwrap(),
+        "_t=t1"
+    );
+
+    let mut post_continuation = http::Request::builder()
+        .method(http::Method::POST)
+        .uri("/__lindo_silent_challenge__?__cf_chl_f_tk=abc123")
+        .header(http::header::COOKIE, "_t=t1; cf_clearance=fresh_5g_cf")
+        .body(())
+        .unwrap();
+    assert!(proxy::rewrite_silent_challenge_request("linux.do", &mut post_continuation));
+    assert_eq!(post_continuation.uri().to_string(), "/challenge?__cf_chl_f_tk=abc123");
+    assert_eq!(
+        post_continuation.headers().get(http::header::COOKIE).unwrap().to_str().unwrap(),
+        "_t=t1; cf_clearance=fresh_5g_cf"
+    );
+
+    let mut reload_with_fresh = http::Request::builder()
+        .uri("/__lindo_silent_challenge__")
+        .header(http::header::COOKIE, "_t=t1; cf_clearance=fresh_5g_cf")
+        .body(())
+        .unwrap();
+    assert!(proxy::rewrite_silent_challenge_request("linux.do", &mut reload_with_fresh));
+    assert_eq!(reload_with_fresh.uri().to_string(), "/challenge");
+    assert_eq!(
+        reload_with_fresh.headers().get(http::header::COOKIE).unwrap().to_str().unwrap(),
+        "_t=t1; cf_clearance=fresh_5g_cf",
+        "Newly minted cf_clearance MUST NEVER be stripped on post-challenge reload"
+    );
+
+    // Even if freshly re-armed with `stale_wifi_cf`, a fresh ticket NOT in the armed set is never stripped,
+    // and GET with `__cf_chl_tk=` query token is never stripped.
+    proxy::arm_silent_challenge_strip(vec!["stale_wifi_cf".to_string()]);
+    let mut query_chl_get = http::Request::builder()
+        .uri("/__lindo_silent_challenge__?__cf_chl_tk=tok999")
+        .header(http::header::COOKIE, "_t=t1; cf_clearance=stale_wifi_cf")
+        .body(())
+        .unwrap();
+    assert!(proxy::rewrite_silent_challenge_request("linux.do", &mut query_chl_get));
+    assert_eq!(query_chl_get.uri().to_string(), "/challenge?__cf_chl_tk=tok999");
+    assert_eq!(
+        query_chl_get.headers().get(http::header::COOKIE).unwrap().to_str().unwrap(),
+        "_t=t1; cf_clearance=stale_wifi_cf"
+    );
+    let mut already_fresh = http::Request::builder()
+        .uri("/__lindo_silent_challenge__")
+        .header(http::header::COOKIE, "_t=t1; cf_clearance=brand_new_cf")
+        .body(())
+        .unwrap();
+    assert!(proxy::rewrite_silent_challenge_request("linux.do", &mut already_fresh));
+    assert_eq!(
+        already_fresh.headers().get(http::header::COOKIE).unwrap().to_str().unwrap(),
+        "_t=t1; cf_clearance=brand_new_cf"
+    );
+    proxy::disarm_silent_challenge_strip();
+
     // 2. End-to-end local MITM gateway -> ECH H2 upstream verification:
     // Request 1 (`/__lindo_silent_challenge__?renew=1`) arrives upstream as `/challenge?renew=1` WITHOUT `cf_clearance`,
     // while Request 2 (`/latest.json`) on the very same session preserves `cf_clearance=live_cf`!

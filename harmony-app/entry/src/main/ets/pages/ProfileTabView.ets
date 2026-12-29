@@ -2476,7 +2476,7 @@ export struct ProfileTabView {
     SettingsToggleRow({
       iconName: 'ExternalLink',
       title: '内置浏览器打开外链',
-      info: '开启后点击站外链接优先使用应用内安全浏览器打开，关闭则直接交由系统浏览器。',
+      info: '开启后点击站外网页将在应用内置浏览器中打开，可复用 Linux.do 登录态（便于公益站/福利站授权）；关闭后直接调用系统默认浏览器。',
       checked: this.openExternalLinksInAppTab,
       palette: this.palette,
       onChange: (val: boolean) => {

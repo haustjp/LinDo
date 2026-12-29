@@ -246,8 +246,8 @@ class ForumChallengeIsolationTest {
         assertEquals(41, first.topicId)
         assertEquals(2000, first.timingsMs[1])
         queue.onBatchSendResult(first, 200, now + 3010)
-        assertNull(repo.pollReadingTimings(now + 17_999))
-        assertEquals(42, repo.pollReadingTimings(now + 18_000)?.topicId)
+        assertNull(repo.pollReadingTimings(now + 7_999))
+        assertEquals(42, repo.pollReadingTimings(now + 8_000)?.topicId)
         assertFalse(queue.hasPendingWork())
     }
 

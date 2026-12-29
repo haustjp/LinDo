@@ -1662,6 +1662,15 @@ export const ProfileSettingsView: React.FC<{
               }
             />
             <ToggleSettingRow
+              icon={<LinDoIcons.Globe size={19} />}
+              title="应用内窗口打开站外链接"
+              info="开启后点击外部网页将在 Lindo 内置网页窗口中打开，可直接复用 Linux.do 登录态（便于公益站/福利站授权）；关闭后优先使用系统默认浏览器，外链确认弹窗内仍可随时临时切换。"
+              checked={preferences.openExternalLinksInAppWindow === true}
+              onChange={(openExternalLinksInAppWindow) =>
+                onUpdatePreferences({ ...preferences, openExternalLinksInAppWindow })
+              }
+            />
+            <ToggleSettingRow
               icon={<LinDoIcons.ArrowLeft size={19} />}
               title="鼠标侧键收起列表栏"
               checked={preferences.mouseSideButtonToggleFeed === true}

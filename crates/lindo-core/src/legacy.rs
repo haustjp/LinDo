@@ -272,6 +272,8 @@ pub struct UserPreferences {
     #[serde(default)]
     pub multi_tab_browser_click_mode: bool,
     #[serde(default)]
+    pub open_external_links_in_app_window: bool,
+    #[serde(default)]
     pub pending_feed_new_topics_only: bool,
     #[serde(default = "default_feed_sort")]
     pub default_feed_sort: String,
@@ -552,6 +554,7 @@ impl Default for UserPreferences {
             play_animated_signatures: true,
             mouse_side_button_toggle_feed: false,
             multi_tab_browser_click_mode: false,
+            open_external_links_in_app_window: false,
             pending_feed_new_topics_only: false,
             default_feed_sort: default_feed_sort(),
             enhance_reading: false,

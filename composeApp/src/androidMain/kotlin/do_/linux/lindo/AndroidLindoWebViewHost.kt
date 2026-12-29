@@ -901,7 +901,12 @@ internal class AndroidLindoWebViewHost(
             }.getOrNull()?.lowercase()
                 ?: runCatching { java.net.URI(cleanUrl).path?.lowercase() }.getOrNull()
                 .orEmpty()
-            val isOriginChallenge404 = httpStatus == 404 && (lowerPath == "/challenge" || lowerPath == "/challenge/")
+            val isOriginChallenge404 = httpStatus == 404 && (
+                lowerPath == "/challenge" ||
+                    lowerPath == "/challenge/" ||
+                    lowerPath == "/__lindo_silent_challenge__" ||
+                    lowerPath == "/__lindo_silent_challenge__/"
+                )
             origin404 = isOriginChallenge404
             if (isOriginChallenge404) {
                 interactiveRequired = false

@@ -41,6 +41,7 @@ class RoutingPolicyAndUnreadLedgerTest {
     @Test
     fun t1_customTabsAndExternalBrowserFallbackCoversAllFiveDoDScenarios() {
         val shihuo = "com.hupu.shihuo"
+        val oemBrowser = "com.android.browser"
         val xBrowser = "com.xbrowser.play"
         val chrome = "com.android.chrome"
 
@@ -50,19 +51,29 @@ class RoutingPolicyAndUnreadLedgerTest {
             AndroidExternalBrowserPolicy.resolveCustomTabsPackage(
                 selfPkg = selfPkg,
                 defaultResolved = chrome,
-                candidates = listOf(shihuo, chrome, xBrowser),
-                supportsCustomTabs = { it == chrome }
+                candidates = listOf(shihuo, oemBrowser, chrome, xBrowser),
+                supportsCustomTabs = { it == oemBrowser || it == chrome }
             )
         )
 
-        // ② 默认浏览器（X 浏览器）不支持 Custom Tabs，但本机装有 Chrome 支持 CT -> 返回 Chrome
-        assertEquals(
-            chrome,
+        // ② 默认浏览器（X 浏览器）不支持 Custom Tabs，即使系统自带浏览器和 Chrome 支持 CT，
+        //    也绝不能绕过默认浏览器去拉起系统原生浏览器 -> CT 返回 null，回退到默认 X 浏览器
+        assertNull(
             AndroidExternalBrowserPolicy.resolveCustomTabsPackage(
                 selfPkg = selfPkg,
                 defaultResolved = xBrowser,
-                candidates = listOf(shihuo, xBrowser, chrome),
-                supportsCustomTabs = { it == chrome }
+                candidates = listOf(oemBrowser, shihuo, xBrowser, chrome),
+                supportsCustomTabs = { it == oemBrowser || it == chrome }
+            )
+        )
+        assertEquals(
+            xBrowser,
+            AndroidExternalBrowserPolicy.resolveExternalBrowserPackage(
+                selfPkg = selfPkg,
+                defaultResolved = xBrowser,
+                browserCategoryCandidates = listOf(oemBrowser, xBrowser, chrome),
+                allBrowsableCandidates = listOf(shihuo, oemBrowser, xBrowser, chrome),
+                isLinuxDoTarget = false
             )
         )
 
@@ -86,7 +97,48 @@ class RoutingPolicyAndUnreadLedgerTest {
             )
         )
 
-        // ④ 默认解析为 selfPkg 且 URL 是 linux.do 时防自环 -> 选中真实浏览器排除自身
+        // ④ 未设置默认浏览器（Android 14+ com.android.intentresolver / android / OEM resolver / null）且存在多个浏览器：
+        //    CT 返回 null，外链返回 null 走系统选择器，绝不擅自选中系统原生浏览器
+        for (resolver in listOf(
+            null,
+            "android",
+            "com.android.intentresolver",
+            "com.google.android.intentresolver",
+            "com.miui.resolver",
+            "com.oplus.resolver"
+        )) {
+            assertNull(
+                AndroidExternalBrowserPolicy.resolveCustomTabsPackage(
+                    selfPkg = selfPkg,
+                    defaultResolved = resolver,
+                    candidates = listOf(oemBrowser, chrome, xBrowser),
+                    supportsCustomTabs = { it == oemBrowser || it == chrome }
+                ),
+                "Unset default ($resolver) with multiple browsers must not silently hijack to OEM native browser"
+            )
+            assertNull(
+                AndroidExternalBrowserPolicy.resolveExternalBrowserPackage(
+                    selfPkg = selfPkg,
+                    defaultResolved = resolver,
+                    browserCategoryCandidates = listOf(oemBrowser, xBrowser),
+                    allBrowsableCandidates = listOf(shihuo, oemBrowser, xBrowser),
+                    isLinuxDoTarget = false
+                )
+            )
+        }
+
+        // ⑤ 本机仅安装了 1 个浏览器且支持 CT（无歧义）-> 允许使用该唯一浏览器的 Custom Tabs
+        assertEquals(
+            chrome,
+            AndroidExternalBrowserPolicy.resolveCustomTabsPackage(
+                selfPkg = selfPkg,
+                defaultResolved = null,
+                candidates = listOf(selfPkg, chrome),
+                supportsCustomTabs = { it == chrome }
+            )
+        )
+
+        // ⑥ 默认解析为 selfPkg 或系统选择器且 URL 是 linux.do 时防自环 -> 选中真实浏览器排除自身
         assertEquals(
             xBrowser,
             AndroidExternalBrowserPolicy.resolveExternalBrowserPackage(
@@ -97,24 +149,14 @@ class RoutingPolicyAndUnreadLedgerTest {
                 isLinuxDoTarget = true
             )
         )
-
-        // ⑤ 外链域名非 linux.do 且无明确默认浏览器（null 或系统 ResolverActivity "android"）-> 返回 null 走不带 package 的 ACTION_VIEW
-        assertNull(
+        assertEquals(
+            xBrowser,
             AndroidExternalBrowserPolicy.resolveExternalBrowserPackage(
                 selfPkg = selfPkg,
-                defaultResolved = null,
-                browserCategoryCandidates = listOf(xBrowser),
-                allBrowsableCandidates = listOf(shihuo, xBrowser),
-                isLinuxDoTarget = false
-            )
-        )
-        assertNull(
-            AndroidExternalBrowserPolicy.resolveExternalBrowserPackage(
-                selfPkg = selfPkg,
-                defaultResolved = "android",
-                browserCategoryCandidates = listOf(xBrowser),
-                allBrowsableCandidates = listOf(shihuo, xBrowser),
-                isLinuxDoTarget = false
+                defaultResolved = "com.android.intentresolver",
+                browserCategoryCandidates = listOf(selfPkg, xBrowser),
+                allBrowsableCandidates = listOf(selfPkg, shihuo, xBrowser),
+                isLinuxDoTarget = true
             )
         )
     }
@@ -690,6 +732,45 @@ class RoutingPolicyAndUnreadLedgerTest {
             do_.linux.lindo.core.copy.UiErrorKind.classify(
                 do_.linux.lindo.core.copy.LinDoNetworkCopy.CSRF_OR_CHANNEL_UNAVAILABLE.text,
                 isAuthorized = true
+            )
+        )
+    }
+
+    @Test
+    fun externalUrlInAppWebViewRoutingFollowsPreferenceAndSchemeSafety() {
+        assertTrue(
+            do_.linux.lindo.core.links.AndroidExternalBrowserPolicy.shouldOpenExternalUrlInBuiltInWebView(
+                url = "https://oauth.example.com/login",
+                preferInAppBrowser = true,
+                hasEmbeddedWebView = true
+            )
+        )
+        assertTrue(
+            do_.linux.lindo.core.links.AndroidExternalBrowserPolicy.shouldOpenExternalUrlInBuiltInWebView(
+                url = "http://tool.example.com/status",
+                preferInAppBrowser = true,
+                hasEmbeddedWebView = true
+            )
+        )
+        assertFalse(
+            do_.linux.lindo.core.links.AndroidExternalBrowserPolicy.shouldOpenExternalUrlInBuiltInWebView(
+                url = "https://oauth.example.com/login",
+                preferInAppBrowser = false,
+                hasEmbeddedWebView = true
+            )
+        )
+        assertFalse(
+            do_.linux.lindo.core.links.AndroidExternalBrowserPolicy.shouldOpenExternalUrlInBuiltInWebView(
+                url = "https://oauth.example.com/login",
+                preferInAppBrowser = true,
+                hasEmbeddedWebView = false
+            )
+        )
+        assertFalse(
+            do_.linux.lindo.core.links.AndroidExternalBrowserPolicy.shouldOpenExternalUrlInBuiltInWebView(
+                url = "mailto:admin@example.com",
+                preferInAppBrowser = true,
+                hasEmbeddedWebView = true
             )
         )
     }

@@ -8,7 +8,19 @@ const read = name => fs.readFileSync(root + name + '.ets','utf8')
 const noop = () => {}
 const defaultMocks = new Proxy({}, {get:()=>noop})
 const lib = {
-  SessionStore:{saveSessionCookies:async()=>{}, refreshSavedAccountCookiesIfPresent:async()=>{}, loadLastUsername:()=>'', loadUserBadgesRaw:()=>'', saveUserBadgesRaw:noop},
+  SessionStore:{
+    saveSessionCookies:async()=>{},
+    refreshSavedAccountCookiesIfPresent:async()=>{},
+    loadLastUsername:()=>'',
+    loadUserBadgesRaw:()=>'',
+    saveUserBadgesRaw:noop,
+    _pendingTimingsMap: new Map(),
+    loadPendingTimingsRaw:(owner)=>lib.SessionStore._pendingTimingsMap.get(owner) || '',
+    savePendingTimingsRaw:(owner, raw)=>{
+      if (!raw) lib.SessionStore._pendingTimingsMap.delete(owner)
+      else lib.SessionStore._pendingTimingsMap.set(owner, raw)
+    }
+  },
   util:{Base64Helper: class {}}, DiagnosticLogger:defaultMocks, EchGatewayBridge:defaultMocks,
   NotificationItem:class {}, GrantedBadgeItem:class {},
   asRecord:x=>x, asArray:x=>Array.isArray(x)?x:[], readNum:(o,k,d)=>o?.[k]??d, readStr:(o,k,d)=>o?.[k]??d, readBool:(o,k,d)=>Boolean(o?.[k]??d)
@@ -3744,8 +3756,11 @@ async function verifySessionStabilityAndCoreGovernance() {
         try {
           Date.now = () => t
           N.resetForTest()
+          if (typeof lib.SessionStore.savePendingTimingsRaw === 'function') {
+            lib.SessionStore.savePendingTimingsRaw('alice', '')
+          }
           br.setCsrfOwner('alice')
-          TopicTimingsQueue.clearPendingTimings()
+          TopicTimingsQueue.clearPendingTimings(true)
           TopicTimingsQueue.syncOwner(true, 'alice')
           TopicTimingsQueue.consolidateBatch(777, 8000, new Map([[1, 4000], [2, 4000]]), 5, 0)
           // Even at attempts=5 (>= MAX_RETRIES), recoverable non-challenge HTTP 403 (e.g. BAD CSRF) MUST requeue instead of dropping!
@@ -5321,31 +5336,43 @@ async function verifySessionStabilityAndCoreGovernance() {
           assert.equal(removeProxyCalls, 1, 'smart_auto under VPN must clear ArkWeb ProxyOverride')
 
           // Step 5: Re-establish EchDirect on force_direct, then verify >2 exhausted physNetId=0 probes AND permanent EPERM(1) both yield cleanly
-          canBindMap.set(202, { ok: true, errno: 0 })
-          await LiveBridge.setRoutingMode('ech_force_direct')
-          assert.equal(LiveBridge.isEchDirectActive(), true)
-          const removesBeforeExhaust = removeProxyCalls
-          activePhysNets = []
-          await LiveBridge.enqueueReconcile('net_lost', true) // hit 1 -> keep
-          await LiveBridge.enqueueReconcile('transient_phys_keepalive_retry', true) // hit 2 -> keep
-          assert.equal(LiveBridge.isEchDirectActive(), true)
-          assert.equal(removeProxyCalls, removesBeforeExhaust)
-          await LiveBridge.enqueueReconcile('transient_phys_keepalive_retry', true) // hit 3 -> budget exhausted -> YieldToSystem!
-          assert.equal(LiveBridge.isEchDirectActive(), false, '3rd consecutive physNetId=0 probe must yield to system')
-          assert.equal(LiveBridge.getSnapshot().vpnLockdownYielded, true)
-          assert.equal(removeProxyCalls, removesBeforeExhaust + 1)
+          const origDateNow = Date.now
+          let keepaliveClock = origDateNow()
+          Date.now = () => keepaliveClock
+          try {
+            canBindMap.set(202, { ok: true, errno: 0 })
+            await LiveBridge.setRoutingMode('ech_force_direct')
+            assert.equal(LiveBridge.isEchDirectActive(), true)
+            const removesBeforeExhaust = removeProxyCalls
+            activePhysNets = []
+            await LiveBridge.enqueueReconcile('net_lost', true) // hit 1 -> keep
+            keepaliveClock += 4
+            await LiveBridge.enqueueReconcile('net_caps_changed', true) // +4ms burst -> coalesced into hit 1
+            assert.equal(LiveBridge.isEchDirectActive(), true)
+            keepaliveClock += 750
+            await LiveBridge.enqueueReconcile('transient_phys_keepalive_retry', true) // hit 2 -> keep
+            assert.equal(LiveBridge.isEchDirectActive(), true)
+            assert.equal(removeProxyCalls, removesBeforeExhaust)
+            keepaliveClock += 750
+            await LiveBridge.enqueueReconcile('transient_phys_keepalive_retry', true) // hit 3 -> budget exhausted -> YieldToSystem!
+            assert.equal(LiveBridge.isEchDirectActive(), false, '3rd consecutive physNetId=0 probe must yield to system')
+            assert.equal(LiveBridge.getSnapshot().vpnLockdownYielded, true)
+            assert.equal(removeProxyCalls, removesBeforeExhaust + 1)
 
-          // Re-establish and test permanent EPERM(1) immediate yield on 1st hit
-          activePhysNets = [{ netId: 303, bearer: 1 }]
-          canBindMap.set(303, { ok: true, errno: 0 })
-          await LiveBridge.enqueueReconcile('net_available', true)
-          assert.equal(LiveBridge.isEchDirectActive(), true)
-          const removesBeforeEperm = removeProxyCalls
-          canBindMap.set(303, { ok: false, errno: 1 }) // EPERM(1) VPN lockdown
-          await LiveBridge.enqueueReconcile('net_caps_changed', true)
-          assert.equal(LiveBridge.isEchDirectActive(), false, 'permanent EPERM(1) must yield immediately on 1st probe')
-          assert.equal(LiveBridge.getSnapshot().vpnLockdownYielded, true)
-          assert.equal(removeProxyCalls, removesBeforeEperm + 1)
+            // Re-establish and test permanent EPERM(1) immediate yield on 1st hit
+            activePhysNets = [{ netId: 303, bearer: 1 }]
+            canBindMap.set(303, { ok: true, errno: 0 })
+            await LiveBridge.enqueueReconcile('net_available', true)
+            assert.equal(LiveBridge.isEchDirectActive(), true)
+            const removesBeforeEperm = removeProxyCalls
+            canBindMap.set(303, { ok: false, errno: 1 }) // EPERM(1) VPN lockdown
+            await LiveBridge.enqueueReconcile('net_caps_changed', true)
+            assert.equal(LiveBridge.isEchDirectActive(), false, 'permanent EPERM(1) must yield immediately on 1st probe')
+            assert.equal(LiveBridge.getSnapshot().vpnLockdownYielded, true)
+            assert.equal(removeProxyCalls, removesBeforeEperm + 1)
+          } finally {
+            Date.now = origDateNow
+          }
 
           LiveBridge.destroy()
         } finally {
@@ -5593,6 +5620,75 @@ async function verifySessionStabilityAndCoreGovernance() {
       } finally {
         HarmonyLocalNotificationBridge.setCustomDeliverHook(null)
         HarmonyLocalNotificationBridge.reset('harmony')
+      }
+    }
+
+    // TopicTimingsQueue durability: never drop Connect reading time batches on CF challenge or 429,
+    // and persist/restore pending queue across app restarts via SessionStore.
+    {
+      const { TopicTimingsQueue } = load('pages/topic/TopicTimingsQueue')
+      const activeDiscourseClient = lib.DiscourseClient
+      const activeBridge = lib.ArkWebApiBridge.shared()
+      const origSend = activeDiscourseClient.sendTopicTimingsWithResult
+      const origLoadTimings = lib.SessionStore.loadPendingTimingsRaw
+      const origSaveTimings = lib.SessionStore.savePendingTimingsRaw
+      const origNow = Date.now
+      const persistedTimingsStore = new Map()
+      lib.SessionStore.loadPendingTimingsRaw = (owner) => persistedTimingsStore.get(owner) || ''
+      lib.SessionStore.savePendingTimingsRaw = (owner, raw) => {
+        if (!raw) persistedTimingsStore.delete(owner)
+        else persistedTimingsStore.set(owner, raw)
+      }
+      let fakeNow = 2_500_000
+      try {
+        Date.now = () => fakeNow
+        N.resetForTest()
+        activeBridge.setCsrfOwner('tl3_tester')
+        TopicTimingsQueue.clearPendingTimings(true)
+        TopicTimingsQueue.syncOwner(true, 'tl3_tester')
+        TopicTimingsQueue.consolidateBatch(3390001, 4500, new Map([[1, 2000], [2, 2500]]), 0, 0)
+
+        let sendCalls = 0
+        activeDiscourseClient.sendTopicTimingsWithResult = async () => {
+          sendCalls += 1
+          return sendCalls <= 5
+            ? { ok: false, rateLimited: false, challengeRequired: true, retryAfterMs: 0, transientError: false, status: 403, unauthenticated: false }
+            : { ok: false, rateLimited: true, challengeRequired: false, retryAfterMs: 30_000, transientError: false, status: 429, unauthenticated: false }
+        }
+        // Drive 6 failed drains (5 CF challenges + 1 HTTP 429) — batch MUST stay queued and persisted!
+        for (let i = 0; i < 6; i++) {
+          fakeNow += 200_000
+          TopicTimingsQueue.resumeAfterSilentRecovery()
+          await TopicTimingsQueue.drain()
+        }
+        assert.equal(sendCalls, 6, 'all 6 drain attempts must have executed')
+        assert.equal(TopicTimingsQueue.hasPending(), true, 'TopicTimingsQueue must never drop pending Connect batches after CF challenge / 429')
+        const persistedRaw = lib.SessionStore.loadPendingTimingsRaw('tl3_tester')
+        assert.ok(persistedRaw.includes('3390001'), 'pending timing batch must be persisted to SessionStore')
+
+        // Simulate cold restart: clear in-memory queue (preserving persisted store), re-sync owner, and verify drain on HTTP 200
+        TopicTimingsQueue.clearPendingTimings(false)
+        assert.equal(TopicTimingsQueue.hasPending(), false)
+        TopicTimingsQueue.syncOwner(true, 'tl3_tester')
+        assert.equal(TopicTimingsQueue.hasPending(), true, 'cold-start syncOwner must restore persisted Connect timing batches')
+
+        let drainedPayload = null
+        activeDiscourseClient.sendTopicTimingsWithResult = async (topicId, topicTimeMs, timings) => {
+          drainedPayload = { topicId, topicTimeMs, post1: timings.get(1), post2: timings.get(2) }
+          return { ok: true, rateLimited: false, challengeRequired: false, retryAfterMs: 0, transientError: false, status: 200, unauthenticated: false }
+        }
+        fakeNow += 200_000
+        TopicTimingsQueue.resumeAfterSilentRecovery()
+        await TopicTimingsQueue.drain()
+        assert.deepEqual(drainedPayload, { topicId: 3390001, topicTimeMs: 4500, post1: 2000, post2: 2500 })
+        assert.equal(TopicTimingsQueue.hasPending(), false, 'persisted batch must clear once HTTP 200 succeeds')
+        assert.equal(lib.SessionStore.loadPendingTimingsRaw('tl3_tester'), '', 'SessionStore persisted queue must clear after drain')
+      } finally {
+        Date.now = origNow
+        activeDiscourseClient.sendTopicTimingsWithResult = origSend
+        TopicTimingsQueue.clearPendingTimings(true)
+        lib.SessionStore.loadPendingTimingsRaw = origLoadTimings
+        lib.SessionStore.savePendingTimingsRaw = origSaveTimings
       }
     }
 

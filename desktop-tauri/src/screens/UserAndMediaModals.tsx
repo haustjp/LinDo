@@ -65,7 +65,8 @@ export const PublicUserCardModal: React.FC<{
   onInspectUser?: (username: string) => void;
   onInspectBadge?: (badge: GrantedBadge) => void;
   onOpenSiteBadges?: () => void;
-  onOpenInAppUrl?: (url: string) => void;
+  onOpenInAppUrl?: (url: string, opts?: { compact?: boolean; appTitle?: string; forceInApp?: boolean }) => void;
+  openExternalLinksInAppWindow?: boolean;
   onRequestGuestLogin?: (title: string, subtitle: string, target?: GuestTarget) => void;
   onNotify?: (message: string) => void;
   onClose: () => void;
@@ -82,6 +83,7 @@ export const PublicUserCardModal: React.FC<{
   onInspectBadge,
   onOpenSiteBadges,
   onOpenInAppUrl,
+  openExternalLinksInAppWindow = false,
   onRequestGuestLogin,
   onNotify,
   onClose,
@@ -324,7 +326,11 @@ export const PublicUserCardModal: React.FC<{
       return;
     }
     if (assessment.tier === "TRUSTED") {
-      openUrl(assessment.normalizedUrl);
+      if (openExternalLinksInAppWindow && onOpenInAppUrl && /^https?:\/\//i.test(assessment.normalizedUrl)) {
+        onOpenInAppUrl(assessment.normalizedUrl, { forceInApp: true });
+      } else {
+        openUrl(assessment.normalizedUrl);
+      }
       return;
     }
     setPendingExternalLink(assessment);
@@ -1181,7 +1187,20 @@ export const PublicUserCardModal: React.FC<{
       {pendingExternalLink && (
         <ExternalLinkSafetyModal
           assessment={pendingExternalLink}
+          preferInApp={openExternalLinksInAppWindow}
           onCancel={() => setPendingExternalLink(null)}
+          onConfirmInApp={
+            onOpenInAppUrl
+              ? (remember) => {
+                  const target = pendingExternalLink;
+                  setPendingExternalLink(null);
+                  if (remember && target.canRememberHost && target.hostname) {
+                    rememberTrustedExternalHost(target.hostname);
+                  }
+                  onOpenInAppUrl(target.normalizedUrl, { forceInApp: true });
+                }
+              : undefined
+          }
           onConfirm={(remember) => {
             const target = pendingExternalLink;
             setPendingExternalLink(null);

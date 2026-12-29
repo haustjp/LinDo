@@ -9,6 +9,19 @@ import { DiagnosticLogger } from '../../core/diagnostics/DiagnosticLogger';
 import { ArkWebApiBridge } from '../../core/network/ArkWebApiBridge';
 import { DiscourseClient, TimingsSendResult } from '../../core/network/DiscourseClient';
 import { NetworkPolicyEngine } from '../../core/network/NetworkPolicyEngine';
+import { SessionStore } from '../../core/storage/SessionStore';
+
+interface PersistedTimingBatchDto {
+  topicId: number;
+  topicTimeMs: number;
+  timings: Record<string, number>;
+}
+
+interface PersistedTimingQueueDto {
+  version: number;
+  owner: string;
+  batches: PersistedTimingBatchDto[];
+}
 
 class ConsolidatedTimingBatch {
   owner: string = '';
@@ -44,10 +57,11 @@ export class TopicTimingsQueue {
   private static readonly RATE_LIMIT_MIN_BLOCK_MS: number = 30000;
   private static readonly MAX_RETRIES: number = 4;
   private static readonly RETRY_BACKOFFS_MS: number[] = [5000, 10000, 20000, 40000];
-  private static readonly MAX_QUEUED_TOPICS: number = 24;
-  private static readonly MIN_DISPATCH_SPACING_MS: number = 15000;
+  private static readonly MAX_QUEUED_TOPICS: number = 64;
+  private static readonly MIN_DISPATCH_SPACING_MS: number = 5000;
   private static lastPacedDispatchAtMs: number = 0;
   private static deferredDrainTimerId: number = -1;
+  private static restoredOwnerGenKey: string = '';
 
   static verificationBlockDelayMsForStreak(streak: number): number {
     return NetworkPolicyEngine.verificationBlockDelayMsForStreak(streak);
@@ -113,7 +127,110 @@ export class TopicTimingsQueue {
     }, clampedMs);
   }
 
-  static clearPendingTimings(): void {
+  private static persistQueueForOwner(owner: string): void {
+    const cleanOwner: string = owner.trim().toLowerCase();
+    if (cleanOwner.length === 0) {
+      return;
+    }
+    if (TopicTimingsQueue.queue.size === 0) {
+      SessionStore.savePendingTimingsRaw(cleanOwner, '');
+      return;
+    }
+    const batches: PersistedTimingBatchDto[] = [];
+    TopicTimingsQueue.queue.forEach((batch: ConsolidatedTimingBatch) => {
+      const timingsObj: Record<string, number> = {};
+      let validCount: number = 0;
+      batch.timings.forEach((ms: number, floor: number) => {
+        if (floor > 0 && ms > 0) {
+          timingsObj[floor.toString()] = Math.min(TopicTimingsQueue.MAX_PER_POST_MS, Math.round(ms));
+          validCount += 1;
+        }
+      });
+      if (batch.topicId > 0 && validCount > 0) {
+        batches.push({
+          topicId: batch.topicId,
+          topicTimeMs: Math.max(100, Math.round(batch.topicTimeMs)),
+          timings: timingsObj
+        });
+      }
+    });
+    if (batches.length === 0) {
+      SessionStore.savePendingTimingsRaw(cleanOwner, '');
+      return;
+    }
+    const dto: PersistedTimingQueueDto = {
+      version: 1,
+      owner: cleanOwner,
+      batches: batches
+    };
+    try {
+      SessionStore.savePendingTimingsRaw(cleanOwner, JSON.stringify(dto));
+    } catch (_err) {
+      // ignore persistence errors
+    }
+  }
+
+  private static restoreQueueForOwner(owner: string, generation: number): void {
+    const cleanOwner: string = owner.trim().toLowerCase();
+    if (cleanOwner.length === 0) {
+      return;
+    }
+    const key: string = generation.toString() + ':' + cleanOwner;
+    if (TopicTimingsQueue.restoredOwnerGenKey === key) {
+      return;
+    }
+    TopicTimingsQueue.restoredOwnerGenKey = key;
+    const raw: string = SessionStore.loadPendingTimingsRaw(cleanOwner);
+    if (raw.length === 0) {
+      return;
+    }
+    try {
+      const parsed: PersistedTimingQueueDto = JSON.parse(raw) as PersistedTimingQueueDto;
+      if (!parsed || typeof parsed.owner !== 'string' || parsed.owner.trim().toLowerCase() !== cleanOwner) {
+        return;
+      }
+      if (!Array.isArray(parsed.batches)) {
+        return;
+      }
+      let restored: number = 0;
+      for (let i = 0; i < parsed.batches.length; i++) {
+        const entry: PersistedTimingBatchDto = parsed.batches[i];
+        if (!entry || typeof entry.topicId !== 'number' || entry.topicId <= 0 || !entry.timings) {
+          continue;
+        }
+        const map: Map<number, number> = new Map<number, number>();
+        const floorKeys: string[] = Object.keys(entry.timings);
+        for (let j = 0; j < floorKeys.length; j++) {
+          const fk: string = floorKeys[j];
+          const floorNum: number = Number(fk);
+          const msVal: number = Number(entry.timings[fk]);
+          if (Number.isFinite(floorNum) && floorNum > 0 && Number.isFinite(msVal) && msVal > 0) {
+            map.set(Math.round(floorNum), Math.min(TopicTimingsQueue.MAX_PER_POST_MS, Math.round(msVal)));
+          }
+        }
+        if (map.size > 0) {
+          const topicTime: number = typeof entry.topicTimeMs === 'number' && entry.topicTimeMs > 0
+            ? Math.round(entry.topicTimeMs)
+            : 1000;
+          TopicTimingsQueue.consolidateBatch(Math.round(entry.topicId), topicTime, map, 0, 0, false);
+          restored += 1;
+        }
+      }
+      if (restored > 0) {
+        DiagnosticLogger.info(
+          'NETWORK',
+          'ScreenTrack',
+          'Restored ' + restored.toString() + ' pending Connect timing batch(es) for ' + cleanOwner
+        );
+        TopicTimingsQueue.scheduleDeferredDrain(4000);
+      }
+    } catch (_err) {
+      // ignore corrupted persisted queue
+    }
+  }
+
+  static clearPendingTimings(clearPersisted: boolean = false): void {
+    const prevOwner: string = TopicTimingsQueue.ownerKey;
     TopicTimingsQueue.sessionGen += 1;
     TopicTimingsQueue.clearDeferredTimer();
     TopicTimingsQueue.queue.clear();
@@ -122,16 +239,20 @@ export class TopicTimingsQueue {
     TopicTimingsQueue.lastPacedDispatchAtMs = 0;
     TopicTimingsQueue.ownerKey = '';
     TopicTimingsQueue.ownerGeneration = -1;
+    TopicTimingsQueue.restoredOwnerGenKey = '';
+    if (clearPersisted && prevOwner.length > 0) {
+      SessionStore.savePendingTimingsRaw(prevOwner, '');
+    }
     NetworkPolicyEngine.resetReadingSyncChallengeState();
   }
 
   static pauseAndDropQueuedBatchesForColdVerify(): void {
     TopicTimingsQueue.clearDeferredTimer();
-    TopicTimingsQueue.queue.clear();
     TopicTimingsQueue.consecutiveVerificationBlocks = 0;
     if (TopicTimingsQueue.ownerGeneration >= 0) {
       NetworkPolicyEngine.deferReadingTimings(TopicTimingsQueue.ownerGeneration, Date.now());
     }
+    TopicTimingsQueue.persistQueueForOwner(TopicTimingsQueue.ownerKey);
   }
 
   static resumeAfterSilentRecovery(): void {
@@ -164,6 +285,7 @@ export class TopicTimingsQueue {
     }
     TopicTimingsQueue.ownerKey = nextOwner;
     TopicTimingsQueue.ownerGeneration = generation;
+    TopicTimingsQueue.restoreQueueForOwner(nextOwner, generation);
     return changed;
   }
 
@@ -175,12 +297,17 @@ export class TopicTimingsQueue {
     return TopicTimingsQueue.queue.size > 0;
   }
 
+  static pendingCount(): number {
+    return TopicTimingsQueue.queue.size;
+  }
+
   static consolidateBatch(
     topicId: number,
     topicTimeMs: number,
     timings: Map<number, number>,
     attempts: number = 0,
-    nextRetryAtMs: number = 0
+    nextRetryAtMs: number = 0,
+    persistNow: boolean = true
   ): void {
     if (topicId <= 0 || timings.size === 0 || !TopicTimingsQueue.currentOwner()) {
       return;
@@ -195,6 +322,9 @@ export class TopicTimingsQueue {
       });
       existing.attempts = Math.max(existing.attempts, attempts);
       existing.nextRetryAtMs = Math.max(existing.nextRetryAtMs, nextRetryAtMs);
+      if (persistNow) {
+        TopicTimingsQueue.persistQueueForOwner(TopicTimingsQueue.ownerKey);
+      }
       return;
     }
     if (TopicTimingsQueue.queue.size >= TopicTimingsQueue.MAX_QUEUED_TOPICS) {
@@ -215,6 +345,9 @@ export class TopicTimingsQueue {
     batch.attempts = attempts;
     batch.nextRetryAtMs = nextRetryAtMs;
     TopicTimingsQueue.queue.set(topicId, batch);
+    if (persistNow) {
+      TopicTimingsQueue.persistQueueForOwner(TopicTimingsQueue.ownerKey);
+    }
   }
 
   static async drain(): Promise<void> {
@@ -305,6 +438,7 @@ export class TopicTimingsQueue {
         TopicTimingsQueue.blockUntilMs = 0;
         TopicTimingsQueue.consecutiveVerificationBlocks = 0;
         NetworkPolicyEngine.noteTimingsHealthy();
+        TopicTimingsQueue.persistQueueForOwner(ownerAtStart);
       } else if (res.challengeRequired) {
         const nowAfter: number = Date.now();
         TopicTimingsQueue.consecutiveVerificationBlocks += 1;
@@ -320,15 +454,15 @@ export class TopicTimingsQueue {
           : NetworkPolicyEngine.deferReadingTimings(TopicTimingsQueue.ownerGeneration, nowAfter);
         const blockUntil: number = nowAfter + Math.max(streakDelayMs, backoffMs);
         TopicTimingsQueue.blockUntilMs = Math.max(TopicTimingsQueue.blockUntilMs, blockUntil);
-        if (activeBatch.attempts < TopicTimingsQueue.MAX_RETRIES) {
-          TopicTimingsQueue.consolidateBatch(
-            activeBatch.topicId,
-            activeBatch.topicTimeMs,
-            activeBatch.timings,
-            activeBatch.attempts + 1,
-            blockUntil
-          );
-        }
+        // Never drop Connect reading batches on Cloudflare challenge; re-enqueue and persist so
+        // they drain seamlessly once silent renewal or natural verify succeeds.
+        TopicTimingsQueue.consolidateBatch(
+          activeBatch.topicId,
+          activeBatch.topicTimeMs,
+          activeBatch.timings,
+          activeBatch.attempts,
+          blockUntil
+        );
       } else if (res.rateLimited) {
         const nowAfter: number = Date.now();
         let backoffMs: number = res.retryAfterMs;
@@ -344,15 +478,14 @@ export class TopicTimingsQueue {
         const blockMs: number = Math.max(TopicTimingsQueue.RATE_LIMIT_MIN_BLOCK_MS, backoffMs);
         const blockUntil: number = nowAfter + blockMs;
         TopicTimingsQueue.blockUntilMs = Math.max(TopicTimingsQueue.blockUntilMs, blockUntil);
-        if (activeBatch.attempts < TopicTimingsQueue.MAX_RETRIES) {
-          TopicTimingsQueue.consolidateBatch(
-            activeBatch.topicId,
-            activeBatch.topicTimeMs,
-            activeBatch.timings,
-            activeBatch.attempts + 1,
-            blockUntil
-          );
-        }
+        // Never drop Connect reading batches on HTTP 429 rate-limit; keep queued & persisted.
+        TopicTimingsQueue.consolidateBatch(
+          activeBatch.topicId,
+          activeBatch.topicTimeMs,
+          activeBatch.timings,
+          activeBatch.attempts,
+          blockUntil
+        );
       } else {
         const httpStatus: number = res.status !== undefined ? res.status : 0;
         const isUnauth: boolean = res.unauthenticated === true || !ArkWebApiBridge.shared().hasAuthCookie();
@@ -394,7 +527,11 @@ export class TopicTimingsQueue {
               'Timings',
               'Dropped timing batch after max retries topicId=' + activeBatch.topicId.toString()
             );
+            TopicTimingsQueue.persistQueueForOwner(ownerAtStart);
           }
+        } else {
+          // Permanent drop (400/401/404/410/unauthenticated): remove from persisted storage too.
+          TopicTimingsQueue.persistQueueForOwner(ownerAtStart);
         }
       }
     } catch (_err) {
@@ -415,6 +552,8 @@ export class TopicTimingsQueue {
           activeBatch.attempts + 1,
           Date.now() + backoffMs
         );
+      } else {
+        TopicTimingsQueue.persistQueueForOwner(ownerAtStart);
       }
     } finally {
       TopicTimingsQueue.drainInFlight = false;
