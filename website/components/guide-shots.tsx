@@ -19,7 +19,7 @@ export function GuideShots({ mobile = false }: { mobile?: boolean }) {
         style={{ maxWidth: 560, marginInline: "auto" }}
       >
         {android.map(([id, caption]) => {
-          const url = assetPath(`/shots/v1.1.62/${id}.jpg`);
+          const url = assetPath(`/shots/v1.1.62/${id}.jpg?v=20261229-pro`);
           return (
             <figure key={id} className="m-0">
               <a
@@ -52,7 +52,7 @@ export function GuideShots({ mobile = false }: { mobile?: boolean }) {
   return (
     <div className="mt-6 flex flex-col gap-8">
       {desktop.map(([id, caption]) => {
-        const url = assetPath(`/shots/v1.1.62/${id}.jpg`);
+        const url = assetPath(`/shots/v1.1.62/${id}.jpg?v=20261229-pro`);
         return (
           <figure key={id} className="m-0">
             <a
