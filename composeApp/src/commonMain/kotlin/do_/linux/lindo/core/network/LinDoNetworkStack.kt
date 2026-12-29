@@ -1261,22 +1261,6 @@ object LinuxDoRepository {
         }
     }
 
-    internal val connectOAuthClient: HttpClient by lazy {
-        HttpClient(OkHttp) {
-            followRedirects = false
-            engine {
-                config {
-                    dns(SmartDohDns)
-                    followRedirects(false)
-                    followSslRedirects(false)
-                    connectTimeout(8, TimeUnit.SECONDS)
-                    readTimeout(15, TimeUnit.SECONDS)
-                    retryOnConnectionFailure(false)
-                }
-            }
-        }
-    }
-
     internal val uploadHttpClient: HttpClient by lazy {
         HttpClient(OkHttp) {
             engine {
@@ -1433,7 +1417,7 @@ object LinuxDoRepository {
     @Volatile
     internal var postForegroundBgGateMs: Long = 3_000L
     @Volatile
-    internal var readingTimingsMinSpacingMs: Long = 5_000L
+    internal var readingTimingsMinSpacingMs: Long = 15_000L
     @Volatile
     internal var postVerifyBackgroundQuietWindowMs: Long = 20_000L
     private val postVerifyBackgroundQuietUntilMs = java.util.concurrent.atomic.AtomicLong(0L)
@@ -2324,7 +2308,7 @@ object LinuxDoRepository {
                     buildJsonObject {
                         put("clientId", clientId)
                         put("channels", channelsJson)
-                        put("foreground", UserPresenceService.isForeground)
+                        put("foreground", UserPresenceService.isPresent())
                     }
                 )
             }

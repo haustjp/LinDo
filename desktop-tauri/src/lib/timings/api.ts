@@ -38,17 +38,19 @@ export async function sendTopicTimingsBatch(
       return "ok";
     }
     const local = Boolean(res.localCooldown);
+    if (local && !res.isUnauthenticated) {
+      return { deferMs: Math.max(5_000, res.retryAfterMs ?? 15_000), local: true };
+    }
+    // Drop cleanly on Cloudflare challenges, HTTP 429 rate-limits, 401/403/404, or unauthenticated responses
+    // (matches official Discourse screen-track.js: never hoard or infinitely replay timings).
     if (
-      !res.isUnauthenticated &&
-      ((local && res.status === 403) ||
-        (res.status === 429 && (local || !res.isChallenge || (res.retryAfterMs ?? 0) > 0)))
+      res.isChallenge ||
+      res.isUnauthenticated ||
+      res.status === 429 ||
+      res.status === 401 ||
+      res.status === 403 ||
+      res.status === 404
     ) {
-      return { deferMs: Math.max(1_000, res.retryAfterMs ?? 5_000), local };
-    }
-    if (res.isChallenge && !res.isUnauthenticated) {
-      return { deferMs: Math.max(30_000, res.retryAfterMs ?? 90_000), local: true };
-    }
-    if (res.isUnauthenticated || res.status === 401 || res.status === 404) {
       return "drop";
     }
     return "retryable";
@@ -72,8 +74,7 @@ registerAccountCleanupListener((username) => {
 });
 
 /**
- * Cloudflare 验证期间暂停发送阅读时长批次但完整保留队列（合并去重），
- * 避免丢失任何 Connect 阅读统计，并在过盾后经静默窗口与节流间隔平滑补发。
+ * Cloudflare 验证期间暂停发送并丢弃内存中的待发阅读时长批次，不落盘、不囤积重放。
  */
 export function pauseAndDropPendingTimings(): void {
   desktopScreenTrack.pauseAndDropPending();
@@ -81,10 +82,6 @@ export function pauseAndDropPendingTimings(): void {
 
 export function resumeTimingsAfterVerify(): void {
   desktopScreenTrack.resumeAfterVerify();
-}
-
-export function resumeTimingsAfterSilentRecovery(): void {
-  desktopScreenTrack.resumeAfterSilentRecovery();
 }
 
 export async function flushTopicTimingsNow(): Promise<void> {

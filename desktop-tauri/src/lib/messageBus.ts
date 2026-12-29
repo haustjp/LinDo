@@ -23,6 +23,9 @@ type ChannelHandler = (data: any, messageId: number) => void;
 const MESSAGE_BUS_ID_CHARS = "0123456789abcdefghijklmnopqrstuvwxyz";
 const MIN_LONG_POLL_GAP_MS = 1_500;
 const HIDDEN_LONG_POLL_EXTRA_GAP_MS = 8_000;
+// Align with official Discourse `user-presence.js`: only mark `Discourse-Present: true`
+// while the window is visible AND the user actively interacted within the last 60s.
+const USER_PRESENCE_IDLE_MS = 60_000;
 
 export function generateMessageBusClientId(): string {
   const bytes = new Uint8Array(32);
@@ -54,6 +57,7 @@ export class DiscourseMessageBusClient {
   private liveConfirmed = false;
   private transientFailures = 0;
   private visibilityListenerBound = false;
+  private lastUserActivityAtMs = Date.now();
 
   get topicFallbackNeeded(): boolean {
     return (
@@ -73,10 +77,28 @@ export class DiscourseMessageBusClient {
     this.endpointUnsupported = Boolean(options?.initialEndpointUnsupported);
   }
 
+  private isUserPresent(nowMs = Date.now()): boolean {
+    if (typeof document !== "undefined" && document.hidden) return false;
+    return nowMs - this.lastUserActivityAtMs < USER_PRESENCE_IDLE_MS;
+  }
+
   private bindVisibility(): void {
     if (this.visibilityListenerBound || typeof document === "undefined") return;
     this.visibilityListenerBound = true;
+    const markActive = () => {
+      this.lastUserActivityAtMs = Date.now();
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener("pointerdown", markActive, { passive: true });
+      window.addEventListener("keydown", markActive, { passive: true });
+      window.addEventListener("wheel", markActive, { passive: true });
+      window.addEventListener("touchstart", markActive, { passive: true });
+      window.addEventListener("focus", markActive, { passive: true });
+    }
     document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) {
+        markActive();
+      }
       if (
         !document.hidden &&
         !this.endpointUnsupported &&
@@ -200,7 +222,7 @@ export class DiscourseMessageBusClient {
       const res = await LindoDiscourseClient.pollMessageBus({
         clientId: this.clientId,
         channels: form,
-        foreground: !isHidden,
+        foreground: this.isUserPresent(),
       });
 
       // Discard stale responses after stop()/resetForSession() so previous accounts never pollute new state.

@@ -1227,10 +1227,9 @@ fn bdd_write_challenge_and_post_pass_rechallenge_route_directly_to_challenge_and
 fn bdd_ffi_in_place_switch_loop_detection_fg_write_challenge_and_harmony_canonical_bg_tracker() {
     use lindo_core::domains::verify_routing::is_challenge_route_url;
 
-    // 1) Both `/challenge` and ECH single-request wire alias `/__lindo_silent_challenge__` are canonical challenge routes
+    // 1) Only `/challenge` is a canonical challenge route (silent sentinel aliases are retired)
     assert!(is_challenge_route_url("https://linux.do/challenge"));
-    assert!(is_challenge_route_url("https://linux.do/__lindo_silent_challenge__"));
-    assert!(is_challenge_route_url("https://linux.do/__lindo_silent_challenge__?ts=1"));
+    assert!(!is_challenge_route_url("https://linux.do/__lindo_silent_challenge__"));
     assert!(!is_challenge_route_url("https://linux.do/latest.json"));
 
     // 2) `ug_decide_in_place_network_switch` reads scope `verify_coord` ineffective-clearance AND `loop_detector` state

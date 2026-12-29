@@ -533,9 +533,6 @@ object UserApiKeyAuthManager {
         notificationReads: String? = null,
         chatReads: String? = null
     ) {
-        // Persist any un-flushed in-topic reading dwell for the outgoing account before clearing session state.
-        ScreenTrackEngine.enqueueCurrentTopic()
-        ScreenTrackEngine.flushPendingPersist()
         val cleanProfile = profile?.sanitized()
         runAuthCredentialTransition {
             lastAuthenticatedAtEpochMs = 0L
@@ -583,11 +580,7 @@ object UserApiKeyAuthManager {
                 SavedAccounts.forget(it.username)
                 do_.linux.lindo.core.connect.ConnectReportCache.remove(it.username)
                 do_.linux.lindo.core.discourse.UserBadgeDiskCache.remove(it.username)
-                ScreenTrackEngine.clearPersistedQueueForAccount(it.username)
             }
-        } else {
-            ScreenTrackEngine.enqueueCurrentTopic()
-            ScreenTrackEngine.flushPendingPersist()
         }
         runAuthCredentialTransition {
             lastAuthenticatedAtEpochMs = 0L

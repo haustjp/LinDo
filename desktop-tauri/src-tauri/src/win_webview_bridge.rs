@@ -1354,8 +1354,7 @@ pub async fn native_call(
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false)
                 && !wv.is_visible().unwrap_or(false);
-            let is_challenge_nav = parsed.path().contains("/challenge")
-                || parsed.path().contains("/__lindo_silent_challenge__");
+            let is_challenge_nav = parsed.path().contains("/challenge");
             if is_challenge_nav {
                 // Temporarily lift WebView2 to NORMAL memory usage so Chromium never throttles
                 // Cloudflare's background JS challenge timers while solving in a hidden window.

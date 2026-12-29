@@ -12,7 +12,6 @@ import { currentRecoveryEpoch, updateDesktopSessionContext } from "../lib/sessio
 import { getEchStatus } from "../lib/bootstrap";
 import { discourseMessageBus } from "../lib/messageBus";
 import {
-  resumeTimingsAfterSilentRecovery,
   resumeTimingsAfterVerify,
 } from "../lib/timings/api";
 import { diagLog, observeRuntimePerf } from "../lib/diagnostics";
@@ -256,12 +255,6 @@ export function useTauriEventBridge(deps: UseTauriEventBridgeDeps, composerReq: 
             const needed = Boolean(ev.payload);
             d.setReadingSyncVerifyNeeded(needed);
             if (needed) d.setReadingSyncDismissed(false);
-          }),
-          listen<boolean>("lindo://reading-sync-recovered", () => {
-            const d = depsRef.current;
-            d.setReadingSyncVerifyNeeded(false);
-            d.setReadingSyncDismissed(false);
-            resumeTimingsAfterSilentRecovery();
           }),
           listen<boolean>("lindo://message-bus-recovered", () => {
             discourseMessageBus.onVerifiedOrRecovered();

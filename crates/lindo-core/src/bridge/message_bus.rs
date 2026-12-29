@@ -37,13 +37,10 @@ pub(super) const EXTRACT_MESSAGE_BUS_CONFIG_JS: &str = r#"(() => {
         }
         const skMeta = document.querySelector('meta[name="shared_session_key"]');
         const sharedKey = skMeta ? (skMeta.getAttribute('content') || '').trim() : '';
-        const tsEl = document.querySelector('[data-sitekey]');
-        const turnstileSitekey = tsEl ? (tsEl.getAttribute('data-sitekey') || '').trim() : '';
-        if (!baseUrl && !sharedKey && !turnstileSitekey) return null;
+        if (!baseUrl && !sharedKey) return null;
         return {
             baseUrl: baseUrl ? String(baseUrl).trim() : null,
-            sharedSessionKey: sharedKey || null,
-            turnstileSitekey: turnstileSitekey || null
+            sharedSessionKey: sharedKey || null
         };
     } catch (_) {
         return null;
@@ -255,38 +252,6 @@ pub(crate) fn parse_message_bus_config_from_html(html: &str) -> (Option<String>,
     (base_url, shared_key)
 }
 
-pub(crate) fn is_valid_turnstile_sitekey(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    (8..=80).contains(&trimmed.len())
-        && trimmed
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-}
-
-/// Extracts Cloudflare Turnstile Pre-Clearance `data-sitekey="..."` from live Discourse HTML
-/// so on-demand silent reading-sync renewal can mint a fresh `cf_clearance` for the current IP
-/// without navigating away from `/__lindo_bridge__` or stripping CookieStore entries.
-pub(crate) fn extract_turnstile_sitekey_from_html(html: &str) -> Option<String> {
-    let lower = html.to_ascii_lowercase();
-    for needle in ["data-sitekey=\"", "data-sitekey='"] {
-        let quote = if needle.ends_with('\'') { '\'' } else { '"' };
-        let mut cursor = 0usize;
-        while let Some(rel) = lower[cursor..].find(needle) {
-            let start = cursor + rel + needle.len();
-            if let Some(end_rel) = html[start..].find(quote) {
-                let candidate = html[start..start + end_rel].trim();
-                if is_valid_turnstile_sitekey(candidate) {
-                    return Some(candidate.to_string());
-                }
-                cursor = start + end_rel + 1;
-            } else {
-                break;
-            }
-        }
-    }
-    None
-}
-
 fn parse_retry_after_ms(raw: &str) -> Option<i64> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -314,20 +279,12 @@ impl BridgeEngine {
         };
         let base_url = obj.get("baseUrl").and_then(Value::as_str);
         let shared_key = obj.get("sharedSessionKey").and_then(Value::as_str);
-        let sitekey = obj
-            .get("turnstileSitekey")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| is_valid_turnstile_sitekey(s));
-        let owner = self.current_message_bus_owner();
-        let now_ms = now_epoch_ms() as i64;
-        let mut rt = self.inner.lock().unwrap();
-        if let Some(sk) = sitekey {
-            rt.turnstile_sitekey = Some(sk.to_string());
-        }
         if base_url.is_none() && shared_key.is_none() {
             return;
         }
+        let owner = self.current_message_bus_owner();
+        let now_ms = now_epoch_ms() as i64;
+        let mut rt = self.inner.lock().unwrap();
         let effective_base = base_url.or_else(|| {
             if shared_key.is_some() {
                 None
@@ -375,7 +332,6 @@ impl BridgeEngine {
             let mut rt = self.inner.lock().unwrap();
             if rt.verifying
                 || rt.login_window_open
-                || rt.silent_reading_sync_active
                 || !rt.initialized
                 || !rt.origin_ready
                 || rt.bootstrap_challenged
@@ -442,13 +398,9 @@ impl BridgeEngine {
             return;
         }
         let (base_url, shared_key) = parse_message_bus_config_from_html(html);
-        let discovered_sitekey = extract_turnstile_sitekey_from_html(html);
         let mut rt = self.inner.lock().unwrap();
         if self.session_generation.load(Ordering::Acquire) != session_gen_at_start {
             return;
-        }
-        if let Some(sk) = discovered_sitekey {
-            rt.turnstile_sitekey = Some(sk);
         }
         if base_url.is_some() || shared_key.is_some() {
             rt.message_bus.apply_discovered_config(
@@ -515,7 +467,7 @@ impl BridgeEngine {
         let is_foreground = params
             .get("foreground")
             .and_then(Value::as_bool)
-            .unwrap_or(true);
+            .unwrap_or(false);
         let disable_long_polling = params
             .get("disableLongPolling")
             .and_then(Value::as_bool)
@@ -543,7 +495,7 @@ impl BridgeEngine {
             let rt = self.inner.lock().unwrap();
             let defer_reason: Option<(&str, i64)> = if owner.is_empty() {
                 Some(("logged_out", 12_000))
-            } else if rt.verifying || rt.login_window_open || rt.silent_reading_sync_active {
+            } else if rt.verifying || rt.login_window_open {
                 Some(("verifying", 8_000))
             } else if !rt.initialized || !rt.origin_ready || rt.bootstrap_challenged || rt.bridge_evicted_idle {
                 Some(("bridge_not_ready", 12_000))

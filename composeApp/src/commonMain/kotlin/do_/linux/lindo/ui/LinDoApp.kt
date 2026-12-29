@@ -2376,8 +2376,6 @@ internal fun LinDoApp(
     LaunchedEffect(SavedAccounts.busy) {
         if (SavedAccounts.busy) {
             guestReturn.clear()
-            ScreenTrackEngine.enqueueCurrentTopic()
-            ScreenTrackEngine.flushPendingPersist()
             resetSessionUiState()
             wasAuthorized = false
             lastAuthenticatedUsername = null
