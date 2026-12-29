@@ -503,7 +503,7 @@ function createKitStubs() {
     deviceInfo: { sdkApiVersion: 14, apiAvailable: () => false },
     inputMethod: { getController: () => ({ stopInputSession: async () => {} }) },
     pasteboard: { getSystemPasteboard: () => ({ setData: async () => {}, getData: async () => ({ getPrimaryText: () => '' }) }), createData: () => ({}), MIMETYPE_TEXT_PLAIN: 'text/plain' },
-    bundleManager: { getBundleInfoForSelfSync: () => ({ name: 'do.linux.lindo', versionCode: 1002258, versionName: '1.2.2' }) },
+    bundleManager: { getBundleInfoForSelfSync: () => ({ name: 'do.linux.lindo', versionCode: 1002259, versionName: '1.2.3' }) },
     photoAccessHelper: { PhotoViewPicker: StubController, PhotoViewMIMETypes: {} },
     picker: { DocumentViewPicker: StubController, DocumentSelectOptions: class {}, DocumentSaveOptions: class {} },
     fileIo: {},

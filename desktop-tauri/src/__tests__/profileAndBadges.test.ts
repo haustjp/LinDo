@@ -382,6 +382,12 @@ describe("P0-1: PublicUserCardModal full tabbed profile, safety guards, follow r
             solvedCount: 18,
             badgeCount: 2,
             canFollow: true,
+            isFollowing: Boolean(
+              (options?.followingList ?? []).some((u) => u.username.toLowerCase() === "alice")
+            ),
+            isFollowedHint: Boolean(
+              (options?.followingList ?? []).some((u) => u.username.toLowerCase() === "alice")
+            ),
             status: { emoji: "☕", description: "写代码中" },
             badges: [
               {
@@ -645,7 +651,7 @@ describe("P0-1: PublicUserCardModal full tabbed profile, safety guards, follow r
     expect(onStartPm).not.toHaveBeenCalled();
     unmountActive();
 
-    // 2) Authorized follow authoritative state + rollback on error
+    // 2) Authorized follow authoritative state from fetch_public_user_profile + rollback on error (never hits deprecated fetch_user_follow_list)
     mockFullAliceEndpoints({ followingList: [{ username: "alice" }], failToggleFollow: true });
     const authEl = mountElement(
       React.createElement(PublicUserCardModal, {
@@ -659,6 +665,11 @@ describe("P0-1: PublicUserCardModal full tabbed profile, safety guards, follow r
     );
     await flushPromises();
     expect(findButtonByText(authEl, "已关注")).toBeTruthy();
+    expect(
+      invokeMock.mock.calls.some(
+        ([cmd, args]) => cmd === "discourse_call" && args?.op === "fetch_user_follow_list"
+      )
+    ).toBe(false);
 
     await act(async () => {
       findButtonByText(authEl, "已关注")!.click();

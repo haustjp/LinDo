@@ -856,6 +856,12 @@ export async function fetchPublicUserProfile(username: string): Promise<PublicUs
     canFollow: data.canFollow !== false,
     canChatUser: data.canChatUser !== false,
     isFollowedHint: typeof data.isFollowedHint === "boolean" ? data.isFollowedHint : undefined,
+    isFollowing:
+      typeof data.isFollowing === "boolean"
+        ? data.isFollowing
+        : typeof data.isFollowedHint === "boolean"
+          ? data.isFollowedHint
+          : undefined,
   };
 }
 

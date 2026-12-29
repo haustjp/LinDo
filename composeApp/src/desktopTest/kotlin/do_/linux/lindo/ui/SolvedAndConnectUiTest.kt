@@ -360,4 +360,77 @@ class SolvedAndConnectUiTest {
             assertEquals("alice", copiedClipboardText)
             assertEquals(listOf("https://alice.dev"), openedUrls)
         }
+
+    @Test
+    fun publicUserCardRetainsFollowStateFromAuthoritativeUserJsonAcrossReopenWithoutCallingLegacyFollowList() =
+        runDesktopComposeUiTest(width = 430, height = 860) {
+            UserApiKeyAuthManager.requireBrowserTransportOnly = true
+            CookieSentinel.ingestRawCookieString("_t=test_token", domain = "linux.do", hostOnly = true)
+            UserApiKeyAuthManager.onSessionAuthenticated(
+                do_.linux.lindo.core.session.AuthenticatedUserProfile(
+                    userId = 2002,
+                    username = "bob",
+                    displayName = "Bob",
+                    avatarTemplate = "/user_avatar/linux.do/bob/{size}/1.png",
+                    trustLevel = 3
+                )
+            )
+            var serverFollowed = false
+            val requestedUrls = CopyOnWriteArrayList<String>()
+            UserApiKeyAuthManager.webViewHttpExecutor = { url, method, _, _ ->
+                requestedUrls.add("$method $url")
+                when {
+                    url.contains("/follow/alice.json") && method == "PUT" -> {
+                        serverFollowed = true
+                        200 to """{"success":"OK"}"""
+                    }
+                    url.contains("/u/alice.json") -> 200 to """
+                        {
+                          "user": {
+                            "id": 42,
+                            "username": "alice",
+                            "name": "Alice Lin",
+                            "trust_level": 3,
+                            "is_followed": $serverFollowed,
+                            "can_follow": true
+                          }
+                        }
+                    """.trimIndent()
+                    url.contains("/u/alice/summary.json") -> 200 to """{"user_summary":{"days_visited":88}}"""
+                    url.contains("/user_actions.json") -> 200 to """{"user_actions":[]}"""
+                    url.contains("/follow/following") -> 400 to "[]"
+                    else -> 200 to "{}"
+                }
+            }
+
+            val sheetOpen = androidx.compose.runtime.mutableStateOf(true)
+            setContent {
+                TestTheme {
+                    if (sheetOpen.value) {
+                        PublicUserCardSheet(
+                            username = "alice",
+                            currentUsername = "bob",
+                            onDismiss = { sheetOpen.value = false },
+                            onSendPrivateMessage = {},
+                            onSelectTopicId = { _, _, _ -> }
+                        )
+                    }
+                }
+            }
+
+            waitForText("+ 关注")
+            edt { onNodeWithText("+ 关注").performClick() }
+            waitForText("已关注")
+
+            // Close and reopen the user card (destroys ProfileActivityList and re-fetches /u/alice.json)
+            edt { sheetOpen.value = false }
+            waitForIdle()
+            edt { sheetOpen.value = true }
+            waitForText("已关注")
+
+            assertTrue(
+                requestedUrls.none { it.contains("/follow/following") },
+                "PublicUserCardSheet must use /u/{username}.json user.is_followed and never call deprecated /follow/following.json: $requestedUrls"
+            )
+        }
 }

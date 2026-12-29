@@ -205,6 +205,34 @@ fn extract_follow_user_array<'a>(val: &'a Value, kind: &str) -> &'a [Value] {
     &[]
 }
 
+fn build_follow_list_response(
+    scope: Option<&str>,
+    main_val: &Value,
+    kind: &str,
+    target: &str,
+    my_username: Option<&str>,
+    followers: bool,
+    my_following: &HashSet<String>,
+) -> Value {
+    let has_more = main_val
+        .get("has_more")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let next_cursor = main_val
+        .get("next_cursor")
+        .and_then(|v| match v {
+            Value::String(s) if !s.trim().is_empty() => Some(Value::String(s.trim().to_string())),
+            Value::Number(n) => Some(Value::String(n.to_string())),
+            _ => None,
+        })
+        .unwrap_or(Value::Null);
+    json!({
+        "users": build_follow_entries(scope, main_val, kind, target, my_username, followers, my_following),
+        "hasMore": has_more,
+        "nextCursor": next_cursor,
+    })
+}
+
 fn step_fetch_user_follow_list(
     scope: Option<&str>,
     params: &Value,
@@ -227,6 +255,14 @@ fn step_fetch_user_follow_list(
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let kind = if followers { "followers" } else { "following" };
+    let cursor = params
+        .get("beforeId")
+        .or_else(|| params.get("cursor"))
+        .and_then(|v| match v {
+            Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        });
     let explicit_my_username = params
         .get("myUsername")
         .or_else(|| params.get("viewerUsername"))
@@ -242,36 +278,48 @@ fn step_fetch_user_follow_list(
         && my_username.is_some_and(|me| followers || !target.eq_ignore_ascii_case(me));
     let stage = step_state
         .and_then(|s| s.get("stage").and_then(Value::as_str))
-        .unwrap_or("main");
+        .unwrap_or("main_v2");
+
+    let build_v2_main_url = || {
+        let base = format!(
+            "{LINUX_DO_ORIGIN}/u/{}/follow/{kind}_v2.json",
+            encode_url_component(target)
+        );
+        if let Some(ref c) = cursor {
+            format!("{base}?before_id={}", encode_url_component(c))
+        } else {
+            base
+        }
+    };
+    let build_legacy_main_url = || {
+        format!(
+            "{LINUX_DO_ORIGIN}/u/{}/follow/{kind}.json",
+            encode_url_component(target)
+        )
+    };
 
     match (stage, http, http_batch) {
         (_, None, None) => {
-            let main_req = HttpRequestSpec::get(
-                format!(
-                    "{LINUX_DO_ORIGIN}/u/{}/follow/{kind}.json",
-                    encode_url_component(target)
-                ),
-                "fetch_user_follow_list",
-            );
+            let main_req = HttpRequestSpec::get(build_v2_main_url(), "fetch_user_follow_list");
             if let (true, Some(me)) = (need_mutual, my_username) {
                 let mutual_req = HttpRequestSpec::get(
                     format!(
-                        "{LINUX_DO_ORIGIN}/u/{}/follow/following.json",
+                        "{LINUX_DO_ORIGIN}/u/{}/follow/following_v2.json",
                         encode_url_component(me)
                     ),
                     "fetch_my_following_mutual",
                 );
                 return DiscourseStepOutput::HttpBatch {
                     requests: vec![main_req, mutual_req],
-                    next_state: json!({ "stage": "batch" }),
+                    next_state: json!({ "stage": "batch_v2" }),
                 };
             }
             DiscourseStepOutput::Http {
                 request: main_req,
-                next_state: json!({ "stage": "main" }),
+                next_state: json!({ "stage": "main_v2" }),
             }
         }
-        ("batch", _, Some(batch)) => {
+        ("batch_v2" | "batch_legacy" | "batch", _, Some(batch)) => {
             let Some(main_resp) = batch.first() else {
                 return DiscourseStepOutput::Error {
                     error: DiscourseError::from_http(500, "", false, false, "加载关注列表失败"),
@@ -283,6 +331,31 @@ fn step_fetch_user_follow_list(
                     &main_resp.body,
                     main_resp.is_challenge,
                 );
+            if stage == "batch_v2"
+                && main_resp.status == 404
+                && !main_resp.is_challenge
+                && !unauth
+            {
+                let main_req =
+                    HttpRequestSpec::get(build_legacy_main_url(), "fetch_user_follow_list");
+                if let Some(me) = my_username {
+                    let mutual_req = HttpRequestSpec::get(
+                        format!(
+                            "{LINUX_DO_ORIGIN}/u/{}/follow/following.json",
+                            encode_url_component(me)
+                        ),
+                        "fetch_my_following_mutual",
+                    );
+                    return DiscourseStepOutput::HttpBatch {
+                        requests: vec![main_req, mutual_req],
+                        next_state: json!({ "stage": "batch_legacy" }),
+                    };
+                }
+                return DiscourseStepOutput::Http {
+                    request: main_req,
+                    next_state: json!({ "stage": "main_legacy" }),
+                };
+            }
             if main_resp.is_challenge || !(200..300).contains(&main_resp.status) {
                 return DiscourseStepOutput::Error {
                     error: DiscourseError::from_http(
@@ -323,14 +396,29 @@ fn step_fetch_user_follow_list(
                 }
             }
             DiscourseStepOutput::Done {
-                data: json!({
-                    "users": build_follow_entries(scope, &main_val, kind, target, my_username, followers, &my_following)
-                }),
+                data: build_follow_list_response(
+                    scope,
+                    &main_val,
+                    kind,
+                    target,
+                    my_username,
+                    followers,
+                    &my_following,
+                ),
             }
         }
-        ("main", Some(resp), _) => {
+        ("main_v2" | "main_legacy" | "main", Some(resp), _) => {
             let unauth = resp.is_unauthenticated
                 || is_discourse_unauthenticated(resp.status, &resp.body, resp.is_challenge);
+            if stage == "main_v2" && resp.status == 404 && !resp.is_challenge && !unauth {
+                return DiscourseStepOutput::Http {
+                    request: HttpRequestSpec::get(
+                        build_legacy_main_url(),
+                        "fetch_user_follow_list",
+                    ),
+                    next_state: json!({ "stage": "main_legacy" }),
+                };
+            }
             if resp.is_challenge || !(200..300).contains(&resp.status) {
                 return DiscourseStepOutput::Error {
                     error: DiscourseError::from_http(
@@ -348,21 +436,32 @@ fn step_fetch_user_follow_list(
                 };
             };
             if let (true, Some(me)) = (need_mutual, my_username) {
+                let mutual_url = if stage == "main_v2" {
+                    format!(
+                        "{LINUX_DO_ORIGIN}/u/{}/follow/following_v2.json",
+                        encode_url_component(me)
+                    )
+                } else {
+                    format!(
+                        "{LINUX_DO_ORIGIN}/u/{}/follow/following.json",
+                        encode_url_component(me)
+                    )
+                };
                 return DiscourseStepOutput::Http {
-                    request: HttpRequestSpec::get(
-                        format!(
-                            "{LINUX_DO_ORIGIN}/u/{}/follow/following.json",
-                            encode_url_component(me)
-                        ),
-                        "fetch_my_following_mutual",
-                    ),
+                    request: HttpRequestSpec::get(mutual_url, "fetch_my_following_mutual"),
                     next_state: json!({ "stage": "mutual", "mainPayload": main_val }),
                 };
             }
             DiscourseStepOutput::Done {
-                data: json!({
-                    "users": build_follow_entries(scope, &main_val, kind, target, my_username, followers, &HashSet::new())
-                }),
+                data: build_follow_list_response(
+                    scope,
+                    &main_val,
+                    kind,
+                    target,
+                    my_username,
+                    followers,
+                    &HashSet::new(),
+                ),
             }
         }
         (_, Some(resp), _) => {
@@ -386,9 +485,15 @@ fn step_fetch_user_follow_list(
                 }
             }
             DiscourseStepOutput::Done {
-                data: json!({
-                    "users": build_follow_entries(scope, &main_val, kind, target, my_username, followers, &my_following)
-                }),
+                data: build_follow_list_response(
+                    scope,
+                    &main_val,
+                    kind,
+                    target,
+                    my_username,
+                    followers,
+                    &my_following,
+                ),
             }
         }
         _ => DiscourseStepOutput::Error {
@@ -852,7 +957,7 @@ fn build_public_user_profile_dto(
         .get("is_followed")
         .and_then(Value::as_bool)
         .or_else(|| u.get("following").and_then(Value::as_bool));
-    let is_following = following_checked.or(is_followed_hint).unwrap_or(false);
+    let is_following = is_followed_hint.or(following_checked).unwrap_or(false);
     let raw_badge_count = u.get("badge_count").and_then(Value::as_i64).unwrap_or(0);
 
     Ok(json!({
@@ -923,16 +1028,6 @@ fn step_fetch_public_user_profile(
         .get("includeSummary")
         .and_then(Value::as_bool)
         .unwrap_or(true);
-    let viewer = params
-        .get("viewerUsername")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case(clean));
-    let include_following = params
-        .get("includeFollowingCheck")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-        && viewer.is_some();
     let stage = step_state
         .and_then(|s| s.get("stage").and_then(Value::as_str))
         .unwrap_or("batch");
@@ -945,7 +1040,6 @@ fn step_fetch_public_user_profile(
         );
         let mut reqs = vec![user_req];
         let mut summary_idx: Option<usize> = None;
-        let mut following_idx: Option<usize> = None;
         if include_summary {
             summary_idx = Some(reqs.len());
             reqs.push(HttpRequestSpec::get(
@@ -953,28 +1047,12 @@ fn step_fetch_public_user_profile(
                 "fetch_public_user_summary",
             ));
         }
-        if include_following {
-            if let Some(me) = viewer {
-                following_idx = Some(reqs.len());
-                reqs.push(
-                    HttpRequestSpec::get(
-                        format!(
-                            "{LINUX_DO_ORIGIN}/u/{}/follow/following.json",
-                            encode_url_component(me)
-                        ),
-                        "fetch_public_user_following_check",
-                    )
-                    .with_background(true),
-                );
-            }
-        }
         if reqs.len() == 1 {
             return DiscourseStepOutput::Http {
                 request: reqs.remove(0),
                 next_state: json!({
                     "stage": "primary",
                     "summaryIdx": Value::Null,
-                    "followingIdx": Value::Null,
                 }),
             };
         }
@@ -983,7 +1061,6 @@ fn step_fetch_public_user_profile(
             next_state: json!({
                 "stage": "batch",
                 "summaryIdx": summary_idx,
-                "followingIdx": following_idx,
             }),
         };
     }
@@ -1019,33 +1096,22 @@ fn step_fetch_public_user_profile(
             return DiscourseStepOutput::Error { error: err };
         };
         let summary_root = step_state.and_then(|s| s.get("summaryRoot")).filter(|v| !v.is_null());
-        let following_checked = step_state
-            .and_then(|s| s.get("followingChecked"))
-            .and_then(Value::as_bool);
-        return match build_public_user_profile_dto(clean, &user_root, summary_root, following_checked) {
+        return match build_public_user_profile_dto(clean, &user_root, summary_root, None) {
             Ok(data) => DiscourseStepOutput::Done { data },
             Err(error) => DiscourseStepOutput::Error { error },
         };
     }
 
-    let (user_resp, summary_resp, following_resp) = match (http, http_batch) {
+    let (user_resp, summary_resp) = match (http, http_batch) {
         (_, Some(batch)) => {
             let s_idx = step_state
                 .and_then(|s| s.get("summaryIdx"))
                 .and_then(Value::as_u64)
                 .map(|v| v as usize);
-            let f_idx = step_state
-                .and_then(|s| s.get("followingIdx"))
-                .and_then(Value::as_u64)
-                .map(|v| v as usize);
-            (
-                batch.first(),
-                s_idx.and_then(|i| batch.get(i)),
-                f_idx.and_then(|i| batch.get(i)),
-            )
+            (batch.first(), s_idx.and_then(|i| batch.get(i)))
         }
-        (Some(r), _) => (Some(r), None, None),
-        _ => (None, None, None),
+        (Some(r), _) => (Some(r), None),
+        _ => (None, None),
     };
     let Some(user_resp) = user_resp else {
         return DiscourseStepOutput::Error {
@@ -1056,19 +1122,6 @@ fn step_fetch_public_user_profile(
     let summary_root = summary_resp.and_then(|r| {
         if !r.is_challenge && (200..300).contains(&r.status) {
             serde_json::from_str::<Value>(r.body.trim()).ok()
-        } else {
-            None
-        }
-    });
-    let following_checked = following_resp.and_then(|r| {
-        if !r.is_challenge && (200..300).contains(&r.status) {
-            let val = serde_json::from_str::<Value>(r.body.trim()).ok()?;
-            let found = extract_follow_user_array(&val, "following").iter().any(|fu| {
-                fu.get("username")
-                    .and_then(Value::as_str)
-                    .is_some_and(|u| u.eq_ignore_ascii_case(clean))
-            });
-            Some(found)
         } else {
             None
         }
@@ -1095,7 +1148,6 @@ fn step_fetch_public_user_profile(
                 next_state: json!({
                     "stage": "card_fallback",
                     "summaryRoot": summary_root,
-                    "followingChecked": following_checked,
                 }),
             };
         }
@@ -1121,7 +1173,7 @@ fn step_fetch_public_user_profile(
         err.code = "invalid_payload".to_string();
         return DiscourseStepOutput::Error { error: err };
     };
-    match build_public_user_profile_dto(clean, &user_root, summary_root.as_ref(), following_checked) {
+    match build_public_user_profile_dto(clean, &user_root, summary_root.as_ref(), None) {
         Ok(data) => DiscourseStepOutput::Done { data },
         Err(error) => DiscourseStepOutput::Error { error },
     }

@@ -577,7 +577,9 @@ data class UserFullProfileSummary(
     val badges: List<GrantedBadge> = emptyList(),
     val flair: FlairInfo = FlairInfo(),
     val statusEmoji: String? = null,
-    val canChatUser: Boolean = true
+    val canChatUser: Boolean = true,
+    val canFollow: Boolean = true,
+    val isFollowing: Boolean = false
 ) {
     val trustLevelName: String
         get() = trustLevel?.let { DiscourseTrustLevel.displayLabel(it) } ?: ""

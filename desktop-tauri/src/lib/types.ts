@@ -829,6 +829,7 @@ export interface PublicUserProfile {
   canFollow: boolean;
   canChatUser?: boolean;
   isFollowedHint?: boolean;
+  isFollowing?: boolean;
 }
 
 export interface UserActivityItem {

@@ -426,7 +426,7 @@ pub(crate) const DESKTOP_HTTP_BRIDGE_TEMPLATE_JS: &str = r#"(() => new Promise((
             phase = 'fetch';
             const primarySig = makeScopedSignal(reqTimeoutMs);
             window.__lindoCoreActiveHttp[reqKey] = primarySig.ctrl;
-            const noStore = !!c.forceNoStore || /\/session\/(csrf|current)\.json|\/notifications|\/drafts/i.test(c.url);
+            const noStore = !!c.forceNoStore || /\/session\/(csrf|current)\.json|\/notifications|\/drafts|\/u\/[^/]+(?:\/card)?\.json|\/follow\//i.test(c.url);
             let r;
             let bodyText;
             let outStatus = 0;
