@@ -15,8 +15,9 @@
 - [ ] `harmony-app/`（HarmonyOS NEXT 客户端）
 - [ ] `website/` / 文档 / CI 脚本
 - [ ] 触及 **Tier-0 受保护核心边界**（登录态 / `_t` / CF 验证 / ECH 路由 / MessageBus / 阅读计时）
+- [ ] **仅 PC 端独占功能（PC-Only）**：仅当功能明确只适用于桌面端（键鼠/多标签/桌面 OS 能力）时勾选，需隔离在 `desktop-tauri/src/features/pc-only/`（及/或 `src-tauri/src/pc_only/`）并同步登记到 `docs/PC_ONLY_FEATURES.md`
 
-<!-- 跨端通用规则或界面调整请说明三端对齐情况，或写明不适用/延后的端及原因。 -->
+<!-- 跨端通用规则、Discourse 接口能力或通用 Bug 修复必须说明三端（Desktop / Android / HarmonyOS）对齐情况；禁止将通用功能作为 PC-Only 单独合入。 -->
 
 ## AI Review 结论
 
