@@ -600,7 +600,7 @@ internal fun WebModalTopBar(
                 ) {
                     Icon(
                         imageVector = LinDoIcons.ExternalLink,
-                        contentDescription = "在系统浏览器中打开",
+                        contentDescription = "在默认浏览器中打开",
                         modifier = Modifier.size(16.5.dp),
                         tint = palette.inkSecondary
                     )

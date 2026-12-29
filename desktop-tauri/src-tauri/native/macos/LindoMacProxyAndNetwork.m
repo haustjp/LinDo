@@ -146,6 +146,17 @@ static BOOL lindoIsProtectedNavigation(NSURL *url) {
         [url.absoluteString isEqualToString:@"about:blank"];
 }
 
+// Standalone browse window (zero Tauri IPC) supports general external http/https pages
+// while still strictly blocking file:, javascript:, data:, and custom schemes on main frame.
+static BOOL lindoIsBrowseNavigation(NSURL *url) {
+    if (!url) return NO;
+    NSString *scheme = url.scheme.lowercaseString ?: @"";
+    if ([scheme isEqualToString:@"https"] || [scheme isEqualToString:@"http"]) return YES;
+    return [url.absoluteString isEqualToString:@"about:blank"];
+}
+
+static BOOL lindoIsBrowseSubframeNavigation(NSURL *url);
+
 // Subframes (such as Cloudflare Turnstile verification iframes) legitimately use
 // about:srcdoc, about:blank, blob:https://, blob:null/ (opaque-origin sandboxed
 // iframes created under an HTTPS parent), data:, and javascript: URLs while
@@ -170,6 +181,16 @@ static BOOL lindoIsProtectedSubframeNavigation(NSURL *url) {
         return [abs hasPrefix:@"blob:https://"] || [abs hasPrefix:@"blob:null/"];
     }
     if ([scheme isEqualToString:@"data"] || [scheme isEqualToString:@"javascript"]) return YES;
+    return NO;
+}
+
+static BOOL lindoIsBrowseSubframeNavigation(NSURL *url) {
+    if (lindoIsProtectedSubframeNavigation(url)) return YES;
+    if (!url) return NO;
+    NSString *scheme = url.scheme.lowercaseString ?: @"";
+    NSString *abs = url.absoluteString.lowercaseString ?: @"";
+    if ([scheme isEqualToString:@"http"]) return YES;
+    if ([scheme isEqualToString:@"blob"] && [abs hasPrefix:@"blob:http://"]) return YES;
     return NO;
 }
 
@@ -362,6 +383,31 @@ static void lindoLoadProtectedRequest(WKWebView *view, NSURLRequest *request,
             objc_setAssociatedObject(current, &gHttpsRuleInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             completed([current loadRequest:request], nil);
         });
+    });
+}
+
+static void lindoLoadBrowseRequest(WKWebView *view, NSURLRequest *request,
+    void (^completed)(WKNavigation *, NSError *)) {
+    lindoCancelProtectedRequest(view);
+    if (!lindoIsBrowseNavigation(request.URL)) {
+        completed(nil, [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorUnsupportedURL userInfo:nil]);
+        return;
+    }
+    if ([request.URL.absoluteString isEqualToString:@"about:blank"]) {
+        completed([view loadRequest:request], nil);
+        return;
+    }
+    NSObject *token = [NSObject new];
+    objc_setAssociatedObject(view, &gProtectedRequestKey, token, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak WKWebView *weakView = view;
+    lindoRunWhenWebKitProxyReady(^{
+        WKWebView *readyView = weakView;
+        if (!readyView || objc_getAssociatedObject(readyView, &gProtectedRequestKey) != token) {
+            completed(nil, [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorCancelled userInfo:nil]);
+            return;
+        }
+        lindoCancelProtectedRequest(readyView);
+        completed([readyView loadRequest:request], nil);
     });
 }
 

@@ -314,6 +314,8 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
                             engine.notify_verify_event();
                         }
                     }
+                } else if window_label == BROWSER_WINDOW_LABEL {
+                    return matches!(url.scheme(), "https" | "http" | "about");
                 }
                 return true;
             }
@@ -1159,9 +1161,9 @@ pub async fn native_call(
             let raw_url = params.get("url").and_then(|v| v.as_str()).unwrap_or("");
             let parsed: Url = raw_url
                 .parse()
-                .map_err(|_| "无效的社区链接".to_string())?;
-            if parsed.scheme() != "https" || !is_forum_host(parsed.host_str()) {
-                return Err("仅允许在内置浏览器打开 linux.do 域名".to_string());
+                .map_err(|_| "无效的网页链接".to_string())?;
+            if !matches!(parsed.scheme(), "https" | "http") || parsed.host_str().is_none() {
+                return Err("仅允许在内置浏览器打开 http/https 链接".to_string());
             }
             let dark = params.get("dark").and_then(|v| v.as_bool()).unwrap_or(true);
             let compact = params.get("compact").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -1194,13 +1196,19 @@ pub async fn native_call(
             Ok(json!({}))
         }
         "hide" => {
+            let keep_active = params
+                .get("keepActive")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             crate::platform_bridge_state::RESCUE_BAR_TRACKER.clear();
             BRIDGE_RUNTIME_STATE.challenge.begin_round();
             BRIDGE_RUNTIME_STATE.post_challenge_navs.store(0, Ordering::Relaxed);
             if let Some(wv) = app.get_webview_window(BRIDGE_WINDOW_LABEL) {
                 let _ = wv.eval(crate::platform_bridge_state::build_rescue_bar_sync_js(None));
                 wv.hide().map_err(|err| err.to_string())?;
-                set_window_memory_low(&wv, true);
+                if !keep_active {
+                    set_window_memory_low(&wv, true);
+                }
                 if BRIDGE_BROWSER_PROCESS_EXITED.load(Ordering::Acquire) {
                     let _ = wv.destroy();
                 }

@@ -1455,7 +1455,7 @@ export struct ProfileTabView {
             colors: [
               [this.palette.cardSurface, 0.0],
               [withHexAlpha(this.palette.cardSurface, 'B8'), 0.5],
-              [Color.Transparent, 1.0]
+              [withHexAlpha(this.palette.cardSurface, '00'), 1.0]
             ]
           })
       }
@@ -1468,7 +1468,7 @@ export struct ProfileTabView {
           .linearGradient({
             angle: 90,
             colors: [
-              [Color.Transparent, 0.0],
+              [withHexAlpha(this.palette.cardSurface, '00'), 0.0],
               [withHexAlpha(this.palette.cardSurface, 'C7'), 0.58],
               [this.palette.cardSurface, 1.0]
             ]
@@ -1515,7 +1515,7 @@ export struct ProfileTabView {
       .linearGradient({
         angle: 90,
         colors: [
-          [Color.Transparent, 0.0],
+          [withHexAlpha(this.palette.cardSurface, '00'), 0.0],
           [withHexAlpha(this.palette.cardSurface, 'C7'), 0.58],
           [this.palette.cardSurface, 1.0]
         ]
@@ -1656,11 +1656,11 @@ export struct ProfileTabView {
             if (this.shouldShowBadgeRightFade()) {
               Column()
                 .width(28)
-                .height(28)
+                .height(30)
                 .linearGradient({
                   angle: 90,
                   colors: [
-                    [Color.Transparent, 0.0],
+                    [withHexAlpha(this.palette.cardSurface, '00'), 0.0],
                     [withHexAlpha(this.palette.cardSurface, 'D6'), 0.62],
                     [this.palette.cardSurface, 1.0]
                   ]
@@ -2476,7 +2476,7 @@ export struct ProfileTabView {
     SettingsToggleRow({
       iconName: 'ExternalLink',
       title: '内置浏览器打开外链',
-      info: '开启后点击站外链接优先使用应用内安全浏览器打开，关闭则直接交由系统浏览器。',
+      info: '开启后点击站外网页将在应用内置浏览器中打开，可复用 Linux.do 登录态（便于公益站/福利站授权）；关闭后直接调用系统默认浏览器。',
       checked: this.openExternalLinksInAppTab,
       palette: this.palette,
       onChange: (val: boolean) => {

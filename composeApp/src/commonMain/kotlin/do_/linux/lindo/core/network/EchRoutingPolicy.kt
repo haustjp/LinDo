@@ -289,7 +289,8 @@ fun evaluateActiveEchDirectKeepaliveFromCore(
     canBindPhys: Boolean,
     bindErrno: Int = 0,
     hasIpv4Route: Boolean = true,
-    scope: String = "android"
+    scope: String = "android",
+    nowMs: Long? = null
 ): ActiveEchDirectKeepaliveDecision {
     val res = NativeLindoCoreBridge.callSyncObjectOrNull(
         "ug_evaluate_active_ech_direct_keepalive",
@@ -302,6 +303,9 @@ fun evaluateActiveEchDirectKeepaliveFromCore(
             put("physHandle", physHandle)
             put("canBindPhys", canBindPhys)
             put("bindErrno", if (physHandle == 0L || canBindPhys) 0 else bindErrno)
+            if (nowMs != null) {
+                put("nowMs", nowMs)
+            }
         }
     ) ?: return ActiveEchDirectKeepaliveDecision(
         action = ActiveEchDirectKeepaliveAction.NOT_APPLICABLE,

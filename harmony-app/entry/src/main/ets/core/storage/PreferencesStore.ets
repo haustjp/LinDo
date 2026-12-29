@@ -52,6 +52,7 @@ export class PreferencesStore {
   private static readonly KEY_PENDING_FEED_NEW_TOPICS_ONLY: string = 'ui_pending_feed_new_topics_only';
   private static readonly KEY_CHAT_RICH: string = 'ui_chat_rich_v1';
   private static readonly KEY_MINI_APPS_PREFIX: string = 'lindo_mini_apps_v1_';
+  private static readonly KEY_PENDING_TIMINGS_PREFIX: string = 'lindo_pending_timings_v1_';
   private static readonly KEY_BOOKMARK_TAGS_PREFIX: string = 'lindo_bookmark_tags_';
   private static readonly KEY_USER_BADGES_PREFIX: string = 'lindo_user_badges_v1_';
   private static readonly KEY_LAST_VIEWED_FLOORS: string = 'topic_last_viewed_floors';
@@ -368,6 +369,37 @@ export class PreferencesStore {
   static saveMiniAppsRaw(ownerKey: string, jsonStr: string): void {
     const cleanOwner: string = ownerKey.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '_');
     const key: string = PreferencesStore.KEY_MINI_APPS_PREFIX + (cleanOwner.length > 0 ? cleanOwner : '__guest__');
+    const cleanJson: string = jsonStr.trim();
+    if (cleanJson.length === 0) {
+      PreferenceBackend.deleteSyncAndFlush(key);
+    } else {
+      PreferenceBackend.putSyncAndFlush(key, cleanJson);
+    }
+  }
+
+  static loadPendingTimingsRaw(ownerKey: string): string {
+    const p: preferences.Preferences | null = PreferenceBackend.pref;
+    if (p === null) {
+      return '';
+    }
+    const cleanOwner: string = ownerKey.trim().toLowerCase().replace(/^@/, '').replace(/[^a-z0-9._-]/g, '_');
+    if (cleanOwner.length === 0) {
+      return '';
+    }
+    const key: string = PreferencesStore.KEY_PENDING_TIMINGS_PREFIX + cleanOwner;
+    try {
+      return (p.getSync(key, '') as string).trim();
+    } catch (_err) {
+      return '';
+    }
+  }
+
+  static savePendingTimingsRaw(ownerKey: string, jsonStr: string): void {
+    const cleanOwner: string = ownerKey.trim().toLowerCase().replace(/^@/, '').replace(/[^a-z0-9._-]/g, '_');
+    if (cleanOwner.length === 0) {
+      return;
+    }
+    const key: string = PreferencesStore.KEY_PENDING_TIMINGS_PREFIX + cleanOwner;
     const cleanJson: string = jsonStr.trim();
     if (cleanJson.length === 0) {
       PreferenceBackend.deleteSyncAndFlush(key);

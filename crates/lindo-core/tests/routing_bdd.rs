@@ -821,8 +821,9 @@ fn bdd_ld186_in_place_network_switch_excludes_background_daily_quota_and_auth_wh
     assert_eq!(auth_err["show"], false);
     assert_eq!(auth_err["suppressReason"], "auth_or_business_error");
 
-    // 4. Foreground transport failure on `ech_force_direct` with active VPN -> recommends `smart_auto`, zero jargon
-    let vpn_conflict = dispatch_sync_command(
+    // 4a. Foreground transient transport failure on `ech_force_direct` with VPN running peacefully
+    // (`vpnYielded=false`) MUST NOT falsely accuse VPN of blocking direct connection!
+    let transient_with_vpn = dispatch_sync_command(
         "ug_decide_in_place_network_switch",
         &json!({
             "isBackground": false,
@@ -835,6 +836,29 @@ fn bdd_ld186_in_place_network_switch_excludes_background_daily_quota_and_auth_wh
             "echMode": "ech_force_direct",
             "proxyOrVpnActive": true,
             "vpnYielded": false
+        }),
+    )
+    .unwrap();
+    assert_eq!(transient_with_vpn["show"], true);
+    assert_eq!(transient_with_vpn["reason"], "transport_failure");
+    assert_eq!(transient_with_vpn["recommendedMode"], "smart_auto");
+    assert!(!transient_with_vpn["title"].as_str().unwrap().contains("VPN"));
+
+    // 4b. Foreground failure on `ech_force_direct` when VPN actually blocked/yielded direct binding
+    // (`vpnYielded=true`) -> `vpn_conflict`, recommends `smart_auto`, zero jargon
+    let vpn_conflict = dispatch_sync_command(
+        "ug_decide_in_place_network_switch",
+        &json!({
+            "isBackground": false,
+            "isOffline": false,
+            "httpStatus": 0,
+            "retryAfterSecs": 0,
+            "isCfChallenge": false,
+            "errorText": "站点连接超时，请重试",
+            "echSupported": true,
+            "echMode": "ech_force_direct",
+            "proxyOrVpnActive": true,
+            "vpnYielded": true
         }),
     )
     .unwrap();
@@ -1165,4 +1189,79 @@ fn bdd_active_ech_direct_transient_keepalive_prevents_doze_wake_vpn_leak_and_res
         &mut desktop_keepalive,
     );
     assert!(!d_exhausted.should_use_ech && !d_exhausted.keep_existing_direct && d_exhausted.vpn_yielded);
+
+    // 6. Concurrent Doze-wake probes firing 4ms apart (`bindErrno=64`) coalesce within 500ms
+    // instead of burning the entire 2-retry grace window before the 700ms re-probe executes.
+    let burst_scope = "bdd_keepalive_burst_coalesce";
+    dispatch_sync_command("ug_reset_active_ech_direct_keepalive", &json!({ "scope": burst_scope })).unwrap();
+    let b1 = dispatch_sync_command(
+        "ug_evaluate_active_ech_direct_keepalive",
+        &json!({
+            "scope": burst_scope,
+            "mode": "ech_force_direct",
+            "vpnNow": true,
+            "echDirectAlreadyActive": true,
+            "physHandle": 995543142413u64,
+            "canBindPhys": false,
+            "bindErrno": 64,
+            "nowMs": 10_000
+        }),
+    )
+    .unwrap();
+    assert_eq!(b1["keepActive"], true);
+    assert_eq!(b1["consecutiveTransientHits"], 1);
+
+    let b1_burst = dispatch_sync_command(
+        "ug_evaluate_active_ech_direct_keepalive",
+        &json!({
+            "scope": burst_scope,
+            "mode": "ech_force_direct",
+            "vpnNow": true,
+            "echDirectAlreadyActive": true,
+            "physHandle": 995543142413u64,
+            "canBindPhys": false,
+            "bindErrno": 64,
+            "nowMs": 10_004
+        }),
+    )
+    .unwrap();
+    assert_eq!(b1_burst["keepActive"], true);
+    assert_eq!(b1_burst["shouldYield"], false);
+    assert_eq!(b1_burst["consecutiveTransientHits"], 1);
+    assert_eq!(b1_burst["reason"], "transient_bind_coalesced");
+
+    let b2 = dispatch_sync_command(
+        "ug_evaluate_active_ech_direct_keepalive",
+        &json!({
+            "scope": burst_scope,
+            "mode": "ech_force_direct",
+            "vpnNow": true,
+            "echDirectAlreadyActive": true,
+            "physHandle": 995543142413u64,
+            "canBindPhys": false,
+            "bindErrno": 64,
+            "nowMs": 10_720
+        }),
+    )
+    .unwrap();
+    assert_eq!(b2["keepActive"], true);
+    assert_eq!(b2["consecutiveTransientHits"], 2);
+
+    let b3 = dispatch_sync_command(
+        "ug_evaluate_active_ech_direct_keepalive",
+        &json!({
+            "scope": burst_scope,
+            "mode": "ech_force_direct",
+            "vpnNow": true,
+            "echDirectAlreadyActive": true,
+            "physHandle": 995543142413u64,
+            "canBindPhys": false,
+            "bindErrno": 64,
+            "nowMs": 11_450
+        }),
+    )
+    .unwrap();
+    assert_eq!(b3["keepActive"], false);
+    assert_eq!(b3["shouldYield"], true);
+    assert_eq!(b3["reason"], "transient_budget_exhausted");
 }

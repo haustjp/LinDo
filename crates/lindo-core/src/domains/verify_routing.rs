@@ -482,7 +482,7 @@ pub fn decide_in_place_network_switch_with_loop_state(
             "当前代理线路出口变化导致验证失效",
             "切换到内置直连固定同一出口后即可稳定访问",
         )
-    } else if current_mode == "ech_force_direct" && (proxy_or_vpn_active || vpn_yielded) {
+    } else if current_mode == "ech_force_direct" && vpn_yielded {
         (
             "vpn_conflict",
             "当前代理或 VPN 可能影响了内置直连",
@@ -498,7 +498,7 @@ pub fn decide_in_place_network_switch_with_loop_state(
         (
             "transport_failure",
             "站点连接暂不可用",
-            "可就地切换接入方式并立即重试",
+            "可先点重试，或就地切换接入方式重新连接",
         )
     };
 

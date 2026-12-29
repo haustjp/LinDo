@@ -589,7 +589,7 @@ internal fun AndroidWebLoginModal(
                     if (view == null) {
                         isLoading = false
                         progress = 100
-                        pageError = "内置浏览器组件初始化异常，请点击右上角在系统浏览器中打开，或点击重新加载。"
+                        pageError = "内置浏览器组件初始化异常，请点击右上角在默认浏览器中打开，或点击重新加载。"
                     } else {
                         view.layoutParams = FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -620,7 +620,7 @@ internal fun AndroidWebLoginModal(
                                 runCatching { databaseEnabled = true }
                                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                                 javaScriptCanOpenWindowsAutomatically = true
-                                setSupportMultipleWindows(false)
+                                setSupportMultipleWindows(!login && purpose == WebPagePurpose.BROWSE)
                                 allowFileAccess = false
                                 allowContentAccess = false
                                 useWideViewPort = true
@@ -755,7 +755,11 @@ internal fun AndroidWebLoginModal(
                                 isDialog: Boolean,
                                 isUserGesture: Boolean,
                                 resultMsg: android.os.Message?
-                            ): Boolean = false
+                            ): Boolean = if (!login && purpose == WebPagePurpose.BROWSE) {
+                                handleBrowseModalPopupWindow(view, resultMsg)
+                            } else {
+                                false
+                            }
                         }
                         view.webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(v: WebView?, request: WebResourceRequest?): Boolean =
@@ -763,7 +767,8 @@ internal fun AndroidWebLoginModal(
                                     !AndroidVerificationEnginePolicy.shouldAllowModalNavigation(
                                         isForMainFrame = request?.isForMainFrame == true,
                                         scheme = request?.url?.scheme,
-                                        fullUrl = request?.url?.toString()
+                                        fullUrl = request?.url?.toString(),
+                                        allowHttp = !login && purpose == WebPagePurpose.BROWSE
                                     )
                                 }.getOrDefault(true)
 
@@ -935,7 +940,7 @@ internal fun AndroidWebLoginModal(
                                 pageError = if (code == ERROR_HOST_LOOKUP || code == ERROR_CONNECT || code == ERROR_TIMEOUT) {
                                     LinDoNetworkCopy.CONNECTION_FAILED.text
                                 } else {
-                                    "页面加载失败，请检查网络后重新加载，或点击右上角在系统浏览器中打开。"
+                                    "页面加载失败，请检查网络后重新加载，或点击右上角在默认浏览器中打开。"
                                 }
                                 LinDoDiagnosticLogger.warn(
                                     DiagnosticCategory.NETWORK,
@@ -1132,6 +1137,61 @@ internal fun logModalSubresourceNetworkError(
         "WebLogin",
         "Subresource network error (host=$reqHost, path=$normPath, code=$code, desc=${desc.ifBlank { "none" }}, sinceOpenMs=$sinceOpenMs, proxyOverride=${do_.linux.lindo.ech.EchGatewayManager.proxyOverrideDiagnosticTag()})"
     )
+}
+
+private fun handleBrowseModalPopupWindow(
+    parentView: WebView?,
+    resultMsg: android.os.Message?
+): Boolean {
+    val hostView = parentView ?: return false
+    val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+    val tempWebView = runCatching { WebView(hostView.context) }.getOrNull() ?: return false
+    val cleanedUp = java.util.concurrent.atomic.AtomicBoolean(false)
+    val destroyTemp: () -> Unit = {
+        if (cleanedUp.compareAndSet(false, true)) {
+            tempWebView.post {
+                runCatching {
+                    tempWebView.stopLoading()
+                    tempWebView.webViewClient = WebViewClient()
+                    tempWebView.destroy()
+                }
+            }
+        }
+    }
+    tempWebView.webViewClient = object : WebViewClient() {
+        private fun forwardAndCleanup(url: String?): Boolean {
+            val target = url?.trim().orEmpty()
+            val parsedScheme = runCatching { Uri.parse(target).scheme }.getOrNull()
+            if (AndroidVerificationEnginePolicy.shouldAllowModalNavigation(
+                    isForMainFrame = true,
+                    scheme = parsedScheme,
+                    fullUrl = target,
+                    allowHttp = true
+                ) && !target.equals("about:blank", ignoreCase = true)
+            ) {
+                hostView.post {
+                    if (!NativeWebViewReleaseGuard.isReleased(hostView)) {
+                        runCatching { hostView.loadUrl(target) }
+                    }
+                }
+            }
+            destroyTemp()
+            return true
+        }
+
+        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean =
+            forwardAndCleanup(request?.url?.toString())
+
+        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+            if (!url.isNullOrBlank() && !url.equals("about:blank", ignoreCase = true)) {
+                forwardAndCleanup(url)
+            }
+        }
+    }
+    tempWebView.postDelayed({ destroyTemp() }, 8_000L)
+    transport.webView = tempWebView
+    resultMsg.sendToTarget()
+    return true
 }
 
 

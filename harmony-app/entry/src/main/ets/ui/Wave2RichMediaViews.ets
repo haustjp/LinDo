@@ -1165,7 +1165,9 @@ export struct ExternalLinkSafetyDialog {
   @Prop assessment: ExternalUrlAssessment = new ExternalUrlAssessment(ExternalUrlSafetyTier.STANDARD, '', '', true, '');
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
   @Prop enableAnimations: boolean = true;
+  @Prop preferInApp: boolean = true;
   onOpenOnce: (url: string) => void = () => {};
+  onOpenAlternative: (url: string) => void = () => {};
   onTrustAndOpen: (host: string, url: string) => void = () => {};
   onCopyUrl: (url: string) => void = () => {};
   onDismiss: () => void = () => {};
@@ -1253,7 +1255,7 @@ export struct ExternalLinkSafetyDialog {
         Column({ space: 8 }) {
           if (!this.isBlocked()) {
             Row({ space: 8 }) {
-              Button('打开链接')
+              Button(this.preferInApp ? '应用内打开' : '默认浏览器打开')
                 .type(ButtonType.Capsule)
                 .layoutWeight(1)
                 .height(40)
@@ -1280,6 +1282,25 @@ export struct ExternalLinkSafetyDialog {
               }
             }
             .width('100%')
+
+            Row({ space: 6 }) {
+              LinDoIcon({
+                name: 'ExternalLink',
+                sizeVp: 14,
+                color: this.palette.activeChipText
+              })
+              Text(this.preferInApp ? '改用系统默认浏览器打开' : '改用内置浏览器打开（复用登录态）')
+                .fontSize(12.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.activeChipText)
+            }
+            .width('100%')
+            .justifyContent(FlexAlign.Center)
+            .padding({ top: 4, bottom: 4 })
+            .borderRadius(8)
+            .onClick(() => {
+              this.onOpenAlternative(this.assessment.normalizedUrl);
+            })
           }
 
           Row({ space: 8 }) {

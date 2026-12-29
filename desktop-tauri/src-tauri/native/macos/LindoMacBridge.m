@@ -254,7 +254,7 @@ static void lindoNotifyBridgeRequestCompleted(long long request) {
     // Attachment responses never commit a document. Keep the previous page in the
     // background until the requested navigation actually has a page to present.
     __weak LindoBrowseHost *weakSelf = self;
-    lindoLoadProtectedRequest(_web, [NSURLRequest requestWithURL:url], ^(WKNavigation *navigation, NSError *error) {
+    lindoLoadBrowseRequest(_web, [NSURLRequest requestWithURL:url], ^(WKNavigation *navigation, NSError *error) {
         LindoBrowseHost *browser = weakSelf;
         if (!browser) return;
         if (error) {
@@ -493,7 +493,7 @@ static void lindoNotifyBridgeRequestCompleted(long long request) {
 }
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))decision {
     if (action.targetFrame && !action.targetFrame.isMainFrame) {
-        decision(lindoIsProtectedSubframeNavigation(action.request.URL) ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+        decision(lindoIsBrowseSubframeNavigation(action.request.URL) ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
         return;
     }
     NSURL *url = action.request.URL;
@@ -506,7 +506,7 @@ static void lindoNotifyBridgeRequestCompleted(long long request) {
         decision(WKNavigationActionPolicyCancel);
         return;
     }
-    decision(lindoIsProtectedNavigation(url) ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+    decision(lindoIsBrowseNavigation(url) ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
 }
 - (WKWebView *)webView:(WKWebView *)webView createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration forNavigationAction:(WKNavigationAction *)action windowFeatures:(WKWindowFeatures *)features {
     if (!action.targetFrame && action.request.URL) {
@@ -827,7 +827,8 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
             clearAccountSubdomains(dataStore, ^{ sendReply(callback, request, @{}, nil); });
         } else if ([method isEqualToString:@"openBrowser"]) {
             NSURL *url = [NSURL URLWithString:p[@"url"] ?: @""];
-            BOOL valid = [url.scheme isEqualToString:@"https"] && isForumHost(url.host);
+            NSString *scheme = url.scheme.lowercaseString;
+            BOOL valid = ([scheme isEqualToString:@"https"] || [scheme isEqualToString:@"http"]) && url.host.length > 0;
             if (!valid) {
                 sendReply(callback, request, nil, @"Invalid browser URL");
                 return;

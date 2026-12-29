@@ -37,8 +37,41 @@ pub(crate) fn sanitize_local_mitm_response_headers(headers: &mut http::HeaderMap
 
 pub const SILENT_CHALLENGE_SENTINEL_PATH: &str = "/__lindo_silent_challenge__";
 const UPSTREAM_CHALLENGE_PATH: &str = "/challenge";
+const SILENT_CHALLENGE_STRIP_TTL: Duration = Duration::from_secs(20);
 
-fn strip_cf_clearance_from_cookie_value(raw: &[u8]) -> Option<http::HeaderValue> {
+struct SilentChallengeStripGrant {
+    old_clearances: std::collections::HashSet<String>,
+    expires_at: std::time::Instant,
+    used: bool,
+}
+
+static SILENT_CHALLENGE_STRIP_STATE: parking_lot::Mutex<Option<SilentChallengeStripGrant>> =
+    parking_lot::Mutex::new(None);
+
+/// Arms a one-shot wire strip grant for the upcoming `/__lindo_silent_challenge__` navigation so
+/// `native-ech` strips ONLY the previously rejected `old_clearances` on the initial GET request,
+/// and NEVER strips a newly minted `cf_clearance` or Cloudflare challenge continuation/reload!
+pub(crate) fn arm_silent_challenge_strip(old_clearances: Vec<String>) {
+    let set: std::collections::HashSet<String> = old_clearances
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    *SILENT_CHALLENGE_STRIP_STATE.lock() = Some(SilentChallengeStripGrant {
+        old_clearances: set,
+        expires_at: std::time::Instant::now() + SILENT_CHALLENGE_STRIP_TTL,
+        used: false,
+    });
+}
+
+pub(crate) fn disarm_silent_challenge_strip() {
+    *SILENT_CHALLENGE_STRIP_STATE.lock() = None;
+}
+
+fn strip_cf_clearance_from_cookie_value(
+    raw: &[u8],
+    only_matching: Option<&std::collections::HashSet<String>>,
+) -> (Option<http::HeaderValue>, bool) {
     fn trim_ascii_ws(mut s: &[u8]) -> &[u8] {
         while let Some((&first, rest)) = s.split_first() {
             if first == b' ' || first == b'\t' {
@@ -58,22 +91,38 @@ fn strip_cf_clearance_from_cookie_value(raw: &[u8]) -> Option<http::HeaderValue>
     }
 
     let mut kept: Vec<&[u8]> = Vec::new();
+    let mut stripped_any = false;
     for part in raw.split(|&b| b == b';') {
         let trimmed = trim_ascii_ws(part);
         if trimmed.is_empty() {
             continue;
         }
-        let name = match trimmed.iter().position(|&b| b == b'=') {
-            Some(eq_idx) => trim_ascii_ws(&trimmed[..eq_idx]),
-            None => trimmed,
+        let (name, val_bytes) = match trimmed.iter().position(|&b| b == b'=') {
+            Some(eq_idx) => (
+                trim_ascii_ws(&trimmed[..eq_idx]),
+                trim_ascii_ws(&trimmed[eq_idx + 1..]),
+            ),
+            None => (trimmed, &[][..]),
         };
         if name == b"cf_clearance" {
-            continue;
+            let should_strip = match only_matching {
+                Some(old_set) => {
+                    !old_set.is_empty()
+                        && std::str::from_utf8(val_bytes)
+                            .ok()
+                            .is_some_and(|v| old_set.contains(v))
+                }
+                None => true,
+            };
+            if should_strip {
+                stripped_any = true;
+                continue;
+            }
         }
         kept.push(trimmed);
     }
     if kept.is_empty() {
-        return None;
+        return (None, stripped_any);
     }
     let total_len: usize = kept.iter().map(|s| s.len()).sum::<usize>() + (kept.len() - 1) * 2;
     let mut out = Vec::with_capacity(total_len);
@@ -83,17 +132,22 @@ fn strip_cf_clearance_from_cookie_value(raw: &[u8]) -> Option<http::HeaderValue>
         }
         out.extend_from_slice(seg);
     }
-    http::HeaderValue::from_bytes(&out).ok()
+    (http::HeaderValue::from_bytes(&out).ok(), stripped_any)
 }
 
 /// Rewrites `/__lindo_silent_challenge__` (with or without query string) on MITM'd forum requests
-/// to `/challenge` and strips ONLY `cf_clearance` from outbound `Cookie` header(s) on that single
-/// wire request so silent background renewal triggers a fresh Cloudflare `Set-Cookie: cf_clearance`
-/// without ever deleting the user's live `cf_clearance` from the browser CookieStore.
+/// to `/challenge` and strips ONLY stale `cf_clearance` on the initial non-continuation GET wire
+/// request without ever deleting cookies from CookieStore or stripping a newly minted `cf_clearance`
+/// when Cloudflare reloads `/__lindo_silent_challenge__` after passing its challenge.
 pub(crate) fn rewrite_silent_challenge_request<B>(host: &str, req: &mut Request<B>) -> bool {
     if !should_mitm_host(host) || req.uri().path() != SILENT_CHALLENGE_SENTINEL_PATH {
         return false;
     }
+    let is_challenge_continuation = req.method() != http::Method::GET
+        || req
+            .uri()
+            .query()
+            .is_some_and(|q| q.contains("__cf_chl_"));
     let new_pq_str = match req
         .uri()
         .path_and_query()
@@ -112,16 +166,55 @@ pub(crate) fn rewrite_silent_challenge_request<B>(host: &str, req: &mut Request<
     };
     *req.uri_mut() = new_uri;
 
-    if req.headers().contains_key(http::header::COOKIE) {
-        let rewritten_cookies: Vec<http::HeaderValue> = req
-            .headers()
-            .get_all(http::header::COOKIE)
-            .iter()
-            .filter_map(|val| strip_cf_clearance_from_cookie_value(val.as_bytes()))
-            .collect();
+    if is_challenge_continuation || !req.headers().contains_key(http::header::COOKIE) {
+        return true;
+    }
+
+    // Decide strip policy under the short lock:
+    // - If an armed grant is active and not expired:
+    //   - If already used -> do NOT strip again (prevents infinite challenge loop on reload).
+    //   - Otherwise strip ONLY values matching `old_clearances` (never strips a freshly minted ticket).
+    // - If no grant is armed (or expired) -> strip on pure initial GET (standalone unit test path).
+    let (allow_strip, only_matching) = {
+        let mut guard = SILENT_CHALLENGE_STRIP_STATE.lock();
+        if let Some(grant) = guard.as_mut() {
+            if std::time::Instant::now() > grant.expires_at {
+                *guard = None;
+                (true, None)
+            } else if grant.used {
+                (false, None)
+            } else {
+                (true, Some(grant.old_clearances.clone()))
+            }
+        } else {
+            (true, None)
+        }
+    };
+    if !allow_strip {
+        return true;
+    }
+
+    let mut stripped_any = false;
+    let rewritten_cookies: Vec<http::HeaderValue> = req
+        .headers()
+        .get_all(http::header::COOKIE)
+        .iter()
+        .filter_map(|val| {
+            let (next_val, did_strip) =
+                strip_cf_clearance_from_cookie_value(val.as_bytes(), only_matching.as_ref());
+            if did_strip {
+                stripped_any = true;
+            }
+            next_val
+        })
+        .collect();
+    if stripped_any {
         req.headers_mut().remove(http::header::COOKIE);
         for val in rewritten_cookies {
             req.headers_mut().append(http::header::COOKIE, val);
+        }
+        if let Some(grant) = SILENT_CHALLENGE_STRIP_STATE.lock().as_mut() {
+            grant.used = true;
         }
     }
     true

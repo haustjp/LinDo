@@ -83,6 +83,7 @@ export interface UserPreferences {
   playAnimatedSignatures?: boolean;
   mouseSideButtonToggleFeed?: boolean;
   multiTabBrowserClickMode?: boolean;
+  openExternalLinksInAppWindow?: boolean;
   pendingFeedNewTopicsOnly?: boolean;
   defaultFeedSort?: DefaultFeedSortPref;
   enhanceReading?: boolean;

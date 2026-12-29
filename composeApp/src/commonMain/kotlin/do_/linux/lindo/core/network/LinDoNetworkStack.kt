@@ -1433,7 +1433,7 @@ object LinuxDoRepository {
     @Volatile
     internal var postForegroundBgGateMs: Long = 3_000L
     @Volatile
-    internal var readingTimingsMinSpacingMs: Long = 15_000L
+    internal var readingTimingsMinSpacingMs: Long = 5_000L
     @Volatile
     internal var postVerifyBackgroundQuietWindowMs: Long = 20_000L
     private val postVerifyBackgroundQuietUntilMs = java.util.concurrent.atomic.AtomicLong(0L)

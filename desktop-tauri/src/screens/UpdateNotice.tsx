@@ -327,12 +327,17 @@ export const DesktopUpdateModal: React.FC<{
 /* ==================== 外链安全风险分级确认弹窗（对齐官方 Web Theme #128） ==================== */
 export const ExternalLinkSafetyModal: React.FC<{
   assessment: ExternalUrlAssessment;
+  preferInApp?: boolean;
   onConfirm: (rememberHost: boolean) => void;
+  onConfirmInApp?: (rememberHost: boolean) => void;
   onCancel: () => void;
-}> = ({ assessment, onConfirm, onCancel }) => {
+}> = ({ assessment, preferInApp = false, onConfirm, onConfirmInApp, onCancel }) => {
   const [rememberHost, setRememberHost] = useState(false);
   const [copied, setCopied] = useState(false);
   const isRisky = assessment.tier === "RISKY";
+  const canOpenInApp = Boolean(
+    onConfirmInApp && /^https?:\/\//i.test(assessment.normalizedUrl.trim())
+  );
 
   return (
     <div
@@ -438,27 +443,56 @@ export const ExternalLinkSafetyModal: React.FC<{
           </label>
         )}
 
-        <div className="mt-5 flex items-center justify-end gap-2">
+        <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
           <button
             type="button"
             onClick={onCancel}
-            className="lindo-interactive rounded-full px-4 py-1.5 text-[12.5px] font-medium"
+            className="lindo-interactive rounded-full px-3.5 py-1.5 text-[12.5px] font-medium whitespace-nowrap"
             style={{ color: "var(--ink-secondary)" }}
           >
             取消
           </button>
-          <button
-            type="button"
-            onClick={() => onConfirm(rememberHost)}
-            className="inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[12.8px] font-semibold cursor-pointer"
-            style={{
-              backgroundColor: "var(--publish-btn-bg)",
-              color: "var(--publish-btn-fg)",
-            }}
-          >
-            <span>继续访问</span>
-            <LinDoIcons.ExternalLink size={14} />
-          </button>
+          {canOpenInApp && onConfirmInApp ? (
+            <>
+              <button
+                type="button"
+                onClick={() => (preferInApp ? onConfirm(rememberHost) : onConfirmInApp(rememberHost))}
+                className="lindo-interactive inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12.5px] font-medium whitespace-nowrap cursor-pointer"
+                style={{
+                  backgroundColor: "var(--subtle-surface)",
+                  color: "var(--ink-primary)",
+                  border: "0.5px solid var(--hairline)",
+                }}
+              >
+                <span>{preferInApp ? "默认浏览器打开" : "应用内打开（复用登录态）"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => (preferInApp ? onConfirmInApp(rememberHost) : onConfirm(rememberHost))}
+                className="inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[12.8px] font-semibold whitespace-nowrap cursor-pointer"
+                style={{
+                  backgroundColor: "var(--publish-btn-bg)",
+                  color: "var(--publish-btn-fg)",
+                }}
+              >
+                <span>{preferInApp ? "应用内打开" : "默认浏览器打开"}</span>
+                {!preferInApp && <LinDoIcons.ExternalLink size={14} />}
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onConfirm(rememberHost)}
+              className="inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[12.8px] font-semibold whitespace-nowrap cursor-pointer"
+              style={{
+                backgroundColor: "var(--publish-btn-bg)",
+                color: "var(--publish-btn-fg)",
+              }}
+            >
+              <span>继续访问</span>
+              <LinDoIcons.ExternalLink size={14} />
+            </button>
+          )}
         </div>
       </div>
     </div>

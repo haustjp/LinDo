@@ -48,7 +48,7 @@ import {
   splitTwoRowBadgesWithPeek,
 } from "../screens/profile/ProfileBadgesTwoRow";
 import { PublicUserCardModal } from "../screens/UserAndMediaModals";
-import { SiteBadgesModal } from "../screens/UpdateNotice";
+import { ExternalLinkSafetyModal, SiteBadgesModal } from "../screens/UpdateNotice";
 import { classifyNotificationCategory, notificationFallbackVerb, resolveNotificationCornerIcon } from "../screens/sharedUi";
 import { LinDoIcons } from "../components/LinDoIcons";
 
@@ -1212,5 +1212,59 @@ describe("我的页面", () => {
     } finally {
       document.documentElement.classList.remove("lindo-reduce-motion");
     }
+  });
+
+  it("ExternalLinkSafetyModal exposes both system default browser and in-app login-sharing window actions", () => {
+    const onConfirm = vi.fn();
+    const onConfirmInApp = vi.fn();
+    const onCancel = vi.fn();
+    const assessment = {
+      tier: "STANDARD" as const,
+      normalizedUrl: "https://welfare.example.com/oauth",
+      hostname: "welfare.example.com",
+      canRememberHost: true,
+    };
+
+    // Default Desktop mode (preferInApp = false): primary CTA is 默认浏览器打开, secondary is 应用内打开（复用登录态）
+    const el1 = mountElement(
+      React.createElement(ExternalLinkSafetyModal, {
+        assessment,
+        preferInApp: false,
+        onConfirm,
+        onConfirmInApp,
+        onCancel,
+      })
+    );
+    const inAppBtn = findButtonByText(el1, "应用内打开（复用登录态）");
+    const defaultBtn = findButtonByText(el1, "默认浏览器打开");
+    expect(inAppBtn).toBeTruthy();
+    expect(defaultBtn).toBeTruthy();
+    act(() => {
+      inAppBtn!.click();
+    });
+    expect(onConfirmInApp).toHaveBeenCalledWith(false);
+    expect(onConfirm).not.toHaveBeenCalled();
+
+    // Opt-in in-app mode (preferInApp = true): primary CTA is 应用内打开, secondary is 默认浏览器打开
+    onConfirm.mockReset();
+    onConfirmInApp.mockReset();
+    const el2 = mountElement(
+      React.createElement(ExternalLinkSafetyModal, {
+        assessment,
+        preferInApp: true,
+        onConfirm,
+        onConfirmInApp,
+        onCancel,
+      })
+    );
+    const primaryInAppBtn = findButtonByText(el2, "应用内打开");
+    const secondaryDefaultBtn = findButtonByText(el2, "默认浏览器打开");
+    expect(primaryInAppBtn).toBeTruthy();
+    expect(secondaryDefaultBtn).toBeTruthy();
+    act(() => {
+      secondaryDefaultBtn!.click();
+    });
+    expect(onConfirm).toHaveBeenCalledWith(false);
+    expect(onConfirmInApp).not.toHaveBeenCalled();
   });
 });

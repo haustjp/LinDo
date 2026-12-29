@@ -105,7 +105,8 @@ export interface TopicReaderPaneProps {
   onNavigateTopicLink: (topicId: number, postNumber?: number, title?: string, fromFloor?: number) => void;
   onSelectCategory?: (categoryId?: number, slug?: string) => void;
   onSelectTag?: (tag: string) => void;
-  onOpenInAppUrl?: (url: string, opts?: { compact?: boolean; appTitle?: string }) => void;
+  onOpenInAppUrl?: (url: string, opts?: { compact?: boolean; appTitle?: string; forceInApp?: boolean }) => void;
+  openExternalLinksInAppWindow?: boolean;
   onPmArchiveChanged?: () => void;
   onRequestGuestLogin: (title: string, subtitle: string, target?: GuestTarget) => void;
   onTriggerVerify: () => void;
