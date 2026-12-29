@@ -1,28 +1,80 @@
 import { assetPath } from "@/lib/site";
 
 const desktop = [
-  ["desktop-feed", "收起阅读栏，浏览动态"],
-  ["desktop-split", "同时查看列表和主帖"],
-  ["desktop-reader", "收起列表，专注阅读主帖"],
+  ["desktop-split", "分栏模式：左侧话题列表与右侧阅读正文并排浏览"],
+  ["desktop-feed", "收起阅读栏：宽画幅专注浏览动态与频道列表"],
+  ["desktop-reader", "沉浸阅读：收起侧栏专注阅读长帖与楼中楼"],
 ] as const;
+
 const android = [
-  ["android-feed", "按分类或标签浏览动态"],
-  ["android-discover", "切换今日和本周热门"],
+  ["android-feed", "首页动态 · 按分类与标签筛选"],
+  ["android-discover", "发现频道 · 热门与社区直达"],
 ] as const;
 
 export function GuideShots({ mobile = false }: { mobile?: boolean }) {
-  const shots = mobile ? android : desktop;
+  if (mobile) {
+    return (
+      <div
+        className="mt-6 grid grid-cols-1 gap-6 sm:grid-cols-2"
+        style={{ maxWidth: 560, marginInline: "auto" }}
+      >
+        {android.map(([id, caption]) => {
+          const url = assetPath(`/shots/v1.1.62/${id}.jpg?v=20261229-pro`);
+          return (
+            <figure key={id} className="m-0">
+              <a
+                href={url}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={`查看原图，${caption}`}
+                className="block overflow-hidden rounded-2xl border border-[var(--hairline-strong)] shadow-sm transition-transform duration-150 hover:-translate-y-0.5"
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={url}
+                  width={591}
+                  height={1280}
+                  className="block h-auto w-full"
+                  loading="lazy"
+                  alt={caption}
+                />
+              </a>
+              <figcaption className="mt-2.5 text-center text-sm" style={{ color: "var(--ink-2)" }}>
+                {caption}
+              </figcaption>
+            </figure>
+          );
+        })}
+      </div>
+    );
+  }
+
   return (
-    <div className="mt-5 grid grid-cols-2 gap-3" style={{ maxWidth: mobile ? 472 : undefined, marginInline: "auto" }}>
-      {shots.map(([id, caption], index) => {
-        const url = assetPath(`/shots/v1.1.62/${id}.jpg`);
+    <div className="mt-6 flex flex-col gap-8">
+      {desktop.map(([id, caption]) => {
+        const url = assetPath(`/shots/v1.1.62/${id}.jpg?v=20261229-pro`);
         return (
-          <figure key={id} className={!mobile && index === 1 ? "col-span-2 row-start-1" : ""}>
-            <a href={url} target="_blank" rel="noopener noreferrer" aria-label={`查看原图，${caption}`}>
-              <img src={url} width={mobile ? 591 : 1280} height={mobile ? 1280 : 847}
-                className="block h-auto w-full rounded-lg" loading="lazy" alt={caption} />
+          <figure key={id} className="m-0">
+            <a
+              href={url}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label={`查看原图，${caption}`}
+              className="block overflow-hidden rounded-xl border border-[var(--hairline-strong)] shadow-sm transition-transform duration-150 hover:-translate-y-0.5"
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={url}
+                width={1280}
+                height={847}
+                className="block h-auto w-full"
+                loading="lazy"
+                alt={caption}
+              />
             </a>
-            <figcaption className="mt-1.5 text-center text-sm" style={{ color: "var(--ink-2)" }}>{caption}</figcaption>
+            <figcaption className="mt-2.5 text-center text-sm" style={{ color: "var(--ink-2)" }}>
+              {caption}
+            </figcaption>
           </figure>
         );
       })}

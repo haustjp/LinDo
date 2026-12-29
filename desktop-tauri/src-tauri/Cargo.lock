@@ -2314,7 +2314,7 @@ dependencies = [
 
 [[package]]
 name = "lindo-core"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "base64 0.22.1",
  "cc",
@@ -2338,7 +2338,7 @@ dependencies = [
 
 [[package]]
 name = "lindo-desktop"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "base64 0.22.1",
  "cc",
@@ -2368,6 +2368,7 @@ dependencies = [
  "uuid",
  "webkit2gtk",
  "webview2-com",
+ "windows",
  "windows-core",
  "winreg",
 ]

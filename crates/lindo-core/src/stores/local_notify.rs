@@ -108,7 +108,7 @@ impl LocalNotificationDecision {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct LocalNotificationPolicyState {
     forum_initialized: bool,
     chat_initialized: bool,
@@ -119,6 +119,33 @@ pub struct LocalNotificationPolicyState {
     last_notified_at_ms: i64,
     max_seen_notification_id: i64,
     seen_notification_ids: VecDeque<i64>,
+    /// Per-slot dirty flag (`[notifications, pm, chat]`): true until that slot's delivered OS
+    /// banner has been cancelled once after cold start or after receiving new unread/alerts.
+    slot_needs_clear: [bool; 3],
+    /// True once an all-clear has been emitted for the current zero-unread or disabled state,
+    /// preventing repeated OS clear calls on idle tab switches or polls.
+    all_cleared: bool,
+    /// True once a logged-out clear has been emitted so repeated guest evaluations never spam OS clears.
+    logout_cleared: bool,
+}
+
+impl Default for LocalNotificationPolicyState {
+    fn default() -> Self {
+        Self {
+            forum_initialized: false,
+            chat_initialized: false,
+            owner: String::new(),
+            prev_notifications: 0,
+            prev_private_messages: 0,
+            prev_chat_unread: 0,
+            last_notified_at_ms: 0,
+            max_seen_notification_id: 0,
+            seen_notification_ids: VecDeque::new(),
+            slot_needs_clear: [true, true, true],
+            all_cleared: false,
+            logout_cleared: false,
+        }
+    }
 }
 
 fn truncate_chars(raw: &str, max_chars: usize) -> String {
@@ -144,6 +171,9 @@ impl LocalNotificationPolicyState {
         self.last_notified_at_ms = 0;
         self.max_seen_notification_id = 0;
         self.seen_notification_ids.clear();
+        self.slot_needs_clear = [true, true, true];
+        self.all_cleared = false;
+        self.logout_cleared = false;
     }
 
     fn remember_notification_id(&mut self, id: i64) {
@@ -165,18 +195,26 @@ impl LocalNotificationPolicyState {
     pub fn evaluate(&mut self, obs: &LocalNotificationObservation) -> LocalNotificationDecision {
         let owner_norm = obs.owner.trim().to_ascii_lowercase();
         if owner_norm.is_empty() {
+            let had_owner = !self.owner.is_empty();
+            let should_clear_logout = had_owner || !self.logout_cleared;
             self.reset();
+            self.logout_cleared = true;
             return LocalNotificationDecision::suppressed_with_reconcile(
                 "logged_out",
                 0,
-                true,
-                vec![
-                    "notifications".to_string(),
-                    "pm".to_string(),
-                    "chat".to_string(),
-                ],
+                should_clear_logout,
+                if should_clear_logout {
+                    vec![
+                        "notifications".to_string(),
+                        "pm".to_string(),
+                        "chat".to_string(),
+                    ]
+                } else {
+                    Vec::new()
+                },
             );
         }
+        self.logout_cleared = false;
 
         let notifications = obs.notifications.max(0);
         let private_messages = obs.private_messages.max(0);
@@ -199,6 +237,8 @@ impl LocalNotificationPolicyState {
         }
 
         let mut seeded_any = false;
+        let mut forum_just_seeded = false;
+        let mut chat_just_seeded = false;
         let mut notif_delta: i32 = 0;
         let mut pm_delta: i32 = 0;
         let mut chat_delta: i32 = 0;
@@ -211,6 +251,7 @@ impl LocalNotificationPolicyState {
                 self.prev_private_messages = private_messages;
                 self.remember_notification_id(obs.latest_notification_id);
                 seeded_any = true;
+                forum_just_seeded = true;
             } else {
                 let raw_notif_delta = (notifications - self.prev_notifications).max(0);
                 // Only treat same-or-higher count with a strictly higher, unseen notification ID as a
@@ -248,6 +289,7 @@ impl LocalNotificationPolicyState {
                 self.chat_initialized = true;
                 self.prev_chat_unread = chat_unread;
                 seeded_any = true;
+                chat_just_seeded = true;
             } else {
                 chat_delta = (chat_unread - self.prev_chat_unread).max(0);
                 self.prev_chat_unread = chat_unread;
@@ -272,28 +314,58 @@ impl LocalNotificationPolicyState {
         let badge_count = eff_notifications
             .saturating_add(eff_pm)
             .saturating_add(eff_chat);
+        if notif_delta > 0 {
+            self.slot_needs_clear[0] = true;
+        }
+        if pm_delta > 0 {
+            self.slot_needs_clear[1] = true;
+        }
+        if chat_delta > 0 {
+            self.slot_needs_clear[2] = true;
+        }
+        if obs.enabled && badge_count > 0 {
+            self.all_cleared = false;
+            if forum_just_seeded && eff_notifications > 0 {
+                self.slot_needs_clear[0] = true;
+            }
+            if forum_just_seeded && eff_pm > 0 {
+                self.slot_needs_clear[1] = true;
+            }
+            if chat_just_seeded && eff_chat > 0 {
+                self.slot_needs_clear[2] = true;
+            }
+        }
+
         let active_surface = obs.active_surface.trim();
-        let clear_all_delivered = !obs.enabled || badge_count == 0;
+        let wants_clear_all = !obs.enabled || badge_count == 0;
+        let clear_all_delivered = wants_clear_all && !self.all_cleared;
         let mut clear_delivered_slots: Vec<String> = Vec::with_capacity(3);
-        if clear_all_delivered {
-            clear_delivered_slots.push("notifications".to_string());
-            clear_delivered_slots.push("pm".to_string());
-            clear_delivered_slots.push("chat".to_string());
-        } else {
-            if (obs.forum_ready && notifications == 0)
-                || (obs.app_in_foreground && active_surface == "messages_notifications")
-            {
+        if wants_clear_all {
+            if clear_all_delivered {
                 clear_delivered_slots.push("notifications".to_string());
-            }
-            if (obs.forum_ready && private_messages == 0)
-                || (obs.app_in_foreground && active_surface == "messages_pm")
-            {
                 clear_delivered_slots.push("pm".to_string());
-            }
-            if (obs.chat_ready && chat_unread == 0)
-                || (obs.app_in_foreground && active_surface == "messages_chat")
-            {
                 clear_delivered_slots.push("chat".to_string());
+                self.all_cleared = true;
+                self.slot_needs_clear = [false, false, false];
+            }
+        } else {
+            let wants_clear_notif = (obs.forum_ready && notifications == 0)
+                || (obs.app_in_foreground && active_surface == "messages_notifications");
+            if wants_clear_notif && self.slot_needs_clear[0] {
+                clear_delivered_slots.push("notifications".to_string());
+                self.slot_needs_clear[0] = false;
+            }
+            let wants_clear_pm = (obs.forum_ready && private_messages == 0)
+                || (obs.app_in_foreground && active_surface == "messages_pm");
+            if wants_clear_pm && self.slot_needs_clear[1] {
+                clear_delivered_slots.push("pm".to_string());
+                self.slot_needs_clear[1] = false;
+            }
+            let wants_clear_chat = (obs.chat_ready && chat_unread == 0)
+                || (obs.app_in_foreground && active_surface == "messages_chat");
+            if wants_clear_chat && self.slot_needs_clear[2] {
+                clear_delivered_slots.push("chat".to_string());
+                self.slot_needs_clear[2] = false;
             }
         }
 
@@ -402,6 +474,13 @@ impl LocalNotificationPolicyState {
             }
             format!("收到 {}", parts.join("、"))
         };
+
+        match route_tab {
+            "pm" => self.slot_needs_clear[1] = true,
+            "chat" => self.slot_needs_clear[2] = true,
+            _ => self.slot_needs_clear[0] = true,
+        }
+        self.all_cleared = false;
 
         LocalNotificationDecision {
             should_notify: true,

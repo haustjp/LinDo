@@ -601,7 +601,8 @@ fn bdd_reading_notifications_emits_badge_clear_and_slot_cancellation_directives(
     assert_eq!(viewing["shouldNotify"], false);
     assert_eq!(viewing["badgeCount"], 2);
     assert_eq!(viewing["clearAllDelivered"], false);
-    assert_eq!(viewing["clearDeliveredSlots"], json!(["notifications", "chat"]));
+    // "chat" was already cleared at boot, so only the newly viewed "notifications" slot clears here.
+    assert_eq!(viewing["clearDeliveredSlots"], json!(["notifications"]));
 
     // When: user finishes reading all notifications AND PM -> total unread drops to 0
     let all_read = eval(
@@ -702,4 +703,130 @@ fn bdd_live_push_same_count_replacement_alerts_even_before_cold_list_open() {
     );
     assert_eq!(dup["shouldNotify"], false);
     assert_eq!(dup["reason"], "no_increase");
+}
+
+#[test]
+fn bdd_idle_zero_unread_and_repeated_tab_switches_never_spam_os_clear_directives() {
+    let scope = "bdd_local_notify_no_redundant_clear";
+    reset(scope);
+
+    // Given: cold start with 0 unread across all channels -> clears stale banners ONCE
+    let boot = eval(
+        scope,
+        json!({
+            "owner": "jedilus",
+            "notifications": 0,
+            "privateMessages": 0,
+            "chatUnread": 0,
+            "appInForeground": true,
+            "activeSurface": "other",
+            "nowMs": 800_000
+        }),
+    );
+    assert_eq!(boot["badgeCount"], 0);
+    assert_eq!(boot["clearAllDelivered"], true);
+
+    // When: user switches menus/tabs repeatedly while still having 0 unread
+    for (idx, surface) in [
+        "other",
+        "messages_notifications",
+        "messages_pm",
+        "messages_chat",
+        "other",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let switch = eval(
+            scope,
+            json!({
+                "owner": "jedilus",
+                "notifications": 0,
+                "privateMessages": 0,
+                "chatUnread": 0,
+                "appInForeground": true,
+                "activeSurface": surface,
+                "nowMs": 805_000 + (idx as i64) * 2_000
+            }),
+        );
+        // Then: MUST NOT re-emit OS clear directives on idle menu switches
+        assert_eq!(switch["clearAllDelivered"], false, "idle switch {idx} ({surface}) must not re-clear all");
+        assert_eq!(switch["clearDeliveredSlots"], json!([]), "idle switch {idx} ({surface}) must not re-clear slots");
+    }
+
+    // When: a new notification arrives (0 -> 1) and is then read (1 -> 0)
+    let arrived = eval(
+        scope,
+        json!({
+            "owner": "jedilus",
+            "notifications": 1,
+            "privateMessages": 0,
+            "chatUnread": 0,
+            "appInForeground": true,
+            "activeSurface": "other",
+            "nowMs": 820_000,
+            "latestNotificationId": 950,
+            "latestActor": "neo",
+            "latestTitle": "新消息"
+        }),
+    );
+    assert_eq!(arrived["shouldNotify"], true);
+    assert_eq!(arrived["clearAllDelivered"], false);
+
+    let cleared_once = eval(
+        scope,
+        json!({
+            "owner": "jedilus",
+            "notifications": 0,
+            "privateMessages": 0,
+            "chatUnread": 0,
+            "appInForeground": true,
+            "activeSurface": "messages_notifications",
+            "nowMs": 826_000
+        }),
+    );
+    assert_eq!(cleared_once["clearAllDelivered"], true);
+    assert_eq!(cleared_once["clearDeliveredSlots"], json!(["notifications", "pm", "chat"]));
+
+    // Subsequent tab switch after reading -> silent (no redundant OS clear)
+    let after_read_switch = eval(
+        scope,
+        json!({
+            "owner": "jedilus",
+            "notifications": 0,
+            "privateMessages": 0,
+            "chatUnread": 0,
+            "appInForeground": true,
+            "activeSurface": "other",
+            "nowMs": 828_000
+        }),
+    );
+    assert_eq!(after_read_switch["clearAllDelivered"], false);
+    assert_eq!(after_read_switch["clearDeliveredSlots"], json!([]));
+
+    // Logout clears once; repeated guest evaluations must NOT spam clears
+    let logout = eval(
+        scope,
+        json!({
+            "owner": "",
+            "notifications": 0,
+            "privateMessages": 0,
+            "chatUnread": 0,
+            "nowMs": 830_000
+        }),
+    );
+    assert_eq!(logout["clearAllDelivered"], true);
+
+    let guest_repeat = eval(
+        scope,
+        json!({
+            "owner": "",
+            "notifications": 0,
+            "privateMessages": 0,
+            "chatUnread": 0,
+            "nowMs": 832_000
+        }),
+    );
+    assert_eq!(guest_repeat["clearAllDelivered"], false);
+    assert_eq!(guest_repeat["clearDeliveredSlots"], json!([]));
 }

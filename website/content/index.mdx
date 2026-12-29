@@ -4,16 +4,17 @@ title: 简介
 
 # LinDo
 
-LinDo 是 [LINUX DO](https://linux.do) 的第三方客户端，支持 Android、macOS、Windows 和 Linux；**鸿蒙 NEXT 原生版**已在华为 AppTest 陆续邀请内测。
+LinDo 是 [LINUX DO](https://linux.do) 的开源第三方客户端，支持 **Android**、**macOS**、**Windows** 和 **Linux**，同时提供纯血 **HarmonyOS NEXT** 原生版本（已在华为 AppTest 陆续邀请内测）。
 
-[下载安装](/docs/install) · [遇到站点验证怎么办？](/docs/verification) · [功能与设置](/docs/features) · [鸿蒙 AppTest 预约](https://linux.do/t/topic/3374964)
+[下载安装](/docs/install) · [功能与设置](/docs/features) · [站点验证指南](/docs/verification) · [安全与隐私](/docs/security) · [鸿蒙 AppTest 预约](https://linux.do/t/topic/3374964)
 
 ## 技术栈
 
-| 平台 | 实现 | 当前状态 |
+| 模块 / 平台 | 实现 | 当前状态 |
 | --- | --- | --- |
+| 统一核心（`crates/lindo-core`） | Rust · 网络 / ECH / 会话 / 验证 / MessageBus 单轨状态机 | 全端共享 |
 | Android | Kotlin Multiplatform + Compose Multiplatform | 正式发布 |
 | macOS / Windows / Linux | Tauri 2 + Rust + React | 正式发布 |
-| HarmonyOS NEXT | 原生 ArkTS / ArkUI + ECH 原生层 | AppTest 陆续邀请测试中 |
+| HarmonyOS NEXT | 原生 ArkTS / ArkUI + Rust N-API 原生层 | AppTest 陆续邀请内测中 |
 
-源码在 [GitHub](https://github.com/lucaslus/LinDo)。
+项目源码全部公开在 [GitHub](https://github.com/lucaslus/LinDo)，采用 GPL-3.0 协议。

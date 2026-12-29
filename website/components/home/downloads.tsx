@@ -42,15 +42,18 @@ const PLATFORMS: Platform[] = [
         : "Windows 10 / 11 · x64",
     icon: WindowsLogo,
     packages: (assets) =>
-      assets.winSetupArm64 || assets.winMsiArm64
+      assets.winSetupArm64 || assets.winPortableArm64 || assets.winMsiArm64
         ? [
-            ["winSetup", "安装程序 (x64)"],
+            ["winSetup", "安装版 (x64)"],
+            ["winPortable", "便携版 (x64)"],
             ["winMsi", "MSI (x64)"],
-            ["winSetupArm64", "安装程序 (arm64)"],
+            ["winSetupArm64", "安装版 (arm64)"],
+            ["winPortableArm64", "便携版 (arm64)"],
             ["winMsiArm64", "MSI (arm64)"],
           ]
         : [
             ["winSetup", "安装程序"],
+            ["winPortable", "便携版 ZIP"],
             ["winMsi", "MSI"],
           ],
   },
