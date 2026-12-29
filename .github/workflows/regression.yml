@@ -5,6 +5,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      include_macos:
+        description: "Include hosted macos-15 runner in desktop matrix (default false: macOS tests run natively in local pre-release-check.sh)"
+        required: false
+        default: false
+        type: boolean
   workflow_call:
 
 permissions:
@@ -36,9 +42,15 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           PUSH_BEFORE: ${{ github.event.before }}
+          INCLUDE_MACOS: ${{ github.event.inputs.include_macos }}
         run: |
+          MACOS_ARGS=()
+          if [ "$INCLUDE_MACOS" = "true" ]; then
+            MACOS_ARGS+=(--include-macos)
+          fi
+
           if [ "$EVENT_NAME" = "workflow_call" ] || [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            python3 scripts/ci_change_scope.py --event "$EVENT_NAME" --force-all
+            python3 scripts/ci_change_scope.py --event "$EVENT_NAME" --force-all "${MACOS_ARGS[@]}"
             exit 0
           fi
 
@@ -56,7 +68,7 @@ jobs:
             fi
           fi
 
-          python3 scripts/ci_change_scope.py --event "$EVENT_NAME" --base "$BASE_REF" --head HEAD
+          python3 scripts/ci_change_scope.py --event "$EVENT_NAME" --base "$BASE_REF" --head HEAD "${MACOS_ARGS[@]}"
 
   desktop:
     name: Desktop tests (${{ matrix.os }})

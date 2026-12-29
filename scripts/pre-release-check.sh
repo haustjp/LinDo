@@ -190,6 +190,13 @@ resolve_base_ref() {
   fi
   local exact_tag prev_tag
   exact_tag="$(git describe --tags --exact-match --match 'v*' HEAD 2>/dev/null || true)"
+  # If HEAD is already a released v* tag (e.g., promoting v1.2.2-beta.2 -> v1.2.2) AND the working
+  # tree / index has new edits on top of it, diff strictly against that exact tag instead of walking
+  # back to an older tag and re-running every already-released stack from the previous beta.
+  if [[ -n "$exact_tag" && -n "$(git status --porcelain)" ]]; then
+    echo "$exact_tag"
+    return 0
+  fi
   # Use `--merged HEAD` sorted by version so `--no-ff` merge commits on `main` still pick the
   # latest ancestor beta/release tag across ALL merge parents (e.g. v1.1.65-beta.4, not v1.1.64).
   prev_tag="$(git tag --merged HEAD --list 'v*' --sort=-version:refname | grep -Fxv "${exact_tag:-__none__}" | head -n1 || true)"
@@ -235,6 +242,19 @@ VERSION_LINE_PATTERNS = {
     "composeApp/build.gradle.kts": re.compile(r'^\s*(versionCode\s*=\s*\d+|versionName\s*=\s*"[^"]+"|package(Build)?Version\s*=\s*"[^"]+")\s*$'),
     "composeApp/src/commonMain/kotlin/do_/linux/lindo/core/diagnostics/LinDoDiagnosticLogger.kt":
         re.compile(r'^\s*const val DEFAULT_APP_(VERSION_NAME:\s*String\s*=\s*"[^"]+"|BUILD:\s*Int\s*=\s*\d+)\s*$'),
+    "harmony-app/AppScope/app.json5": re.compile(r'^\s*"(versionCode|versionName)"\s*:\s*("[^"]+"|\d+),?\s*$'),
+    "harmony-app/oh-package.json5": re.compile(r'^\s*"version"\s*:\s*"[^"]+",?\s*$'),
+    "harmony-app/entry/oh-package.json5": re.compile(r'^\s*"version"\s*:\s*"[^"]+",?\s*$'),
+    "harmony-app/entry/src/main/ets/core/copy/LinDoCopy.ets":
+        re.compile(r"^\s*static readonly (VERSION_LABEL:\s*string\s*=\s*'[^']+'|BUILD_NUMBER:\s*number\s*=\s*\d+);\s*$"),
+    "harmony-app/entry/src/main/ets/core/diagnostics/DiagnosticLogger.ets":
+        re.compile(r"^\s*static readonly DEFAULT_APP_(VERSION_NAME:\s*string\s*=\s*'[^']+'|BUILD:\s*number\s*=\s*\d+);\s*$"),
+    "harmony-app/entry/src/main/ets/core/update/AppUpdateManager.ets":
+        re.compile(r"^\s*(static readonly CURRENT_(VERSION:\s*string\s*=\s*'[^']+'|BUILD_NUMBER:\s*number\s*=\s*\d+|HARMONY_VERSION_CODE:\s*number\s*=\s*\d+)|(currentVersion|latestVersion|tagName):\s*string\s*=\s*'[^']+');\s*$"),
+    "harmony-app/entry/src/test/NetworkPolicyAndBridge.test.ets":
+        re.compile(r"^\s*expect\(AppUpdateManager\.CURRENT_(VERSION|BUILD_NUMBER|HARMONY_VERSION_CODE)\)\.assertEqual\(('[^']+'|\d+)\);\s*$"),
+    "scripts/harmony-ets-loader.cjs":
+        re.compile(r"^\s*bundleManager:\s*\{\s*getBundleInfoForSelfSync:\s*\(\)\s*=>\s*\(\{\s*name:\s*'do\.linux\.lindo',\s*versionCode:\s*\d+,\s*versionName:\s*'[^']+'\s*\}\)\s*\},?\s*$"),
 }
 
 def has_substantive_change(rel_path: str) -> bool:
@@ -620,12 +640,28 @@ check_desktop_frontend() {
   fi
 }
 
+LINDO_CORE_HOST_BUILT=false
+ensure_lindo_core_host_lib() {
+  if [[ "$LINDO_CORE_HOST_BUILT" == "true" ]]; then
+    return 0
+  fi
+  cargo build --manifest-path "$ROOT_DIR/crates/lindo-core/Cargo.toml" --locked --lib || return 1
+  LINDO_CORE_HOST_BUILT=true
+}
+
 check_desktop_rust() {
   cd "$ROOT_DIR/crates/lindo-core" || return 1
   cargo test --locked --lib --tests || return 1
-  cargo build --locked --lib || return 1
+  ensure_lindo_core_host_lib || return 1
   cd "$ROOT_DIR/desktop-tauri/src-tauri" || return 1
   cargo test --locked --lib || return 1
+}
+
+check_macos_webkit_contracts() {
+  cd "$ROOT_DIR" || return 1
+  scripts/test-macos-sheet-appearance.sh || return 1
+  scripts/test-macos-upgrade-cookies.sh || return 1
+  node --test scripts/test-macos-reply-session.mjs || return 1
 }
 
 check_native_ech_rust() {
@@ -654,7 +690,7 @@ PYJUNIT
 
 check_android_unit() {
   cd "$ROOT_DIR" || return 1
-  cargo build --manifest-path "$ROOT_DIR/crates/lindo-core/Cargo.toml" --locked --lib || return 1
+  ensure_lindo_core_host_lib || return 1
   export LINDO_REQUIRE_CORE_JNI=1
   acquire_gradle_lock || return 1
   local rc=0
@@ -693,7 +729,7 @@ check_android_unit() {
 
 check_compose_ui_e2e() {
   cd "$ROOT_DIR" || return 1
-  cargo build --manifest-path "$ROOT_DIR/crates/lindo-core/Cargo.toml" --locked --lib || return 1
+  ensure_lindo_core_host_lib || return 1
   export LINDO_REQUIRE_CORE_JNI=1
   acquire_gradle_lock || return 1
   local rc=0
@@ -755,9 +791,15 @@ run_gate "Cross-platform manifest version consistency (incl. Cargo.lock)" check_
 run_gate "Desktop TypeScript typecheck (tsc --noEmit)" check_desktop_ts_typecheck
 run_gate "Compose Kotlin compile + Android 64KB/DEX D8 bytecode check" check_compose_compile_and_bytecode
 run_gate "WebView bridge & verification probe JS contract tests" check_linux_webkit_scripts
-run_gate "Tier-0 Core Boundary Protection Guard" "$ROOT_DIR/scripts/verify-core-boundary-guard.sh" --base "$DETECTED_BASE_REF"
+if [[ "$DESKTOP_RUST_CHANGED" == "true" ]]; then
+  # check_desktop_rust below already runs the full superset `crates/lindo-core --lib --tests`;
+  # keep Tier-0 BDD existence + modified-path audit here without compiling/running lindo-core twice.
+  run_gate "Tier-0 Core Boundary Protection Guard" "$ROOT_DIR/scripts/verify-core-boundary-guard.sh" --base "$DETECTED_BASE_REF" --check-only
+else
+  run_gate "Tier-0 Core Boundary Protection Guard" "$ROOT_DIR/scripts/verify-core-boundary-guard.sh" --base "$DETECTED_BASE_REF"
+fi
 
-# ---- Phase 2: Diff-Scoped Test Suites (CI release.yml runs full 4-OS regression before publish) -
+# ---- Phase 2: Diff-Scoped Test Suites (CI regression.yml runs Linux + Windows + Android) -----
 if [[ "$DESKTOP_TS_CHANGED" == "true" ]]; then
   run_gate "Desktop Vite production build + Vitest suite" check_desktop_frontend
   run_gate "Desktop UI real-browser layout & overflow invariants (Chrome CDP)" node "$ROOT_DIR/scripts/verify-desktop-ui-layout.mjs"
@@ -766,9 +808,12 @@ else
 fi
 
 if [[ "$DESKTOP_RUST_CHANGED" == "true" ]]; then
-  run_gate "Desktop Rust unit tests (cargo test --locked --lib)" check_desktop_rust
+  run_gate "Desktop Rust unit + Core BDD tests (cargo test --locked)" check_desktop_rust
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    run_gate "macOS WebKit appearance, session & upgrade cookie contracts" check_macos_webkit_contracts
+  fi
 else
-  skip_gate "Desktop Rust unit tests (cargo test --locked --lib)" "no non-version changes since $DETECTED_BASE_REF"
+  skip_gate "Desktop Rust unit + Core BDD tests (cargo test --locked)" "no non-version changes since $DETECTED_BASE_REF"
 fi
 
 if [[ "$NATIVE_ECH_CHANGED" == "true" ]]; then
@@ -844,4 +889,4 @@ if [[ "$FAILED" -ne 0 ]]; then
   echo "RESULT: FAILED — fix the failed gates before tagging a release." >&2
   exit 1
 fi
-echo "RESULT: ALL PRE-RELEASE GATES PASSED — safe to cut release (GitHub Actions release.yml enforces full 4-OS regression)."
+echo "RESULT: ALL PRE-RELEASE GATES PASSED — safe to cut release (launch scripts/release-local-macos.sh <vX.Y.Z> right after pushing tag)."
