@@ -787,21 +787,12 @@
         assert!(should_reveal_verify_window(manual, false, false, true, false, false, 1_200));
 
         // HeadlessPopOnDemand: invisible during non-interactive JS challenge (<12s), pops 0ms on
-        // interactive Turnstile unless IME typing guard is active, and SilentOnly NEVER reveals UI.
+        // interactive Turnstile unless IME typing guard is active.
         let pop = AutoVerifyWindowMode::HeadlessPopOnDemand;
         assert!(!should_reveal_verify_window(pop, false, false, true, false, false, 5_000));
         assert!(should_reveal_verify_window(pop, false, true, true, false, false, 0));
         assert!(!should_reveal_verify_window(pop, false, true, true, false, true, 15_000));
         assert!(should_reveal_verify_window(pop, false, false, true, false, false, 12_000));
-        assert!(!should_reveal_verify_window(
-            AutoVerifyWindowMode::SilentOnly,
-            false,
-            true,
-            true,
-            true,
-            false,
-            30_000
-        ));
     }
 
     #[test]
@@ -4602,10 +4593,9 @@
         assert!(b_diag.ineffective_clearance);
         assert!(b_diag.verify_cooldown_ms >= 50_000);
 
-        // Case D: `SilentOnly` interactive tag search hitting `403` CF challenge when Turnstile
-        // requires user interaction (`interactiveRequired: true`) OR reaches `OriginReachedWithoutChallenge`
-        // MUST NEVER invoke `show`, NEVER emit `lindo://cf-origin-without-challenge` toast, and NEVER
-        // wipe active foreground `bootstrap_challenged` state!
+        // Case D: Background tag search (`Discourse-Background: true`) hitting `403` CF challenge
+        // MUST fail silently without launching any hidden/background auto-verify flight, NEVER invoke
+        // `show`, NEVER emit `lindo://cf-origin-without-challenge`, and NEVER wipe foreground `bootstrap_challenged`!
         rec_host.events.lock().unwrap().clear();
         show_calls.store(0, Ordering::SeqCst);
         {
@@ -4664,17 +4654,21 @@
                     )
                     .await
             }))
-            .expect("SilentOnly non-pass returns bounded 403 silently");
+            .expect("Background tag search returns bounded 403 silently without auto-verify");
         assert_eq!(resp_silent_fail.status, 403);
+        assert!(
+            !resp_silent_fail.diag.as_ref().is_some_and(|d| d.verify_attempted),
+            "Background tag search MUST NOT trigger hidden/silent auto-verify on CF challenge"
+        );
         assert_eq!(show_calls.load(Ordering::SeqCst), 0);
         let d_events = rec_host.events.lock().unwrap().clone();
         assert!(
             !d_events.iter().any(|(ev, _)| ev == "lindo://cf-origin-without-challenge"),
-            "SilentOnly non-pass MUST NEVER emit phantom cf-origin-without-challenge toast"
+            "Background tag search MUST NEVER emit phantom cf-origin-without-challenge toast"
         );
         assert!(
             engine.inner.lock().unwrap().bootstrap_challenged,
-            "SilentOnly OriginReachedWithoutChallenge MUST NOT wipe active foreground bootstrap_challenged"
+            "Background tag search MUST NOT wipe active foreground bootstrap_challenged"
         );
     }
 

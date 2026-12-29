@@ -1221,11 +1221,6 @@ impl BridgeEngine {
         }
         let live_pres_final = live_presentation
             .map(|p| VerifyPresentation::from_u8(p.load(Ordering::Acquire)));
-        let is_silent_only = window_mode
-            == crate::domains::verify_routing::AutoVerifyWindowMode::SilentOnly
-            && live_pres_final.is_none_or(|pres| {
-                matches!(pres, VerifyPresentation::Silent | VerifyPresentation::Proactive)
-            });
         let was_manual_window = window_mode
             == crate::domains::verify_routing::AutoVerifyWindowMode::ManualOrInteractive
             || live_pres_final == Some(VerifyPresentation::Manual);
@@ -1248,12 +1243,10 @@ impl BridgeEngine {
                 if !changes_account {
                     self.note_reading_sync_verify_finished_without_pass(Some(app));
                 }
-                if !is_silent_only {
-                    let _ = app.emit(
-                        "lindo://auth-notice",
-                        format!("站点限制了请求频率，请在 {} 秒后重试。", ms.div_ceil(1000)),
-                    );
-                }
+                let _ = app.emit(
+                    "lindo://auth-notice",
+                    format!("站点限制了请求频率，请在 {} 秒后重试。", ms.div_ceil(1000)),
+                );
                 return Ok(false);
             }
             Ok(SiteWindowResult::TransportStalled) => {
@@ -1263,19 +1256,15 @@ impl BridgeEngine {
                 {
                     let mut rt = self.inner.lock().unwrap();
                     rt.origin_ready = false;
-                    if !is_silent_only {
-                        rt.bootstrap_challenged = true;
-                        rt.cf_attention_notified = true;
-                    }
+                    rt.bootstrap_challenged = true;
+                    rt.cf_attention_notified = true;
                     rt.pause_background(Instant::now() + Duration::from_secs(30));
                 }
                 if !changes_account {
                     self.note_reading_sync_verify_finished_without_pass(Some(app));
                 }
-                if !is_silent_only {
-                    let _ = app.emit("lindo://cf-attention-needed", true);
-                    let _ = app.emit("lindo://auth-notice", "验证连接超时，请稍后重试");
-                }
+                let _ = app.emit("lindo://cf-attention-needed", true);
+                let _ = app.emit("lindo://auth-notice", "验证连接超时，请稍后重试");
                 return Ok(false);
             }
             Ok(SiteWindowResult::OriginReachedWithoutChallenge) => {
@@ -1288,22 +1277,18 @@ impl BridgeEngine {
                 )
                 .await;
                 let _ = native_call("hide", json!({}), 5).await;
-                if !is_silent_only {
-                    self.reset_challenge_429_state();
-                    self.clear_reading_sync_challenge_state(Some(app));
-                    {
-                        let mut rt = self.inner.lock().unwrap();
-                        rt.cf_attention_notified = false;
-                        rt.bootstrap_challenged = false;
-                        rt.origin_ready = false;
-                        rt.last_challenge_url = None;
-                    }
-                    let _ = app.emit("lindo://cf-attention-needed", false);
-                    if was_manual_window {
-                        let _ = app.emit("lindo://cf-origin-without-challenge", ());
-                    }
-                } else {
-                    self.inner.lock().unwrap().origin_ready = false;
+                self.reset_challenge_429_state();
+                self.clear_reading_sync_challenge_state(Some(app));
+                {
+                    let mut rt = self.inner.lock().unwrap();
+                    rt.cf_attention_notified = false;
+                    rt.bootstrap_challenged = false;
+                    rt.origin_ready = false;
+                    rt.last_challenge_url = None;
+                }
+                let _ = app.emit("lindo://cf-attention-needed", false);
+                if was_manual_window {
+                    let _ = app.emit("lindo://cf-origin-without-challenge", ());
                 }
                 emit_diag(app, "INFO", "AUTH", "SiteWindow", "已到达站点，本轮没有可完成的挑战", None);
                 return Ok(false);
@@ -1409,12 +1394,8 @@ impl BridgeEngine {
                     self.restore_about_origin_context().await
                 };
                 if recovery == OriginRecovery::Challenged {
-                    if !is_silent_only {
-                        self.inner.lock().unwrap().cf_attention_notified = true;
-                        let _ = app.emit("lindo://cf-attention-needed", true);
-                    } else {
-                        self.inner.lock().unwrap().bootstrap_challenged = false;
-                    }
+                    self.inner.lock().unwrap().cf_attention_notified = true;
+                    let _ = app.emit("lindo://cf-attention-needed", true);
                 } else if outcome_was_closed && recovery == OriginRecovery::Ready {
                     // Defense-in-depth: if the user manually closed the sheet after Turnstile had already
                     // minted a fresh unchallenged `cf_clearance` in WebKit (and `/session/csrf.json` or `/about`
@@ -2264,14 +2245,7 @@ impl BridgeEngine {
             Some(&format!("mode={kind} window={window_id} openMs={}", opened_instant().duration_since(started).as_millis())));
         let mut mode_switch_reload_grace: Option<(Instant, bool)> = None;
         let mut force_reveal_pending = false;
-        let mut deadline = Instant::now()
-            + if effective_window_mode
-                == crate::domains::verify_routing::AutoVerifyWindowMode::SilentOnly
-            {
-                Duration::from_secs(9)
-            } else {
-                Duration::from_secs(300)
-            };
+        let mut deadline = Instant::now() + Duration::from_secs(300);
         while Instant::now() < deadline {
             if let Some(esc) = escalate_notify {
                 tokio::select! {
@@ -2300,13 +2274,6 @@ impl BridgeEngine {
                     effective_window_mode =
                         crate::domains::verify_routing::AutoVerifyWindowMode::ManualOrInteractive;
                     force_reveal_pending = true;
-                    deadline = started + Duration::from_secs(300);
-                } else if effective_window_mode
-                    == crate::domains::verify_routing::AutoVerifyWindowMode::SilentOnly
-                    && live_pres == VerifyPresentation::Blocking
-                {
-                    effective_window_mode =
-                        crate::domains::verify_routing::AutoVerifyWindowMode::HeadlessPopOnDemand;
                     deadline = started + Duration::from_secs(300);
                 }
             }
@@ -2726,12 +2693,7 @@ impl BridgeEngine {
             let ech_snap_for_rescue = crate::ech_desktop::current_snapshot();
             let is_force_direct_mode = ech_snap_for_rescue.mode.eq_ignore_ascii_case("ech_force_direct")
                 || ech_snap_for_rescue.mode.eq_ignore_ascii_case("FORCE_DIRECT");
-            let is_silent_only_mode = effective_window_mode
-                == crate::domains::verify_routing::AutoVerifyWindowMode::SilentOnly;
             let (_, typing_guard_now) = self.ui_typing_guard_state(now_epoch_ms());
-            if is_silent_only_mode && status["interactiveRequired"] == true {
-                return Ok(SiteWindowResult::Closed);
-            }
             let last_pass_age_secs = if !ech_snap_for_rescue.active {
                 self.challenge_loop_detector
                     .lock()
@@ -2741,7 +2703,6 @@ impl BridgeEngine {
                 None
             };
             let rescue_trigger = if !closed
-                && !is_silent_only_mode
                 && !rescue_emitted
                 && !widget_blocked_handled
                 && route_stable
@@ -2759,7 +2720,6 @@ impl BridgeEngine {
             {
                 Some(crate::domains::verify_routing::RescueReason::WidgetBlocked)
             } else if !closed
-                && !is_silent_only_mode
                 && !rescue_emitted
                 && !loop_rescue_emitted
                 && route_stable
@@ -2818,7 +2778,7 @@ impl BridgeEngine {
                         show_native_button,
                         ..
                     } => {
-                        if !shown && !is_silent_only_mode && !typing_guard_now {
+                        if !shown && !typing_guard_now {
                             show().await?;
                             shown = true;
                             force_reveal_pending = false;
@@ -3468,9 +3428,6 @@ impl BridgeEngine {
                 };
                 report_observation(observation, &status, &Value::Null);
                 transport.interaction |= observation == "widget";
-                if is_silent_only_mode && observation == "widget" {
-                    return Ok(SiteWindowResult::Closed);
-                }
                 if !closed
                     && !shown
                     && observation == "widget"
