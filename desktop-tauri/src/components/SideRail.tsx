@@ -40,6 +40,8 @@ interface SideRailProps {
   onOpenSearch?: () => void;
   onPublishClick: () => void;
   onHomeAccountAction?: (action: "add" | "switch") => void;
+  showInAppBrowserButton?: boolean;
+  onOpenInAppBrowserLauncher?: () => void;
   onToggleTheme: () => void;
   onTriggerVerify?: () => void;
 }
@@ -69,6 +71,8 @@ export const SideRail: React.FC<SideRailProps> = ({
   onOpenSearch,
   onPublishClick,
   onHomeAccountAction,
+  showInAppBrowserButton = false,
+  onOpenInAppBrowserLauncher,
   onToggleTheme,
   onTriggerVerify,
 }) => {
@@ -763,6 +767,20 @@ export const SideRail: React.FC<SideRailProps> = ({
                 document.body
               )}
           </div>
+
+          {showInAppBrowserButton && onOpenInAppBrowserLauncher && (
+            <button
+              type="button"
+              data-testid="siderail-inapp-browser-btn"
+              onClick={onOpenInAppBrowserLauncher}
+              title="内置浏览器打开链接"
+              aria-label="内置浏览器打开链接"
+              className="lindo-no-drag lindo-interactive flex h-9 w-9 items-center justify-center rounded-full cursor-pointer"
+              style={{ color: "var(--ink-secondary)" }}
+            >
+              <LinDoIcons.Globe size={18} />
+            </button>
+          )}
 
           <button
             type="button"

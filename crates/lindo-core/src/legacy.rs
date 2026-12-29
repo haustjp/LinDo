@@ -279,6 +279,8 @@ pub struct UserPreferences {
     #[serde(default = "default_external_link_open_mode")]
     pub external_link_open_mode: String,
     #[serde(default)]
+    pub show_in_app_browser_rail_button: bool,
+    #[serde(default)]
     pub enhance_reading: bool,
     #[serde(default = "default_reader_font_family")]
     pub reader_font_family: String,
@@ -568,6 +570,7 @@ impl Default for UserPreferences {
             pending_feed_new_topics_only: false,
             default_feed_sort: default_feed_sort(),
             external_link_open_mode: default_external_link_open_mode(),
+            show_in_app_browser_rail_button: false,
             enhance_reading: false,
             reader_font_family: default_reader_font_family(),
             reader_font_step: 0,

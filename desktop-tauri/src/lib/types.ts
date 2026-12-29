@@ -88,6 +88,7 @@ export interface UserPreferences {
   pendingFeedNewTopicsOnly?: boolean;
   defaultFeedSort?: DefaultFeedSortPref;
   externalLinkOpenMode?: ExternalLinkOpenMode;
+  showInAppBrowserRailButton?: boolean;
   enhanceReading?: boolean;
   readerFontFamily?: ReaderFontFamily;
   readerFontStep?: number;

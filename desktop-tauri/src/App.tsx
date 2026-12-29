@@ -152,7 +152,7 @@ import {
 } from "./components/FloatingRefreshButton";
 import { AuthModal, ConfirmDialog, GuestLoginGuideModal, QrLoginModal } from "./screens/AuthModals";
 import { BadgeDetailModal } from "./screens/BadgeDetailModal";
-import { DesktopUpdateModal, DesktopUpdateNotice, SiteBadgesModal } from "./screens/UpdateNotice";
+import { DesktopUpdateModal, DesktopUpdateNotice, InAppBrowserLauncherModal, SiteBadgesModal } from "./screens/UpdateNotice";
 import { createDiscoverSession, DiscoverView } from "./screens/DiscoverScreen";
 import { GlobalSearchModal } from "./screens/SearchScreen";
 import { ImageLightboxModal, PublicUserCardModal } from "./screens/UserAndMediaModals";
@@ -993,6 +993,7 @@ export const App: React.FC = () => {
   }, [preferences.keepOpenTopics, rememberOpenTopic]);
 
   const inMainApp = isAuthorized || isGuestMode;
+  const [showInAppBrowserLauncher, setShowInAppBrowserLauncher] = useState(false);
   const visibleReader = useRef(false);
   visibleReader.current = readingForum && (isWideLayout || narrowShowingReader);
   useEffect(() => {
@@ -5008,6 +5009,8 @@ export const App: React.FC = () => {
             collapsed={sidebarCollapsed}
             onOpenSearch={() => setShowGlobalSearch(true)}
             onHomeAccountAction={(action) => openAccountManagement(action === "add")}
+            showInAppBrowserButton={preferences.showInAppBrowserRailButton === true}
+            onOpenInAppBrowserLauncher={() => setShowInAppBrowserLauncher(true)}
             navOrder={preferences.navOrder}
             currentTab={currentTab}
             currentUser={isAuthorized ? currentUser : null}
@@ -5215,6 +5218,7 @@ export const App: React.FC = () => {
                 }}
                 onRequestGuestLogin={requestGuestLogin}
                 onOpenInAppUrl={handleOpenInAppUrl}
+                onOpenInAppBrowserLauncher={() => setShowInAppBrowserLauncher(true)}
                 onRequestLogout={() => setShowLogoutConfirm(true)}
                 onOpenTopicById={(tid, title, floor, opts) => {
                   // 「我的」个人中心里的话题入口：开启增强阅读时改用弹窗。
@@ -6341,6 +6345,10 @@ export const App: React.FC = () => {
           onOpenSavedAccounts={savedAccounts.length > 0 ? () => openAccountManagement() : undefined}
           onDismiss={() => {guestTarget.current=undefined; setGuestPrompt(null);}}
         />
+      )}
+
+      {showInAppBrowserLauncher && (
+        <InAppBrowserLauncherModal onClose={() => setShowInAppBrowserLauncher(false)} />
       )}
 
       {/* 账号管理 / 切换账号 / 添加账号弹窗 */}

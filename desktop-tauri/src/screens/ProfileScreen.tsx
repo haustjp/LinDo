@@ -160,6 +160,7 @@ export const ProfileSettingsView: React.FC<{
   onOpenQrLoginSheet: () => void;
   onRequestGuestLogin: (title: string, subtitle: string) => void;
   onOpenInAppUrl: (url: string) => void;
+  onOpenInAppBrowserLauncher?: () => void;
   onDiagnosticChat?: (channel: number) => void;
   onRequestLogout: () => void;
   onOpenTopicById: (
@@ -230,6 +231,7 @@ export const ProfileSettingsView: React.FC<{
   onOpenQrLoginSheet,
   onRequestGuestLogin,
   onOpenInAppUrl,
+  onOpenInAppBrowserLauncher,
   onDiagnosticChat,
   onRequestLogout,
   onOpenTopicById,
@@ -1709,6 +1711,23 @@ export const ProfileSettingsView: React.FC<{
                 }
               />
             </ExpandableSetting>
+            {onOpenInAppBrowserLauncher && (
+              <SettingRow
+                icon={<LinDoIcons.ExternalLink size={19} />}
+                title="内置浏览器打开链接"
+                value="输入链接"
+                onClick={onOpenInAppBrowserLauncher}
+              />
+            )}
+            <ToggleSettingRow
+              icon={<LinDoIcons.Sidebar size={19} />}
+              title="左侧菜单栏展示内置浏览器入口"
+              info="开启后在左侧导航栏底部显示地球快捷图标，点击即可弹窗输入链接并用内置浏览器打开。"
+              checked={preferences.showInAppBrowserRailButton === true}
+              onChange={(showInAppBrowserRailButton) =>
+                onUpdatePreferences({ ...preferences, showInAppBrowserRailButton })
+              }
+            />
             <ToggleSettingRow
               icon={<LinDoIcons.BookOpen size={19} />}
               title="启动后自动打开首帖"

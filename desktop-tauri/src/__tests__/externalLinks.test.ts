@@ -18,6 +18,7 @@ vi.mock("../lib/bootstrap", () => ({
 
 import {
   normalizeExternalLinkOpenMode,
+  normalizeInAppBrowserInputUrl,
   openExternalLinkWithChoice,
   resolveExternalLinkAction,
 } from "../lib/externalLinks";
@@ -73,5 +74,22 @@ describe("external link open mode — post link routing", () => {
     await openExternalLinkWithChoice("https://example.com/page", "system");
     expect(openUrlMock).toHaveBeenCalledWith("https://example.com/page");
     expect(openInAppForumPanelMock).not.toHaveBeenCalled();
+  });
+
+  it("validates and normalizes manual in-app browser input URLs", () => {
+    expect(normalizeInAppBrowserInputUrl("linux.do/t/topic/1")).toEqual({
+      ok: true,
+      url: "https://linux.do/t/topic/1",
+    });
+    expect(normalizeInAppBrowserInputUrl("  https://github.com/login  ")).toEqual({
+      ok: true,
+      url: "https://github.com/login",
+    });
+    expect(normalizeInAppBrowserInputUrl("")).toEqual({
+      ok: false,
+      reason: "请输入要打开的链接",
+    });
+    expect(normalizeInAppBrowserInputUrl("javascript:alert(1)").ok).toBe(false);
+    expect(normalizeInAppBrowserInputUrl("file:///C:/Windows/win.ini").ok).toBe(false);
   });
 });
