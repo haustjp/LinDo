@@ -52,7 +52,6 @@ import {
 import { formatProfileReadTime, userActionTypeLabel } from "./SearchScreen";
 import { AvatarWithFlair, OfficialBadgeIcon, SafeForumExcerptHtml, StatusEmojiIcon, trustLevelLabel } from "./sharedUi";
 import { ExternalLinkSafetyModal } from "./UpdateNotice";
-import { openExternalLinkWithChoice, resolveExternalLinkAction } from "../lib/externalLinks";
 
 export const PublicUserCardModal: React.FC<{
   username: string;
@@ -66,7 +65,8 @@ export const PublicUserCardModal: React.FC<{
   onInspectUser?: (username: string) => void;
   onInspectBadge?: (badge: GrantedBadge) => void;
   onOpenSiteBadges?: () => void;
-  onOpenInAppUrl?: (url: string) => void;
+  onOpenInAppUrl?: (url: string, opts?: { compact?: boolean; appTitle?: string; forceInApp?: boolean }) => void;
+  openExternalLinksInAppWindow?: boolean;
   onRequestGuestLogin?: (title: string, subtitle: string, target?: GuestTarget) => void;
   onNotify?: (message: string) => void;
   onClose: () => void;
@@ -83,6 +83,7 @@ export const PublicUserCardModal: React.FC<{
   onInspectBadge,
   onOpenSiteBadges,
   onOpenInAppUrl,
+  openExternalLinksInAppWindow = false,
   onRequestGuestLogin,
   onNotify,
   onClose,
@@ -315,21 +316,24 @@ export const PublicUserCardModal: React.FC<{
       }
     }
     const assessment = classifyExternalUrl(href, anchorEl?.textContent);
-    const action = resolveExternalLinkAction(assessment.tier);
-    if (action === "blocked") {
+    if (assessment.tier === "BLOCKED") {
       setBlockedLinkNotice(assessment.riskReason || "已拦截不安全链接");
       return;
     }
-    if (action === "internal") {
+    if (assessment.tier === "INTERNAL") {
       if (onOpenInAppUrl) onOpenInAppUrl(assessment.normalizedUrl);
       else openUrl(assessment.normalizedUrl);
       return;
     }
-    if (action === "prompt") {
-      setPendingExternalLink(assessment);
+    if (assessment.tier === "TRUSTED") {
+      if (openExternalLinksInAppWindow && onOpenInAppUrl && /^https?:\/\//i.test(assessment.normalizedUrl)) {
+        onOpenInAppUrl(assessment.normalizedUrl, { forceInApp: true });
+      } else {
+        openUrl(assessment.normalizedUrl);
+      }
       return;
     }
-    void openExternalLinkWithChoice(assessment.normalizedUrl, action);
+    setPendingExternalLink(assessment);
   };
 
   const handleFollowClick = async () => {
@@ -1183,14 +1187,27 @@ export const PublicUserCardModal: React.FC<{
       {pendingExternalLink && (
         <ExternalLinkSafetyModal
           assessment={pendingExternalLink}
+          preferInApp={openExternalLinksInAppWindow}
           onCancel={() => setPendingExternalLink(null)}
-          onConfirm={(remember, choice) => {
+          onConfirmInApp={
+            onOpenInAppUrl
+              ? (remember) => {
+                  const target = pendingExternalLink;
+                  setPendingExternalLink(null);
+                  if (remember && target.canRememberHost && target.hostname) {
+                    rememberTrustedExternalHost(target.hostname);
+                  }
+                  onOpenInAppUrl(target.normalizedUrl, { forceInApp: true });
+                }
+              : undefined
+          }
+          onConfirm={(remember) => {
             const target = pendingExternalLink;
             setPendingExternalLink(null);
             if (remember && target.canRememberHost && target.hostname) {
               rememberTrustedExternalHost(target.hostname);
             }
-            void openExternalLinkWithChoice(target.normalizedUrl, choice);
+            openUrl(target.normalizedUrl);
           }}
         />
       )}

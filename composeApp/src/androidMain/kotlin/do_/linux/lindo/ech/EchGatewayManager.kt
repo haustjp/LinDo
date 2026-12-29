@@ -1101,7 +1101,8 @@ object EchGatewayManager {
             canBindPhys = rawCanBindPhys,
             bindErrno = effectiveBindErrno,
             hasIpv4Route = hasIpv4Route,
-            scope = "android"
+            scope = "android",
+            nowMs = android.os.SystemClock.elapsedRealtime()
         )
         if (keepaliveDecision.keepActive && synchronized(stateLock) { activeGatewayPort > 0 }) {
             val retryDelayMs = keepaliveDecision.retryAfterMs.coerceAtLeast(TRANSIENT_BIND_RETRY_DELAY_MS)

@@ -340,6 +340,8 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
                             engine.notify_verify_event();
                         }
                     }
+                } else if window_label == BROWSER_WINDOW_LABEL {
+                    return matches!(url.scheme(), "https" | "http" | "about");
                 }
                 return true;
             }
@@ -1196,20 +1198,13 @@ pub async fn native_call(
             let raw_url = params.get("url").and_then(|v| v.as_str()).unwrap_or("");
             let parsed: Url = raw_url
                 .parse()
-                .map_err(|_| "无效的社区链接".to_string())?;
-            let allow_external = params
-                .get("allowExternal")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let forum_url = parsed.scheme() == "https" && is_forum_host(parsed.host_str());
-            let external_url =
-                allow_external && matches!(parsed.scheme(), "https" | "http") && parsed.host_str().is_some();
-            if !forum_url && !external_url {
-                return Err("仅允许在内置浏览器打开 linux.do 域名".to_string());
+                .map_err(|_| "无效的网页链接".to_string())?;
+            if !matches!(parsed.scheme(), "https" | "http") || parsed.host_str().is_none() {
+                return Err("仅允许在内置浏览器打开 http/https 链接".to_string());
             }
             let dark = params.get("dark").and_then(|v| v.as_bool()).unwrap_or(true);
             let compact = params.get("compact").and_then(|v| v.as_bool()).unwrap_or(false);
-            open_or_reuse_browser_window(&app, parsed, dark, compact, allow_external)?;
+            open_or_reuse_browser_window(&app, parsed, dark, compact, true)?;
             Ok(json!({}))
         }
         "show" => {

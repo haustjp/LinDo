@@ -1238,6 +1238,7 @@ impl BridgeEngine {
         }
         impl Drop for SilentRefreshGuard<'_> {
             fn drop(&mut self) {
+                lindo_ech::disarm_silent_challenge_strip();
                 let same_session =
                     self.engine.session_generation.load(Ordering::Acquire) == self.start_session_gen;
                 let now_ms = now_epoch_ms() as i64;
@@ -1335,16 +1336,274 @@ impl BridgeEngine {
         let had_prev_cf = !pre_jar_cfs.is_empty();
         let ech_direct_active = is_ech_direct_gateway_active();
 
-        // Non-destructive invariant: NEVER delete or write `cf_clearance` in CookieStore during
-        // silent background reading-sync refresh!
-        // - When `EchDirect` gateway is active, navigate to `/__lindo_silent_challenge__` (`native-ech`
-        //   rewrites to `/challenge` and strips `cf_clearance` on that single wire request without
-        //   touching CookieStore).
-        // - When `EchDirect` is NOT active and `had_prev_cf` is true, bail out immediately as a
-        //   100% non-destructive no-op (timings remain queued until the next natural verify).
-        // - When `EchDirect` is NOT active and `!had_prev_cf` (`cfCount == 0`), navigate `/challenge` (Stage-1 only).
+        let is_preempted_now = || -> bool {
+            let rt = self.inner.lock().unwrap();
+            rt.verifying
+                || rt.login_window_open
+                || self.active_fg_requests.load(Ordering::Acquire) > 0
+                || self.bootstrap_route_generation.load(Ordering::Acquire) != start_route_gen
+                || self.session_generation.load(Ordering::Acquire) != start_session_gen
+        };
+        if is_preempted_now() {
+            guard.outcome = SilentRefreshOutcome::Preempted;
+            return;
+        }
+
+        // Helper closure: verifies `/session/csrf.json` returns HTTP 200 JSON (non-challenge)
+        // using the newly minted `cf_clearance` before declaring silent renewal succeeded.
+        let csrf_owner = self.current_csrf_owner();
+        let csrf_probe_js = format!(
+            r#"(async () => {{
+                const ctrl = new AbortController();
+                const t = setTimeout(() => ctrl.abort(), 3000);
+                try {{
+                    const r = await fetch('https://linux.do/session/csrf.json', {{
+                        method: 'GET',
+                        credentials: 'include',
+                        cache: 'no-store',
+                        headers: {{ 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'Discourse-Background': 'true' }},
+                        signal: ctrl.signal
+                    }});
+                    const cf = (r.headers.get('cf-mitigated') || '').toLowerCase();
+                    const txt = await r.text();
+                    let csrf = '';
+                    if (txt && txt.trim().startsWith('{{')) {{
+                        try {{ csrf = String((JSON.parse(txt) || {{}}).csrf || ''); }} catch (_) {{}}
+                    }}
+                    if (!cf.includes('challenge') && r.status >= 200 && r.status < 300 && csrf.length > 0) {{
+                        window.__lindoCsrfOwner = {owner};
+                        window.__lindoCsrf = csrf;
+                        window.__lindoIgnoreDomCsrf = false;
+                        window.__lindoCsrfCooldownUntil = 0;
+                        return {{ ok: true, csrf }};
+                    }}
+                    return {{ ok: false, status: r.status }};
+                }} catch (_) {{
+                    return {{ ok: false, status: 0 }};
+                }} finally {{
+                    clearTimeout(t);
+                }}
+            }})()"#,
+            owner = json!(csrf_owner)
+        );
+
+        // Layer 1 (Primary): On-demand, zero-resident Cloudflare Turnstile Pre-Clearance on the
+        // existing `https://linux.do` origin (works on BOTH ECH-direct and proxy/VPN routes without
+        // navigating to `/challenge` or stripping CookieStore entries).
+        let (cached_sitekey, origin_ready_now) = {
+            let rt = self.inner.lock().unwrap();
+            (rt.turnstile_sitekey.clone(), rt.origin_ready)
+        };
+        if let Some(sitekey) = cached_sitekey.filter(|_| origin_ready_now) {
+            emit_diag(
+                app,
+                "INFO",
+                "NETWORK",
+                "ReadingSync",
+                "阅读计数遇到站点质询，尝试按需 Turnstile Pre-Clearance 静默续期 cf_clearance",
+                Some(&format!(
+                    "hadCf={had_prev_cf} echDirect={ech_direct_active}"
+                )),
+            );
+            let mount_js = format!(
+                r#"(() => {{
+                    if (location.origin !== 'https://linux.do') return {{ mounted: false }};
+                    try {{
+                        const quiet = document.getElementById('__lindo_bridge_quiet');
+                        if (quiet) quiet.remove();
+                        const prev = document.getElementById('__lindo_preclearance_host');
+                        if (prev) prev.remove();
+                        const prevSc = document.getElementById('__lindo_preclearance_script');
+                        if (prevSc) prevSc.remove();
+                        const host = document.createElement('div');
+                        host.id = '__lindo_preclearance_host';
+                        host.style.cssText = 'position:fixed;left:0;top:0;width:300px;height:65px;opacity:0.01;pointer-events:none;overflow:hidden;';
+                        (document.body || document.documentElement).appendChild(host);
+                        window.__lindoPreClearanceState = {{ status: 'pending', ts: Date.now() }};
+                        const renderNow = () => {{
+                            try {{
+                                if (!window.turnstile || typeof window.turnstile.render !== 'function') {{
+                                    window.__lindoPreClearanceState = {{ status: 'error', reason: 'api_missing', ts: Date.now() }};
+                                    return;
+                                }}
+                                window.__lindoPreClearanceWidgetId = window.turnstile.render('#__lindo_preclearance_host', {{
+                                    sitekey: {sitekey_json},
+                                    appearance: 'interaction-only',
+                                    'refresh-expired': 'never',
+                                    'refresh-timeout': 'never',
+                                    callback: () => {{ window.__lindoPreClearanceState = {{ status: 'token', ts: Date.now() }}; }},
+                                    'error-callback': (e) => {{ window.__lindoPreClearanceState = {{ status: 'error', reason: String(e || 'error'), ts: Date.now() }}; }},
+                                    'timeout-callback': () => {{ window.__lindoPreClearanceState = {{ status: 'timeout', ts: Date.now() }}; }},
+                                    'unsupported-callback': () => {{ window.__lindoPreClearanceState = {{ status: 'unsupported', ts: Date.now() }}; }}
+                                }});
+                            }} catch (err) {{
+                                window.__lindoPreClearanceState = {{ status: 'error', reason: String(err || 'render'), ts: Date.now() }};
+                            }}
+                        }};
+                        if (window.turnstile && typeof window.turnstile.render === 'function') {{
+                            renderNow();
+                        }} else {{
+                            window.__lindoPreClearanceReady = renderNow;
+                            const sc = document.createElement('script');
+                            sc.id = '__lindo_preclearance_script';
+                            sc.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?onload=__lindoPreClearanceReady&render=explicit';
+                            sc.async = true;
+                            sc.defer = true;
+                            sc.onerror = () => {{ window.__lindoPreClearanceState = {{ status: 'error', reason: 'script_load', ts: Date.now() }}; }};
+                            (document.head || document.documentElement).appendChild(sc);
+                        }}
+                        return {{ mounted: true }};
+                    }} catch (_) {{
+                        return {{ mounted: false }};
+                    }}
+                }})()"#,
+                sitekey_json = json!(sitekey)
+            );
+            let mounted = native_call("evaluate", json!({ "script": mount_js }), 3)
+                .await
+                .ok()
+                .and_then(|v| v.get("mounted").and_then(Value::as_bool))
+                .unwrap_or(false);
+            if mounted {
+                let pc_deadline = Instant::now() + Duration::from_millis(6_500);
+                let mut token_seen_since: Option<Instant> = None;
+                let mut pc_tick: u32 = 0;
+                let mut pc_fresh_cf: Option<String> = None;
+                let mut pc_preempted = false;
+                while Instant::now() < pc_deadline {
+                    if is_preempted_now() {
+                        pc_preempted = true;
+                        break;
+                    }
+                    let st_val = native_call(
+                        "evaluate",
+                        json!({ "script": "(() => window.__lindoPreClearanceState || { status: 'missing' })()" }),
+                        2,
+                    )
+                    .await
+                    .ok();
+                    let status_str = st_val
+                        .as_ref()
+                        .and_then(|v| v.get("status").and_then(Value::as_str))
+                        .unwrap_or("missing");
+                    if status_str == "token" {
+                        token_seen_since.get_or_insert_with(Instant::now);
+                    }
+                    if status_str == "token" || pc_tick % 2 == 1 {
+                        let live_cookies =
+                            native_call("cookies", json!({ "checkClearance": true }), 4)
+                                .await
+                                .ok();
+                        let candidate_cf = live_cookies.as_ref().and_then(|v| {
+                            Self::extract_fresh_forum_clearance_from_cookies_val(v, &pre_jar_cfs)
+                        });
+                        if let Some(fresh_cf) = candidate_cf {
+                            let csrf_ok =
+                                native_call("evaluate", json!({ "script": csrf_probe_js }), 4)
+                                    .await
+                                    .ok()
+                                    .and_then(|v| v.get("ok")?.as_bool())
+                                    .unwrap_or(false);
+                            if csrf_ok {
+                                pc_fresh_cf = Some(fresh_cf);
+                                break;
+                            }
+                        }
+                    }
+                    if matches!(status_str, "error" | "timeout" | "unsupported" | "missing") {
+                        break;
+                    }
+                    if token_seen_since
+                        .is_some_and(|t| t.elapsed() >= Duration::from_millis(1_500))
+                    {
+                        break;
+                    }
+                    pc_tick = pc_tick.wrapping_add(1);
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                if pc_preempted {
+                    guard.outcome = SilentRefreshOutcome::Preempted;
+                    self.restore_quiet_bridge_after_silent_reading_sync().await;
+                    drop(_nav_guard);
+                    emit_diag(
+                        app,
+                        "INFO",
+                        "NETWORK",
+                        "ReadingSync",
+                        "后台静默续期已极速礼让前台请求，将在安静阅读窗口自动重试",
+                        Some(&format!(
+                            "reason=preempted_preclearance hadPrevCf={had_prev_cf} echDirect={ech_direct_active}"
+                        )),
+                    );
+                    return;
+                }
+                if let Some(ref fresh_cf) = pc_fresh_cf {
+                    self.restore_quiet_bridge_after_silent_reading_sync().await;
+                    let _ = self
+                        .sync_cookies_from_webkit_verified_with_preferred(
+                            false,
+                            true,
+                            Some(fresh_cf),
+                        )
+                        .await;
+                    self.cf_authority
+                        .lock()
+                        .unwrap()
+                        .commit_verified_clearance(fresh_cf, now_epoch_ms());
+                    guard.outcome = SilentRefreshOutcome::Succeeded;
+                    self.reset_reading_timings_backoff();
+                    self.pending_silent_reading_sync
+                        .store(false, Ordering::Release);
+                    {
+                        let mut rt = self.inner.lock().unwrap();
+                        if !self
+                            .bg_challenge_tracker
+                            .lock()
+                            .unwrap()
+                            .has_unresolved_write_challenges()
+                            && !self.verify_coord.lock().unwrap().has_unresolved_write_challenge()
+                        {
+                            rt.bg_challenge_until = None;
+                        }
+                    }
+                    crate::net::engine_registry::reset_all_reading_sync_on_silent_recovery();
+                    drop(_nav_guard);
+                    let _ = app.emit("lindo://reading-sync-recovered", true);
+                    emit_diag(
+                        app,
+                        "INFO",
+                        "NETWORK",
+                        "ReadingSync",
+                        "后台 Turnstile Pre-Clearance 静默续期成功，已获取新 cf_clearance 并无感触发阅读计数补发",
+                        Some(&format!(
+                            "hadPrevCf={had_prev_cf} echDirect={ech_direct_active}"
+                        )),
+                    );
+                    return;
+                }
+                // Tear down temporary widget cleanly before evaluating Layer-2 fallback.
+                let _ = native_call(
+                    "evaluate",
+                    json!({ "script": "(() => { try { if (window.turnstile && window.__lindoPreClearanceWidgetId != null) window.turnstile.remove(window.__lindoPreClearanceWidgetId); } catch (_) {} try { document.getElementById('__lindo_preclearance_host')?.remove(); document.getElementById('__lindo_preclearance_script')?.remove(); } catch (_) {} delete window.__lindoPreClearanceState; delete window.__lindoPreClearanceWidgetId; return true; })()" }),
+                    2,
+                )
+                .await;
+            }
+        }
+
+        // Layer 2 (Fallback): Non-destructive invariant — NEVER delete or write `cf_clearance` in
+        // CookieStore during silent background reading-sync refresh!
+        // - When `EchDirect` gateway is active, arm a single-shot strip grant for `pre_jar_cfs`
+        //   and navigate to `/__lindo_silent_challenge__` (`native-ech` rewrites to `/challenge`
+        //   and strips ONLY the stale `pre_jar_cfs` on the initial GET, preserving any newly
+        //   minted `cf_clearance` on challenge continuation/reload).
+        // - When `EchDirect` is NOT active and `had_prev_cf` is true, bail out cleanly without
+        //   navigating so existing healthy `cf_clearance` stays intact.
+        // - When `EchDirect` is NOT active and `!had_prev_cf` (`cfCount == 0`), navigate `/challenge`.
         if !ech_direct_active && had_prev_cf {
             guard.outcome = SilentRefreshOutcome::Exhausted;
+            self.restore_quiet_bridge_after_silent_reading_sync().await;
+            drop(_nav_guard);
             emit_diag(
                 app,
                 "INFO",
@@ -1356,6 +1615,7 @@ impl BridgeEngine {
             return;
         }
         let silent_challenge_url = if ech_direct_active {
+            lindo_ech::arm_silent_challenge_strip(pre_jar_cfs.iter().cloned().collect());
             "https://linux.do/__lindo_silent_challenge__"
         } else {
             "https://linux.do/challenge"
@@ -1403,14 +1663,6 @@ impl BridgeEngine {
             )
         };
 
-        let is_preempted_now = || -> bool {
-            let rt = self.inner.lock().unwrap();
-            rt.verifying
-                || rt.login_window_open
-                || self.active_fg_requests.load(Ordering::Acquire) > 0
-                || self.bootstrap_route_generation.load(Ordering::Acquire) != start_route_gen
-                || self.session_generation.load(Ordering::Acquire) != start_session_gen
-        };
         if is_preempted_now() {
             guard.outcome = SilentRefreshOutcome::Preempted;
             return;
@@ -1447,6 +1699,7 @@ impl BridgeEngine {
         let deadline = Instant::now() + Duration::from_millis(12_000);
         let mut widget_seen_since: Option<Instant> = None;
         let mut origin_reached_since: Option<Instant> = None;
+        let mut challenge_poll_ticks: u32 = 0;
         let mut abort_reason = "timeout";
         let mut verified_fresh_cf: Option<String> = None;
         guard.outcome = SilentRefreshOutcome::Exhausted;
@@ -1496,6 +1749,7 @@ impl BridgeEngine {
                 raw_state
             };
             if state_str == "challenge" {
+                challenge_poll_ticks = challenge_poll_ticks.wrapping_add(1);
                 if eval_state
                     .as_ref()
                     .and_then(|o| o.get("widget").and_then(Value::as_bool))
@@ -1510,6 +1764,30 @@ impl BridgeEngine {
                 } else {
                     widget_seen_since = None;
                 }
+                // Live CookieStore harvest during challenge: if `/cdn-cgi/challenge-platform/...`
+                // already minted a brand-new `cf_clearance`, verify via `/session/csrf.json`
+                // immediately without waiting for slow challenge page reloads.
+                if challenge_poll_ticks % 4 == 0 {
+                    let live_cookies =
+                        native_call("cookies", json!({ "checkClearance": true }), 4)
+                            .await
+                            .ok();
+                    let candidate_cf = live_cookies.as_ref().and_then(|v| {
+                        Self::extract_fresh_forum_clearance_from_cookies_val(v, &pre_jar_cfs)
+                    });
+                    if let Some(fresh_cf) = candidate_cf {
+                        let csrf_ok =
+                            native_call("evaluate", json!({ "script": csrf_probe_js }), 4)
+                                .await
+                                .ok()
+                                .and_then(|v| v.get("ok")?.as_bool())
+                                .unwrap_or(false);
+                        if csrf_ok {
+                            verified_fresh_cf = Some(fresh_cf);
+                            break;
+                        }
+                    }
+                }
             } else if matches!(state_str, "origin404" | "ready") {
                 let first_origin = *origin_reached_since.get_or_insert_with(Instant::now);
                 let live_cookies = native_call("cookies", json!({ "checkClearance": true }), 4)
@@ -1519,42 +1797,6 @@ impl BridgeEngine {
                     .as_ref()
                     .and_then(|v| Self::extract_fresh_forum_clearance_from_cookies_val(v, &pre_jar_cfs));
                 if let Some(fresh_cf) = candidate_cf {
-                    // Confirm `/session/csrf.json` returns HTTP 200 JSON (non-challenge) before declaring victory.
-                    let csrf_owner = self.current_csrf_owner();
-                    let csrf_probe_js = format!(
-                        r#"(async () => {{
-                            const ctrl = new AbortController();
-                            const t = setTimeout(() => ctrl.abort(), 3000);
-                            try {{
-                                const r = await fetch('https://linux.do/session/csrf.json', {{
-                                    method: 'GET',
-                                    credentials: 'include',
-                                    cache: 'no-store',
-                                    headers: {{ 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'Discourse-Background': 'true' }},
-                                    signal: ctrl.signal
-                                }});
-                                const cf = (r.headers.get('cf-mitigated') || '').toLowerCase();
-                                const txt = await r.text();
-                                let csrf = '';
-                                if (txt && txt.trim().startsWith('{{')) {{
-                                    try {{ csrf = String((JSON.parse(txt) || {{}}).csrf || ''); }} catch (_) {{}}
-                                }}
-                                if (!cf.includes('challenge') && r.status >= 200 && r.status < 300 && csrf.length > 0) {{
-                                    window.__lindoCsrfOwner = {owner};
-                                    window.__lindoCsrf = csrf;
-                                    window.__lindoIgnoreDomCsrf = false;
-                                    window.__lindoCsrfCooldownUntil = 0;
-                                    return {{ ok: true, csrf }};
-                                }}
-                                return {{ ok: false, status: r.status }};
-                            }} catch (_) {{
-                                return {{ ok: false, status: 0 }};
-                            }} finally {{
-                                clearTimeout(t);
-                            }}
-                        }})()"#,
-                        owner = json!(csrf_owner)
-                    );
                     let csrf_ok = native_call("evaluate", json!({ "script": csrf_probe_js }), 4)
                         .await
                         .ok()

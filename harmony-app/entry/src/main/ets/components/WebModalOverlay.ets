@@ -1283,7 +1283,7 @@ export struct WebModalOverlay {
         if (!this.isAllowedWebLoadUrl(targetUrl, true) || targetUrl.toLowerCase() === 'about:blank') {
           return;
         }
-        if (this.mode === 'login' || this.isInModalNavigationHost(targetUrl)) {
+        if (this.mode === 'login' || this.mode === 'browse' || this.isInModalNavigationHost(targetUrl)) {
           try {
             this.controller.loadUrl(targetUrl);
           } catch (_err) {

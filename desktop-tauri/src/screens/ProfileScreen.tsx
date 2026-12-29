@@ -60,9 +60,8 @@ isHolographicTitle,
 normalizeColorSchemePreset,
 resolveCategoryVisual
 } from "../lib/palette";
-import { normalizeExternalLinkOpenMode } from "../lib/externalLinks";
 import type {
-CloudDraftItem,ComposerLaunchRequest,DefaultFeedSortPref,DesktopUpdateInfo,ExternalLinkOpenMode,FollowUserEntry,
+CloudDraftItem,ComposerLaunchRequest,DefaultFeedSortPref,DesktopUpdateInfo,FollowUserEntry,
 GrantedBadge,
 LocalDraftRecord,
 LocalHistoryItem,PendingPostItem,ProfileWorkbenchSection,SavedAccountEntry,
@@ -316,7 +315,6 @@ export const ProfileSettingsView: React.FC<{
     | "multiTabMode"
     | "bookmarkMode"
     | "defaultFeedSort"
-    | "externalLinkOpenMode"
     | "shortcuts"
     | null
   >(null);
@@ -1734,38 +1732,6 @@ export const ProfileSettingsView: React.FC<{
                 }
               />
             </ExpandableSetting>
-            <ExpandableSetting
-              icon={<LinDoIcons.Globe size={19} />}
-              title="外链打开方式"
-              value={
-                (
-                  {
-                    ask: "每次询问",
-                    inApp: "内置浏览器",
-                    system: "系统浏览器",
-                  } as Record<ExternalLinkOpenMode, string>
-                )[normalizeExternalLinkOpenMode(preferences.externalLinkOpenMode)]
-              }
-              info="外链确认弹窗默认每次让你选「系统浏览器」或「内置浏览器」（内置浏览器与 LinDo 共用 LINUX DO 登录态，可完成 OAuth 授权）。风险链接仍会弹窗确认。"
-              expanded={expandedRow === "externalLinkOpenMode"}
-              onToggle={() =>
-                setExpandedRow(
-                  expandedRow === "externalLinkOpenMode" ? null : "externalLinkOpenMode"
-                )
-              }
-            >
-              <SettingsSegmentedChoices
-                options={[
-                  { key: "ask" as ExternalLinkOpenMode, label: "每次询问" },
-                  { key: "inApp" as ExternalLinkOpenMode, label: "内置浏览器" },
-                  { key: "system" as ExternalLinkOpenMode, label: "系统浏览器" },
-                ]}
-                selected={normalizeExternalLinkOpenMode(preferences.externalLinkOpenMode)}
-                onSelect={(externalLinkOpenMode) =>
-                  onUpdatePreferences({ ...preferences, externalLinkOpenMode })
-                }
-              />
-            </ExpandableSetting>
             {onOpenInAppBrowserLauncher && (
               <SettingRow
                 icon={<LinDoIcons.ExternalLink size={19} />}
@@ -1827,6 +1793,15 @@ export const ProfileSettingsView: React.FC<{
               checked={preferences.verticalFloorScrubber === true}
               onChange={(verticalFloorScrubber) =>
                 onUpdatePreferences({ ...preferences, verticalFloorScrubber })
+              }
+            />
+            <ToggleSettingRow
+              icon={<LinDoIcons.Globe size={19} />}
+              title="应用内窗口打开站外链接"
+              info="开启后点击外部网页将在 Lindo 内置网页窗口中打开，可直接复用 Linux.do 登录态（便于公益站/福利站授权）；关闭后优先使用系统默认浏览器，外链确认弹窗内仍可随时临时切换。"
+              checked={preferences.openExternalLinksInAppWindow === true}
+              onChange={(openExternalLinksInAppWindow) =>
+                onUpdatePreferences({ ...preferences, openExternalLinksInAppWindow })
               }
             />
             <ToggleSettingRow

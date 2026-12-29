@@ -268,8 +268,7 @@ pub(super) async fn dispatch_ffi_command_with_state_path(
             let url = args.get("url").and_then(Value::as_str).unwrap_or_default();
             let is_dark = args.get("isDark").and_then(Value::as_bool).unwrap_or(true);
             let compact = args.get("compact").and_then(Value::as_bool).unwrap_or(false);
-            let allow_external = args.get("allowExternal").and_then(Value::as_bool).unwrap_or(false);
-            engine.open_forum_web_panel(url, is_dark, compact, allow_external).await?;
+            engine.open_forum_web_panel(url, is_dark, compact).await?;
             Ok(Value::Null)
         }
         "save_preferences" => {

@@ -5127,6 +5127,7 @@ struct Index {
       const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const want: Want = {
         action: 'ohos.want.action.viewData',
+        entities: ['entity.system.browsable'],
         uri: req.authUrl
       };
       ctx.startAbility(want).catch((err: BusinessError) => {
@@ -5303,10 +5304,17 @@ struct Index {
     }
     try {
       const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      const want: Want = {
-        action: 'ohos.want.action.viewData',
-        uri: clean
-      };
+      const lowerClean: string = clean.toLowerCase();
+      const want: Want = (lowerClean.startsWith('https://') || lowerClean.startsWith('http://'))
+        ? {
+            action: 'ohos.want.action.viewData',
+            entities: ['entity.system.browsable'],
+            uri: clean
+          }
+        : {
+            action: 'ohos.want.action.viewData',
+            uri: clean
+          };
       ctx.startAbility(want).catch((err: BusinessError) => {
         DiagnosticLogger.warn('SYSTEM', 'ExternalOpen', 'startAbility failed: ' + err.message);
         this.openWebModal('browse', '浏览网页', clean);
@@ -8391,9 +8399,19 @@ struct Index {
             assessment: this.pendingExternalAssessment,
             palette: this.palette,
             enableAnimations: this.enableAnimations,
+            preferInApp: this.openExternalLinksInAppTab,
             onOpenOnce: (targetUrl: string) => {
               this.pendingExternalAssessment = null;
               this.openExternalTargetDirect(targetUrl);
+            },
+            onOpenAlternative: (targetUrl: string) => {
+              this.pendingExternalAssessment = null;
+              const clean: string = targetUrl.trim();
+              if (this.openExternalLinksInAppTab) {
+                this.openSystemBrowserDirect(clean);
+              } else {
+                this.openWebModal('browse', '网页浏览', clean);
+              }
             },
             onTrustAndOpen: (host: string, targetUrl: string) => {
               SessionStore.addTrustedExternalHost(host);

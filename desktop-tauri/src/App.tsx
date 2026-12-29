@@ -2522,7 +2522,7 @@ export const App: React.FC = () => {
     };
   }, [openFeature]);
   const handleOpenInAppUrl = useCallback(
-    (url: string, opts?: { compact?: boolean; appTitle?: string }) => {
+    (url: string, opts?: { compact?: boolean; appTitle?: string; forceInApp?: boolean }) => {
       const local = resolveFeature(url);
       if (local) { openFeature(local); return; }
       const trimmed = url.trim();
@@ -2566,8 +2566,15 @@ export const App: React.FC = () => {
         setCommunity({ page: "profile" });
         return;
       }
-      recordApp(communityOwner, trimmed, opts?.appTitle);
-      const compact = Boolean(opts?.compact || isCompactForumPanelUrl(trimmed));
+      const isForumSubdomain = /^https?:\/\/(?:[^/]+\.)?linux\.do(?:[:/?#]|$)/i.test(trimmed);
+      if (!isForumSubdomain && !opts?.forceInApp && preferencesRef.current.openExternalLinksInAppWindow !== true) {
+        void openUrl(trimmed);
+        return;
+      }
+      if (isForumSubdomain) {
+        recordApp(communityOwner, trimmed, opts?.appTitle);
+      }
+      const compact = Boolean(opts?.compact || (isForumSubdomain && isCompactForumPanelUrl(trimmed)));
       openInAppForumPanel(trimmed, isDark, compact ? { compact: true } : undefined).catch(() => {
         if (/^https?:\/\/connect\.linux\.do(?:[/?#]|$)/i.test(trimmed)) {
           setGlobalNotice("暂时无法打开 Connect，请稍后再试");
@@ -5831,6 +5838,7 @@ export const App: React.FC = () => {
                       onSelectCategory={handleSelectCategoryFromReader}
                       onSelectTag={handleSelectTagFromReader}
                       onOpenInAppUrl={handleOpenInAppUrl}
+                      openExternalLinksInAppWindow={preferences.openExternalLinksInAppWindow === true}
                       onPmArchiveChanged={() => requestPmRefresh()}
                       onRequestGuestLogin={requestGuestLogin}
                       onTriggerVerify={handleReactiveVerify}
@@ -6139,6 +6147,7 @@ export const App: React.FC = () => {
                   onSelectCategory={handleSelectCategoryFromReader}
                   onSelectTag={handleSelectTagFromReader}
                   onOpenInAppUrl={handleOpenInAppUrl}
+                  openExternalLinksInAppWindow={preferences.openExternalLinksInAppWindow === true}
                   onPmArchiveChanged={() => requestPmRefresh()}
                   onRequestGuestLogin={requestGuestLogin}
                   onTriggerVerify={handleReactiveVerify}
@@ -6533,6 +6542,7 @@ export const App: React.FC = () => {
           onInspectBadge={(b) => setInspectedBadge(b)}
           onOpenSiteBadges={() => setShowSiteBadgesModal(true)}
           onOpenInAppUrl={handleOpenInAppUrl}
+          openExternalLinksInAppWindow={preferences.openExternalLinksInAppWindow === true}
           onRequestGuestLogin={(title, subtitle, target) => {
             setInspectedUsername(null);
             requestGuestLogin(title, subtitle, target);

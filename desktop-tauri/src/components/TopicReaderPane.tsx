@@ -46,7 +46,6 @@ import {
   prepareCookedHtmlCached,
   rememberTrustedExternalHost,
 } from "../lib/cooked";
-import { openExternalLinkWithChoice, resolveExternalLinkAction } from "../lib/externalLinks";
 import {
   computeFilterScrollTarget,
   describeRepliesFilterBar,
@@ -151,6 +150,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   onSelectCategory,
   onSelectTag,
   onOpenInAppUrl,
+  openExternalLinksInAppWindow = false,
   onPmArchiveChanged,
   onRequestGuestLogin,
   onTriggerVerify,
@@ -1493,12 +1493,11 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         wantsCompact: boolean
       ) => {
         const assessment = classifyExternalUrl(rawHref, displayText);
-        const action = resolveExternalLinkAction(assessment.tier);
-        if (action === "blocked") {
+        if (assessment.tier === "BLOCKED") {
           setToastMsg(assessment.riskReason || "已拦截不安全的跳转链接");
           return;
         }
-        if (action === "internal") {
+        if (assessment.tier === "INTERNAL") {
           if (assessment.hostname === "mailto") {
             openUrl(assessment.normalizedUrl);
           } else if (openInAppUrl) {
@@ -1514,11 +1513,15 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           }
           return;
         }
-        if (action === "prompt") {
-          setPendingExternalLink(assessment);
+        if (assessment.tier === "TRUSTED") {
+          if (openExternalLinksInAppWindow && openInAppUrl && /^https?:\/\//i.test(assessment.normalizedUrl)) {
+            openInAppUrl(assessment.normalizedUrl, { forceInApp: true });
+          } else {
+            openUrl(assessment.normalizedUrl);
+          }
           return;
         }
-        void openExternalLinkWithChoice(assessment.normalizedUrl, action);
+        setPendingExternalLink(assessment);
       };
 
       const anchor = target.closest("a");
@@ -2943,12 +2946,11 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         }
       }
       const assessment = classifyExternalUrl(rawHref, hintTitle);
-      const action = resolveExternalLinkAction(assessment.tier);
-      if (action === "blocked") {
+      if (assessment.tier === "BLOCKED") {
         setToastMsg(assessment.riskReason || "已拦截不安全的跳转链接");
         return;
       }
-      if (action === "internal") {
+      if (assessment.tier === "INTERNAL") {
         if (assessment.hostname === "mailto") {
           openUrl(assessment.normalizedUrl);
         } else if (openInAppUrl) {
@@ -2959,13 +2961,17 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         }
         return;
       }
-      if (action === "prompt") {
-        setPendingExternalLink(assessment);
+      if (assessment.tier === "TRUSTED") {
+        if (openExternalLinksInAppWindow && openInAppUrl && /^https?:\/\//i.test(assessment.normalizedUrl)) {
+          openInAppUrl(assessment.normalizedUrl, { forceInApp: true });
+        } else {
+          openUrl(assessment.normalizedUrl);
+        }
         return;
       }
-      void openExternalLinkWithChoice(assessment.normalizedUrl, action);
+      setPendingExternalLink(assessment);
     },
-    [summary?.id]
+    [summary?.id, openExternalLinksInAppWindow]
   );
 
   const handleToggleFlatParentPreview = useCallback(
@@ -7882,14 +7888,27 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           const modal = (
             <ExternalLinkSafetyModal
               assessment={pendingExternalLink}
+              preferInApp={openExternalLinksInAppWindow}
               onCancel={() => setPendingExternalLink(null)}
-              onConfirm={(rememberHost, choice) => {
+              onConfirmInApp={
+                onOpenInAppUrl
+                  ? (rememberHost) => {
+                      const target = pendingExternalLink;
+                      setPendingExternalLink(null);
+                      if (rememberHost && target.canRememberHost && target.hostname) {
+                        rememberTrustedExternalHost(target.hostname);
+                      }
+                      onOpenInAppUrl(target.normalizedUrl, { forceInApp: true });
+                    }
+                  : undefined
+              }
+              onConfirm={(rememberHost) => {
                 const target = pendingExternalLink;
                 setPendingExternalLink(null);
                 if (rememberHost && target.canRememberHost && target.hostname) {
                   rememberTrustedExternalHost(target.hostname);
                 }
-                void openExternalLinkWithChoice(target.normalizedUrl, choice);
+                openUrl(target.normalizedUrl);
               }}
             />
           );

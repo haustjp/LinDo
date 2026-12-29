@@ -3049,8 +3049,18 @@ internal fun LinDoApp(
                 }
             }
             LinuxDoSiteRules.ExternalUrlSafetyTier.TRUSTED -> {
-                if (externalLauncher != null) externalLauncher(assessment.normalizedUrl)
-                else openWebPage(assessment.normalizedUrl)
+                val openInBuiltIn = do_.linux.lindo.core.links.AndroidExternalBrowserPolicy.shouldOpenExternalUrlInBuiltInWebView(
+                    url = assessment.normalizedUrl,
+                    preferInAppBrowser = CommunityCustomization.preferences.openExternalLinksInAppTab,
+                    hasEmbeddedWebView = hasEmbeddedWebLogin
+                )
+                if (openInBuiltIn) {
+                    openWebPage(assessment.normalizedUrl)
+                } else if (externalLauncher != null) {
+                    externalLauncher(assessment.normalizedUrl)
+                } else {
+                    openWebPage(assessment.normalizedUrl)
+                }
             }
             LinuxDoSiteRules.ExternalUrlSafetyTier.STANDARD,
             LinuxDoSiteRules.ExternalUrlSafetyTier.RISKY -> {

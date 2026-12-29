@@ -374,7 +374,8 @@ export function evaluateActiveEchDirectKeepalive(
   physNetId: number,
   canBindPhys: boolean,
   bindErrno: number = 0,
-  scope: string = 'harmony'
+  scope: string = 'harmony',
+  nowMs: number = -1
 ): ActiveEchDirectKeepaliveDecision {
   const args: string =
     '{"scope":' + HarmonyRustSync.encodeStr(scope) +
@@ -384,7 +385,8 @@ export function evaluateActiveEchDirectKeepalive(
     ',"echDirectAlreadyActive":' + (echDirectAlreadyActive ? 'true' : 'false') +
     ',"physNetId":' + HarmonyRustSync.encodeInt(physNetId) +
     ',"canBindPhys":' + (canBindPhys ? 'true' : 'false') +
-    ',"bindErrno":' + HarmonyRustSync.encodeInt(bindErrno) + '}';
+    ',"bindErrno":' + HarmonyRustSync.encodeInt(bindErrno) +
+    (nowMs >= 0 ? ',"nowMs":' + Math.floor(nowMs).toString() : '') + '}';
   const res: Record<string, Object> | null = HarmonyRustSync.callObj(
     'ug_evaluate_active_ech_direct_keepalive',
     args

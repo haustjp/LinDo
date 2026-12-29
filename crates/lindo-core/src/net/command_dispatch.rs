@@ -69,8 +69,9 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 .unwrap_or(0);
             let can_bind_phys = arg_bool(args, "canBindPhys", false);
             let bind_errno = arg_i32(args, "bindErrno", arg_i32(args, "errno", 0));
+            let now_ms = args.get("nowMs").and_then(|v| v.as_i64());
             let scope = reg.scope(args);
-            let decision = scope.ech_keepalive.lock().unwrap().evaluate(
+            let decision = scope.ech_keepalive.lock().unwrap().evaluate_at(
                 mode,
                 vpn_now,
                 has_ipv4_route,
@@ -78,6 +79,7 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 phys_handle,
                 can_bind_phys,
                 bind_errno,
+                now_ms,
             );
             decision.to_json()
         }

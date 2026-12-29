@@ -81,10 +81,16 @@ object PlatformAndroidSystemSettings {
  * Pure package-selection policy for Android Custom Tabs & external browser fallback (`LD-099` / `#36`).
  *
  * Guarantees:
- * 1. `resolveCustomTabsPackage` returns ONLY a package that genuinely declares `CustomTabsService`
- *    (preferring `defaultResolved` when it supports Custom Tabs, else the first supporting browser);
- *    when 0 apps support Custom Tabs it MUST return `null` and NEVER fall back to `candidates.first()`
- *    (which can be a non-browser app like `com.hupu.shihuo` abusing wildcard `http/https` `host="*"` intent-filters).
+ * 1. `resolveCustomTabsPackage` ALWAYS respects the user's configured default browser:
+ *    - When a real default browser is set (`defaultResolved`), use Custom Tabs ONLY if that default
+ *      browser itself declares `CustomTabsService`; otherwise return `null` so the caller falls back
+ *      to opening the URL in the user's default browser (NEVER bypass it to launch an OEM native
+ *      browser or another installed browser).
+ *    - When no default browser is set (`null` / system resolver such as `android` or Android 14+
+ *      `com.android.intentresolver`), return a Custom Tabs package ONLY when there is a single
+ *      unambiguous non-self candidate that supports Custom Tabs; when 2+ candidates exist, return
+ *      `null` so Android shows the system browser chooser instead of silently picking the OEM browser.
+ *    - Never falls back to arbitrary wildcard `http/https` apps like `com.hupu.shihuo`.
  * 2. `resolveExternalBrowserPackage` returns `defaultResolved` when a real default browser is set;
  *    when `defaultResolved` is `selfPkg` (or blank/chooser on a `linux.do` URL where self-loop avoidance
  *    is needed), it prefers `browserCategoryCandidates` (`CATEGORY_APP_BROWSER`); for external non-`linux.do`
@@ -92,13 +98,26 @@ object PlatformAndroidSystemSettings {
  */
 object AndroidExternalBrowserPolicy {
     private val linuxDoHosts = setOf("linux.do", "www.linux.do")
+    private val knownSystemResolverPackages = setOf(
+        "android",
+        "com.android.intentresolver",
+        "com.google.android.intentresolver",
+        "com.miui.resolver",
+        "com.oplus.resolver",
+        "com.coloros.resolver",
+        "com.vivo.resolver",
+        "com.huawei.android.internal.app",
+        "com.hihonor.android.internal.app"
+    )
 
     fun isLinuxDoHost(host: String?): Boolean =
         host?.trim()?.lowercase() in linuxDoHosts
 
     fun isSystemResolverPackage(pkg: String?): Boolean {
         val clean = pkg?.trim()?.lowercase().orEmpty()
-        return clean.isEmpty() || clean == "android" || clean.startsWith("com.android.internal")
+        return clean.isEmpty() ||
+            clean in knownSystemResolverPackages ||
+            clean.startsWith("com.android.internal")
     }
 
     fun resolveCustomTabsPackage(
@@ -111,17 +130,23 @@ object AndroidExternalBrowserPolicy {
         val cleanDefault = defaultResolved?.trim().orEmpty()
         if (cleanDefault.isNotEmpty() &&
             cleanDefault != cleanSelf &&
-            !isSystemResolverPackage(cleanDefault) &&
-            supportsCustomTabs(cleanDefault)
+            !isSystemResolverPackage(cleanDefault)
         ) {
-            return cleanDefault
+            // Respect the user's chosen default browser: if it doesn't implement Custom Tabs
+            // (e.g. Via / X浏览器 / 夸克 / UC / Alook), return null so we open in their default
+            // browser instead of hijacking to the OEM native browser.
+            return cleanDefault.takeIf(supportsCustomTabs)
         }
-        return candidates
+        val cleanCandidates = candidates
             .asSequence()
             .map { it.trim() }
             .filter { it.isNotEmpty() && it != cleanSelf && !isSystemResolverPackage(it) }
             .distinct()
-            .firstOrNull { supportsCustomTabs(it) }
+            .toList()
+        if (cleanCandidates.size == 1 && supportsCustomTabs(cleanCandidates[0])) {
+            return cleanCandidates[0]
+        }
+        return null
     }
 
     fun resolveExternalBrowserPackage(
@@ -155,5 +180,21 @@ object AndroidExternalBrowserPolicy {
             }
         }
         return null
+    }
+
+    /**
+     * Decides whether an external link should open inside Lindo's built-in WebView
+     * (sharing the forum login CookieStore for third-party Connect OAuth sites)
+     * rather than dispatching directly to the OS default browser.
+     */
+    fun shouldOpenExternalUrlInBuiltInWebView(
+        url: String,
+        preferInAppBrowser: Boolean,
+        hasEmbeddedWebView: Boolean
+    ): Boolean {
+        if (!preferInAppBrowser || !hasEmbeddedWebView) return false
+        val trimmed = url.trim()
+        return trimmed.startsWith("https://", ignoreCase = true) ||
+            trimmed.startsWith("http://", ignoreCase = true)
     }
 }

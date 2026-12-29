@@ -326,21 +326,23 @@ export const DesktopUpdateModal: React.FC<{
 
 import { openInAppForumPanel } from "../lib/bootstrap";
 import { getApiDarkTheme } from "../lib/session/desktopSessionContext";
-import {
-  normalizeInAppBrowserInputUrl,
-  type ExternalLinkOpenChoice,
-} from "../lib/externalLinks";
+import { normalizeInAppBrowserInputUrl } from "../lib/externalLinks";
 import { createPortal } from "react-dom";
 
 /* ==================== 外链安全风险分级确认弹窗（对齐官方 Web Theme #128） ==================== */
 export const ExternalLinkSafetyModal: React.FC<{
   assessment: ExternalUrlAssessment;
-  onConfirm: (rememberHost: boolean, choice: ExternalLinkOpenChoice) => void;
+  preferInApp?: boolean;
+  onConfirm: (rememberHost: boolean) => void;
+  onConfirmInApp?: (rememberHost: boolean) => void;
   onCancel: () => void;
-}> = ({ assessment, onConfirm, onCancel }) => {
+}> = ({ assessment, preferInApp = false, onConfirm, onConfirmInApp, onCancel }) => {
   const [rememberHost, setRememberHost] = useState(false);
   const [copied, setCopied] = useState(false);
   const isRisky = assessment.tier === "RISKY";
+  const canOpenInApp = Boolean(
+    onConfirmInApp && /^https?:\/\//i.test(assessment.normalizedUrl.trim())
+  );
 
   return (
     <div
@@ -446,42 +448,57 @@ export const ExternalLinkSafetyModal: React.FC<{
           </label>
         )}
 
-        <p className="mt-3.5 text-[12px] leading-relaxed" style={{ color: "var(--ink-tertiary)" }}>
-          内置浏览器与 LinDo 共用 LINUX DO 登录状态，可直接完成 LINUX DO OAuth
-          授权；系统浏览器使用浏览器自己的登录状态。
-        </p>
-
-        <div className="mt-4 flex items-center gap-2">
+        <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
           <button
             type="button"
             onClick={onCancel}
-            className="lindo-interactive flex-1 rounded-full px-4 py-2 text-[12.5px] font-medium"
-            style={{ color: "var(--ink-secondary)", border: "0.5px solid var(--hairline)" }}
+            className="lindo-interactive rounded-full px-3.5 py-1.5 text-[12.5px] font-medium whitespace-nowrap"
+            style={{ color: "var(--ink-secondary)" }}
           >
             取消
           </button>
-          <button
-            type="button"
-            onClick={() => onConfirm(rememberHost, "system")}
-            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full px-4 py-2 text-[12.8px] font-semibold cursor-pointer"
-            style={{
-              backgroundColor: "var(--publish-btn-bg)",
-              color: "var(--publish-btn-fg)",
-            }}
-          >
-            <span>系统浏览器</span>
-            <LinDoIcons.ExternalLink size={14} />
-          </button>
+          {canOpenInApp && onConfirmInApp ? (
+            <>
+              <button
+                type="button"
+                onClick={() => (preferInApp ? onConfirm(rememberHost) : onConfirmInApp(rememberHost))}
+                className="lindo-interactive inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12.5px] font-medium whitespace-nowrap cursor-pointer"
+                style={{
+                  backgroundColor: "var(--subtle-surface)",
+                  color: "var(--ink-primary)",
+                  border: "0.5px solid var(--hairline)",
+                }}
+              >
+                <span>{preferInApp ? "默认浏览器打开" : "应用内打开（复用登录态）"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => (preferInApp ? onConfirmInApp(rememberHost) : onConfirm(rememberHost))}
+                className="inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[12.8px] font-semibold whitespace-nowrap cursor-pointer"
+                style={{
+                  backgroundColor: "var(--publish-btn-bg)",
+                  color: "var(--publish-btn-fg)",
+                }}
+              >
+                <span>{preferInApp ? "应用内打开" : "默认浏览器打开"}</span>
+                {!preferInApp && <LinDoIcons.ExternalLink size={14} />}
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onConfirm(rememberHost)}
+              className="inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[12.8px] font-semibold whitespace-nowrap cursor-pointer"
+              style={{
+                backgroundColor: "var(--publish-btn-bg)",
+                color: "var(--publish-btn-fg)",
+              }}
+            >
+              <span>继续访问</span>
+              <LinDoIcons.ExternalLink size={14} />
+            </button>
+          )}
         </div>
-        <button
-          type="button"
-          onClick={() => onConfirm(rememberHost, "inApp")}
-          className="lindo-interactive mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-full px-4 py-2 text-[12.8px] font-medium cursor-pointer"
-          style={{ color: "var(--ink-primary)", border: "0.5px solid var(--hairline)" }}
-        >
-          <LinDoIcons.Globe size={14} />
-          <span>内置浏览器（共享 LINUX DO 登录）</span>
-        </button>
       </div>
     </div>
   );

@@ -87,22 +87,36 @@ export const SideRail: React.FC<SideRailProps> = ({
   const homeMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    if (collapsed && homeMenuPos) {
+      setHomeMenuPos(null);
+    }
+  }, [collapsed, homeMenuPos]);
+
+  useEffect(() => {
     if (!homeMenuPos) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setHomeMenuPos(null);
+      if (isImeComposingEvent(e)) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setHomeMenuPos(null);
+      }
     };
     const onMouseDown = (e: MouseEvent) => {
       if (homeMenuRef.current?.contains(e.target as Node)) return;
       setHomeMenuPos(null);
     };
     const onBlur = () => setHomeMenuPos(null);
+    const onResize = () => setHomeMenuPos(null);
     window.addEventListener("keydown", onKeyDown, true);
     document.addEventListener("mousedown", onMouseDown, true);
     window.addEventListener("blur", onBlur);
+    window.addEventListener("resize", onResize);
     return () => {
       window.removeEventListener("keydown", onKeyDown, true);
       document.removeEventListener("mousedown", onMouseDown, true);
       window.removeEventListener("blur", onBlur);
+      window.removeEventListener("resize", onResize);
     };
   }, [homeMenuPos]);
   const [drawerRect, setDrawerRect] = useState<PinnedDrawerAnchorRect>({
@@ -225,8 +239,8 @@ export const SideRail: React.FC<SideRailProps> = ({
                 e.preventDefault();
                 e.stopPropagation();
                 setHomeMenuPos({
-                  x: Math.min(e.clientX, window.innerWidth - 196),
-                  y: Math.min(e.clientY, window.innerHeight - 116),
+                  x: Math.max(8, Math.min(e.clientX, window.innerWidth - 196)),
+                  y: Math.max(8, Math.min(e.clientY, window.innerHeight - 116)),
                 });
               }
             : undefined

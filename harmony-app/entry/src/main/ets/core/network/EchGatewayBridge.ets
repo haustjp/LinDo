@@ -827,7 +827,8 @@ export class EchGatewayBridge {
       physNetId,
       canBindPhys,
       bindErrno,
-      'harmony'
+      'harmony',
+      Date.now()
     );
     if (keepalive.keepActive) {
       EchGatewayBridge.vpnDetected = vpnNow;

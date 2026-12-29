@@ -125,6 +125,9 @@ import kotlinx.coroutines.launch
 internal fun ExternalLinkSafetyDialog(
     assessment: LinuxDoSiteRules.ExternalUrlAssessment,
     onDismiss: () -> Unit,
+    primaryLabel: String = LinDoReaderCopy.EXTERNAL_LINK_CONTINUE.text,
+    alternativeLabel: String? = null,
+    onConfirmAlternative: ((rememberHost: Boolean) -> Unit)? = null,
     onConfirm: (rememberHost: Boolean) -> Unit
 ) {
     val palette = LocalPalette.current
@@ -262,6 +265,31 @@ internal fun ExternalLinkSafetyDialog(
                         )
                     }
                 }
+
+                if (!alternativeLabel.isNullOrBlank() && onConfirmAlternative != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onConfirmAlternative(rememberHost) }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = LinDoIcons.ExternalLink,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                            tint = palette.activeChipText
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            text = alternativeLabel,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.activeChipText
+                        )
+                    }
+                }
             }
         },
         dismissButton = {
@@ -279,7 +307,7 @@ internal fun ExternalLinkSafetyDialog(
                 shape = RoundedCornerShape(999.dp)
             ) {
                 Text(
-                    text = LinDoReaderCopy.EXTERNAL_LINK_CONTINUE.text,
+                    text = primaryLabel,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -1097,8 +1125,15 @@ internal fun LinDoSecondaryBrowseSheets(
         LindoAboutPage(
             onDismiss = { overlays.showAboutSheet = false },
             onOpenLink = { url ->
+                val openInBuiltIn = do_.linux.lindo.core.links.AndroidExternalBrowserPolicy.shouldOpenExternalUrlInBuiltInWebView(
+                    url = url,
+                    preferInAppBrowser = CommunityCustomization.preferences.openExternalLinksInAppTab,
+                    hasEmbeddedWebView = PlatformWebLoginHost.webLoginRenderer != null
+                )
                 val ext = UserApiKeyAuthManager.openExternalUrlLauncher
-                if (ext != null) ext(url) else onOpenWebPage(url)
+                if (openInBuiltIn) onOpenWebPage(url)
+                else if (ext != null) ext(url)
+                else onOpenWebPage(url)
             },
             onOpenDebugDiagnostics = { overlays.showDebugDiagnosticsSheet = true }
         )
@@ -1195,16 +1230,41 @@ internal fun LinDoDetailAndConfirmOverlays(
     onPerformCloseAllTopics: () -> Unit
 ) {
     overlays.pendingExternalLink?.let { assessment ->
+        val hasEmbeddedWebView = PlatformWebLoginHost.webLoginRenderer != null
+        val ext = UserApiKeyAuthManager.openExternalUrlLauncher
+        val canOpenInApp = do_.linux.lindo.core.links.AndroidExternalBrowserPolicy.shouldOpenExternalUrlInBuiltInWebView(
+            url = assessment.normalizedUrl,
+            preferInAppBrowser = true,
+            hasEmbeddedWebView = hasEmbeddedWebView
+        )
+        val preferInApp = canOpenInApp && CommunityCustomization.preferences.openExternalLinksInAppTab
+        val rememberIfRequested: (Boolean) -> Unit = { rememberHost ->
+            overlays.pendingExternalLink = null
+            if (rememberHost && assessment.canRememberHost && assessment.hostname.isNotEmpty()) {
+                LinuxDoSiteRules.rememberTrustedExternalHost(assessment.hostname)
+            }
+        }
         ExternalLinkSafetyDialog(
             assessment = assessment,
             onDismiss = { overlays.pendingExternalLink = null },
+            primaryLabel = when {
+                preferInApp -> "应用内打开"
+                canOpenInApp && ext != null -> "默认浏览器打开"
+                else -> LinDoReaderCopy.EXTERNAL_LINK_CONTINUE.text
+            },
+            alternativeLabel = when {
+                !canOpenInApp || ext == null -> null
+                preferInApp -> "改用系统默认浏览器打开"
+                else -> "改用内置浏览器打开（复用登录态）"
+            },
+            onConfirmAlternative = if (canOpenInApp && ext != null) ({ rememberHost ->
+                rememberIfRequested(rememberHost)
+                if (preferInApp) ext(assessment.normalizedUrl) else onOpenWebPage(assessment.normalizedUrl)
+            }) else null,
             onConfirm = { rememberHost ->
-                overlays.pendingExternalLink = null
-                if (rememberHost && assessment.canRememberHost && assessment.hostname.isNotEmpty()) {
-                    LinuxDoSiteRules.rememberTrustedExternalHost(assessment.hostname)
-                }
-                val ext = UserApiKeyAuthManager.openExternalUrlLauncher
-                if (ext != null) ext(assessment.normalizedUrl)
+                rememberIfRequested(rememberHost)
+                if (preferInApp) onOpenWebPage(assessment.normalizedUrl)
+                else if (ext != null) ext(assessment.normalizedUrl)
                 else onOpenWebPage(assessment.normalizedUrl)
             }
         )

@@ -177,6 +177,9 @@ pub fn classify_runtime_bind_errno(
 
 pub const ACTIVE_ECH_DIRECT_TRANSIENT_MAX_RETRIES: u32 = 2;
 pub const ACTIVE_ECH_DIRECT_TRANSIENT_RETRY_MS: i64 = 700;
+/// Coalesce concurrent Doze-wake probes firing within 500ms (e.g. 4ms apart) so a single
+/// wake burst never consumes the entire 2-retry grace window before the 700ms re-probe runs.
+pub const ACTIVE_ECH_DIRECT_TRANSIENT_COALESCE_MS: i64 = 500;
 
 pub const fn is_permanent_lockdown_bind_errno(errno: i32) -> bool {
     matches!(errno, 1 | 13)
@@ -239,6 +242,7 @@ impl ActiveEchDirectKeepaliveDecision {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ActiveEchDirectKeepaliveState {
     consecutive_transient_hits: u32,
+    last_transient_hit_ms: Option<i64>,
 }
 
 impl ActiveEchDirectKeepaliveState {
@@ -248,8 +252,10 @@ impl ActiveEchDirectKeepaliveState {
 
     pub fn reset(&mut self) {
         self.consecutive_transient_hits = 0;
+        self.last_transient_hit_ms = None;
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn evaluate(
         &mut self,
         mode: &str,
@@ -259,6 +265,30 @@ impl ActiveEchDirectKeepaliveState {
         phys_handle: u64,
         can_bind_phys: bool,
         bind_errno: i32,
+    ) -> ActiveEchDirectKeepaliveDecision {
+        self.evaluate_at(
+            mode,
+            vpn_now,
+            has_ipv4_route,
+            ech_direct_already_active,
+            phys_handle,
+            can_bind_phys,
+            bind_errno,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_at(
+        &mut self,
+        mode: &str,
+        vpn_now: bool,
+        has_ipv4_route: bool,
+        ech_direct_already_active: bool,
+        phys_handle: u64,
+        can_bind_phys: bool,
+        bind_errno: i32,
+        now_ms: Option<i64>,
     ) -> ActiveEchDirectKeepaliveDecision {
         let resolved_mode = parse_ech_routing_mode(mode);
         if resolved_mode != "ech_force_direct" {
@@ -330,7 +360,26 @@ impl ActiveEchDirectKeepaliveState {
             };
         }
 
+        if let (Some(now), Some(prev)) = (now_ms, self.last_transient_hit_ms) {
+            if self.consecutive_transient_hits > 0
+                && self.consecutive_transient_hits <= ACTIVE_ECH_DIRECT_TRANSIENT_MAX_RETRIES
+                && now >= prev
+                && (now - prev) < ACTIVE_ECH_DIRECT_TRANSIENT_COALESCE_MS
+            {
+                let remaining = (ACTIVE_ECH_DIRECT_TRANSIENT_RETRY_MS - (now - prev)).max(150);
+                return ActiveEchDirectKeepaliveDecision {
+                    action: ActiveEchDirectKeepaliveAction::KeepActiveAndRetry,
+                    keep_active: true,
+                    should_yield: false,
+                    retry_after_ms: remaining,
+                    consecutive_transient_hits: self.consecutive_transient_hits,
+                    reason: "transient_bind_coalesced",
+                };
+            }
+        }
+
         self.consecutive_transient_hits = self.consecutive_transient_hits.saturating_add(1);
+        self.last_transient_hit_ms = now_ms;
         let hits = self.consecutive_transient_hits;
         if hits <= ACTIVE_ECH_DIRECT_TRANSIENT_MAX_RETRIES {
             ActiveEchDirectKeepaliveDecision {
