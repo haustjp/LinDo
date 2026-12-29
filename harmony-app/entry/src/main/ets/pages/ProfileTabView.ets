@@ -1455,7 +1455,7 @@ export struct ProfileTabView {
             colors: [
               [this.palette.cardSurface, 0.0],
               [withHexAlpha(this.palette.cardSurface, 'B8'), 0.5],
-              [Color.Transparent, 1.0]
+              [withHexAlpha(this.palette.cardSurface, '00'), 1.0]
             ]
           })
       }
@@ -1468,7 +1468,7 @@ export struct ProfileTabView {
           .linearGradient({
             angle: 90,
             colors: [
-              [Color.Transparent, 0.0],
+              [withHexAlpha(this.palette.cardSurface, '00'), 0.0],
               [withHexAlpha(this.palette.cardSurface, 'C7'), 0.58],
               [this.palette.cardSurface, 1.0]
             ]
@@ -1515,7 +1515,7 @@ export struct ProfileTabView {
       .linearGradient({
         angle: 90,
         colors: [
-          [Color.Transparent, 0.0],
+          [withHexAlpha(this.palette.cardSurface, '00'), 0.0],
           [withHexAlpha(this.palette.cardSurface, 'C7'), 0.58],
           [this.palette.cardSurface, 1.0]
         ]
@@ -1656,11 +1656,11 @@ export struct ProfileTabView {
             if (this.shouldShowBadgeRightFade()) {
               Column()
                 .width(28)
-                .height(28)
+                .height(30)
                 .linearGradient({
                   angle: 90,
                   colors: [
-                    [Color.Transparent, 0.0],
+                    [withHexAlpha(this.palette.cardSurface, '00'), 0.0],
                     [withHexAlpha(this.palette.cardSurface, 'D6'), 0.62],
                     [this.palette.cardSurface, 1.0]
                   ]
