@@ -14,12 +14,7 @@ const lib = {
     loadLastUsername:()=>'',
     loadUserBadgesRaw:()=>'',
     saveUserBadgesRaw:noop,
-    _pendingTimingsMap: new Map(),
-    loadPendingTimingsRaw:(owner)=>lib.SessionStore._pendingTimingsMap.get(owner) || '',
-    savePendingTimingsRaw:(owner, raw)=>{
-      if (!raw) lib.SessionStore._pendingTimingsMap.delete(owner)
-      else lib.SessionStore._pendingTimingsMap.set(owner, raw)
-    }
+    clearLegacyPendingTimings:noop
   },
   util:{Base64Helper: class {}}, DiagnosticLogger:defaultMocks, EchGatewayBridge:defaultMocks,
   NotificationItem:class {}, GrantedBadgeItem:class {},
@@ -2199,7 +2194,9 @@ async function repro(){
       queue.consolidateBatch(9,1000,new Map([[3,1000]]))
       await queue.drain()
       assert.equal(attempts,1)
-      assert.equal(queue.hasPending(),true)
+      // HTTP 429 drops cleanly without hoarding/replaying while honoring the 60s rate-limit block
+      assert.equal(queue.hasPending(),false)
+      queue.consolidateBatch(9,1000,new Map([[4,1000]]))
       now+=59000
       await queue.drain()
       assert.equal(attempts,1)
@@ -3666,11 +3663,9 @@ async function verifySessionStabilityAndCoreGovernance() {
         assert.ok(cookieJar.includes('cf_clearance=cf_win_domain'))
         assert.ok(cookieJar.includes('_t=keep_harmony_t'))
 
-        // isChallengeOrAuthPathUrl matches /__lindo_silent_challenge__ & /challenge
-        assert.equal(H.isChallengeOrAuthPathUrl('https://linux.do/__lindo_silent_challenge__'), true)
-        assert.equal(H.isChallengeOrAuthPathUrl('https://linux.do/__lindo_silent_challenge__?x=1'), true)
+        // isChallengeOrAuthPathUrl matches /challenge only (silent sentinel aliases are retired)
         assert.equal(H.isChallengeOrAuthPathUrl('https://linux.do/challenge'), true)
-        assert.equal(H.isLiveReloadableLinuxDoUrl('https://linux.do/__lindo_silent_challenge__'), false)
+        assert.equal(H.isChallengeOrAuthPathUrl('https://linux.do/__lindo_silent_challenge__'), false)
 
         // noteOriginProbeClean unlocks HTTP 200 forum reload after Turnstile while preserving `/challenge` 404
         h.notePageBegin('https://linux.do/t/3438630')
@@ -3745,7 +3740,7 @@ async function verifySessionStabilityAndCoreGovernance() {
         )
       }
 
-      // v1.2.0 Connect TopicTimingsQueue 403 requeue, no double noteVerifyPassed, silent vs autoReplaying lindo://verified, & Composer forceRefresh=true
+      // TopicTimingsQueue drops cleanly on HTTP 403 / 404, no double noteVerifyPassed, silent vs autoReplaying lindo://verified
       {
         const { TopicTimingsQueue } = load('pages/topic/TopicTimingsQueue')
         const { bridge: br } = makeBrowser()
@@ -3756,14 +3751,11 @@ async function verifySessionStabilityAndCoreGovernance() {
         try {
           Date.now = () => t
           N.resetForTest()
-          if (typeof lib.SessionStore.savePendingTimingsRaw === 'function') {
-            lib.SessionStore.savePendingTimingsRaw('alice', '')
-          }
           br.setCsrfOwner('alice')
-          TopicTimingsQueue.clearPendingTimings(true)
+          TopicTimingsQueue.clearPendingTimings()
           TopicTimingsQueue.syncOwner(true, 'alice')
-          TopicTimingsQueue.consolidateBatch(777, 8000, new Map([[1, 4000], [2, 4000]]), 5, 0)
-          // Even at attempts=5 (>= MAX_RETRIES), recoverable non-challenge HTTP 403 (e.g. BAD CSRF) MUST requeue instead of dropping!
+          TopicTimingsQueue.consolidateBatch(777, 8000, new Map([[1, 4000], [2, 4000]]), 0, 0)
+          // HTTP 403 drops cleanly instead of hoarding
           activeDiscourseClient.sendTopicTimingsWithResult = async () => ({
             ok: false,
             rateLimited: false,
@@ -3774,10 +3766,11 @@ async function verifySessionStabilityAndCoreGovernance() {
             unauthenticated: false,
           })
           await TopicTimingsQueue.drain()
-          assert.equal(TopicTimingsQueue.hasPending(), true, 'HTTP 403 (BAD CSRF) must requeue timing batch instead of dropping')
+          assert.equal(TopicTimingsQueue.hasPending(), false, 'HTTP 403 must drop timing batch without hoarding')
 
           // Permanent drop statuses (400 / 401 / 404 / 410 or unauthenticated) DO drop cleanly
           t += 60_000
+          TopicTimingsQueue.consolidateBatch(778, 8000, new Map([[1, 4000]]), 0, 0)
           activeDiscourseClient.sendTopicTimingsWithResult = async () => ({
             ok: false,
             rateLimited: false,
@@ -5623,72 +5616,59 @@ async function verifySessionStabilityAndCoreGovernance() {
       }
     }
 
-    // TopicTimingsQueue durability: never drop Connect reading time batches on CF challenge or 429,
-    // and persist/restore pending queue across app restarts via SessionStore.
+    // TopicTimingsQueue compliance: volatile in-memory only, clears legacy persisted key on syncOwner,
+    // and drops cleanly on Cloudflare challenge or HTTP 429 without hoarding/replaying.
     {
       const { TopicTimingsQueue } = load('pages/topic/TopicTimingsQueue')
       const activeDiscourseClient = lib.DiscourseClient
       const activeBridge = lib.ArkWebApiBridge.shared()
       const origSend = activeDiscourseClient.sendTopicTimingsWithResult
-      const origLoadTimings = lib.SessionStore.loadPendingTimingsRaw
-      const origSaveTimings = lib.SessionStore.savePendingTimingsRaw
+      const origClearLegacy = lib.SessionStore.clearLegacyPendingTimings
       const origNow = Date.now
-      const persistedTimingsStore = new Map()
-      lib.SessionStore.loadPendingTimingsRaw = (owner) => persistedTimingsStore.get(owner) || ''
-      lib.SessionStore.savePendingTimingsRaw = (owner, raw) => {
-        if (!raw) persistedTimingsStore.delete(owner)
-        else persistedTimingsStore.set(owner, raw)
-      }
+      const clearedOwners = []
+      lib.SessionStore.clearLegacyPendingTimings = (owner) => clearedOwners.push(owner)
       let fakeNow = 2_500_000
       try {
         Date.now = () => fakeNow
         N.resetForTest()
         activeBridge.setCsrfOwner('tl3_tester')
-        TopicTimingsQueue.clearPendingTimings(true)
+        TopicTimingsQueue.clearPendingTimings()
         TopicTimingsQueue.syncOwner(true, 'tl3_tester')
+        assert.ok(clearedOwners.includes('tl3_tester'), 'syncOwner must purge any legacy persisted pending timings key')
+
+        // Challenge drops batch immediately without hoarding
         TopicTimingsQueue.consolidateBatch(3390001, 4500, new Map([[1, 2000], [2, 2500]]), 0, 0)
+        activeDiscourseClient.sendTopicTimingsWithResult = async () => ({
+          ok: false, rateLimited: false, challengeRequired: true, retryAfterMs: 0, transientError: false, status: 403, unauthenticated: false
+        })
+        await TopicTimingsQueue.drain()
+        assert.equal(TopicTimingsQueue.hasPending(), false, 'TopicTimingsQueue must drop batch cleanly on CF challenge')
 
-        let sendCalls = 0
-        activeDiscourseClient.sendTopicTimingsWithResult = async () => {
-          sendCalls += 1
-          return sendCalls <= 5
-            ? { ok: false, rateLimited: false, challengeRequired: true, retryAfterMs: 0, transientError: false, status: 403, unauthenticated: false }
-            : { ok: false, rateLimited: true, challengeRequired: false, retryAfterMs: 30_000, transientError: false, status: 429, unauthenticated: false }
-        }
-        // Drive 6 failed drains (5 CF challenges + 1 HTTP 429) — batch MUST stay queued and persisted!
-        for (let i = 0; i < 6; i++) {
-          fakeNow += 200_000
-          TopicTimingsQueue.resumeAfterSilentRecovery()
-          await TopicTimingsQueue.drain()
-        }
-        assert.equal(sendCalls, 6, 'all 6 drain attempts must have executed')
-        assert.equal(TopicTimingsQueue.hasPending(), true, 'TopicTimingsQueue must never drop pending Connect batches after CF challenge / 429')
-        const persistedRaw = lib.SessionStore.loadPendingTimingsRaw('tl3_tester')
-        assert.ok(persistedRaw.includes('3390001'), 'pending timing batch must be persisted to SessionStore')
+        // HTTP 429 drops batch immediately without hoarding
+        fakeNow += 400_000
+        TopicTimingsQueue.consolidateBatch(3390002, 4500, new Map([[1, 2000]]), 0, 0)
+        activeDiscourseClient.sendTopicTimingsWithResult = async () => ({
+          ok: false, rateLimited: true, challengeRequired: false, retryAfterMs: 30_000, transientError: false, status: 429, unauthenticated: false
+        })
+        await TopicTimingsQueue.drain()
+        assert.equal(TopicTimingsQueue.hasPending(), false, 'TopicTimingsQueue must drop batch cleanly on HTTP 429')
 
-        // Simulate cold restart: clear in-memory queue (preserving persisted store), re-sync owner, and verify drain on HTTP 200
-        TopicTimingsQueue.clearPendingTimings(false)
-        assert.equal(TopicTimingsQueue.hasPending(), false)
-        TopicTimingsQueue.syncOwner(true, 'tl3_tester')
-        assert.equal(TopicTimingsQueue.hasPending(), true, 'cold-start syncOwner must restore persisted Connect timing batches')
-
+        // Normal HTTP 200 in-session flush succeeds
+        fakeNow += 400_000
+        TopicTimingsQueue.consolidateBatch(3390003, 4500, new Map([[1, 2000], [2, 2500]]), 0, 0)
         let drainedPayload = null
         activeDiscourseClient.sendTopicTimingsWithResult = async (topicId, topicTimeMs, timings) => {
           drainedPayload = { topicId, topicTimeMs, post1: timings.get(1), post2: timings.get(2) }
           return { ok: true, rateLimited: false, challengeRequired: false, retryAfterMs: 0, transientError: false, status: 200, unauthenticated: false }
         }
-        fakeNow += 200_000
-        TopicTimingsQueue.resumeAfterSilentRecovery()
         await TopicTimingsQueue.drain()
-        assert.deepEqual(drainedPayload, { topicId: 3390001, topicTimeMs: 4500, post1: 2000, post2: 2500 })
-        assert.equal(TopicTimingsQueue.hasPending(), false, 'persisted batch must clear once HTTP 200 succeeds')
-        assert.equal(lib.SessionStore.loadPendingTimingsRaw('tl3_tester'), '', 'SessionStore persisted queue must clear after drain')
+        assert.deepEqual(drainedPayload, { topicId: 3390003, topicTimeMs: 4500, post1: 2000, post2: 2500 })
+        assert.equal(TopicTimingsQueue.hasPending(), false)
       } finally {
         Date.now = origNow
         activeDiscourseClient.sendTopicTimingsWithResult = origSend
-        TopicTimingsQueue.clearPendingTimings(true)
-        lib.SessionStore.loadPendingTimingsRaw = origLoadTimings
-        lib.SessionStore.savePendingTimingsRaw = origSaveTimings
+        TopicTimingsQueue.clearPendingTimings()
+        lib.SessionStore.clearLegacyPendingTimings = origClearLegacy
       }
     }
 

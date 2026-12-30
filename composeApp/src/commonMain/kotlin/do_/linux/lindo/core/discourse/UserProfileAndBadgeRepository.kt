@@ -106,7 +106,10 @@ suspend fun LinuxDoRepository.fetchPublicUserCardImpl(username: String): UserFul
         badges = topBadges,
         flair = flair,
         statusEmoji = statusEmoji,
-        canChatUser = data["canChatUser"]?.jsonPrimitive?.booleanOrNull ?: true
+        canChatUser = data["canChatUser"]?.jsonPrimitive?.booleanOrNull ?: true,
+        canFollow = data["canFollow"]?.jsonPrimitive?.booleanOrNull ?: true,
+        isFollowing = data["isFollowing"]?.jsonPrimitive?.booleanOrNull
+            ?: (data["isFollowedHint"]?.jsonPrimitive?.booleanOrNull == true)
     )
 }
 

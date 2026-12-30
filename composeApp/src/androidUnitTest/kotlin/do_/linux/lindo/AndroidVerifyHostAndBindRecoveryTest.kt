@@ -375,8 +375,6 @@ class AndroidVerifyHostAndBindRecoveryTest {
     fun challengeAndAuthUrlsAreExcludedFromOriginHealthyAndBinaryHelperInjection() {
         assertTrue(MainActivity.isChallengeOrAuthDocumentUrl("https://linux.do/challenge"))
         assertTrue(MainActivity.isChallengeOrAuthDocumentUrl("https://linux.do/challenge?force=1#lindo-verify"))
-        assertTrue(MainActivity.isChallengeOrAuthDocumentUrl("https://linux.do/__lindo_silent_challenge__"))
-        assertTrue(MainActivity.isChallengeOrAuthDocumentUrl("https://linux.do/__lindo_silent_challenge__?ts=1"))
         assertTrue(MainActivity.isChallengeOrAuthDocumentUrl("https://linux.do/login"))
         assertTrue(MainActivity.isChallengeOrAuthDocumentUrl("https://linux.do/session/otp/token123"))
 

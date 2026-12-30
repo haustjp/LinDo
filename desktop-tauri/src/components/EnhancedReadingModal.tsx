@@ -2420,7 +2420,12 @@ export function EnhancedReadingModal({
         : null;
     floorObserverRef.current = observer;
     syncObservedFloors();
+    const onScrollActivity = () => {
+      tracker.markUserActivity();
+    };
+    scrollRoot.addEventListener("scroll", onScrollActivity, { passive: true });
     return () => {
+      scrollRoot.removeEventListener("scroll", onScrollActivity);
       observer?.disconnect();
       floorObserverRef.current = null;
       observed.clear();

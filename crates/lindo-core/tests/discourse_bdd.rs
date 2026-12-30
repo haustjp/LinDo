@@ -599,28 +599,34 @@ fn bdd_cloud_drafts_delete_verify_empty_payload_and_topic_edit_fallback() {
 fn bdd_follow_list_http_batch_anonymous_is_following_and_read_history_last_page() {
     let scope = "bdd_social_feed";
 
-    // 1. Authenticated follow list uses 1-RTT HttpBatch and does NOT misattribute target's `following` field
+    // 1. Authenticated follow list uses 1-RTT HttpBatch on v2 endpoints (`following_v2.json`)
+    //    and does NOT misattribute target's `following` field; also returns cursor metadata.
     let mut batch_urls = Vec::new();
     let follow_res = run_sans_io_script(
         scope,
         "fetch_user_follow_list",
-        json!({ "username": "bob", "followers": false, "myUsername": "alice" }),
+        json!({ "username": "bob", "followers": false, "myUsername": "alice", "beforeId": "999" }),
         |req| {
             batch_urls.push(req.url.clone());
-            if req.url.contains("/u/bob/follow/following.json") {
+            if req.url.contains("/u/bob/follow/following_v2.json") {
                 HttpResponseInput {
                     status: 200,
-                    body: json!([
-                        { "id": 1, "username": "carol", "following": true },
-                        { "id": 2, "username": "dave", "following": true }
-                    ])
+                    body: json!({
+                        "users": [
+                            { "id": 1, "username": "carol", "following": true },
+                            { "id": 2, "username": "dave", "following": true }
+                        ],
+                        "has_more": true,
+                        "next_cursor": 12345
+                    })
                     .to_string(),
                     ..Default::default()
                 }
             } else {
                 HttpResponseInput {
                     status: 200,
-                    body: json!([{ "id": 1, "username": "carol" }]).to_string(),
+                    body: json!({ "users": [{ "id": 1, "username": "carol" }], "has_more": false })
+                        .to_string(),
                     ..Default::default()
                 }
             }
@@ -628,8 +634,38 @@ fn bdd_follow_list_http_batch_anonymous_is_following_and_read_history_last_page(
     )
     .unwrap();
     assert_eq!(batch_urls.len(), 2);
+    assert!(batch_urls[0].ends_with("/u/bob/follow/following_v2.json?before_id=999"));
+    assert!(batch_urls[1].ends_with("/u/alice/follow/following_v2.json"));
     assert_eq!(follow_res["users"][0]["isFollowing"], true);
     assert_eq!(follow_res["users"][1]["isFollowing"], false);
+    assert_eq!(follow_res["hasMore"], true);
+    assert_eq!(follow_res["nextCursor"], "12345");
+
+    // 1b. Legacy 404 fallback: when `*_v2.json` returns 404 (older Discourse), fall back cleanly to `{kind}.json`
+    let mut fallback_urls = Vec::new();
+    let legacy_res = run_sans_io_script(
+        scope,
+        "fetch_user_follow_list",
+        json!({ "username": "alice", "followers": false, "myUsername": "alice" }),
+        |req| {
+            fallback_urls.push(req.url.clone());
+            if req.url.ends_with("/following_v2.json") {
+                HttpResponseInput { status: 404, body: "{}".into(), ..Default::default() }
+            } else {
+                HttpResponseInput {
+                    status: 200,
+                    body: json!([{ "id": 7, "username": "neo" }]).to_string(),
+                    ..Default::default()
+                }
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(fallback_urls.len(), 2);
+    assert!(fallback_urls[0].ends_with("/u/alice/follow/following_v2.json"));
+    assert!(fallback_urls[1].ends_with("/u/alice/follow/following.json"));
+    assert_eq!(legacy_res["users"][0]["username"], "neo");
+    assert_eq!(legacy_res["users"][0]["isFollowing"], true);
 
     // 2. Anonymous viewer (myUsername: null) MUST always get isFollowing: false
     let anon_res = run_sans_io_script(
@@ -1625,7 +1661,9 @@ fn bdd_notifications_pm_chat_and_user_profile_http_batch() {
     )
     .is_err());
 
-    // 4. fetch_public_user_profile executes 1-RTT HttpBatch (/u/{u}.json + /u/{u}/summary.json + /u/{viewer}/follow/following.json)
+    // 4. fetch_public_user_profile executes 1-RTT HttpBatch (/u/{u}.json + /u/{u}/summary.json)
+    //    and derives `isFollowing` directly from authoritative `user.is_followed` WITHOUT hitting
+    //    the deprecated `/u/{viewer}/follow/following.json` endpoint (even if legacy callers pass `includeFollowingCheck: true`).
     let mut profile_urls = Vec::new();
     let profile = run_sans_io_script(
         scope,
@@ -1637,32 +1675,28 @@ fn bdd_notifications_pm_chat_and_user_profile_http_batch() {
                 HttpResponseInput {
                     status: 200,
                     body: json!({
-                        "user": { "id": 2, "username": "bob", "name": "Bob", "trust_level": 3, "avatar_template": "/b.png" },
+                        "user": { "id": 2, "username": "bob", "name": "Bob", "trust_level": 3, "avatar_template": "/b.png", "is_followed": true, "can_follow": true },
                         "badges": [{ "id": 1, "name": "常客" }],
                         "user_badges": [{ "badge_id": 1 }]
                     })
                     .to_string(),
                     ..Default::default()
                 }
-            } else if req.url.ends_with("/u/bob/summary.json") {
-                HttpResponseInput {
-                    status: 200,
-                    body: json!({ "user_summary": { "days_visited": 100, "likes_received": 500, "posts_read_count": 9000 } }).to_string(),
-                    ..Default::default()
-                }
             } else {
                 HttpResponseInput {
                     status: 200,
-                    body: json!([{ "id": 2, "username": "bob" }]).to_string(),
+                    body: json!({ "user_summary": { "days_visited": 100, "likes_received": 500, "posts_read_count": 9000 } }).to_string(),
                     ..Default::default()
                 }
             }
         },
     )
     .unwrap();
-    assert_eq!(profile_urls.len(), 3);
+    assert_eq!(profile_urls.len(), 2);
+    assert!(profile_urls.iter().all(|u| !u.contains("/follow/following")));
     assert_eq!(profile["username"], "bob");
     assert_eq!(profile["isFollowing"], true);
+    assert_eq!(profile["isFollowedHint"], true);
     assert_eq!(profile["daysVisited"], 100);
 
     // 5. fetch_user_badges falls back to /user_badges.json?username=... on 404

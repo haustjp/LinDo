@@ -948,6 +948,7 @@ internal fun ProfileBadgesTwoRowWall(
                         scrollState.value < scrollState.maxValue - 2
                 }
             }
+            val fadeTransparent = palette.cardSurface.copy(alpha = 0f)
             if (isOverflowing) {
                 Row(
                     modifier = Modifier.align(Alignment.BottomEnd),
@@ -957,10 +958,10 @@ internal fun ProfileBadgesTwoRowWall(
                         Box(
                             modifier = Modifier
                                 .width(28.dp)
-                                .height(28.dp)
+                                .height(30.dp)
                                 .background(
                                     Brush.horizontalGradient(
-                                        0f to Color.Transparent,
+                                        0f to fadeTransparent,
                                         0.62f to palette.cardSurface.copy(alpha = 0.84f),
                                         1f to palette.cardSurface
                                     )
@@ -992,7 +993,7 @@ internal fun ProfileBadgesTwoRowWall(
                                     Brush.horizontalGradient(
                                         0f to palette.cardSurface,
                                         0.5f to palette.cardSurface.copy(alpha = 0.72f),
-                                        1f to Color.Transparent
+                                        1f to fadeTransparent
                                     )
                                 )
                         )
@@ -1006,7 +1007,7 @@ internal fun ProfileBadgesTwoRowWall(
                                 .testTag("profile_badges_right_fade")
                                 .background(
                                     Brush.horizontalGradient(
-                                        0f to Color.Transparent,
+                                        0f to fadeTransparent,
                                         0.58f to palette.cardSurface.copy(alpha = 0.78f),
                                         1f to palette.cardSurface
                                     )
@@ -1114,7 +1115,7 @@ internal fun ProfileBadgesTwoRowSkeleton() {
                             val left = (size.width + bandW) * sweepProgress - bandW
                             drawRect(
                                 brush = Brush.horizontalGradient(
-                                    colors = listOf(Color.Transparent, sweepPeak, Color.Transparent),
+                                    colors = listOf(sweepPeak.copy(alpha = 0f), sweepPeak, sweepPeak.copy(alpha = 0f)),
                                     startX = left,
                                     endX = left + bandW
                                 )
@@ -1151,7 +1152,7 @@ internal fun ProfileBadgesTwoRowSkeleton() {
                     .width(36.dp)
                     .background(
                         Brush.horizontalGradient(
-                            0f to Color.Transparent,
+                            0f to palette.cardSurface.copy(alpha = 0f),
                             0.58f to palette.cardSurface.copy(alpha = 0.78f),
                             1f to palette.cardSurface
                         )

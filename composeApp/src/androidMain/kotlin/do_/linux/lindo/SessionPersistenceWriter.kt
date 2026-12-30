@@ -1,6 +1,6 @@
 // @contract
 // Owned state:    none (MainActivity extension functions / modal composable; state remains on MainActivity)
-// Inputs/Events:  replaceAccountCookies, restoredProfile, restorePendingTimingsForActiveAccount, restoreSessionFromDisk, clearBrowserSessionCookies, ensureAuthCookies*, persistSessionToDisk
+// Inputs/Events:  replaceAccountCookies, restoredProfile, restoreSessionFromDisk, clearBrowserSessionCookies, ensureAuthCookies*, persistSessionToDisk
 // Forbidden:      changing lock/mutex acquisition order or lifecycle callback sequence
 // Log tag:        [store.session]
 // Targeted test:  scripts/fast-verify.sh --compose-only
@@ -120,27 +120,6 @@ internal fun MainActivity.restoredProfile(username: String): AuthenticatedUserPr
         trustLevel = trustLevel
     ).sanitized()
 } ?: AuthenticatedUserProfile(userId = 0, username = username, displayName = username)
-
-internal fun MainActivity.restorePendingTimingsForActiveAccount() {
-    val owner = UserApiKeyAuthManager.currentUser?.username?.trim()
-        ?.takeIf { it.isNotEmpty() && it != "linuxdo_user" }
-        ?: run {
-            lastRestoredTimingsOwnerKey = null
-            return
-        }
-    val genKey = "${UserApiKeyAuthManager.sessionGeneration}:${owner.lowercase()}"
-    if (lastRestoredTimingsOwnerKey == genKey) return
-    lastRestoredTimingsOwnerKey = genKey
-    val raw = runCatching { screenTrackPrefs.getString("pending_v1_${owner.lowercase()}", null) }.getOrNull()
-    val restored = ScreenTrackEngine.restorePendingQueueJson(raw, owner)
-    if (restored > 0) {
-        LinDoDiagnosticLogger.info(
-            DiagnosticCategory.NETWORK,
-            "ScreenTrack",
-            "Restored $restored pending Connect timing batch(es) for $owner"
-        )
-    }
-}
 
 internal fun MainActivity.restoreSessionFromDisk() {
     val userAgent = restorePart("WebView user agent") {

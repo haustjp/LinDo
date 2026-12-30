@@ -2275,15 +2275,11 @@ export class DiscourseClient {
     );
   }
 
-  static async fetchPublicUserCard(username: string, viewerUsername: string = ''): Promise<ApiResult<PublicUserCardModel>> {
+  static async fetchPublicUserCard(username: string, _viewerUsername: string = ''): Promise<ApiResult<PublicUserCardModel>> {
     const params: Record<string, Object> = {};
     params['username'] = username;
     params['includeSummary'] = true;
     params['fallbackCardOnError'] = false;
-    if (viewerUsername.trim().length > 0 && viewerUsername.trim().toLowerCase() !== username.trim().toLowerCase()) {
-      params['viewerUsername'] = viewerUsername.trim();
-      params['includeFollowingCheck'] = true;
-    }
     const res: DiscourseCallResult = await DiscourseClient.callDiscourse('fetch_public_user_profile', params);
     if (!res.ok) {
       return DiscourseClient.discourseFailureToApiResult<PublicUserCardModel>(res, '未找到用户资料');

@@ -700,18 +700,12 @@ internal fun PublicUserCardSheet(
             if (shouldPrepareRecovery) {
                 LinuxDoRepository.prepareForManualRecovery()
             }
-            cardProfile = LinuxDoRepository.fetchPublicUserCard(username)
+            val loadedCard = LinuxDoRepository.fetchPublicUserCard(username)
                 ?: throw do_.linux.lindo.core.network.ApiReadException(do_.linux.lindo.core.network.ApiFailureKind.Connection)
+            cardProfile = loadedCard
+            isFollowingUser = !isViewingSelf && UserApiKeyAuthManager.isAuthorized() && loadedCard.isFollowing
+            browse.followCheckedForUser = currentUsername
             val loadedAll = LinuxDoRepository.fetchUserActivities(username, offset = 0)
-            if (!isViewingSelf && UserApiKeyAuthManager.isAuthorized() && currentUsername.isNotBlank()) {
-                runCatching {
-                    val myFollowing = LinuxDoRepository.fetchUserFollowList(currentUsername, followers = false)
-                    isFollowingUser = myFollowing.any { it.username.equals(username, ignoreCase = true) }
-                    browse.followCheckedForUser = currentUsername
-                }
-            } else {
-                browse.followCheckedForUser = currentUsername
-            }
             allActions = loadedAll
             hasMoreAll = loadedAll.size >= 20
             browse.loaded = true
@@ -835,11 +829,15 @@ internal fun PublicUserCardSheet(
             if (!browse.loaded || browse.followCheckedForUser == currentUsername) return@LaunchedEffect
             if (!isViewingSelf && UserApiKeyAuthManager.isAuthorized() && currentUsername.isNotBlank()) {
                 runCatching {
-                    val myFollowing = LinuxDoRepository.fetchUserFollowList(currentUsername, followers = false)
-                    isFollowingUser = myFollowing.any { it.username.equals(username, ignoreCase = true) }
+                    val refreshed = LinuxDoRepository.fetchPublicUserCard(username)
+                    if (refreshed != null) {
+                        cardProfile = refreshed
+                        isFollowingUser = refreshed.isFollowing
+                    }
                     browse.followCheckedForUser = currentUsername
                 }
             } else {
+                isFollowingUser = false
                 browse.followCheckedForUser = currentUsername
             }
         }
@@ -1011,7 +1009,9 @@ internal fun PublicUserCardSheet(
                                             scope.launch {
                                                 try {
                                                     val ok = LinuxDoRepository.toggleFollowUser(username, follow = targetFollow)
-                                                    if (!ok) {
+                                                    if (ok) {
+                                                        cardProfile = cardProfile?.copy(isFollowing = targetFollow)
+                                                    } else {
                                                         isFollowingUser = prevFollow
                                                         followActionError = LinuxDoRepository.lastMutationErrorOr(
                                                             if (targetFollow) {

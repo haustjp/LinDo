@@ -1101,7 +1101,7 @@ export const ProfileSettingsView: React.FC<{
                     url: "https://connect.linux.do/",
                     icon: <LinDoIcons.ShieldCheck size={14.5} style={{ color: "#3B82F6" }} />,
                     guestTitle: "登录后访问 Connect 中心",
-                    guestSub: "查看信任等级进度、保级指标与专属社区权益",
+                    guestSub: "查看信任等级进度与专属社区权益",
                   },
                   {
                     key: "credit",

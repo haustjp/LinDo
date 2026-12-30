@@ -1221,13 +1221,19 @@ pub async fn native_call(
             Ok(json!({}))
         }
         "hide" => {
+            let keep_active = params
+                .get("keepActive")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             crate::platform_bridge_state::RESCUE_BAR_TRACKER.clear();
             BRIDGE_RUNTIME_STATE.challenge.begin_round();
             BRIDGE_RUNTIME_STATE.post_challenge_navs.store(0, Ordering::Relaxed);
             if let Some(wv) = app.get_webview_window(BRIDGE_WINDOW_LABEL) {
                 let _ = wv.eval(crate::platform_bridge_state::build_rescue_bar_sync_js(None));
                 wv.hide().map_err(|err| err.to_string())?;
-                set_window_memory_low(&wv, true);
+                if !keep_active {
+                    set_window_memory_low(&wv, true);
+                }
                 if BRIDGE_BROWSER_PROCESS_EXITED.load(Ordering::Acquire) {
                     let _ = wv.destroy();
                 }
@@ -1373,8 +1379,7 @@ pub async fn native_call(
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false)
                 && !wv.is_visible().unwrap_or(false);
-            let is_challenge_nav = parsed.path().contains("/challenge")
-                || parsed.path().contains("/__lindo_silent_challenge__");
+            let is_challenge_nav = parsed.path().contains("/challenge");
             if is_challenge_nav {
                 // Temporarily lift WebView2 to NORMAL memory usage so Chromium never throttles
                 // Cloudflare's background JS challenge timers while solving in a hidden window.

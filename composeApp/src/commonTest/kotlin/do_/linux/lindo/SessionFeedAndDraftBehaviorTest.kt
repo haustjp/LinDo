@@ -974,11 +974,11 @@ class SessionFeedAndDraftBehaviorTest {
                 url.endsWith("/u/alice.json") && method == "PUT" -> {
                     422 to """{"errors":["个人网站格式不正确"]}"""
                 }
-                url.endsWith("/u/alice/follow/followers.json") -> {
-                    200 to """{"users":[{"id":2,"username":"bob","avatar_template":"/b.png"},{"id":3,"username":"stranger","avatar_template":"/s.png"}]}"""
+                url.endsWith("/u/alice/follow/followers_v2.json") -> {
+                    200 to """{"users":[{"id":2,"username":"bob","avatar_template":"/b.png"},{"id":3,"username":"stranger","avatar_template":"/s.png"}],"has_more":false}"""
                 }
-                url.endsWith("/u/alice/follow/following.json") -> {
-                    200 to """{"users":[{"id":2,"username":"bob","avatar_template":"/b.png"}]}"""
+                url.endsWith("/u/alice/follow/following_v2.json") -> {
+                    200 to """{"users":[{"id":2,"username":"bob","avatar_template":"/b.png"}],"has_more":false}"""
                 }
                 url.endsWith("/bookmarks/321.json") && method == "DELETE" -> {
                     deletedBookmarkUrl = url

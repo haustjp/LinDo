@@ -100,7 +100,7 @@ enum class LinDoMessagesCopy(override val text: String) : LinDoCopyEntry {
     ROW_BADGE_WALL("社区徽章墙"),
     ROW_FOLLOW_NETWORK("关注与粉丝"),
     ROW_LEADERBOARD("积分与活跃榜"),
-    ROW_CONNECT_GROWTH("Connect 保级与成长"),
+    ROW_CONNECT_GROWTH("Connect 信任等级与成长"),
     ROW_ACCOUNT_PREFERENCES("账号与偏好设置"),
 
     SECTION_APPEARANCE("外观"),
@@ -157,12 +157,12 @@ enum class LinDoMessagesCopy(override val text: String) : LinDoCopyEntry {
     BADGE_GROUP_TRUST_LEVEL("信任等级"),
     BADGE_GROUP_OTHER("其他"),
 
-    // Connect 保级抽屉
+    // Connect 信任等级抽屉
     QUERYING_CONNECT_PAGE("正在查询 Connect 官方页面"),
     MASCOT_SYNCING_CONNECT("零度娘正在同步 Connect"),
     CONNECT_STATS_UNAVAILABLE("暂未取得 Connect 统计"),
     CONNECT_SOURCE_LIVE("来源：connect.linux.do · {0} 天周期"),
-    CONNECT_SOURCE_PROFILE_FALLBACK("来源：LINUX DO 个人档案 · 累计数据，不能用于判断 Connect 保级"),
+    CONNECT_SOURCE_PROFILE_FALLBACK("来源：LINUX DO 个人档案 · 累计数据，不能用于判断 Connect 100 天周期"),
 
     // 公开用户名片、编辑资料、关注网络与排行榜
     PUBLIC_USER_PROFILE_TITLE("用户主页"),

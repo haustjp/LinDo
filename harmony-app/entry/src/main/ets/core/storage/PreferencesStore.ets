@@ -377,35 +377,13 @@ export class PreferencesStore {
     }
   }
 
-  static loadPendingTimingsRaw(ownerKey: string): string {
-    const p: preferences.Preferences | null = PreferenceBackend.pref;
-    if (p === null) {
-      return '';
-    }
-    const cleanOwner: string = ownerKey.trim().toLowerCase().replace(/^@/, '').replace(/[^a-z0-9._-]/g, '_');
-    if (cleanOwner.length === 0) {
-      return '';
-    }
-    const key: string = PreferencesStore.KEY_PENDING_TIMINGS_PREFIX + cleanOwner;
-    try {
-      return (p.getSync(key, '') as string).trim();
-    } catch (_err) {
-      return '';
-    }
-  }
-
-  static savePendingTimingsRaw(ownerKey: string, jsonStr: string): void {
+  static clearLegacyPendingTimings(ownerKey: string): void {
     const cleanOwner: string = ownerKey.trim().toLowerCase().replace(/^@/, '').replace(/[^a-z0-9._-]/g, '_');
     if (cleanOwner.length === 0) {
       return;
     }
     const key: string = PreferencesStore.KEY_PENDING_TIMINGS_PREFIX + cleanOwner;
-    const cleanJson: string = jsonStr.trim();
-    if (cleanJson.length === 0) {
-      PreferenceBackend.deleteSyncAndFlush(key);
-    } else {
-      PreferenceBackend.putSyncAndFlush(key, cleanJson);
-    }
+    PreferenceBackend.deleteSyncAndFlush(key);
   }
 
   static loadUserBadgesRaw(ownerKey: string): string {

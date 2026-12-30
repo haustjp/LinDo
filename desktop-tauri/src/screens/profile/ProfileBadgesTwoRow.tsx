@@ -442,7 +442,7 @@ export const ProfileBadgesTwoRow: React.FC<{
           className="pointer-events-none absolute inset-y-0 right-0 w-9"
           style={{
             background:
-              "linear-gradient(to right, transparent, color-mix(in srgb, var(--card-surface) 78%, transparent) 58%, var(--card-surface))",
+              "linear-gradient(to right, color-mix(in srgb, var(--card-surface) 0%, transparent), color-mix(in srgb, var(--card-surface) 78%, transparent) 58%, var(--card-surface))",
           }}
         />
       </div>
@@ -493,7 +493,7 @@ export const ProfileBadgesTwoRow: React.FC<{
               className="inline-block h-full min-h-[28px] w-7"
               style={{
                 background:
-                  "linear-gradient(to right, transparent, color-mix(in srgb, var(--card-surface) 84%, transparent) 62%, var(--card-surface))",
+                  "linear-gradient(to right, color-mix(in srgb, var(--card-surface) 0%, transparent), color-mix(in srgb, var(--card-surface) 84%, transparent) 62%, var(--card-surface))",
               }}
             />
           ) : null}
@@ -514,7 +514,7 @@ export const ProfileBadgesTwoRow: React.FC<{
           className="pointer-events-none absolute inset-y-0 left-0 w-6"
           style={{
             background:
-              "linear-gradient(to right, var(--card-surface), color-mix(in srgb, var(--card-surface) 72%, transparent) 55%, transparent)",
+              "linear-gradient(to right, var(--card-surface), color-mix(in srgb, var(--card-surface) 72%, transparent) 55%, color-mix(in srgb, var(--card-surface) 0%, transparent))",
           }}
         />
       ) : null}
@@ -526,7 +526,7 @@ export const ProfileBadgesTwoRow: React.FC<{
           className={`pointer-events-none absolute top-0 right-0 w-9 ${layout.overflows ? "h-[30px]" : "inset-y-0"}`}
           style={{
             background:
-              "linear-gradient(to right, transparent, color-mix(in srgb, var(--card-surface) 78%, transparent) 58%, var(--card-surface))",
+              "linear-gradient(to right, color-mix(in srgb, var(--card-surface) 0%, transparent), color-mix(in srgb, var(--card-surface) 78%, transparent) 58%, var(--card-surface))",
           }}
         />
       ) : null}

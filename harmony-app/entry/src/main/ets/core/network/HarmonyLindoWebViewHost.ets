@@ -45,7 +45,6 @@ export interface CoreVerifiedEventMeta {
 export interface HarmonyCorePushHandlers {
   onCfAttentionChanged?: (needed: boolean) => void;
   onReadingSyncVerifyChanged?: (needed: boolean) => void;
-  onReadingSyncRecovered?: () => void;
   onMessageBusRecovered?: () => void;
   onCoreVerified?: (meta: CoreVerifiedEventMeta) => void;
   onOriginWithoutChallenge?: () => void;
@@ -303,7 +302,6 @@ export class HarmonyLindoWebViewHost {
     }
     const cleanBase: string = trimmed.split('#')[0].split('?')[0].replace(/\/+$/, '').toLowerCase();
     return !cleanBase.endsWith('/__lindo_bridge__') &&
-      !cleanBase.endsWith('/__lindo_silent_challenge__') &&
       !cleanBase.includes('/session/otp/');
   }
 
@@ -448,7 +446,7 @@ export class HarmonyLindoWebViewHost {
 
   static isChallengeOrAuthPathUrl(rawUrl: string): boolean {
     const trimmed: string = rawUrl.trim();
-    return /^https:\/\/(?:www\.)?linux\.do\/(?:challenge|__lindo_silent_challenge__|login|session\/otp)(?:\/|\?|#|$)/i.test(trimmed);
+    return /^https:\/\/(?:www\.)?linux\.do\/(?:challenge|login|session\/otp)(?:\/|\?|#|$)/i.test(trimmed);
   }
 
   private updateAsyncCoreReady(): void {
@@ -843,8 +841,7 @@ export class HarmonyLindoWebViewHost {
     } else {
       const cleanBase: string = this.currentUrl.toLowerCase().split('#')[0].split('?')[0];
       const isChallengeRoute: boolean =
-        cleanBase === 'https://linux.do/challenge' || cleanBase === 'https://linux.do/challenge/' ||
-        cleanBase === 'https://linux.do/__lindo_silent_challenge__' || cleanBase === 'https://linux.do/__lindo_silent_challenge__/';
+        cleanBase === 'https://linux.do/challenge' || cleanBase === 'https://linux.do/challenge/';
       this.origin404 = httpStatus === 404 && isChallengeRoute;
       if (this.origin404) {
         this.interactiveRequired = false;
@@ -962,12 +959,6 @@ export class HarmonyLindoWebViewHost {
       const needed: boolean = HarmonyLindoWebViewHost.parseBooleanPayload(payloadJson);
       if (this.pushHandlers !== null && this.pushHandlers.onReadingSyncVerifyChanged !== undefined) {
         this.pushHandlers.onReadingSyncVerifyChanged(needed);
-      }
-      return;
-    }
-    if (eventName === 'lindo://reading-sync-recovered') {
-      if (this.pushHandlers !== null && this.pushHandlers.onReadingSyncRecovered !== undefined) {
-        this.pushHandlers.onReadingSyncRecovered();
       }
       return;
     }

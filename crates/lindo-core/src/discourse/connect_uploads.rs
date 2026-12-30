@@ -1073,7 +1073,7 @@ fn build_empty_state_promotion_report(
     let sub = paragraphs
         .first()
         .cloned()
-        .unwrap_or_else(|| format!("当前 {parsed_level} 级，达到 2 级后解锁 100 天保级详情面板"));
+        .unwrap_or_else(|| format!("当前 {parsed_level} 级，达到 2 级后解锁 100 天活跃度详情面板"));
     let footer = if paragraphs.len() > 1 {
         let joined = paragraphs[1..].join(" ");
         if joined.is_empty() {

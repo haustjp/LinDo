@@ -563,8 +563,8 @@ describe("EnhancedReadTracker", () => {
     }
   });
 
-  // 验证上报失败可重试、成功后只上报增量、被丢弃（drop）时不推进已上报基准。
-  it("retries after retryable, reports incremental deltas after ok, and skips onReported after drop", async () => {
+  // 验证单挂钟 topicTimeMs（绝不按可见楼层数叠加注水）、重试上限、成功推进与 drop 不回调 onReported。
+  it("reports single wall-clock topicTimeMs, retries up to limit, and skips onReported after drop", async () => {
     let now = 0;
     let outcome: TimingSendOutcome = "retryable";
     const batches: TimingBatchPayload[] = [];
@@ -591,8 +591,9 @@ describe("EnhancedReadTracker", () => {
       now = 2_000;
       await tracker.flush(now);
       expect(batches).toHaveLength(1);
+      // 2 个楼层同时可见 2 秒：挂钟 topicTimeMs 严格为 2_000（绝非 4_000）
       expect(batches[0]).toMatchObject({
-        topicTimeMs: 4_000,
+        topicTimeMs: 2_000,
         timings: { 2: 2_000, 3: 2_000 },
         isPresent: true,
       });
@@ -603,7 +604,7 @@ describe("EnhancedReadTracker", () => {
       await tracker.flush(now);
       expect(batches).toHaveLength(2);
       expect(batches[1].timings).toEqual({ 2: 2_500, 3: 2_500 });
-      expect(batches[1].topicTimeMs).toBe(5_000);
+      expect(batches[1].topicTimeMs).toBe(2_500);
       expect(reportedFloors).toEqual([2, 3]);
 
       tracker.setVisible(3, false);
@@ -611,6 +612,7 @@ describe("EnhancedReadTracker", () => {
       await tracker.flush(now);
       expect(batches).toHaveLength(3);
       expect(batches[2].timings).toEqual({ 2: 5_000 });
+      expect(batches[2].topicTimeMs).toBe(5_000);
       expect(reportedFloors).toEqual([2, 3, 2]);
 
       outcome = "drop";
@@ -619,10 +621,51 @@ describe("EnhancedReadTracker", () => {
       await tracker.flush(now);
       expect(batches).toHaveLength(4);
       expect(batches[3].timings).toEqual({ 2: 2_500, 3: 2_500 });
+      expect(batches[3].topicTimeMs).toBe(2_500);
       expect(reportedFloors).toEqual([2, 3, 2]);
 
       await tracker.flush(now);
       expect(batches).toHaveLength(4);
+    } finally {
+      await tracker.stop();
+    }
+  });
+
+  // 验证对齐官方 Discourse screen-track.js：超过 3 分钟无滚动/交互自动暂停计时，且 60s 后 isPresent 降为 false。
+  it("pauses dwell after 3 minutes of inactivity and drops after max retries", async () => {
+    let now = 0;
+    const batches: TimingBatchPayload[] = [];
+    const tracker = createEnhancedReadTracker({
+      topicId: 888,
+      thresholdMs: ENHANCED_READ_THRESHOLD_MS,
+      flushIntervalMs: 3_600_000,
+      now: () => now,
+      isDocumentVisible: () => true,
+      sendBatch: async (batch) => {
+        batches.push(batch);
+        return "retryable";
+      },
+    });
+    tracker.start();
+    try {
+      tracker.setVisible(5, true);
+      now = 2_000;
+      tracker.tick(now);
+      expect(tracker.getDwellSnapshot()[5]).toBe(2_000);
+
+      // 空闲超过 3 分钟后不继续累计停留时长
+      now = 185_000;
+      tracker.tick(now);
+      expect(tracker.getDwellSnapshot()[5]).toBe(2_000);
+
+      // 连续 3 次 retryable（首次 + 2 次重试）后自动丢弃，不再无限重放
+      await tracker.flush(now);
+      expect(batches[0].isPresent).toBe(false);
+      await tracker.flush(now);
+      await tracker.flush(now);
+      expect(batches).toHaveLength(3);
+      await tracker.flush(now);
+      expect(batches).toHaveLength(3);
     } finally {
       await tracker.stop();
     }

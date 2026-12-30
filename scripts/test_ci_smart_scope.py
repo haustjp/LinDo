@@ -39,12 +39,16 @@ class CiChangeScopeTest(unittest.TestCase):
         self.assertFalse(flags["android"])
         self.assertFalse(flags["harmony"])
 
-    def test_desktop_rust_triggers_all_three_desktop_runners(self) -> None:
+    def test_desktop_rust_triggers_linux_and_windows_by_default_and_opt_in_macos(self) -> None:
         flags = classify_changed_files(["desktop-tauri/src-tauri/src/commands/notifications.rs"])
         self.assertTrue(flags["desktop_rust"])
         self.assertTrue(flags["run_desktop_linux"])
         self.assertTrue(flags["run_desktop_win_mac"])
-        self.assertEqual(build_desktop_matrix(flags), ["ubuntu-24.04", "windows-latest", "macos-15"])
+        self.assertEqual(build_desktop_matrix(flags), ["ubuntu-24.04", "windows-latest"])
+        self.assertEqual(
+            build_desktop_matrix(flags, include_macos=True),
+            ["ubuntu-24.04", "windows-latest", "macos-15"],
+        )
 
     def test_pure_android_compose_runs_android_only(self) -> None:
         flags = classify_changed_files(["composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/LinDoApp.kt"])

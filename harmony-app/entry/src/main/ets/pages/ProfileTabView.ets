@@ -1455,7 +1455,7 @@ export struct ProfileTabView {
             colors: [
               [this.palette.cardSurface, 0.0],
               [withHexAlpha(this.palette.cardSurface, 'B8'), 0.5],
-              [Color.Transparent, 1.0]
+              [withHexAlpha(this.palette.cardSurface, '00'), 1.0]
             ]
           })
       }
@@ -1468,7 +1468,7 @@ export struct ProfileTabView {
           .linearGradient({
             angle: 90,
             colors: [
-              [Color.Transparent, 0.0],
+              [withHexAlpha(this.palette.cardSurface, '00'), 0.0],
               [withHexAlpha(this.palette.cardSurface, 'C7'), 0.58],
               [this.palette.cardSurface, 1.0]
             ]
@@ -1515,7 +1515,7 @@ export struct ProfileTabView {
       .linearGradient({
         angle: 90,
         colors: [
-          [Color.Transparent, 0.0],
+          [withHexAlpha(this.palette.cardSurface, '00'), 0.0],
           [withHexAlpha(this.palette.cardSurface, 'C7'), 0.58],
           [this.palette.cardSurface, 1.0]
         ]
@@ -1656,11 +1656,11 @@ export struct ProfileTabView {
             if (this.shouldShowBadgeRightFade()) {
               Column()
                 .width(28)
-                .height(28)
+                .height(30)
                 .linearGradient({
                   angle: 90,
                   colors: [
-                    [Color.Transparent, 0.0],
+                    [withHexAlpha(this.palette.cardSurface, '00'), 0.0],
                     [withHexAlpha(this.palette.cardSurface, 'D6'), 0.62],
                     [this.palette.cardSurface, 1.0]
                   ]
@@ -4035,7 +4035,7 @@ export struct ProfileTabView {
       if (this.currentUser.trustLevel >= 0 && this.currentUser.trustLevel <= 1) {
         return 'Lv.' + this.currentUser.trustLevel.toString() + ' → Lv.' + (this.currentUser.trustLevel + 1).toString() + ' 进度';
       }
-      return '保级 / 积分 / CDK';
+      return '信任等级 / 积分 / CDK';
     }
     return '升级进度 / 积分';
   }
@@ -4206,7 +4206,7 @@ export struct ProfileTabView {
   private connectSubSheet() {
     Column() {
       ProfileSubSheetHeader({
-        title: 'Connect 保级与成长',
+        title: 'Connect 信任等级与成长',
         rightLabel: this.currentUser !== null ? LinDoCopy.REFRESH : '网页版',
         topAvoidVp: this.topAvoidVp,
         palette: this.palette,
@@ -4232,7 +4232,7 @@ export struct ProfileTabView {
                 .fontWeight(FontWeight.Bold)
                 .fontColor(this.palette.inkPrimary)
                 .width('100%')
-              Text('支持原生查看 Lv.0 → Lv.1（3 项）与 Lv.1 → Lv.2（7 维度进度条）晋升门槛，以及 Lv.2+ 的 Connect 100 天保级面板与 Credit 积分。')
+              Text('支持原生查看 Lv.0 → Lv.1（3 项）与 Lv.1 → Lv.2（7 维度进度条）晋升门槛，以及 Lv.2+ 的 Connect 100 天活跃度面板与 Credit 积分。')
                 .fontSize(12.8)
                 .lineHeight(18.5)
                 .fontColor(this.palette.inkSecondary)
@@ -4295,7 +4295,7 @@ export struct ProfileTabView {
                     .fontSize(16)
                     .fontWeight(FontWeight.Bold)
                     .fontColor(this.palette.inkPrimary)
-                  Text('达到 Lv.2 后将解锁 LINUX DO Connect 100 天保级详情面板')
+                  Text('达到 Lv.2 后将解锁 LINUX DO Connect 100 天活跃度详情面板')
                     .fontSize(12)
                     .fontColor(this.palette.inkSecondary)
                 }
@@ -4372,7 +4372,7 @@ export struct ProfileTabView {
                     .fontSize(15.5)
                     .fontWeight(FontWeight.Bold)
                     .fontColor(this.palette.inkPrimary)
-                  Text('个人累计互动统计（100 天滚动保级指标可在 Connect 面板查看）')
+                  Text('个人累计互动统计（100 天滚动活跃度指标可在 Connect 面板查看）')
                     .fontSize(12)
                     .fontColor(this.palette.inkSecondary)
                 }
@@ -4405,7 +4405,7 @@ export struct ProfileTabView {
               }
               .width('100%')
 
-              Button('打开 Connect 100 天保级面板')
+              Button('打开 Connect 100 天活跃度面板')
                 .type(ButtonType.Capsule)
                 .width('100%')
                 .height(40)
@@ -4430,7 +4430,7 @@ export struct ProfileTabView {
               'ShieldCheck',
               '#3B82F6',
               'LINUX DO Connect',
-              '查看 100 天保级考核详情、DeepLX 密钥与社区授权',
+              '查看 100 天信任等级考核详情、DeepLX 密钥与社区授权',
               () => {
                 this.activeSheet = 'none';
                 this.onOpenConnect();

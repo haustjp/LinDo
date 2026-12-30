@@ -997,7 +997,6 @@ impl BridgeEngine {
                 let _ = handle.emit("lindo://reading-sync-verify-needed", false);
             }
         }
-        self.pending_silent_reading_sync.store(false, Ordering::Release);
     }
 
     pub fn dismiss_reading_sync_verify_hint(
@@ -1021,7 +1020,6 @@ impl BridgeEngine {
             st.dismiss_verify_hint(eff_cf, &net_sig, now_ms);
             prev
         };
-        self.pending_silent_reading_sync.store(false, Ordering::Release);
         if was_notified {
             if let Some(handle) = app {
                 let _ = handle.emit("lindo://reading-sync-verify-needed", false);
@@ -1032,7 +1030,6 @@ impl BridgeEngine {
     pub fn arm_reading_sync_force_verify(&self) {
         let rt = self.inner.lock().unwrap();
         rt.screentrack.lock().unwrap().arm_force_verify();
-        self.pending_silent_reading_sync.store(false, Ordering::Release);
     }
 
     pub fn consume_reading_sync_force_verify(&self) -> bool {
@@ -1070,7 +1067,6 @@ impl BridgeEngine {
             st.reset(clear_dismiss);
             prev
         };
-        self.pending_silent_reading_sync.store(false, Ordering::Release);
         if was_notified {
             if let Some(handle) = app {
                 let _ = handle.emit("lindo://reading-sync-verify-needed", false);
@@ -1505,7 +1501,6 @@ impl BridgeEngine {
                 Some(FgRequestGuard::enter(
                     &self.active_fg_requests,
                     &self.last_fg_activity_ms,
-                    &self.pending_silent_reading_sync,
                 ))
             } else {
                 None
@@ -1624,8 +1619,10 @@ impl BridgeEngine {
                 let boot_challenged = boot_challenged
                     && !(!verifying_now && self.recheck_bootstrap_challenge().await);
                 if verifying_now || boot_challenged {
+                    // Never trigger background verification on `Discourse-Background: true` requests
+                    // (including background search/tag autocomplete): fail silently without touching WebView.
                     if idempotent
-                        && (!is_background || interactive_search)
+                        && !is_background
                         && (!verifying_now || self.verify_coord.lock().unwrap().is_active())
                         && budget.try_consume_cf()
                     {
@@ -1637,7 +1634,6 @@ impl BridgeEngine {
                             .run_or_join_auto_verify_flight(
                                 app,
                                 url,
-                                is_background && interactive_search,
                                 false,
                             )
                             .await;
@@ -1978,10 +1974,11 @@ impl BridgeEngine {
             }
 
             // Single-flight Headless-First Auto-Verify + Pop-On-Demand + 1x Auto-Replay:
-            // On non-429 Cloudflare 403/503 challenges for foreground idempotent GET/HEAD reads
-            // (and pure-silent non-modal recovery for interactive user search / tag picker),
+            // On non-429 Cloudflare 403/503 challenges for foreground idempotent GET/HEAD reads,
             // attempt single-flight verification once and replay transparently on pass.
-            if idempotent && (!is_background || interactive_search) {
+            // Background reads (`Discourse-Background: true`, including search/tag autocomplete)
+            // never launch hidden verification flights.
+            if idempotent && !is_background {
                 let st = val.get("status").and_then(|v| v.as_u64()).unwrap_or(0) as u16;
                 let cf = val.get("challenge").and_then(|v| v.as_str()).unwrap_or("");
                 let ct = val.get("contentType").and_then(|v| v.as_str()).unwrap_or("");
@@ -2003,8 +2000,7 @@ impl BridgeEngine {
                         verify_cooldown_ms = verify_cooldown_ms.max(cool);
                         ineffective_clearance = true;
                     } else if budget.try_consume_cf() {
-                        if !is_background
-                            && !url.contains("/session/")
+                        if !url.contains("/session/")
                             && !url.contains("/user-api-key/")
                         {
                             self.inner.lock().unwrap().last_challenge_url = Some(url.to_string());
@@ -2018,7 +2014,6 @@ impl BridgeEngine {
                             .run_or_join_auto_verify_flight(
                                 app,
                                 url,
-                                is_background && interactive_search,
                                 verify_attempted,
                             )
                             .await;
@@ -2184,7 +2179,6 @@ impl BridgeEngine {
             self.note_timing_response(Instant::now(), is_challenge && !wait_only, rate_limited_ms);
             if is_challenge && !is_challenge_429 && !wait_only {
                 let _ = self.note_timings_hard_challenge();
-                self.maybe_spawn_silent_reading_sync_refresh(app);
             } else if (200..300).contains(&status) && !is_challenge {
                 self.clear_reading_sync_challenge_state(Some(app));
             }
@@ -2679,29 +2673,12 @@ impl BridgeEngine {
         &'a self,
         app: &'a CoreHostHandle,
         blocked_url: &'a str,
-        silent_only: bool,
         is_post_pass_replay: bool,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = AutoVerifyFlightResult> + Send + 'a>> {
         Box::pin(async move {
         use crate::domains::verify_routing::AutoVerifyWindowMode;
 
-        if silent_only {
-            // Background interactive search / tag picker (`Discourse-Background: true`):
-            // NEVER preempt an active foreground request or open any UI.
-            let rt = self.inner.lock().unwrap();
-            if self.active_fg_requests.load(Ordering::Acquire) > 0
-                || rt.login_window_open
-                || rt.recycle_in_flight
-                || rt.bridge_evicted_idle
-            {
-                return AutoVerifyFlightResult::default();
-            }
-        }
-        let requested_pres = if silent_only {
-            VerifyPresentation::Silent
-        } else {
-            VerifyPresentation::Blocking
-        };
+        let requested_pres = VerifyPresentation::Blocking;
         let net_sig = self.canonical_route_signature();
         let join = self.verify_coord.lock().unwrap().join_or_start_with_context(
             requested_pres,
@@ -2770,16 +2747,10 @@ impl BridgeEngine {
                     round,
                     Arc::clone(&presentation),
                 );
-                let window_mode = if silent_only {
-                    AutoVerifyWindowMode::SilentOnly
-                } else {
-                    AutoVerifyWindowMode::HeadlessPopOnDemand
-                };
+                let window_mode = AutoVerifyWindowMode::HeadlessPopOnDemand;
                 if is_reprobeable_challenge_url("GET", blocked_url) {
                     let mut rt = self.inner.lock().unwrap();
-                    if !silent_only || rt.last_challenge_url.is_none() {
-                        rt.last_challenge_url = Some(blocked_url.to_string());
-                    }
+                    rt.last_challenge_url = Some(blocked_url.to_string());
                 }
                 let is_dark = self.current_is_dark();
                 let panel_shown = Arc::new(AtomicBool::new(false));
@@ -2807,8 +2778,6 @@ impl BridgeEngine {
                             )
                             .await;
                         let passed = matches!(res, Ok(true));
-                        let final_pres =
-                            VerifyPresentation::from_u8(presentation.load(Ordering::Acquire));
                         let out = guard.complete(passed, Instant::now());
                         let flight_res = AutoVerifyFlightResult {
                             attempted: true,
@@ -2819,15 +2788,9 @@ impl BridgeEngine {
                         };
                         let caller_still_waiting = tx.send(flight_res).is_ok();
                         if out.passed {
-                            let ended_silent_only = silent_only
-                                && matches!(
-                                    final_pres,
-                                    VerifyPresentation::Silent | VerifyPresentation::Proactive
-                                );
                             let was_shown = panel_shown_task.load(Ordering::Acquire);
-                            let is_silent_mode =
-                                ended_silent_only || (!was_shown && caller_still_waiting);
-                            let refresh_blocked = !ended_silent_only && !caller_still_waiting;
+                            let is_silent_mode = !was_shown && caller_still_waiting;
+                            let refresh_blocked = !caller_still_waiting;
                             Self::announce_ready_connection_with_meta(
                                 &host_clone,
                                 round,
@@ -2859,17 +2822,10 @@ impl BridgeEngine {
                         )
                         .await;
                     let passed = matches!(res, Ok(true));
-                    let final_pres =
-                        VerifyPresentation::from_u8(presentation.load(Ordering::Acquire));
                     let out = guard.complete(passed, Instant::now());
                     if out.passed {
-                        let ended_silent_only = silent_only
-                            && matches!(
-                                final_pres,
-                                VerifyPresentation::Silent | VerifyPresentation::Proactive
-                            );
                         let was_shown = panel_shown.load(Ordering::Acquire);
-                        let is_silent_mode = ended_silent_only || !was_shown;
+                        let is_silent_mode = !was_shown;
                         Self::announce_ready_connection_with_meta(
                             app,
                             round,
@@ -3245,7 +3201,6 @@ impl BridgeEngine {
             let _fg = FgRequestGuard::enter(
                 &self.active_fg_requests,
                 &self.last_fg_activity_ms,
-                &self.pending_silent_reading_sync,
             );
             if let Some(guarded) = self.check_upload_runtime_guard()? {
                 return Ok(guarded);
