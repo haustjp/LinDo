@@ -74,7 +74,7 @@ enum class LinDoNetworkCopy(override val text: String) : LinDoCopyEntry {
     DRAFT_POST_EDIT("帖子编辑草稿"),
     DRAFT_LOCAL_TAG("本机草稿"),
 
-    // Connect 与保级引擎文案
+    // Connect 活跃度统计文案
     SYNC_UNCONFIRMED("尚未确认"),
     SYNC_NOT_YET("尚未同步"),
     CONNECT_TL3_REQUIREMENT("信任等级 3 要求"),

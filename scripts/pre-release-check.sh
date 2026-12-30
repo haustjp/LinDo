@@ -786,8 +786,9 @@ PYUITESTS
   summarize_junit_files "desktopTest" "$ROOT_DIR/composeApp/build/test-results/desktopTest" "${ui_classes[@]}" || return 1
 }
 
-# ---- Phase 1: Fast Manifest + Compile + Static Bytecode Gates (~15-30s, fail-fast) -------------
+# ---- Phase 1: Fast Manifest + Compliance + Compile + Static Bytecode Gates (~15-30s, fail-fast) -------------
 run_gate "Cross-platform manifest version consistency (incl. Cargo.lock)" check_manifest_versions
+run_gate "Compliance, Trust-Level & Outbound Wire Hygiene Gate" python3 "$ROOT_DIR/scripts/verify_compliance_and_wire.py"
 run_gate "Desktop TypeScript typecheck (tsc --noEmit)" check_desktop_ts_typecheck
 run_gate "Compose Kotlin compile + Android 64KB/DEX D8 bytecode check" check_compose_compile_and_bytecode
 run_gate "WebView bridge & verification probe JS contract tests" check_linux_webkit_scripts

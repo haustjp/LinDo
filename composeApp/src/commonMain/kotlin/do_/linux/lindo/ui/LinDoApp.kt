@@ -2046,7 +2046,7 @@ internal fun LinDoApp(
         }
     }
 
-    // 平台静默过盾 / verifySession ⇄ UI 桥：确需人工时原位展开验证面板并可 await 结果；静默通过后自动重试视图
+    // 平台站点验证 / verifySession ⇄ UI 桥：需人工确认时原位展开验证面板并可 await 结果；完成后自动重试视图
     DisposableEffect(hasEmbeddedWebLogin) {
         PlatformSessionRecovery.openEmbeddedVerifyModal = { onResult ->
             val target = "https://linux.do/challenge#lindo-verify"
@@ -3576,13 +3576,22 @@ internal fun LinDoApp(
                 val forumStage = PlatformSessionRecovery.forumConnection.stage
                 val bridgeModalOpen = PlatformSessionRecovery.isBridgeModalVisible?.invoke() == true
                 val showVerificationStatus = (forumStage != ForumConnectionStage.Idle || overlays.delayedVerifyPill || PlatformSessionRecovery.verifyPillVisible || showVerifyAttentionPill) && !overlays.showSiteVerifySheet && !bridgeModalOpen && overlays.activeWebLoginUrl == null && !authCompleting
+                val showReadingSyncPill = isAuthorized &&
+                    do_.linux.lindo.core.network.NetworkPolicyEngine.readingSyncVerifyNeeded &&
+                    !showVerificationStatus &&
+                    !overlays.showSiteVerifySheet &&
+                    !bridgeModalOpen &&
+                    overlays.activeWebLoginUrl == null &&
+                    !authCompleting &&
+                    !overlays.showAuthSheet &&
+                    overlays.guestLoginPrompt == null
                 val activeExpiredUser = sessionExpiredBannerUser?.takeIf {
                     !isAuthorized && !overlays.showAuthSheet && overlays.activeWebLoginUrl == null && overlays.guestLoginPrompt == null
                 }
 
                 val pauseLiveReplies = verificationActive || showVerificationStatus || authCompleting ||
                     overlays.showAuthSheet || overlays.activeWebLoginUrl != null || overlays.guestLoginPrompt != null
-                val showSessionNotices = showVerificationStatus || activeExpiredUser != null
+                val showSessionNotices = showVerificationStatus || showReadingSyncPill || activeExpiredUser != null
                 val sessionNotices: @Composable androidx.compose.foundation.layout.BoxScope.(
                     useWide: Boolean,
                     viewportWidth: Dp,
@@ -3595,6 +3604,7 @@ internal fun LinDoApp(
                         mobileShowingDetail = feed.mobileShowingDetail,
                         showVerificationStatus = showVerificationStatus,
                         showVerifyAttentionPill = showVerifyAttentionPill,
+                        showReadingSyncPill = showReadingSyncPill,
                         forumStage = forumStage,
                         activeExpiredUser = activeExpiredUser,
                         isVerificationModalOpen = ::isVerificationModalOpen,

@@ -427,15 +427,14 @@ pub fn is_logout_exempt_from_session_recovery(method: &str, url: &str) -> bool {
         || (upper == "POST" && lower_url.contains("/user-api-key/revoke"))
 }
 
+/// Disabled for compliance (`AGENTS.md §8`): never trigger proactive background `cf_clearance`
+/// refreshes. Kept returning `false` strictly to preserve ABI/FFI compatibility.
 pub fn should_trigger_near_expiry_silent_refresh(
-    age_secs: Option<i64>,
-    active_fg_requests: i32,
-    is_verifying: bool,
+    _age_secs: Option<i64>,
+    _active_fg_requests: i32,
+    _is_verifying: bool,
 ) -> bool {
-    if active_fg_requests > 0 || is_verifying {
-        return false;
-    }
-    age_secs.is_some_and(|a| a >= CF_NEAR_EXPIRY_SILENT_REFRESH_SECS)
+    false
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

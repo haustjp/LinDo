@@ -569,21 +569,24 @@ impl BridgeEngine {
     }
 
     pub(super) fn reset_network_route_state(&self, reset_cf_incumbent: bool) {
-        let mb_recovered = {
+        let (mb_recovered, pill_cleared) = {
             let mut rt = self.inner.lock().unwrap();
             rt.fetch_recovery = FetchRecovery::default();
             rt.bg_challenge_until = None;
             rt.post_verify_bg_quiet_until = None;
             rt.media_cooldown_until = None;
-            rt.last_near_expiry_refresh_at = None;
             rt.pending_interactive_challenge = false;
-            rt.screentrack.lock().unwrap().reset(true);
-            rt.message_bus.on_network_changed()
+            rt.timing_backoff_clock.reset();
+            let pill_cleared = rt.screentrack.lock().unwrap().on_network_changed();
+            (rt.message_bus.on_network_changed(), pill_cleared)
         };
         self.cancel_active_message_bus_poll();
-        if mb_recovered {
-            if let Some(app) = global_core_host() {
+        if let Some(app) = global_core_host() {
+            if mb_recovered {
                 let _ = app.emit("lindo://message-bus-recovered", true);
+            }
+            if pill_cleared {
+                let _ = app.emit("lindo://reading-sync-verify-needed", false);
             }
         }
         self.ech_micro_pacer.lock().unwrap().reset();
@@ -937,99 +940,6 @@ impl BridgeEngine {
         {
             self.execute_route_recycle(app, reason).await;
         }
-        if active {
-            self.maybe_silent_near_expiry_refresh_on_foreground(app, now_ms)
-                .await;
-        }
-    }
-
-    pub(super) async fn maybe_silent_near_expiry_refresh_on_foreground(
-        &self,
-        app: &CoreHostHandle,
-        now_ms: u64,
-    ) {
-        let has_authenticated_user = self.state.lock().unwrap().current_user.is_some()
-            || self.inner.lock().unwrap().host_user_api_key.is_some();
-        if !should_allow_proactive_prewarm(has_authenticated_user) {
-            return;
-        }
-        let main_visible = self.is_main_window_visible(app);
-        let (composer_open, typing_guard) = self.ui_typing_guard_state(now_ms);
-        if typing_guard
-            || resolve_proactive_cf_presentation(
-                "near_expiry",
-                has_authenticated_user,
-                main_visible,
-                composer_open,
-            ) == VerifyPresentation::Silent
-        {
-            return;
-        }
-        let (verifying, login_open, initialized, recently_attempted) = {
-            let rt = self.inner.lock().unwrap();
-            let cooldown_active = rt
-                .last_near_expiry_refresh_at
-                .is_some_and(|at| at.elapsed() < Duration::from_secs(15 * 60));
-            (rt.verifying, rt.login_window_open, rt.initialized, cooldown_active)
-        };
-        if !initialized || login_open || recently_attempted {
-            return;
-        }
-        let cf_age_secs = self.cf_authority.lock().unwrap().age_secs(now_ms);
-        let active_fg = self.active_fg_requests.load(Ordering::Acquire);
-        if !crate::net_policy::should_trigger_near_expiry_silent_refresh(
-            cf_age_secs,
-            active_fg,
-            verifying,
-        ) {
-            return;
-        }
-        // M1: Never hold `verify_lock` across the up-to-14s real `/about` network load;
-        // otherwise a user tapping "去验证" or Login during the foreground refresh gets `try_lock()`
-        // rejection (`Ok(false)`). Check availability briefly, stamp cooldown, then release the lock
-        // so manual `site_verify` can set `rt.verifying = true` and preempt this background probe.
-        {
-            let Ok(_verify_check) = self.verify_lock.try_lock() else {
-                return;
-            };
-            let mut rt = self.inner.lock().unwrap();
-            if rt.verifying || rt.login_window_open {
-                return;
-            }
-            rt.last_near_expiry_refresh_at = Some(Instant::now());
-        }
-        emit_diag(
-            app,
-            "INFO",
-            "AUTH",
-            "NearExpirySilentRefresh",
-            "切回前台检测到 cf_clearance 临期，开始后台静默续期",
-            Some(&format!("ageSecs={}", cf_age_secs.unwrap_or(0))),
-        );
-        // Must hit real `https://linux.do/about` over the network (`allow_synthetic_bootstrap = false`)
-        // so Android/HarmonyOS actually reach Cloudflare instead of loading the 0-network synthetic
-        // `/__lindo_bridge__` page. Always park the hidden frame afterwards unless a user-initiated
-        // verify/login modal took over while `/about` was in flight.
-        let refresh_res = self.ensure_ready_with_options(true, None, false).await;
-        let preempted = {
-            let rt = self.inner.lock().unwrap();
-            rt.verifying || rt.login_window_open
-        };
-        if preempted {
-            return;
-        }
-        if refresh_res.is_ok() {
-            let _ = self
-                .sync_cookies_from_webkit_verified_with_snapshot(false, false)
-                .await;
-        }
-        let still_idle = {
-            let rt = self.inner.lock().unwrap();
-            !rt.verifying && !rt.login_window_open
-        };
-        if still_idle {
-            Self::park_hidden_bridge_frame().await;
-        }
     }
 
     pub async fn on_ech_mode_switched(&self, app: &CoreHostHandle) {
@@ -1084,16 +994,6 @@ impl BridgeEngine {
             .await;
             let _ = self.ensure_ready(true).await;
         }
-    }
-
-    pub(super) fn is_main_window_visible(&self, app: &CoreHostHandle) -> bool {
-        let doc_vis = self
-            .inner
-            .lock()
-            .map(|rt| rt.ui_document_visible)
-            .unwrap_or(true);
-        let win_vis = app.is_main_window_visible();
-        doc_vis && win_vis
     }
 
     pub(super) fn ui_typing_guard_state(&self, now_ms: u64) -> (bool, bool) {

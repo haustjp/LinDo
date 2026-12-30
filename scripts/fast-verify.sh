@@ -290,8 +290,10 @@ check_dex_bytecode() {
   python3 scripts/verify_android_bytecode.py --skip-jvm --require-apk --apk "$target_apk" || return 1
 }
 
-# Always run Tier-0 Core Protection Guard first so any unintended edit to Auth/Verify/Session/ECH
-# files is surfaced loudly and verified against all 5 Core BDD invariant suites regardless of scope.
+# Always run Compliance & Outbound Wire Hygiene Gate (<1s) and Tier-0 Core Protection Guard first
+# so compliance regressions, wire-header leaks, or unintended edits to Auth/Verify/Session/ECH files
+# are surfaced loudly regardless of scope.
+run_gate "Compliance, Trust-Level & Outbound Wire Hygiene Gate" python3 "$ROOT_DIR/scripts/verify_compliance_and_wire.py"
 run_gate "Tier-0 Core Boundary Protection Guard" "$ROOT_DIR/scripts/verify-core-boundary-guard.sh"
 
 if [[ "$RUN_DESKTOP_TS" == "true" ]]; then

@@ -2247,8 +2247,19 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
         }
         "ug_net_reading_sync_status" => {
             let scope = reg.scope(args);
-            let out = scope.net.lock().unwrap().reading_sync_status();
+            let now = now_arg(args);
+            let out = scope.net.lock().unwrap().reading_sync_status_at(now);
             out
+        }
+        "ug_net_record_timings_outcome" => {
+            let scope = reg.scope(args);
+            let kind = arg_str(args, "kind").unwrap_or("other");
+            let status = arg_i64(args, "status", 0).clamp(0, u16::MAX as i64) as u16;
+            let code = arg_str(args, "code").unwrap_or("");
+            let now = now_arg(args);
+            let mut net = scope.net.lock().unwrap();
+            net.record_timings_outcome(kind, status, code, now);
+            net.reading_sync_status_at(now)
         }
         "ug_net_defer_reading_timings" => {
             let scope = reg.scope(args);
@@ -2464,7 +2475,7 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             net.csrf_cooldown_until_ms = 0;
             net.media_cooldown_until_ms = 0;
             if reset_reading_sync {
-                net.reset_reading_sync_challenge_state(true);
+                net.on_reading_sync_network_changed();
             }
             json!({ "networkChangeEpoch": net.network_change_epoch })
         }

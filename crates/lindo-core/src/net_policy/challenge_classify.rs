@@ -264,10 +264,8 @@ impl DiscourseRtBootstrapState {
 }
 
 // ============================================================================
-// 1c. P1 Primitives: CallDeadline (CF-Pauseable), CsrfFailureCooldown,
-//     Logout Exemption & Idle Near-Expiry Silent Refresh Policy
+// 1c. P1 Primitives: CallDeadline (CF-Pauseable), CsrfFailureCooldown & Logout Exemption
 // ============================================================================
 
-pub const CF_NEAR_EXPIRY_SILENT_REFRESH_SECS: u64 = 10 * 3600 + 1800; // 10.5 hours
 pub const CSRF_FAILURE_COOLDOWN_SECS: u64 = 30;
 

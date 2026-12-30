@@ -7,7 +7,6 @@ pub const FIRST_SOFT_CHALLENGE429_CROSS_OP_GUARD_MS: i64 = 6_000;
 
 pub const CF_COLD_SEED_MAX_AGE_MS: i64 = 12 * 3_600 * 1_000;
 pub const CF_NATURAL_ROTATION_AGE_MS: i64 = 11 * 3_600 * 1_000;
-pub const CF_NEAR_EXPIRY_SILENT_REFRESH_SECS: i64 = 10 * 3_600 + 1_800;
 
 pub const VERIFY_MAX_FAILURES_BEFORE_COOLDOWN: i32 = 3;
 pub const VERIFY_FAILURE_COOLDOWN_MS: i64 = 30_000;
@@ -394,8 +393,8 @@ mod tests {
         let mut net = UnifiedNetEngineState::default();
         assert!(!net.note_timings_hard_challenge(Some("cf_a"), "wifi_a", 1_000));
         assert!(!net.note_timings_hard_challenge(Some("cf_a"), "wifi_a", 1_000));
-        assert!(!net.note_timings_hard_challenge(Some("cf_a"), "wifi_a", 1_000));
-        assert_eq!(net.reading_sync_status()["readingSyncVerifyNeeded"], false);
+        assert!(net.note_timings_hard_challenge(Some("cf_a"), "wifi_a", 1_000));
+        assert_eq!(net.reading_sync_status()["readingSyncVerifyNeeded"], true);
         assert_eq!(net.reading_sync_status()["hasUnresolved"], true);
 
         net.dismiss_reading_sync_verify_hint(Some("cf_a"), "wifi_a", 1_000);
@@ -403,9 +402,10 @@ mod tests {
         assert!(net.reading_sync_status()["snoozedUntilMs"].as_i64().unwrap_or(0) > 1_000);
         assert!(!net.note_timings_hard_challenge(Some("cf_a"), "wifi_a", 2_000));
         assert!(!net.note_timings_hard_challenge(None, "wifi_a", 2_000));
+        // A genuinely rotated non-empty ticket (`cf_b != cf_a`) after manual dismiss starts a fresh 3-hit count
         assert!(!net.note_timings_hard_challenge(Some("cf_b"), "wifi_a", 3_000));
         assert!(!net.note_timings_hard_challenge(Some("cf_b"), "wifi_a", 3_000));
-        assert!(!net.note_timings_hard_challenge(Some("cf_b"), "wifi_a", 3_000));
+        assert!(net.note_timings_hard_challenge(Some("cf_b"), "wifi_a", 3_000));
 
         net.arm_reading_sync_force_verify();
         assert!(net.consume_force_refresh_clearance_on_next_manual_verify());
@@ -413,8 +413,12 @@ mod tests {
         net.on_verification_finished_without_pass("wifi_a", 10_000);
         assert!(!net.note_timings_hard_challenge(None, "wifi_a", 20_000));
         let after_16m = 10_000 + 16 * 60_000;
+        // First hit after 15m snooze expires clears snooze and resets streak to 1 (needs 3 fresh hits)
         assert!(!net.note_timings_hard_challenge(None, "wifi_a", after_16m));
         assert_eq!(net.reading_sync_status()["readingSyncVerifyNeeded"], false);
+        assert!(!net.note_timings_hard_challenge(None, "wifi_a", after_16m + 1_000));
+        assert!(net.note_timings_hard_challenge(None, "wifi_a", after_16m + 2_000));
+        assert_eq!(net.reading_sync_status()["readingSyncVerifyNeeded"], true);
 
         // ReadingTimingBackoff 120s -> 240s -> 300s + <4s dedupe + idle reset
         assert_eq!(net.screentrack.lock().unwrap().timing_backoff.record(1, 10_000), 120_000);

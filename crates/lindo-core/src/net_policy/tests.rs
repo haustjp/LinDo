@@ -440,11 +440,11 @@
         assert!(!is_logout_exempt_from_session_recovery("GET", "https://linux.do/session/current.json"));
         assert!(!is_logout_exempt_from_session_recovery("POST", "https://linux.do/posts.json"));
 
-        // Zero-resident idle near-expiry silent refresh (>= 10.5h, idle fg == 0, not verifying)
+        // Compliance (`AGENTS.md §8`): proactive near-expiry background cf_clearance refreshes are disabled.
         assert!(!should_trigger_near_expiry_silent_refresh(Some(36_000), 0, false));
         assert!(!should_trigger_near_expiry_silent_refresh(Some(38_500), 1, false));
         assert!(!should_trigger_near_expiry_silent_refresh(Some(38_500), 0, true));
-        assert!(should_trigger_near_expiry_silent_refresh(Some(38_500), 0, false));
+        assert!(!should_trigger_near_expiry_silent_refresh(Some(38_500), 0, false));
     }
 
     #[test]

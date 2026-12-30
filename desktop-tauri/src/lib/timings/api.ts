@@ -14,6 +14,34 @@ type TimingBatchPayload,
 type TimingSendOutcome,
 } from "../screenTrack";
 
+const DROP_COOLDOWN_STEPS_MS = [120_000, 240_000, 300_000] as const;
+const DROP_COOLDOWN_IDLE_RESET_MS = 10 * 60 * 1000;
+const MAX_DROP_COOLDOWN_MS = 10 * 60 * 1000;
+let dropCooldownStreak = 0;
+let lastDropCooldownAtMs = 0;
+
+function resetDropCooldown(): void {
+  dropCooldownStreak = 0;
+  lastDropCooldownAtMs = 0;
+}
+
+function nextDropCooldownMs(nowMs = Date.now(), minMs = 0): number {
+  if (
+    lastDropCooldownAtMs <= 0 ||
+    nowMs < lastDropCooldownAtMs ||
+    nowMs - lastDropCooldownAtMs > DROP_COOLDOWN_IDLE_RESET_MS
+  ) {
+    dropCooldownStreak = 0;
+  }
+  const idx = Math.min(dropCooldownStreak, DROP_COOLDOWN_STEPS_MS.length - 1);
+  dropCooldownStreak += 1;
+  lastDropCooldownAtMs = nowMs;
+  const clampedMinMs = Number.isFinite(minMs)
+    ? Math.min(Math.max(0, minMs), MAX_DROP_COOLDOWN_MS)
+    : 0;
+  return Math.max(DROP_COOLDOWN_STEPS_MS[idx], clampedMinMs);
+}
+
 export async function sendTopicTimingsBatch(
   batch: TimingBatchPayload
 ): Promise<TimingSendOutcome> {
@@ -35,22 +63,29 @@ export async function sendTopicTimingsBatch(
       isPresent: batch.isPresent,
     });
     if (res.ok) {
+      resetDropCooldown();
       return "ok";
     }
-    const local = Boolean(res.localCooldown);
+    const local = Boolean(res.localCooldown || res.locallyDeferred);
     if (local && !res.isUnauthenticated) {
       return { deferMs: Math.max(5_000, res.retryAfterMs ?? 15_000), local: true };
     }
-    // Drop cleanly on Cloudflare challenges, HTTP 429 rate-limits, 401/403/404, or unauthenticated responses
-    // (matches official Discourse screen-track.js: never hoard or infinitely replay timings).
-    if (
-      res.isChallenge ||
-      res.isUnauthenticated ||
-      res.status === 429 ||
-      res.status === 401 ||
-      res.status === 403 ||
-      res.status === 404
-    ) {
+    if (res.isUnauthenticated || res.status === 401 || res.status === 404) {
+      return "drop";
+    }
+    // Core-confirmed transient failures (e.g. non-challenge BAD CSRF 403/422 or 5xx): allow bounded retry.
+    if (res.transientError && !res.isChallenge && res.status !== 429) {
+      return "retryable";
+    }
+    // Drop cleanly on Cloudflare challenges or HTTP 429 rate-limits without hoarding,
+    // advancing an in-memory cooldown (120s -> 240s -> 300s) so dropped batches never hammer the endpoint.
+    if (res.isChallenge || res.status === 429) {
+      const deferMs = nextDropCooldownMs(Date.now(), res.retryAfterMs ?? 0);
+      return { deferMs, local: false };
+    }
+    // Non-challenge, non-transient business 403 (e.g. restricted single topic):
+    // drop only this batch without advancing global session cooldown for healthy topics.
+    if (res.status === 403) {
       return "drop";
     }
     return "retryable";
@@ -70,6 +105,7 @@ export const desktopScreenTrack = new ScreenTrackController({
 });
 
 registerAccountCleanupListener((username) => {
+  resetDropCooldown();
   desktopScreenTrack.clearPersistedAccount(username ?? desktopScreenTrack.getAccountScope());
 });
 
@@ -81,6 +117,7 @@ export function pauseAndDropPendingTimings(): void {
 }
 
 export function resumeTimingsAfterVerify(): void {
+  resetDropCooldown();
   desktopScreenTrack.resumeAfterVerify();
 }
 

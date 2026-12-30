@@ -225,11 +225,6 @@ class NetworkPolicyEngineTddTest {
         // Logout exemption
         assertTrue(NetworkPolicyEngine.isLogoutExemptFromSessionRecovery("DELETE", "https://linux.do/session/alice"))
         assertFalse(NetworkPolicyEngine.isLogoutExemptFromSessionRecovery("GET", "https://linux.do/session/current.json"))
-
-        // Near-expiry zero-resident silent refresh (>= 10.5h, idle)
-        assertFalse(NetworkPolicyEngine.shouldTriggerNearExpirySilentRefresh(ageSecs = 36_000L, activeFgRequests = 0, isVerifying = false))
-        assertFalse(NetworkPolicyEngine.shouldTriggerNearExpirySilentRefresh(ageSecs = 38_500L, activeFgRequests = 1, isVerifying = false))
-        assertTrue(NetworkPolicyEngine.shouldTriggerNearExpirySilentRefresh(ageSecs = 38_500L, activeFgRequests = 0, isVerifying = false))
     }
 
     @Test

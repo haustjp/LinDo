@@ -55,6 +55,9 @@ export interface DiscourseCallObserver {
     isUnauthenticated: boolean;
     localCooldown?: boolean;
     rateLimitedMs?: number;
+    cfRay?: string;
+    cfMitigated?: string;
+    contentType?: string;
     errorMessage?: string;
   }) => void;
 }
@@ -127,6 +130,9 @@ export class LindoDiscourseClient {
     isUnauthenticated: boolean;
     localCooldown: boolean;
     rateLimitedMs?: number;
+    cfRay?: string;
+    cfMitigated?: string;
+    contentType?: string;
   } {
     if (op === "send_topic_timings" && result && typeof result === "object") {
       const rec = result as Record<string, unknown>;
@@ -138,6 +144,15 @@ export class LindoDiscourseClient {
         typeof rec.retryAfterMs === "number" && Number.isFinite(rec.retryAfterMs)
           ? rec.retryAfterMs
           : undefined;
+      const cfRay = typeof rec.cfRay === "string" && rec.cfRay.trim() ? rec.cfRay.trim() : undefined;
+      const cfMitigated =
+        typeof rec.cfMitigated === "string" && rec.cfMitigated.trim()
+          ? rec.cfMitigated.trim()
+          : undefined;
+      const contentType =
+        typeof rec.contentType === "string" && rec.contentType.trim()
+          ? rec.contentType.trim()
+          : undefined;
       return {
         status,
         isChallenge,
@@ -145,6 +160,9 @@ export class LindoDiscourseClient {
         isUnauthenticated: Boolean(rec.isUnauthenticated),
         localCooldown,
         rateLimitedMs: retryAfterMs,
+        cfRay,
+        cfMitigated,
+        contentType,
       };
     }
     return {
@@ -210,6 +228,9 @@ export class LindoDiscourseClient {
           isUnauthenticated: resolvedOutcome.isUnauthenticated,
           localCooldown: resolvedOutcome.localCooldown,
           rateLimitedMs: resolvedOutcome.rateLimitedMs,
+          cfRay: resolvedOutcome.cfRay,
+          cfMitigated: resolvedOutcome.cfMitigated,
+          contentType: resolvedOutcome.contentType,
         });
         return result;
       } catch (err) {
@@ -717,6 +738,9 @@ export class LindoDiscourseClient {
     locallyDeferred?: boolean;
     transientError?: boolean;
     retryAfterMs?: number | null;
+    cfRay?: string;
+    cfMitigated?: string;
+    contentType?: string;
   }> {
     return LindoDiscourseClient.call("send_topic_timings", {
       ...params,

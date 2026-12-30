@@ -690,10 +690,11 @@ class RoutingPolicyAndUnreadLedgerTest {
         assertEquals(do_.linux.lindo.core.connect.ScreenTrackEngine.STATUS_SITE_VERIFICATION_REQUIRED, repo.sendTopicTimings(batch))
         assertFalse(NetworkPolicyEngine.readingSyncVerifyNeeded)
 
-        // 3rd+ hard challenge (even interleaved with GET 200) stays isolated in ScreenTrack without
-        // ever nagging the user via `readingSyncVerifyNeeded` or `verifyAttentionNeeded`.
+        // 3rd confirmed remote CF 403 (even interleaved with GET 200) surfaces the restrained
+        // manual verify hint (`readingSyncVerifyNeeded`) while keeping foreground `verifyAttentionNeeded`
+        // and global background cooldown completely isolated.
         assertEquals(do_.linux.lindo.core.connect.ScreenTrackEngine.STATUS_SITE_VERIFICATION_REQUIRED, repo.sendTopicTimings(batch))
-        assertFalse(NetworkPolicyEngine.readingSyncVerifyNeeded)
+        assertTrue(NetworkPolicyEngine.readingSyncVerifyNeeded)
         assertFalse(NetworkPolicyEngine.verifyAttentionNeeded)
         assertTrue(NetworkPolicyEngine.hasUnresolvedTimingsChallenge())
         assertFalse(repo.isBackgroundChallengeCooldownActive())
@@ -705,13 +706,19 @@ class RoutingPolicyAndUnreadLedgerTest {
         assertFalse(NetworkPolicyEngine.consumeForceRefreshClearanceOnNextManualVerify())
 
         // Healthy timings 200 resets unresolved challenge counter cleanly
-        repeat(3) { assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge("cf_new_ticket")) }
-        assertFalse(NetworkPolicyEngine.readingSyncVerifyNeeded)
+        NetworkPolicyEngine.resetReadingSyncChallengeState()
+        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge("cf_new_ticket"))
+        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge("cf_new_ticket"))
+        assertTrue(NetworkPolicyEngine.noteTimingsHardChallenge("cf_new_ticket"))
+        assertTrue(NetworkPolicyEngine.readingSyncVerifyNeeded)
         assertTrue(NetworkPolicyEngine.hasUnresolvedTimingsChallenge())
         UserApiKeyAuthManager.webViewHttpExecutor = { _, _, _, _ -> 200 to "{}" }
         assertEquals(200, repo.sendTopicTimings(batch))
         assertFalse(NetworkPolicyEngine.hasUnresolvedTimingsChallenge())
         assertFalse(NetworkPolicyEngine.readingSyncVerifyNeeded)
+        val diagLine = NetworkPolicyEngine.timingsSyncDiagLine()
+        assertTrue(diagLine.contains("ok="), "Expected TimingsSync diag line, got: $diagLine")
+        assertTrue(diagLine.contains("netErr=") && diagLine.contains("backoffSkip="), "diag=$diagLine")
 
         // Same-session _t cookie rotation during HTTP 200 /notifications.json must never throw false Authentication failure
         CookieSentinel.syncFromAuthoritativeBrowserCookieString("_t=tok_before_8fedbe; cf_clearance=cf_old_25a54a", allowAuthCookies = true)

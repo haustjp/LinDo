@@ -735,6 +735,12 @@ fn site_resp_to_input(resp: crate::bridge::SiteHttpResponse) -> HttpResponseInpu
         if let Some(ct) = diag.content_type.as_ref().filter(|s| !s.is_empty()) {
             headers.insert("content-type".to_string(), ct.clone());
         }
+        if let Some(ray) = diag.cf_ray.as_ref().filter(|s| !s.is_empty()) {
+            headers.insert("cf-ray".to_string(), ray.clone());
+        }
+        if let Some(mit) = diag.cf_mitigated.as_ref().filter(|s| !s.is_empty()) {
+            headers.insert("cf-mitigated".to_string(), mit.clone());
+        }
     }
     HttpResponseInput {
         status: resp.status,

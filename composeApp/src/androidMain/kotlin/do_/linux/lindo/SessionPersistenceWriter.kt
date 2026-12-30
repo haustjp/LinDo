@@ -503,8 +503,8 @@ internal fun MainActivity.persistSessionToDisk() {
         }
 
         val editor = prefs.edit()
-        // Major 3: Persist (cf_clearance_hash, cf_clearance_updated_at_ms) so 10.5h near-expiry
-        // silent refresh retains accurate ticket age across cold starts.
+        // Persist (cf_clearance_hash, cf_clearance_updated_at_ms) so diagnostics retain
+        // accurate ticket age across cold starts.
         val liveCfRec = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]
         val liveCfVal = liveCfRec?.value?.takeIf { it.isNotBlank() }
         if (liveCfVal != null) {

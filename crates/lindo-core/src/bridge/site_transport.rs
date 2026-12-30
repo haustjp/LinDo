@@ -469,8 +469,14 @@ impl BridgeRuntime {
     pub(super) fn pause_timing_backoff(&self, account: u64, now: Instant) -> Option<SiteHttpResponse> {
         let now_ms = self.timing_backoff_clock.to_ms(now);
         let acct = (account & (i64::MAX as u64)) as i64;
-        let rem_ms = self.screentrack.lock().unwrap().timing_backoff.remaining(acct, now_ms);
-        (rem_ms > 0).then(|| SiteHttpResponse::cooldown(rem_ms as u64))
+        let mut st = self.screentrack.lock().unwrap();
+        let rem_ms = st.timing_backoff.remaining(acct, now_ms);
+        if rem_ms > 0 {
+            st.health.record_backoff_skip();
+            Some(SiteHttpResponse::cooldown(rem_ms as u64))
+        } else {
+            None
+        }
     }
 
     pub(super) fn reset_timing_backoff(&mut self) {
@@ -638,7 +644,6 @@ impl BridgeEngine {
             let until = Instant::now() + Duration::from_secs(20);
             rt.post_verify_bg_quiet_until =
                 Some(rt.post_verify_bg_quiet_until.map_or(until, |old| old.max(until)));
-            rt.last_near_expiry_refresh_at = None;
             if saw_challenge {
                 rt.message_bus.on_verify_passed();
             }
@@ -921,17 +926,23 @@ impl BridgeEngine {
         Ok(response)
     }
 
-    // Automatic reading-time reports are not evidence that a reply can (or cannot)
-    // be sent. A challenge pauses background traffic without changing write ownership.
-    pub(super) fn note_timing_response(&self, now: Instant, challenge: bool, wait_ms: Option<u64>) {
-        let mut rt = self.inner.lock().unwrap();
+    // Automatic reading-time reports are isolated from foreground write ownership and unrelated
+    // background reads (aligned with Android/HarmonyOS). Only an explicit server wait hint (429
+    // Retry-After) pauses background traffic; a `/topics/timings` challenge never arms global 30s
+    // `bg_challenge_until`.
+    pub(super) fn note_timing_response(&self, now: Instant, _challenge: bool, wait_ms: Option<u64>) {
         if let Some(ms) = wait_ms {
-            rt.record_wait(now, ms, true, false);
+            self.inner.lock().unwrap().record_wait(now, ms, true, false);
         }
-        if challenge {
-            let until = now + Duration::from_secs(30);
-            rt.pause_background(until);
-        }
+    }
+
+    fn record_timings_health(
+        &self,
+        f: impl FnOnce(&mut crate::domains::screentrack::TimingsSyncHealthStats),
+    ) {
+        let rt = self.inner.lock().unwrap();
+        let mut st = rt.screentrack.lock().unwrap();
+        f(&mut st.health);
     }
 
     pub(super) fn note_timings_hard_challenge(&self) -> bool {
@@ -986,10 +997,19 @@ impl BridgeEngine {
 
     pub fn clear_reading_sync_challenge_state(&self, app: Option<&CoreHostHandle>) {
         let was_notified = {
-            let rt = self.inner.lock().unwrap();
-            let mut st = rt.screentrack.lock().unwrap();
-            let prev = st.reading_sync_verify_needed;
-            st.note_timings_healthy();
+            let mut rt = self.inner.lock().unwrap();
+            let (prev, had_unresolved) = {
+                let mut st = rt.screentrack.lock().unwrap();
+                let prev = st.reading_sync_verify_needed;
+                let had_unresolved = st.has_unresolved_timings_challenge;
+                st.note_timings_healthy();
+                (prev, had_unresolved)
+            };
+            // When recovering from a CF 403 challenge (e.g. after manual verify or a healthy 200),
+            // clear the CF-armed timing backoff immediately while preserving pure server-429 backoff.
+            if had_unresolved {
+                rt.reset_timing_backoff();
+            }
             prev
         };
         if was_notified {
@@ -1083,8 +1103,17 @@ impl BridgeEngine {
         app: Option<&CoreHostHandle>,
         scope_hint: Option<&str>,
     ) {
-        self.reset_reading_sync_challenge(app, true);
-        self.reset_reading_timings_backoff();
+        let was_notified = {
+            let mut rt = self.inner.lock().unwrap();
+            rt.timing_backoff_clock.reset();
+            let prev = rt.screentrack.lock().unwrap().reset_for_session_change(true);
+            prev
+        };
+        if was_notified {
+            if let Some(handle) = app {
+                let _ = handle.emit("lindo://reading-sync-verify-needed", false);
+            }
+        }
         self.inner.lock().unwrap().message_bus.on_session_changed();
         self.cancel_active_message_bus_poll();
         crate::unified_net_guard::reset_reading_sync_for_session_change(scope_hint, true);
@@ -1102,6 +1131,8 @@ impl BridgeEngine {
             "verifyArmedInFlight": st["verifyArmedInFlight"],
             "snoozedUntilMs": st["snoozedUntilMs"],
             "snoozedNetSig": st["snoozedNetSig"],
+            "timingsSyncDiag": st["timingsSyncDiag"],
+            "timingsHealth": st["timingsHealth"],
         })
     }
 
@@ -1181,6 +1212,11 @@ impl BridgeEngine {
                     }
                     continue;
                 }
+                // Strip any remaining internal `X-LinDo-*` control header (e.g. `X-LinDo-Single-Attempt`)
+                // so internal transport hints never leak over the wire to upstream servers.
+                if lower.starts_with("x-lindo-") {
+                    continue;
+                }
                 if lower == "discourse-background" && v == "true" {
                     is_background = true;
                 }
@@ -1190,6 +1226,7 @@ impl BridgeEngine {
                 if !["cookie", "host", "origin", "referer", "user-agent", "content-length"]
                     .contains(&lower.as_str())
                 {
+                    safe_headers.retain(|existing, _| !existing.eq_ignore_ascii_case(&k));
                     safe_headers.insert(k, v);
                 }
             }
@@ -1351,7 +1388,11 @@ impl BridgeEngine {
                 safe_headers
                     .entry("X-SILENCE-LOGGER".to_string())
                     .or_insert_with(|| "true".to_string());
-            } else if !is_background {
+            } else if is_background {
+                // Non-timings background traffic MUST NEVER carry `Discourse-Present: true`
+                // even if an upstream caller mistakenly injected it.
+                safe_headers.retain(|k, _| !k.eq_ignore_ascii_case("discourse-present"));
+            } else {
                 safe_headers
                     .entry("Discourse-Present".to_string())
                     .or_insert_with(|| "true".to_string());
@@ -1915,14 +1956,32 @@ impl BridgeEngine {
 
             let forum_write = creating_post || (is_write && url.starts_with("https://linux.do/posts/"));
             let unconfirmed = "发布结果暂未确认，草稿已保留，请先查看原帖或话题列表再决定是否重发";
-            let val = raw_eval.map_err(|err| if forum_write { unconfirmed.to_string() } else { err })?;
+            let val = match raw_eval {
+                Ok(v) => v,
+                Err(err) => {
+                    if is_timings_req {
+                        let now_ms = now_epoch_ms() as i64;
+                        self.record_timings_health(|h| h.record_net_err(now_ms, "ipc_err"));
+                    }
+                    return Err(if forum_write { unconfirmed.to_string() } else { err });
+                }
+            };
             if forum_write && val["targetDispatched"] != false && (val["originLost"] == true || val["netErr"].is_string()) {
                 return Err(unconfirmed.into());
             }
             if val.get("originLost").and_then(|v| v.as_bool()) == Some(true) {
+                if is_timings_req {
+                    let now_ms = now_epoch_ms() as i64;
+                    self.record_timings_health(|h| h.record_net_err(now_ms, "origin_lost"));
+                }
                 return Err("内置网页上下文正在唤醒，请重试".to_string());
             }
             if let Some(net_err) = val.get("netErr").and_then(|v| v.as_str()) {
+                if is_timings_req {
+                    let now_ms = now_epoch_ms() as i64;
+                    let code = if val["timedOut"] == true { "timeout" } else { "net_0" };
+                    self.record_timings_health(|h| h.record_net_err(now_ms, code));
+                }
                 return Err(format!("网络请求超时或中断: {net_err}"));
             }
 
@@ -2176,11 +2235,42 @@ impl BridgeEngine {
         // takes precedence over prompting, invalidating clearance or changing routes.
         let wait_only = status == 429 && rate_limited_ms.is_some();
         if is_timings_req {
-            self.note_timing_response(Instant::now(), is_challenge && !wait_only, rate_limited_ms);
-            if is_challenge && !is_challenge_429 && !wait_only {
-                let _ = self.note_timings_hard_challenge();
-            } else if (200..300).contains(&status) && !is_challenge {
+            let now_inst = Instant::now();
+            let now_ms = now_epoch_ms() as i64;
+            self.note_timing_response(now_inst, is_challenge && !wait_only, rate_limited_ms);
+            // Count ONLY confirmed remote Cloudflare 403 challenges toward the 3-hit manual verify hint
+            // (never business/auth `not_logged_in` 403, never 429, never local deferrals).
+            let is_confirmed_cf_403 =
+                status == 403 && is_challenge && !is_challenge_429 && !is_unauth && !wait_only;
+            if is_confirmed_cf_403 {
+                let secs = {
+                    let mut rt = self.inner.lock().unwrap();
+                    let secs = rt.record_timing_backoff(session_gen, now_inst);
+                    rt.screentrack.lock().unwrap().health.record_cf_403(now_ms);
+                    secs
+                };
+                let should_surface = self.note_timings_hard_challenge();
+                if should_surface {
+                    let _ = app.emit("lindo://reading-sync-verify-needed", true);
+                    emit_diag(
+                        app,
+                        "INFO",
+                        "NETWORK",
+                        "ReadingSync",
+                        "阅读进度同步连续遇到站点安全验证，已展示手动验证提示",
+                        Some(&format!("pauseSecs={secs}")),
+                    );
+                }
+            } else if (200..300).contains(&status) && !is_challenge && !is_unauth {
+                self.record_timings_health(|h| h.record_ok(now_ms));
+                self.reset_reading_timings_backoff();
                 self.clear_reading_sync_challenge_state(Some(app));
+            } else if status == 429 {
+                self.record_timings_health(|h| h.record_rate_limit_429(now_ms));
+            } else if status == 0 {
+                self.record_timings_health(|h| h.record_net_err(now_ms, "net_0"));
+            } else {
+                self.record_timings_health(|h| h.record_other_err(now_ms, status));
             }
             if is_challenge_429 && !wait_only {
                 self.challenge_loop_detector.lock().unwrap().note_background_challenge_429(now_epoch_ms());

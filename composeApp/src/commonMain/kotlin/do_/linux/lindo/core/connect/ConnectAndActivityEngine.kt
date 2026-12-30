@@ -28,7 +28,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 /**
- * Discourse 在线与每日访问（`days_visited` / 连续登录）保活服务 (`UserPresenceService`)
+ * Discourse 在线与每日访问（`days_visited` / 连续登录）状态同步服务 (`UserPresenceService`)
  *
  * 核心原理解析：
  * Discourse 后端 (`ApplicationController#update_last_seen!`) 仅在以下条件满足时才会更新
@@ -161,6 +161,7 @@ internal enum class TimingBatchOutcome {
             statusCode != null && statusCode in 200..299 -> CONFIRMED
             statusCode == ScreenTrackEngine.STATUS_LOCALLY_DEFERRED -> LOCALLY_DEFERRED
             statusCode == ScreenTrackEngine.STATUS_SITE_VERIFICATION_REQUIRED -> SITE_VERIFICATION_BLOCKED
+            statusCode == ScreenTrackEngine.STATUS_TRANSIENT_RETRY -> RETRYABLE_FAILURE
             statusCode != null && statusCode in permanentDropStatusCodes -> PERMANENT_DROP
             statusCode == null || statusCode == 0 || statusCode in retryableStatusCodes -> RETRYABLE_FAILURE
             else -> PERMANENT_DROP
@@ -191,6 +192,7 @@ internal enum class ConnectQualificationStatus {
 
 object ScreenTrackEngine {
     const val STATUS_SITE_VERIFICATION_REQUIRED = -403
+    const val STATUS_TRANSIENT_RETRY = -408
     const val STATUS_LOCALLY_DEFERRED = -429
     private const val PAUSE_UNLESS_SCROLLED_MS = 3 * 60 * 1000L
     private const val MAX_TRACKING_TIME_PER_POST_MS = 6 * 60 * 1000
@@ -201,6 +203,8 @@ object ScreenTrackEngine {
     internal const val MAX_PENDING_TOPICS = 32
     private const val MAX_TRACKED_READ_POSTS = 2_000
     private val BACKOFF_DELAYS_MS = longArrayOf(5_000L, 10_000L, 20_000L, 40_000L)
+    private val DROP_COOLDOWN_DELAYS_MS = longArrayOf(120_000L, 240_000L, 300_000L)
+    private const val DROP_COOLDOWN_IDLE_RESET_MS = 10 * 60 * 1000L
 
     internal fun verificationBlockDelayMsForStreak(streak: Int): Long {
         val fallback = (90_000L shl (streak - 3).coerceIn(0, 3)).coerceAtMost(600_000L)
@@ -316,6 +320,7 @@ object ScreenTrackEngine {
 
     private var onscreenPosts: Set<Int> = emptySet()
     private var consecutiveFailures: Int = 0
+    private var lastDropCooldownAtMs: Long = 0L
     private var consecutiveVerificationBlocks: Int = 0
     private var blockSendingUntilEpochMs: Long = 0L
     private var lastPacedDispatchMs: Long? = null
@@ -721,6 +726,7 @@ object ScreenTrackEngine {
         val hasPending = synchronized(lock) {
             blockSendingUntilEpochMs = 0L
             consecutiveFailures = 0
+            lastDropCooldownAtMs = 0L
             consecutiveVerificationBlocks = 0
             lastPacedDispatchMs = null
             val nonEmpty = consolidatedQueue.isNotEmpty()
@@ -767,6 +773,7 @@ object ScreenTrackEngine {
             when (TimingBatchOutcome.classify(statusCode)) {
                 TimingBatchOutcome.CONFIRMED -> {
                     consecutiveFailures = 0
+                    lastDropCooldownAtMs = 0L
                     consecutiveVerificationBlocks = 0
                     blockSendingUntilEpochMs = 0L
                     retryCounts.remove(batch.topicId)
@@ -800,11 +807,24 @@ object ScreenTrackEngine {
                     releaseUnconfirmedFloorTrackingLocked(batch)
                 }
                 TimingBatchOutcome.RETRYABLE_FAILURE -> {
-                    // Drop cleanly on HTTP 403 / 429 (matches official Discourse screen-track.js: never hoard on WAF/rate-limit).
-                    if (statusCode == 403 || statusCode == 429) {
-                        val delayIdx = consecutiveFailures.coerceIn(0, BACKOFF_DELAYS_MS.lastIndex)
+                    // Drop cleanly on HTTP 429 rate-limit (matches official Discourse screen-track.js: never hoard on rate-limit)
+                    // with a 120s -> 240s -> 300s cooldown that resets after 10 min idle.
+                    if (statusCode == 429) {
+                        if (lastDropCooldownAtMs <= 0L ||
+                            nowMs < lastDropCooldownAtMs ||
+                            nowMs - lastDropCooldownAtMs > DROP_COOLDOWN_IDLE_RESET_MS
+                        ) {
+                            consecutiveFailures = 0
+                        }
+                        val delayIdx = consecutiveFailures.coerceIn(0, DROP_COOLDOWN_DELAYS_MS.lastIndex)
                         consecutiveFailures += 1
-                        blockSendingUntilEpochMs = maxOf(blockSendingUntilEpochMs, nowMs + BACKOFF_DELAYS_MS[delayIdx])
+                        lastDropCooldownAtMs = nowMs
+                        blockSendingUntilEpochMs = maxOf(blockSendingUntilEpochMs, nowMs + DROP_COOLDOWN_DELAYS_MS[delayIdx])
+                        retryCounts.remove(batch.topicId)
+                    } else if (statusCode == 403) {
+                        // Non-challenge, non-transient business 403 (CF 403 uses SITE_VERIFICATION_BLOCKED;
+                        // BAD CSRF uses STATUS_TRANSIENT_RETRY): drop only this topic's batch without
+                        // blocking subsequent healthy topics.
                         retryCounts.remove(batch.topicId)
                     } else if (!UserPresenceService.isForeground) {
                         // Drop on background failure instead of hoarding across app sessions.
@@ -870,6 +890,7 @@ object ScreenTrackEngine {
         onscreenPosts = emptySet()
         sessionReadingMilliseconds = 0L
         consecutiveFailures = 0
+        lastDropCooldownAtMs = 0L
         consecutiveVerificationBlocks = 0
         blockSendingUntilEpochMs = 0L
         lastPacedDispatchMs = null
@@ -908,6 +929,7 @@ object ScreenTrackEngine {
         onscreenPosts = emptySet()
         sessionReadingMilliseconds = 0L
         consecutiveFailures = 0
+        lastDropCooldownAtMs = 0L
         consecutiveVerificationBlocks = 0
         blockSendingUntilEpochMs = 0L
         lastPacedDispatchMs = null

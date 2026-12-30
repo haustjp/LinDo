@@ -405,24 +405,25 @@ class BadgesAndStabilityBehaviorTest {
 
         UserPresenceService.setAppForeground(false)
         assertFalse(UserPresenceService.isForegroundState)
-
-        // 模拟 App 退到后台期间连续 5 次网络发送失败（超过前台 MAX_TOPIC_RETRIES = 3）
-        var clock = t0 + 4_000L
-        repeat(5) {
+        try {
+            // 后台失败按官方合规语义直接丢弃，不跨会话囤积重放
+            val clock = t0 + 4_000L
             val batch = ScreenTrackEngine.popNextSendableBatch(nowMs = clock)
-            assertNotNull(batch, "后台重排不应丢弃待上报的阅读时长批次")
+            assertNotNull(batch)
             ScreenTrackEngine.onBatchSendResult(batch, statusCode = null, nowMs = clock)
-            clock += 20_000L
+            assertEquals(0, ScreenTrackEngine.pendingBatchesCount)
+        } finally {
+            UserPresenceService.setAppForeground(true, countAsActivity = true)
         }
-        assertEquals(1, ScreenTrackEngine.pendingBatchesCount)
-
-        // 回到前台后发送成功，楼层已读确认正常落盘递增 serverConfirmedReadVersion
-        UserPresenceService.setAppForeground(true)
         assertTrue(UserPresenceService.isForegroundState)
+
+        // 回到前台后继续真实浏览并上报成功，楼层已读确认正常递增 serverConfirmedReadVersion
+        val resumeClock = t0 + 30_000L
+        ScreenTrackEngine.consolidateBatch(5566, 2_000, mapOf(1 to 1_000, 2 to 1_000))
         val versionBefore = ScreenTrackEngine.serverConfirmedReadVersion
-        val foregroundBatch = ScreenTrackEngine.popNextSendableBatch(nowMs = clock)
+        val foregroundBatch = ScreenTrackEngine.popNextSendableBatch(nowMs = resumeClock)
         assertNotNull(foregroundBatch)
-        ScreenTrackEngine.onBatchSendResult(foregroundBatch, statusCode = 200, nowMs = clock)
+        ScreenTrackEngine.onBatchSendResult(foregroundBatch, statusCode = 200, nowMs = resumeClock)
         assertEquals(0, ScreenTrackEngine.pendingBatchesCount)
         assertTrue(ScreenTrackEngine.serverConfirmedReadVersion > versionBefore)
     }
@@ -777,6 +778,7 @@ class BadgesAndStabilityBehaviorTest {
 
     @Test
     fun screenTrackAndTimingsPauseCleanlyOnSiteVerificationWithoutOneSecondRushStorm() = runTest {
+        UserPresenceService.setAppForeground(true, countAsActivity = true)
         CookieSentinel.ingestRawCookieString("_t=valid_cookie", domain = "linux.do")
         LinuxDoRepository.updateCsrfToken("csrf_timings")
         var challengeActive = true
@@ -793,7 +795,7 @@ class BadgesAndStabilityBehaviorTest {
                 }
             }
         ) {
-            val t0 = 1_000_000L
+            val t0 = System.currentTimeMillis() - 5_000L
             ScreenTrackEngine.onTopicEntered(topicId = 8801, initialVisiblePosts = setOf(1, 2), nowMs = t0)
             // 首次 1 秒阅读触发 hasUnreadRush 入队
             assertTrue(ScreenTrackEngine.tickAndEnqueue(nowMs = t0 + 1_200L))
@@ -804,8 +806,11 @@ class BadgesAndStabilityBehaviorTest {
             assertEquals(ScreenTrackEngine.STATUS_SITE_VERIFICATION_REQUIRED, status)
             // 后台 timings 撞盾只挂起 ScreenTrack 自身，绝不拉全局熔断短路用户的前台请求
             assertFalse(LinuxDoRepository.isChallengeCooldownActive())
-            assertEquals("https://linux.do/t/8801", lastTimingsHeaders["Referer"])
+            assertEquals("https://linux.do/t/topic/8801", lastTimingsHeaders["Referer"])
+            assertEquals("*/*", lastTimingsHeaders["Accept"])
             assertEquals("true", lastTimingsHeaders["X-SILENCE-LOGGER"])
+            assertEquals("true", lastTimingsHeaders["Discourse-Background"])
+            assertEquals("true", lastTimingsHeaders["Discourse-Present"])
 
             ScreenTrackEngine.onBatchSendResult(firstBatch, status, nowMs = t0 + 1_200L)
             // 1) 在 90s 挂起窗口内，popNextSendableBatch 必须返回 null，绝不继续打 POST /topics/timings
@@ -813,16 +818,32 @@ class BadgesAndStabilityBehaviorTest {
             // 2) 更关键：下一秒 tick 绝不能因为清空了 totalTimingsMs/readPostsSet 而陷入 1s hasUnreadRush 死循环！
             assertFalse(ScreenTrackEngine.tickAndEnqueue(nowMs = t0 + 2_300L))
 
-            // 3) 用户完成内置网页安全验证并触发 prepareForManualRecovery 后，冷却解除并恢复正常上报
+            // 3) 用户完成内置网页安全验证并触发 prepareForManualRecovery 后，冷却解除且新阅读批次恢复正常上报
             challengeActive = false
             LinuxDoRepository.prepareForManualRecovery()
             assertFalse(LinuxDoRepository.isChallengeCooldownActive())
+            assertFalse(ScreenTrackEngine.hasPendingWork(), "被质询拦截的旧批次应直接丢弃而不囤积重放")
+            ScreenTrackEngine.consolidateBatch(8801, 2_000, mapOf(3 to 2_000))
             val resumedBatch = ScreenTrackEngine.popNextSendableBatch(nowMs = t0 + 6_000L)
             assertNotNull(resumedBatch)
             val okStatus = LinuxDoRepository.sendTopicTimings(resumedBatch)
             assertEquals(200, okStatus)
             ScreenTrackEngine.onBatchSendResult(resumedBatch, okStatus, nowMs = t0 + 6_000L)
             assertFalse(ScreenTrackEngine.hasPendingWork())
+
+            // 4) 应用处于后台（非在场）时，POST /topics/timings 绝不携带 Discourse-Present
+            try {
+                UserPresenceService.setAppForeground(false)
+                lastTimingsHeaders = emptyMap()
+                ScreenTrackEngine.consolidateBatch(8801, 1_500, mapOf(4 to 1_500))
+                val bgBatch = ScreenTrackEngine.popNextSendableBatch(nowMs = t0 + 25_000L)
+                assertNotNull(bgBatch)
+                assertEquals(200, LinuxDoRepository.sendTopicTimings(bgBatch))
+                assertEquals("true", lastTimingsHeaders["Discourse-Background"])
+                assertNull(lastTimingsHeaders["Discourse-Present"])
+            } finally {
+                UserPresenceService.setAppForeground(true, countAsActivity = true)
+            }
         }
     }
 

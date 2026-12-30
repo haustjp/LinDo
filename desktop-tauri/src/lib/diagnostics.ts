@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getVersion as getTauriAppVersion } from "@tauri-apps/api/app";
 import type { DiagRuntimeSnapshot } from "./types";
 
-export const DESKTOP_APP_VERSION = "1.2.5";
+export const DESKTOP_APP_VERSION = "1.2.6-beta.1";
 
 export type DiagCategory = "NETWORK" | "AUTH" | "ERROR" | "SYSTEM";
 export type DiagLevel = "INFO" | "WARN" | "ERROR";
@@ -740,6 +740,7 @@ export function buildDiagReport(
       `CookieFlags  : _t=${snapshot.hasCookieT}, _forum_session=${snapshot.hasForumSession}, cf_clearance=${snapshot.hasCfClearance}${snapshot.cfClearanceAgeSecs != null ? ` (age=${snapshot.cfClearanceAgeSecs}s)` : ""}`,
       `VerifyPolicy : round=${snapshot.verifyRound ?? 0}, pendingConnectionRound=${snapshot.pendingConnectionRound ?? "-"}, fails=${snapshot.verifyConsecutiveFailures ?? 0}, cooldownRemainMs=${snapshot.verifyCooldownRemainMs ?? 0}, ineffectiveBreaker=${Boolean(snapshot.verifyIneffectiveBreaker)}, chl429=${snapshot.chl429RecentCount ?? 0}, lastPassAge=${snapshot.lastPassAgeSecs != null ? `${snapshot.lastPassAgeSecs}s` : "none"}`,
       `GuardState   : rateLimitRemainMs=${snapshot.rateLimitRemainMs}, fgChallengeRemainMs=${snapshot.fgChallengeRemainMs}, bgChallengeRemainMs=${snapshot.bgChallengeRemainMs}, mediaCooldownRemainMs=${snapshot.mediaCooldownRemainMs}, pacer=${snapshot.pacerRatePerSec ?? 0}/s, gen=${snapshot.sessionGeneration ?? 1}`,
+      ...(snapshot.timingsSyncDiag ? [`TimingsSync  : ${snapshot.timingsSyncDiag}`] : []),
       `MediaCache   : entries=${snapshot.mediaCacheEntries}, bytes=${snapshot.mediaCacheBytes}`,
       ...(snapshot.memoryDiag ? [`WindowsMem   : ${snapshot.memoryDiag}`] : [])
     );

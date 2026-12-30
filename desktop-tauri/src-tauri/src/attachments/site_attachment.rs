@@ -787,7 +787,7 @@ pub(crate) fn sanitize_attachment_cookie_header_for_transport(
 
 pub(crate) fn build_attachment_http_client(user_agent: &str, use_ech_proxy: bool) -> Result<reqwest::Client, String> {
     let ua = if user_agent.trim().is_empty() {
-        concat!("Lindo-Desktop/", env!("CARGO_PKG_VERSION"))
+        "Mozilla/5.0"
     } else {
         user_agent.trim()
     };

@@ -865,7 +865,7 @@ fn step_poll_message_bus(
                 "poll_message_bus",
             )
             .with_background(true)
-            .with_header("X-Silence-Logger", "true"),
+            .with_header("X-SILENCE-LOGGER", "true"),
             next_state: json!({ "stage": "done" }),
         };
     };

@@ -9,6 +9,7 @@
  */
 
 export const PAUSE_UNLESS_SCROLLED_MS = 3 * 60 * 1000;
+export const USER_PRESENCE_WINDOW_MS = 60_000;
 export const MAX_TRACKING_TIME_PER_POST_MS = 6 * 60 * 1000;
 export const FLUSH_INTERVAL_MS = 60_000;
 export const UNREAD_RUSH_MIN_MS = 1_000;
@@ -560,7 +561,7 @@ export class ScreenTrackController {
 
         const isPresent =
           this.documentVisible &&
-          curNow - this.lastActivityMs <= PAUSE_UNLESS_SCROLLED_MS;
+          curNow - this.lastActivityMs <= USER_PRESENCE_WINDOW_MS;
 
         const generation = this.queueGeneration;
         let outcome: TimingSendOutcome;
