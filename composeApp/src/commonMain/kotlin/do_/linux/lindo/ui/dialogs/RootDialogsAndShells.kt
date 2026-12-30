@@ -566,6 +566,84 @@ internal fun LinDoRootThemeShell(
 }
 
 @Composable
+internal fun ReadingSyncVerifyPill(
+    modifier: Modifier,
+    onVerify: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalPalette.current
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .testTag("reading_sync_verify_pill")
+                .shadow(
+                    elevation = 8.dp,
+                    shape = CircleShape,
+                    clip = false,
+                    ambientColor = Color.Black.copy(alpha = 0.28f),
+                    spotColor = Color.Black.copy(alpha = 0.38f)
+                )
+                .clip(CircleShape)
+                .background(palette.cardSurface.copy(alpha = 0.94f), CircleShape)
+                .border(0.5.dp, palette.hairline, CircleShape)
+                .clickable(onClick = onVerify)
+                .padding(horizontal = 13.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(palette.brandGold)
+            )
+            Text(
+                text = "阅读进度同步需验证 · 去验证",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.inkPrimary,
+                maxLines = 1,
+                softWrap = false
+            )
+            Icon(
+                imageVector = LinDoIcons.ChevronRight,
+                contentDescription = "打开安全验证",
+                modifier = Modifier.size(13.dp),
+                tint = palette.inkTertiary
+            )
+        }
+        Box(
+            modifier = Modifier
+                .testTag("reading_sync_verify_dismiss")
+                .size(31.dp)
+                .shadow(
+                    elevation = 8.dp,
+                    shape = CircleShape,
+                    clip = false,
+                    ambientColor = Color.Black.copy(alpha = 0.28f),
+                    spotColor = Color.Black.copy(alpha = 0.38f)
+                )
+                .clip(CircleShape)
+                .background(palette.cardSurface.copy(alpha = 0.94f), CircleShape)
+                .border(0.5.dp, palette.hairline, CircleShape)
+                .clickable(onClick = onDismiss),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = LinDoIcons.Close,
+                contentDescription = "忽略阅读进度同步验证提示",
+                modifier = Modifier.size(14.dp),
+                tint = palette.inkSecondary
+            )
+        }
+    }
+}
+
+@Composable
 internal fun androidx.compose.foundation.layout.BoxScope.LinDoSessionNoticesOverlay(
     useWide: Boolean,
     dockHeight: Dp,
@@ -573,6 +651,7 @@ internal fun androidx.compose.foundation.layout.BoxScope.LinDoSessionNoticesOver
     mobileShowingDetail: Boolean,
     showVerificationStatus: Boolean,
     showVerifyAttentionPill: Boolean,
+    showReadingSyncPill: Boolean = false,
     forumStage: ForumConnectionStage,
     activeExpiredUser: String?,
     isVerificationModalOpen: () -> Boolean,
@@ -723,6 +802,38 @@ internal fun androidx.compose.foundation.layout.BoxScope.LinDoSessionNoticesOver
                 }
             }
         }
+    } else if (showReadingSyncPill) {
+        ReadingSyncVerifyPill(
+            modifier = verifyPillMod,
+            onVerify = {
+                if (isVerificationModalOpen() || overlays.openingVerifyModal) return@ReadingSyncVerifyPill
+                do_.linux.lindo.core.network.NetworkPolicyEngine.verifyCoordinator.clearCooldownForManualVerify()
+                LinuxDoRepository.clearChallengeCooldown()
+                do_.linux.lindo.core.network.NetworkPolicyEngine.armReadingSyncForceVerify()
+                PlatformWebLoginHost.armOneShotForceRefresh(true)
+                do_.linux.lindo.core.network.NetworkPolicyEngine.clearUserDismissedVerify()
+                val customExpand = PlatformSessionRecovery.onExpandVerifyPill
+                if (PlatformSessionRecovery.verifySession != null) {
+                    overlays.showSiteVerifySheet = true
+                } else if (customExpand != null) {
+                    overlays.openingVerifyModal = true
+                    scope.launch {
+                        kotlinx.coroutines.delay(1_200L)
+                        overlays.openingVerifyModal = false
+                    }
+                    customExpand()
+                } else if (hasEmbeddedWebLogin) {
+                    openEmbeddedPage("https://linux.do/challenge#lindo-verify")
+                } else {
+                    overlays.showSiteVerifySheet = true
+                }
+            },
+            onDismiss = {
+                val latestCf = do_.linux.lindo.core.cf.CookieSentinel
+                    .resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]?.value
+                do_.linux.lindo.core.network.NetworkPolicyEngine.dismissReadingSyncVerifyHint(latestCf)
+            }
+        )
     }
 
     if (activeExpiredUser != null) {

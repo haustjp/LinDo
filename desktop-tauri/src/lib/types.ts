@@ -342,6 +342,7 @@ export interface DiagRuntimeSnapshot {
   sessionGeneration?: number;
   mediaCacheEntries: number;
   mediaCacheBytes: number;
+  timingsSyncDiag?: string;
   memoryDiag?: string | null;
   echState?: EchDesktopSnapshot;
   nativeDiagRing?: string[];

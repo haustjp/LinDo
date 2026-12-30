@@ -302,6 +302,19 @@ export class TopicTimingsQueue {
         TopicTimingsQueue.blockUntilMs = 0;
         TopicTimingsQueue.consecutiveVerificationBlocks = 0;
         NetworkPolicyEngine.noteTimingsHealthy();
+      } else if (res.locallyDeferred === true) {
+        // Local bridge pause/cooldown (no packet left the device): defer without
+        // consuming retry budget, counting as a Cloudflare challenge, or dropping active reading progress.
+        const deferMs: number = Math.max(1000, res.retryAfterMs > 0 ? res.retryAfterMs : 5000);
+        const nowAfter: number = Date.now();
+        TopicTimingsQueue.blockUntilMs = Math.max(TopicTimingsQueue.blockUntilMs, nowAfter + deferMs);
+        TopicTimingsQueue.consolidateBatch(
+          activeBatch.topicId,
+          activeBatch.topicTimeMs,
+          activeBatch.timings,
+          activeBatch.attempts,
+          nowAfter + deferMs
+        );
       } else if (res.challengeRequired) {
         const nowAfter: number = Date.now();
         TopicTimingsQueue.consecutiveVerificationBlocks += 1;
@@ -337,22 +350,25 @@ export class TopicTimingsQueue {
       } else {
         const httpStatus: number = res.status !== undefined ? res.status : 0;
         const isUnauth: boolean = res.unauthenticated === true || !ArkWebApiBridge.shared().hasAuthCookie();
+        const isCoreTransient: boolean = !isUnauth && res.transientError === true;
         const isPermanentDropStatus: boolean =
           isUnauth || httpStatus === 400 || httpStatus === 401 || httpStatus === 403 ||
           httpStatus === 404 || httpStatus === 410 || httpStatus === 422;
-        if (!isPermanentDropStatus && (res.transientError || (httpStatus >= 500 && httpStatus <= 599) || httpStatus === 408)) {
+        if (isCoreTransient || (!isPermanentDropStatus && ((httpStatus >= 500 && httpStatus <= 599) || httpStatus === 408))) {
           if (activeBatch.attempts < TopicTimingsQueue.MAX_RETRIES) {
             const idx: number = Math.min(
               TopicTimingsQueue.RETRY_BACKOFFS_MS.length - 1,
               activeBatch.attempts
             );
             const backoffMs: number = TopicTimingsQueue.RETRY_BACKOFFS_MS[idx];
+            const nowAfter: number = Date.now();
+            TopicTimingsQueue.blockUntilMs = Math.max(TopicTimingsQueue.blockUntilMs, nowAfter + backoffMs);
             TopicTimingsQueue.consolidateBatch(
               activeBatch.topicId,
               activeBatch.topicTimeMs,
               activeBatch.timings,
               activeBatch.attempts + 1,
-              Date.now() + backoffMs
+              nowAfter + backoffMs
             );
           } else {
             DiagnosticLogger.warn(
@@ -361,6 +377,9 @@ export class TopicTimingsQueue {
               'Dropped timing batch after max retries topicId=' + activeBatch.topicId.toString()
             );
           }
+        } else if (!isUnauth && httpStatus === 403) {
+          // Non-challenge, non-transient business 403 (e.g. restricted single topic):
+          // drop only this batch without blocking healthy topics with a 120s global cooldown.
         }
       }
     } catch (_err) {
@@ -374,12 +393,14 @@ export class TopicTimingsQueue {
           activeBatch.attempts
         );
         const backoffMs: number = TopicTimingsQueue.RETRY_BACKOFFS_MS[idx];
+        const nowAfter: number = Date.now();
+        TopicTimingsQueue.blockUntilMs = Math.max(TopicTimingsQueue.blockUntilMs, nowAfter + backoffMs);
         TopicTimingsQueue.consolidateBatch(
           activeBatch.topicId,
           activeBatch.topicTimeMs,
           activeBatch.timings,
           activeBatch.attempts + 1,
-          Date.now() + backoffMs
+          nowAfter + backoffMs
         );
       }
     } finally {

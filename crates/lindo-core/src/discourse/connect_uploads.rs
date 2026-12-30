@@ -1421,6 +1421,13 @@ pub fn step_connect_uploads(
                         || (500..=599).contains(&resp.status)
                         || ((200..300).contains(&resp.status)
                             && resp.target_dispatched == Some(false)));
+                let header_value = |target: &str| -> Option<String> {
+                    resp.headers
+                        .iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case(target))
+                        .map(|(_, v)| v.trim().to_string())
+                        .filter(|v| !v.is_empty())
+                };
                 let outcome = TopicTimingsOutcome {
                     ok,
                     status: resp.status,
@@ -1431,6 +1438,13 @@ pub fn step_connect_uploads(
                     locally_deferred,
                     transient_error,
                     retry_after_ms: resp.rate_limited_ms,
+                    cf_ray: (!ok && !locally_deferred).then(|| header_value("cf-ray")).flatten(),
+                    cf_mitigated: (!ok && !locally_deferred)
+                        .then(|| header_value("cf-mitigated"))
+                        .flatten(),
+                    content_type: (!ok && !locally_deferred)
+                        .then(|| header_value("content-type"))
+                        .flatten(),
                 };
                 return DiscourseStepOutput::Done {
                     data: serde_json::to_value(outcome).unwrap_or(Value::Null),
@@ -1457,6 +1471,9 @@ pub fn step_connect_uploads(
                     locally_deferred: false,
                     transient_error: false,
                     retry_after_ms: None,
+                    cf_ray: None,
+                    cf_mitigated: None,
+                    content_type: None,
                 };
                 return DiscourseStepOutput::Done {
                     data: serde_json::to_value(outcome).unwrap_or(Value::Null),
@@ -1464,25 +1481,30 @@ pub fn step_connect_uploads(
             }
             form.insert("topic_id".to_string(), topic_id.to_string());
             form.insert("topic_time".to_string(), topic_time.to_string());
+            // Default to false so callers that omit presence never falsely inflate `days_visited`.
             let is_present = params
                 .get("isPresent")
                 .and_then(Value::as_bool)
-                .unwrap_or(true);
+                .unwrap_or(false);
             let include_present = params
                 .get("includePresentHeader")
                 .and_then(Value::as_bool)
-                .unwrap_or(false);
+                .unwrap_or(true);
             let mut req = HttpRequestSpec::post_form(
                 format!("{LINUX_DO_ORIGIN}/topics/timings"),
                 form,
                 "send_topic_timings",
             )
             .with_background(true)
+            .with_header("Accept", "*/*")
             .with_header("Discourse-Logged-In", "true")
             .with_header("X-SILENCE-LOGGER", "true")
-            .with_referer(format!("{LINUX_DO_ORIGIN}/t/{topic_id}"));
-            if include_present {
-                req = req.with_header("Discourse-Present", if is_present { "true" } else { "false" });
+            .with_referer(format!("{LINUX_DO_ORIGIN}/t/topic/{topic_id}"));
+            // Matches official Linux.do Web (`lib/ajax.js` + `user-presence.js`):
+            // emit `Discourse-Present: true` alongside `Discourse-Background: true` ONLY when
+            // the user is genuinely present (foreground/visible + interacted within 60s); omit otherwise.
+            if include_present && is_present {
+                req = req.with_header("Discourse-Present", "true");
             }
             DiscourseStepOutput::Http {
                 request: req,

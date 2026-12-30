@@ -434,10 +434,12 @@ pub struct WebViewAttachmentFetchResult {
 /// Aligns with Android `SilentVerifyPolicy.shouldAllowProactivePrewarm`:
 /// Unauthenticated guest/Welcome sessions must never auto-escalate background cold-start or
 /// near-expiry prewarms into interactive security modals.
+#[cfg(test)]
 pub(crate) fn should_allow_proactive_prewarm(has_authenticated_user: bool) -> bool {
     has_authenticated_user
 }
 
+#[cfg(test)]
 pub(crate) fn resolve_proactive_cf_presentation(
     reason: &str,
     has_authenticated_user: bool,

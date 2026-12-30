@@ -208,6 +208,9 @@ export class ArkWebApiBridge {
         'verifyAttention=' + (NetworkPolicyEngine.isVerifyAttentionNeeded() ? 'true' : 'false') + ', ' +
         'proxyOverride=' + EchGatewayBridge.proxyOverrideDiagnosticTag();
     });
+    DiagnosticLogger.setTimingsSyncSnapshotProvider((nowMs: number): string => {
+      return NetworkPolicyEngine.getTimingsSyncDiagLine(nowMs);
+    });
   }
 
   getSessionGen(): number {
@@ -346,6 +349,14 @@ export class ArkWebApiBridge {
     if (Math.abs(now - this.lastActivityMs) >= 1000 && this.isAppInForeground()) {
       this.lastActivityMs = now;
     }
+  }
+
+  isUserPresent(nowMs: number = Date.now()): boolean {
+    if (!this.isAppInForeground() || this.lastActivityMs <= 0) {
+      return false;
+    }
+    const elapsed: number = nowMs - this.lastActivityMs;
+    return elapsed >= 0 && elapsed < 60_000;
   }
 
   setBridgePaused(paused: boolean): void {

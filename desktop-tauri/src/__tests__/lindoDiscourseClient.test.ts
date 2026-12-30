@@ -214,6 +214,9 @@ describe("LindoDiscourseClient unified facade & Desktop api.ts regression contra
       localCooldown: false,
       locallyDeferred: false,
       transientError: false,
+      cfRay: "9abc-SJC",
+      cfMitigated: "challenge",
+      contentType: "text/html",
     });
     const challengeOutcome = await LindoDiscourseClient.sendTopicTimings({
       topicId: 12345,
@@ -230,7 +233,11 @@ describe("LindoDiscourseClient unified facade & Desktop api.ts regression contra
     const crumbsAfterChallenge = getDiagBreadcrumbs();
     expect(crumbsAfterChallenge.some((b) => b.action.includes("send_topic_timings -> 403") && b.action.includes("[cf]"))).toBe(true);
     const diagAfterChallenge = getDiagEntries("NETWORK");
-    expect(diagAfterChallenge.some((e) => e.level === "WARN" && e.summary.includes("send_topic_timings HTTP 403 (CF)"))).toBe(true);
+    const warnEntry = diagAfterChallenge.find((e) => e.level === "WARN" && e.summary.includes("send_topic_timings HTTP 403 (CF)"));
+    expect(warnEntry).toBeDefined();
+    expect(warnEntry?.detail).toContain("cfRay=9abc-SJC");
+    expect(warnEntry?.detail).toContain("cfMit=challenge");
+    expect(warnEntry?.detail).toContain("ct=text/html");
 
     // 2. Locally deferred timing flush (e.g. cooldown/paused/idle):
     //    must be suppressed silently (never reported as fake HTTP 200 or ERROR HTTP 0).

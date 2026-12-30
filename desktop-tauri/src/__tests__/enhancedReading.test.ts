@@ -699,6 +699,33 @@ describe("EnhancedReadTracker", () => {
     expect(batches[0].timings).toEqual({ 4: 1_800 });
     expect(reportedFloors).toEqual([4]);
   });
+
+  it("respects 403 drop cooldown on stop() so closing modal never fires extra 403 bursts", async () => {
+    let now = 1_000;
+    let sendCalls = 0;
+    const tracker = createEnhancedReadTracker({
+      topicId: 778,
+      thresholdMs: ENHANCED_READ_THRESHOLD_MS,
+      flushIntervalMs: 3_600_000,
+      now: () => now,
+      isDocumentVisible: () => true,
+      sendBatch: async () => {
+        sendCalls += 1;
+        return { deferMs: 120_000, local: false };
+      },
+    });
+    tracker.start();
+    tracker.setVisible(1, true);
+    now = 3_000;
+    await tracker.flush(now);
+    expect(sendCalls).toBe(1);
+
+    // User reads floor 2 and closes modal 10s later while still inside the 120s cooldown
+    tracker.setVisible(2, true);
+    now = 13_000;
+    await tracker.stop();
+    expect(sendCalls).toBe(1);
+  });
 });
 
 // ==================== 桌面端集成测试 ====================

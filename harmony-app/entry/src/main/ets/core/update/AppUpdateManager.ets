@@ -100,9 +100,9 @@ export class UpdateCheckInfo {
   hasHapAsset: boolean = false;
   shouldAutoPrompt: boolean = false;
   isPrerelease: boolean = false;
-  currentVersion: string = '1.2.5';
-  latestVersion: string = '1.2.5';
-  tagName: string = 'v1.2.5';
+  currentVersion: string = '1.2.6-beta.1';
+  latestVersion: string = '1.2.6-beta.1';
+  tagName: string = 'v1.2.6-beta.1';
   notes: string[] = [];
   releaseUrl: string = 'https://github.com/lucaslus/LinDo/releases';
   updatedAt: string = '';
@@ -120,9 +120,9 @@ export class AppUpdateManager {
   static readonly RELEASE_ASSET_STATIC_UPDATE_MANIFEST_URL: string =
     'https://github.com/lucaslus/LinDo/releases/latest/download/update-manifest.json';
   static readonly GITHUB_LATEST_RELEASE_REDIRECT_URL: string = 'https://github.com/lucaslus/LinDo/releases/latest';
-  static readonly CURRENT_VERSION: string = '1.2.5';
-  static readonly CURRENT_BUILD_NUMBER: number = 261;
-  static readonly CURRENT_HARMONY_VERSION_CODE: number = 1002261;
+  static readonly CURRENT_VERSION: string = '1.2.6-beta.1';
+  static readonly CURRENT_BUILD_NUMBER: number = 262;
+  static readonly CURRENT_HARMONY_VERSION_CODE: number = 1002262;
   private static readonly CHECK_THROTTLE_MS: number = 30 * 60_000;
   private static readonly PREVIEW_FAILURE_RETRY_MS: number = 60_000;
   private static readonly releaseBackoff: ReleaseCheckBackoff = new ReleaseCheckBackoff();

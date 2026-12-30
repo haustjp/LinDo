@@ -23,10 +23,14 @@ export interface TimingsSendResult {
   ok: boolean;
   rateLimited: boolean;
   challengeRequired: boolean;
+  locallyDeferred?: boolean;
   retryAfterMs: number;
   transientError: boolean;
   status?: number;
   unauthenticated?: boolean;
+  cfRay?: string;
+  cfMitigated?: string;
+  contentType?: string;
 }
 
 export class RawPostEditSnapshot {

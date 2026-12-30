@@ -1978,8 +1978,9 @@ async function repro(){
     const timing=C.sendTopicTimingsWithResult(99,2500,new Map([[2,2100],[3,400]]))
     const post=await wait('/topics/timings')
     assert.equal(post.options.method,'POST')
-    assert.equal(post.options.referrer,'https://linux.do/t/99')
-    for(const name of ['Discourse-Background','X-SILENCE-LOGGER']){
+    assert.equal(post.options.referrer,'https://linux.do/t/topic/99')
+    assert.equal(post.options.headers['Accept'],'*/*')
+    for(const name of ['Discourse-Background','X-SILENCE-LOGGER','Discourse-Present']){
       assert.equal(post.options.headers[name],'true',name)
     }
     assert.deepEqual(Object.fromEntries(new URLSearchParams(post.options.body)),
@@ -2451,13 +2452,18 @@ async function verifySessionStabilityAndCoreGovernance() {
       assert.equal(bridge.isBackgroundChallengeCooldownActive(), false, 'timings 403 must never set backgroundChallengeUntilMs')
       assert.equal(bridge.canResumePostImage(), true, 'timings 403 must never freeze EchImage post images & avatars')
       assert.equal(N.getCfBlockUntilMs(), 0)
-      assert.equal(N.getReadingTimingBackoffRemainingMs(bridge.getSessionGen()), 0, 'non-429 timings challenge must not call deferReadingTimings in ArkWebApiBridge')
+      assert.equal(N.getReadingTimingBackoffRemainingMs(bridge.getSessionGen()), 0, 'non-429 timings challenge must not call deferReadingTimings in ArkWebApiBridge JS mock')
       assert.equal(N.isReadingSyncVerifyNeeded(), false)
       N.noteTimingsHardChallenge('cf_keep_alive')
       N.noteTimingsHardChallenge('cf_keep_alive')
       assert.equal(N.isReadingSyncVerifyNeeded(), false)
       N.noteTimingsHardChallenge('cf_keep_alive')
-      assert.equal(N.isReadingSyncVerifyNeeded(), false, 'retired user-facing readingSyncVerifyNeeded must stay false')
+      assert.equal(N.isReadingSyncVerifyNeeded(), true, '3rd confirmed CF 403 must surface restrained manual verify hint')
+      N.recordTimingsOutcome('cf403', 403)
+      N.recordTimingsOutcome('netErr', 0, 'timeout')
+      N.recordTimingsOutcome('backoffSkip')
+      const tsDiag = N.getTimingsSyncDiagLine()
+      assert.ok(tsDiag.includes('cf403=') && tsDiag.includes('netErr=') && tsDiag.includes('backoffSkip='), 'TimingsSync diag line must report cf403/netErr/backoffSkip: ' + tsDiag)
       N.resetReadingSyncChallengeState()
       assert.equal(N.isReadingSyncVerifyNeeded(), false)
 
@@ -2684,14 +2690,15 @@ async function verifySessionStabilityAndCoreGovernance() {
     assert.equal(N.getReadingTimingBackoffRemainingMs(8, 35_000), 0)
     assert.equal(N.noteTimingsHardChallenge('cf_a', 40_000, 'wifi_home'), false)
     assert.equal(N.noteTimingsHardChallenge('cf_a', 40_000, 'wifi_home'), false)
-    assert.equal(N.noteTimingsHardChallenge('cf_a', 40_000, 'wifi_home'), false)
+    assert.equal(N.noteTimingsHardChallenge('cf_a', 40_000, 'wifi_home'), true)
     assert.equal(N.getReadingSyncStatus().streak, 3)
+    assert.equal(N.isReadingSyncVerifyNeeded(), true)
     N.dismissReadingSyncVerifyNotice('cf_a', 41_000, 'wifi_home')
     assert.equal(N.isReadingSyncVerifyNeeded(), false)
     assert.equal(N.noteTimingsHardChallenge('cf_a', 42_000, 'wifi_home'), false)
     assert.equal(N.noteTimingsHardChallenge('cf_b', 43_000, 'wifi_home'), false)
     assert.equal(N.noteTimingsHardChallenge('cf_b', 43_000, 'wifi_home'), false)
-    assert.equal(N.noteTimingsHardChallenge('cf_b', 43_000, 'wifi_home'), false)
+    assert.equal(N.noteTimingsHardChallenge('cf_b', 43_000, 'wifi_home'), true)
     N.noteTimingsHealthy()
     assert.equal(N.getReadingSyncStatus().streak, 0)
     assert.equal(N.isReadingSyncVerifyNeeded(), false)
@@ -2852,9 +2859,9 @@ async function verifySessionStabilityAndCoreGovernance() {
       TopicTimingsQueue.clearPendingTimings()
       assert.equal(TopicTimingsQueue.noteHardChallenge('cf_t1', 50_000, 'wifi_1'), false)
       assert.equal(TopicTimingsQueue.noteHardChallenge('cf_t1', 50_000, 'wifi_1'), false)
-      assert.equal(TopicTimingsQueue.noteHardChallenge('cf_t1', 50_000, 'wifi_1'), false)
+      assert.equal(TopicTimingsQueue.noteHardChallenge('cf_t1', 50_000, 'wifi_1'), true)
       assert.equal(TopicTimingsQueue.getReadingSyncStatus().streak, 3)
-      assert.equal(TopicTimingsQueue.isReadingSyncVerifyNeeded(), false)
+      assert.equal(TopicTimingsQueue.isReadingSyncVerifyNeeded(), true)
       TopicTimingsQueue.armReadingSyncForceVerify()
       assert.equal(TopicTimingsQueue.isReadingSyncVerifyNeeded(), false)
       assert.equal(TopicTimingsQueue.consumeReadingSyncForceVerify(), true)
@@ -3261,6 +3268,97 @@ async function verifySessionStabilityAndCoreGovernance() {
         }
         await TopicTimingsQueue.drain()
         assert.equal(TopicTimingsQueue.getTimingBackoffRemainingMs(t), 115_000)
+
+        // Case D (P1-3): locallyDeferred must NOT consume retry attempts even across > MAX_RETRIES deferrals
+        N.resetForTest()
+        TopicTimingsQueue.clearPendingTimings()
+        TopicTimingsQueue.syncOwner(true, 'alice')
+        TopicTimingsQueue.consolidateBatch(104, 5000, new Map([[4, 5000]]))
+        let deferredCount = 0
+        let sentFinalOk = false
+        activeDiscourseClient.sendTopicTimingsWithResult = async () => {
+          if (deferredCount < 4) {
+            deferredCount += 1
+            return { ok: false, rateLimited: false, challengeRequired: false, locallyDeferred: true, retryAfterMs: 5000, transientError: false }
+          }
+          sentFinalOk = true
+          return { ok: true, rateLimited: false, challengeRequired: false, retryAfterMs: 0, transientError: false }
+        }
+        for (let step = 0; step < 5; step++) {
+          t += 20_000
+          await TopicTimingsQueue.drain()
+        }
+        assert.equal(deferredCount, 4, 'locallyDeferred should retry 4 times without dropping batch')
+        assert.equal(sentFinalOk, true, 'locallyDeferred batch must survive and flush 200 ok once unblocked')
+
+        // Case E (P2-2): Non-challenge business 403 drops ONLY that topic without setting a 120s global block
+        N.resetForTest()
+        TopicTimingsQueue.clearPendingTimings()
+        TopicTimingsQueue.syncOwner(true, 'alice')
+        TopicTimingsQueue.consolidateBatch(105, 5000, new Map([[1, 5000]]))
+        let business403NextSent = false
+        activeDiscourseClient.sendTopicTimingsWithResult = async (topicId) => {
+          if (topicId === 105) {
+            return { ok: false, status: 403, rateLimited: false, challengeRequired: false, retryAfterMs: 0, transientError: false }
+          }
+          business403NextSent = true
+          return { ok: true, status: 200, rateLimited: false, challengeRequired: false, retryAfterMs: 0, transientError: false }
+        }
+        t += 20_000
+        await TopicTimingsQueue.drain()
+        assert.equal(TopicTimingsQueue.getTimingBackoffRemainingMs(t), 0)
+        TopicTimingsQueue.consolidateBatch(106, 5000, new Map([[1, 5000]]))
+        t += 20_000
+        await TopicTimingsQueue.drain()
+        assert.equal(business403NextSent, true, 'Business 403 on topic 105 must not block healthy topic 106 for 120s')
+
+        // Case F (P1-4): executeDiscourseSpecFallback strips lowercase x-lindo-single-attempt regardless of value
+        const { BridgeHttpResponse } = lib
+        const origExecHttp = br.executeHttp.bind(br)
+        const observedFallbackCalls = []
+        try {
+          br.executeHttp = async (url, method, headers, body, isBg, ref, opts) => {
+            observedFallbackCalls.push({ url, method, headers: headers ? Array.from(headers.entries()) : [], ref, opts })
+            return new BridgeHttpResponse(200, '{}')
+          }
+          await activeDiscourseClient.executeDiscourseSpecFallback({
+            method: 'POST',
+            url: 'https://linux.do/topics/timings',
+            headers: {
+              'x-lindo-single-attempt': '1',
+              'x-lindo-referer': 'https://linux.do/t/topic/88',
+              'Accept': '*/*',
+              'discourse-background': 'true',
+            },
+            formEntries: [{ key: 'topic_id', value: '88' }],
+            jsonBody: null,
+            isBackground: true,
+          })
+          await activeDiscourseClient.executeDiscourseSpecFallback({
+            method: 'POST',
+            url: 'https://linux.do/topics/timings',
+            headers: {
+              'x-lindo-single-attempt': '0',
+              'Accept': '*/*',
+            },
+            formEntries: [{ key: 'topic_id', value: '89' }],
+            jsonBody: null,
+            isBackground: true,
+          })
+        } finally {
+          br.executeHttp = origExecHttp
+        }
+        assert.equal(observedFallbackCalls.length, 2)
+        for (const call of observedFallbackCalls) {
+          assert.equal(
+            call.headers.some(([k]) => k.toLowerCase().startsWith('x-lindo-')),
+            false,
+            'No X-LinDo-* header of any case or value may leak onto wire'
+          )
+        }
+        assert.equal(observedFallbackCalls[0].opts?.singleAttempt, true)
+        assert.equal(observedFallbackCalls[0].ref, 'https://linux.do/t/topic/88')
+        assert.equal(observedFallbackCalls[1].opts, undefined)
         TopicTimingsQueue.clearPendingTimings()
       } finally {
         Date.now = origNow
@@ -3768,20 +3866,56 @@ async function verifySessionStabilityAndCoreGovernance() {
           await TopicTimingsQueue.drain()
           assert.equal(TopicTimingsQueue.hasPending(), false, 'HTTP 403 must drop timing batch without hoarding')
 
-          // Permanent drop statuses (400 / 401 / 404 / 410 or unauthenticated) DO drop cleanly
-          t += 60_000
+          // Non-challenge, non-transient business HTTP 403 drops ONLY that topic without blocking healthy topics
+          t += 20_000
           TopicTimingsQueue.consolidateBatch(778, 8000, new Map([[1, 4000]]), 0, 0)
+          let sentAfterBusiness403 = false
+          activeDiscourseClient.sendTopicTimingsWithResult = async () => {
+            sentAfterBusiness403 = true
+            return {
+              ok: false,
+              rateLimited: false,
+              challengeRequired: false,
+              retryAfterMs: 0,
+              transientError: false,
+              status: 404,
+              unauthenticated: false,
+            }
+          }
+          await TopicTimingsQueue.drain()
+          assert.equal(sentAfterBusiness403, true, 'Non-challenge business HTTP 403 must not block subsequent healthy topic')
+          assert.equal(TopicTimingsQueue.hasPending(), false, 'HTTP 404 must drop deleted topic timing batch')
+
+          // locallyDeferred must requeue briefly without dropping or escalating verification blocks
+          t += 20_000
+          TopicTimingsQueue.consolidateBatch(779, 5000, new Map([[1, 5000]]), 0, 0)
+          activeDiscourseClient.sendTopicTimingsWithResult = async () => ({
+            ok: false,
+            rateLimited: false,
+            challengeRequired: false,
+            locallyDeferred: true,
+            retryAfterMs: 5000,
+            transientError: false,
+            status: 0,
+            unauthenticated: false,
+          })
+          await TopicTimingsQueue.drain()
+          assert.equal(TopicTimingsQueue.hasPending(), true, 'locallyDeferred must requeue instead of dropping')
+          assert.equal(TopicTimingsQueue.getTimingBackoffRemainingMs(t), 0, 'locallyDeferred must not trigger 120s challenge backoff')
+
+          // Core-confirmed transient CSRF 422 retries boundedly instead of permanent drop
+          t += 20_000
           activeDiscourseClient.sendTopicTimingsWithResult = async () => ({
             ok: false,
             rateLimited: false,
             challengeRequired: false,
             retryAfterMs: 0,
-            transientError: false,
-            status: 404,
+            transientError: true,
+            status: 422,
             unauthenticated: false,
           })
           await TopicTimingsQueue.drain()
-          assert.equal(TopicTimingsQueue.hasPending(), false, 'HTTP 404 must drop deleted topic timing batch')
+          assert.equal(TopicTimingsQueue.hasPending(), true, 'Core-confirmed transient CSRF 422 must retry boundedly')
         } finally {
           Date.now = origNow
           activeDiscourseClient.sendTopicTimingsWithResult = origSend

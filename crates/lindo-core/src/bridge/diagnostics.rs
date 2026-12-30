@@ -84,6 +84,8 @@ pub struct DiagRuntimeSnapshot {
     pub session_generation: u64,
     pub media_cache_entries: usize,
     pub media_cache_bytes: usize,
+    #[serde(default)]
+    pub timings_sync_diag: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_diag: Option<String>,
     pub ech_state: crate::ech_desktop::EchDesktopSnapshot,
@@ -703,6 +705,11 @@ impl BridgeEngine {
                 det.last_pass_age_secs(now_ms),
             )
         };
+        let timings_sync_diag = {
+            let rt = self.inner.lock().unwrap();
+            let st = rt.screentrack.lock().unwrap();
+            st.health.format_diag_line(now_ms as i64)
+        };
         DiagRuntimeSnapshot {
             startup_log: String::new(),
             os: std::env::consts::OS.to_string(),
@@ -734,6 +741,7 @@ impl BridgeEngine {
             session_generation,
             media_cache_entries,
             media_cache_bytes,
+            timings_sync_diag,
             memory_diag: None,
             ech_state,
             native_diag_ring: snapshot_native_diag_ring(),

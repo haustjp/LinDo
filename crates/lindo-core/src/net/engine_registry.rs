@@ -46,7 +46,12 @@ impl UnifiedNetEngineState {
     }
 
     pub fn reading_sync_status(&self) -> Value {
+        self.reading_sync_status_at(crate::bridge::now_epoch_ms() as i64)
+    }
+
+    pub fn reading_sync_status_at(&self, now_ms: i64) -> Value {
         let st = self.screentrack.lock().unwrap();
+        let diag_line = st.health.format_diag_line(now_ms);
         json!({
             "streak": st.consecutive_timings_hard_challenges,
             "consecutiveChallenges": st.consecutive_timings_hard_challenges,
@@ -59,8 +64,36 @@ impl UnifiedNetEngineState {
             "hasUnresolvedTimingsChallenge": st.has_unresolved_timings_challenge,
             "verifyArmedInFlight": st.reading_sync_verify_armed_in_flight,
             "snoozedUntilMs": st.reading_sync_snoozed_until_ms,
-            "snoozedNetSig": st.reading_sync_snoozed_net_sig
+            "snoozedNetSig": st.reading_sync_snoozed_net_sig,
+            "timingsSyncDiag": diag_line,
+            "timingsHealth": {
+                "ok": st.health.ok_count,
+                "cf403": st.health.cf_403_count,
+                "rl429": st.health.rl_429_count,
+                "netErr": st.health.net_err_count,
+                "backoffSkip": st.health.backoff_skip_count,
+                "otherErr": st.health.other_err_count,
+                "lastOkEpochMs": st.health.last_ok_epoch_ms,
+                "lastErrEpochMs": st.health.last_err_epoch_ms,
+                "lastErrCode": st.health.last_err_code
+            }
         })
+    }
+
+    pub fn record_timings_outcome(&mut self, kind: &str, status: u16, code: &str, now_ms: i64) {
+        let mut st = self.screentrack.lock().unwrap();
+        match kind {
+            "ok" => st.health.record_ok(now_ms),
+            "cf403" => st.health.record_cf_403(now_ms),
+            "rl429" => st.health.record_rate_limit_429(now_ms),
+            "netErr" => st.health.record_net_err(now_ms, code),
+            "backoffSkip" => st.health.record_backoff_skip(),
+            _ => st.health.record_other_err(now_ms, status),
+        }
+    }
+
+    pub fn on_reading_sync_network_changed(&mut self) -> bool {
+        self.screentrack.lock().unwrap().on_network_changed()
     }
 
     pub fn note_timings_hard_challenge(
@@ -599,16 +632,12 @@ pub fn reset_reading_sync_for_session_change(scope_hint: Option<&str>, clear_dis
     {
         if let Some(scope) = registry().scopes.lock().unwrap().get(name).cloned() {
             let st_arc = Arc::clone(&scope.net.lock().unwrap().screentrack);
-            let mut st = st_arc.lock().unwrap();
-            st.reset(clear_dismiss);
-            st.timing_backoff.reset();
+            st_arc.lock().unwrap().reset_for_session_change(clear_dismiss);
         }
         return;
     }
     let st_arc = canonical_screentrack();
-    let mut st = st_arc.lock().unwrap();
-    st.reset(clear_dismiss);
-    st.timing_backoff.reset();
+    st_arc.lock().unwrap().reset_for_session_change(clear_dismiss);
 }
 
 pub(super) fn arg_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
