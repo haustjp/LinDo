@@ -1836,6 +1836,13 @@
         let eng = BridgeEngine::new(PersistedState::default());
         let now = Instant::now();
         eng.note_timing_response(now, true, None);
+        {
+            let rt = eng.inner.lock().unwrap();
+            assert!(
+                rt.background_backoff(now).is_none(),
+                "/topics/timings challenge must stay isolated and never arm global 30s bg_challenge_until"
+            );
+        }
         eng.note_timing_response(now, true, Some(45_000));
         assert!(!eng.verify_coord.lock().unwrap().has_unresolved_write_challenge());
         assert!(!eng.bg_challenge_tracker.lock().unwrap().has_unresolved_write_challenges());
@@ -1844,7 +1851,7 @@
         assert!(eng.verify_coord.lock().unwrap().has_unresolved_write_challenge());
         let rt = eng.inner.lock().unwrap();
         assert!(rt.request_backoff_for(now, None).is_none());
-        assert_eq!(rt.background_backoff(now).unwrap().status, 403);
+        assert_eq!(rt.background_backoff(now).unwrap().rate_limited_ms, Some(45_000));
         assert_eq!(rt.background_backoff(now + Duration::from_secs(30)).unwrap().rate_limited_ms, Some(15_000));
         assert!(rt.background_backoff(now + Duration::from_secs(45)).is_none());
     }
@@ -1854,15 +1861,15 @@
         let eng = BridgeEngine::new(PersistedState::default());
         assert!(!eng.note_timings_hard_challenge());
         assert!(!eng.note_timings_hard_challenge());
-        assert!(!eng.note_timings_hard_challenge());
-        assert!(!eng.note_timings_hard_challenge());
+        assert!(eng.note_timings_hard_challenge(), "3rd confirmed CF 403 surfaces restrained manual verify hint");
+        assert!(!eng.note_timings_hard_challenge(), "4th hit does not duplicate emit while already surfaced");
         assert!(!eng.verify_coord.lock().unwrap().has_unresolved_write_challenge());
         assert!(!eng.bg_challenge_tracker.lock().unwrap().has_unresolved_write_challenges());
         {
             let rt = eng.inner.lock().unwrap();
             assert!(!rt.cf_attention_notified);
             let st = rt.screentrack.lock().unwrap();
-            assert!(!st.reading_sync_verify_needed);
+            assert!(st.reading_sync_verify_needed);
             assert!(st.has_unresolved_timings_challenge);
             assert_eq!(st.consecutive_timings_hard_challenges, 4);
         }
@@ -3244,7 +3251,7 @@
     }
 
     #[test]
-    fn near_expiry_silent_refresh_uses_real_network_and_enforces_cooldown() {
+    fn foreground_transition_never_triggers_proactive_cf_refresh_and_strips_internal_headers() {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -3263,7 +3270,7 @@
         let engine = BridgeEngine::new(PersistedState::default());
         let now_ms = now_epoch_ms();
         engine.sync_host_session_auth(HostSessionAuthSync {
-            scope: Some("near_expiry_test".into()),
+            scope: Some("compliance_fg_test".into()),
             username: Some("alice".into()),
             user_id: Some(1),
             is_logged_in: true,
@@ -3281,43 +3288,44 @@
             inner.last_seeded_token = "tok".to_string();
         }
         let nav_calls: Arc<StdMutex<Vec<Value>>> = Arc::new(StdMutex::new(Vec::new()));
+        let eval_scripts: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
         let nav_ref = Arc::clone(&nav_calls);
+        let eval_ref = Arc::clone(&eval_scripts);
         let hook: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
             Arc::new(move |method, params| match method {
                 "navigate" => {
                     nav_ref.lock().unwrap().push(params.clone());
                     Ok(json!(true))
                 }
-                "status" => Ok(json!({
-                    "url": "https://linux.do/about",
-                    "loading": false,
-                    "mainFrameStatus": 200
-                })),
-                "cookies" => Ok(json!({
-                    "cookies": [
-                        { "name": "_t", "value": "tok", "domain": "linux.do", "hostOnly": true },
-                        { "name": "cf_clearance", "value": "old_cf", "domain": ".linux.do", "hostOnly": false }
-                    ]
-                })),
-                "evaluate" => Ok(json!({ "state": "ready", "csrf": "csrf_ok", "guest": false })),
+                "evaluate" => {
+                    if let Some(script) = params.get("script").and_then(Value::as_str) {
+                        eval_ref.lock().unwrap().push(script.to_string());
+                    }
+                    Ok(json!({ "status": 200, "body": "{}", "contentType": "application/json" }))
+                }
                 _ => Ok(json!(true)),
             });
         rt.block_on(TEST_NATIVE_CALL_HOOK.scope(hook, async {
-            engine.maybe_silent_near_expiry_refresh_on_foreground(&host, now_ms).await;
-            // Immediate second foreground focus while ticket age is still >= 10.5h MUST be throttled!
-            engine.maybe_silent_near_expiry_refresh_on_foreground(&host, now_ms + 5_000).await;
+            engine.handle_foreground_transition(&host, true, now_ms).await;
+            let mut hdrs = HashMap::new();
+            hdrs.insert("X-LinDo-Single-Attempt".to_string(), "1".to_string());
+            hdrs.insert("X-LinDo-Custom-Internal".to_string(), "secret".to_string());
+            hdrs.insert("X-LinDo-Referer".to_string(), "https://linux.do/t/topic/42".to_string());
+            let _ = engine
+                .request(&host, "https://linux.do/emojis.json", "GET", None, Some(hdrs))
+                .await;
         }));
-        let calls = nav_calls.lock().unwrap();
-        assert_eq!(calls.len(), 1, "near-expiry refresh must coalesce via 15m cooldown across repeated foreground switches");
-        assert_eq!(calls[0]["url"], "https://linux.do/about");
-        assert_eq!(
-            calls[0]["backgroundBootstrap"], true,
-            "near-expiry silent refresh must keep backgroundBootstrap=true for Windows WebView2 SPA blocking"
+        assert!(
+            nav_calls.lock().unwrap().is_empty(),
+            "foreground transition must never trigger proactive background cf_clearance /about refreshes"
         );
-        assert_eq!(
-            calls[0]["allowSyntheticBootstrap"], false,
-            "near-expiry silent refresh must disable synthetic bootstrap to reach real Cloudflare /about"
-        );
+        let scripts = eval_scripts.lock().unwrap();
+        let req_script = scripts
+            .iter()
+            .find(|s| s.contains("https://linux.do/emojis.json"))
+            .expect("expected request eval script");
+        assert!(!req_script.contains("X-LinDo-Single-Attempt"));
+        assert!(!req_script.contains("X-LinDo-Custom-Internal"));
     }
 
     #[test]
@@ -3393,8 +3401,8 @@
                 st.note_timings_hard_challenge(Some("cf_stale"), "sig_a", 10_000);
             }
             assert!(
-                !st.reading_sync_verify_needed,
-                "retired reading-sync nagging state must never become true"
+                st.reading_sync_verify_needed,
+                "3 consecutive confirmed CF 403 hits should arm the restrained manual verify hint"
             );
             st.arm_force_verify();
         }
@@ -4248,13 +4256,14 @@
             "Bridge JS must never contain hidden Turnstile preclearance or silent challenge aliases"
         );
 
-        // 2. Hard timings challenges never surface nagging pill or arm silent background bypasses
+        // 2. Confirmed CF 403 timings challenges surface the restrained manual verify hint ONLY on 3rd hit
+        //    (never on 1st/2nd, never triggering any silent background bypass)
         let engine = BridgeEngine::new(PersistedState::default());
         assert!(!engine.note_timings_hard_challenge());
         assert!(!engine.note_timings_hard_challenge());
-        assert!(!engine.note_timings_hard_challenge());
+        assert!(engine.note_timings_hard_challenge());
         let st = engine.inner.lock().unwrap();
-        assert!(!st.screentrack.lock().unwrap().reading_sync_verify_needed);
+        assert!(st.screentrack.lock().unwrap().reading_sync_verify_needed);
     }
 
     #[test]
@@ -5611,4 +5620,395 @@
         assert!(redacted.contains("_rt=<REDACTED>"));
         assert!(!redacted.contains("secret_val"));
         assert!(!redacted.contains("secret_rt"));
+    }
+
+    #[test]
+    fn bdd_official_web_7_category_outbound_wire_whitelist_and_header_hygiene() {
+        use std::collections::BTreeSet;
+
+        struct NoopWireHost;
+        impl crate::host::CoreHostBackend for NoopWireHost {
+            fn emit_json(&self, _event: &str, _payload: Value) {}
+            fn open_external_url(&self, _url: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn bridge_engine(&self) -> Option<Arc<BridgeEngine>> {
+                None
+            }
+        }
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let host = CoreHostHandle::from_arc(Arc::new(NoopWireHost));
+        let engine = BridgeEngine::new(PersistedState::default());
+        engine.sync_host_session_auth(HostSessionAuthSync {
+            scope: Some("wire_whitelist_test".into()),
+            username: Some("alice".into()),
+            user_id: Some(42),
+            is_logged_in: true,
+            session_generation: Some(1),
+            raw_cookies: Some("_t=tok_wire_1; cf_clearance=cf_wire_1".into()),
+            user_api_key: None,
+            user_api_client_id: None,
+            cf_clearance_updated_at_ms: Some(now_epoch_ms()),
+            defer_browser_t_sweep: false,
+        });
+        {
+            let mut inner = engine.inner.lock().unwrap();
+            inner.initialized = true;
+            inner.origin_ready = true;
+            inner.last_seeded_token = "tok_wire_1".to_string();
+        }
+
+        let eval_scripts: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
+        let eval_ref = Arc::clone(&eval_scripts);
+        let hook: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
+            Arc::new(move |method, params| match method {
+                "evaluate" => {
+                    if let Some(script) = params.get("script").and_then(Value::as_str) {
+                        eval_ref.lock().unwrap().push(script.to_string());
+                    }
+                    Ok(json!({ "status": 200, "body": "{}", "contentType": "application/json" }))
+                }
+                _ => Ok(json!(true)),
+            });
+
+        let extract_cfg = |scripts: &[String], url_needle: &str| -> Value {
+            let script = scripts
+                .iter()
+                .rev()
+                .find(|s| s.contains(url_needle))
+                .unwrap_or_else(|| panic!("missing eval script for {url_needle}"));
+            let cfg_line = script
+                .lines()
+                .find(|line| line.trim_start().starts_with("const c = "))
+                .expect("expected `const c = ...;` config payload in JS transport script");
+            let json_part = cfg_line
+                .trim_start()
+                .trim_start_matches("const c = ")
+                .trim_end_matches(';');
+            serde_json::from_str::<Value>(json_part).expect("valid config JSON")
+        };
+
+        // Strict Official Linux.do Web outbound header whitelist (ZERO X-LinDo-* allowed!)
+        let wire_whitelist: BTreeSet<&str> = [
+            "accept",
+            "cache-control",
+            "content-type",
+            "discourse-background",
+            "discourse-logged-in",
+            "discourse-present",
+            "discourse-track-view",
+            "discourse-track-view-topic-id",
+            "x-requested-with",
+            "x-silence-logger",
+        ]
+        .into_iter()
+        .collect();
+
+        let assert_strict_wire_headers = |cfg: &Value, label: &str| {
+            let hdrs = cfg["headers"].as_object().expect("headers object");
+            let mut seen_lower = BTreeSet::new();
+            for (k, v) in hdrs {
+                let lower = k.to_ascii_lowercase();
+                assert!(
+                    seen_lower.insert(lower.clone()),
+                    "[{label}] duplicate case-variant wire header `{k}` in {hdrs:?}"
+                );
+                assert!(
+                    !lower.starts_with("x-lindo-"),
+                    "[{label}] internal header `{k}` leaked to wire!"
+                );
+                assert!(
+                    wire_whitelist.contains(lower.as_str()),
+                    "[{label}] unexpected non-official wire header `{k}: {v}`"
+                );
+            }
+        };
+
+        rt.block_on(TEST_NATIVE_CALL_HOOK.scope(hook, async {
+            // 1. Foreground Feed (`GET /latest.json`) with injected internal hints & lowercase `accept`
+            let mut fg_hdrs = HashMap::new();
+            fg_hdrs.insert("X-LinDo-Single-Attempt".to_string(), "1".to_string());
+            fg_hdrs.insert("X-LinDo-Force-Retry".to_string(), "1".to_string());
+            fg_hdrs.insert("X-LinDo-Arbitrary".to_string(), "never".to_string());
+            fg_hdrs.insert("accept".to_string(), "application/json, text/javascript, */*; q=0.01".to_string());
+            let _ = engine
+                .request(&host, "https://linux.do/latest.json", "GET", None, Some(fg_hdrs))
+                .await;
+
+            // 2. Background Feed with a buggy caller trying to inject `Discourse-Present: true`
+            let mut bg_hdrs = HashMap::new();
+            bg_hdrs.insert("Discourse-Background".to_string(), "true".to_string());
+            bg_hdrs.insert("Discourse-Present".to_string(), "true".to_string());
+            let _ = engine
+                .request(&host, "https://linux.do/top.json", "GET", None, Some(bg_hdrs))
+                .await;
+
+            // 3. Topic Visit (`GET /t/3453576.json?track_visit=true`)
+            let mut visit_hdrs = HashMap::new();
+            visit_hdrs.insert("Discourse-Track-View".to_string(), "1".to_string());
+            visit_hdrs.insert("Discourse-Track-View-Topic-Id".to_string(), "3453576".to_string());
+            let _ = engine
+                .request(&host, "https://linux.do/t/3453576.json?track_visit=true", "GET", None, Some(visit_hdrs))
+                .await;
+
+            // 4a. Active `POST /topics/timings` (official Linux.do Web capture parity)
+            let mut timings_active_hdrs = HashMap::new();
+            timings_active_hdrs.insert("Accept".to_string(), "*/*".to_string());
+            timings_active_hdrs.insert("Discourse-Background".to_string(), "true".to_string());
+            timings_active_hdrs.insert("Discourse-Present".to_string(), "true".to_string());
+            timings_active_hdrs.insert("Discourse-Logged-In".to_string(), "true".to_string());
+            timings_active_hdrs.insert("X-SILENCE-LOGGER".to_string(), "true".to_string());
+            timings_active_hdrs.insert("X-LinDo-Referer".to_string(), "https://linux.do/t/topic/3453576".to_string());
+            let mut timings_form = HashMap::new();
+            timings_form.insert("topic_id".to_string(), "3453576".to_string());
+            timings_form.insert("topic_time".to_string(), "1100".to_string());
+            timings_form.insert("timings[1]".to_string(), "1100".to_string());
+            let _ = engine
+                .request(&host, "https://linux.do/topics/timings", "POST", Some(timings_form), Some(timings_active_hdrs))
+                .await;
+
+            // 4b. Idle `POST /topics/timings` (Discourse-Present MUST remain absent)
+            let mut timings_idle_hdrs = HashMap::new();
+            timings_idle_hdrs.insert("Accept".to_string(), "*/*".to_string());
+            timings_idle_hdrs.insert("Discourse-Background".to_string(), "true".to_string());
+            timings_idle_hdrs.insert("Discourse-Logged-In".to_string(), "true".to_string());
+            timings_idle_hdrs.insert("X-SILENCE-LOGGER".to_string(), "true".to_string());
+            timings_idle_hdrs.insert("X-LinDo-Referer".to_string(), "https://linux.do/t/topic/3453577".to_string());
+            let mut timings_idle_form = HashMap::new();
+            timings_idle_form.insert("topic_id".to_string(), "3453577".to_string());
+            timings_idle_form.insert("topic_time".to_string(), "2000".to_string());
+            timings_idle_form.insert("timings[2]".to_string(), "2000".to_string());
+            let _ = engine
+                .request(&host, "https://linux.do/topics/timings", "POST", Some(timings_idle_form), Some(timings_idle_hdrs))
+                .await;
+
+            // 5. Foreground write (`POST /posts.json`)
+            let mut post_form = HashMap::new();
+            post_form.insert("topic_id".to_string(), "3453576".to_string());
+            post_form.insert("raw".to_string(), "hello".to_string());
+            let _ = engine
+                .request(&host, "https://linux.do/posts.json", "POST", Some(post_form), None)
+                .await;
+        }));
+
+        let scripts = eval_scripts.lock().unwrap();
+
+        let fg_cfg = extract_cfg(&scripts, "https://linux.do/latest.json");
+        assert_strict_wire_headers(&fg_cfg, "fg_feed");
+        assert_eq!(fg_cfg["headers"]["Discourse-Present"], "true");
+        assert_eq!(fg_cfg["headers"]["Discourse-Logged-In"], "true");
+        assert!(fg_cfg["headers"].get("Discourse-Background").is_none());
+
+        let bg_cfg = extract_cfg(&scripts, "https://linux.do/top.json");
+        assert_strict_wire_headers(&bg_cfg, "bg_feed");
+        assert_eq!(bg_cfg["headers"]["Discourse-Background"], "true");
+        assert!(
+            bg_cfg["headers"].get("Discourse-Present").is_none(),
+            "Outbound wire sanitizer must strip Discourse-Present from non-timings background requests"
+        );
+
+        let visit_cfg = extract_cfg(&scripts, "https://linux.do/t/3453576.json?track_visit=true");
+        assert_strict_wire_headers(&visit_cfg, "topic_visit");
+        assert_eq!(visit_cfg["headers"]["Discourse-Track-View"], "1");
+        assert_eq!(visit_cfg["headers"]["Discourse-Track-View-Topic-Id"], "3453576");
+        assert_eq!(visit_cfg["headers"]["Discourse-Present"], "true");
+
+        let timings_cfgs: Vec<Value> = scripts
+            .iter()
+            .filter(|s| s.contains("https://linux.do/topics/timings"))
+            .map(|s| {
+                let line = s.lines().find(|l| l.trim_start().starts_with("const c = ")).unwrap();
+                serde_json::from_str::<Value>(
+                    line.trim_start().trim_start_matches("const c = ").trim_end_matches(';'),
+                )
+                .unwrap()
+            })
+            .collect();
+        assert_eq!(timings_cfgs.len(), 2);
+
+        let active_timings = &timings_cfgs[0];
+        assert_strict_wire_headers(active_timings, "timings_active");
+        assert_eq!(active_timings["referrer"], "https://linux.do/t/topic/3453576");
+        assert_eq!(active_timings["headers"]["Accept"], "*/*");
+        assert_eq!(active_timings["headers"]["X-Requested-With"], "XMLHttpRequest");
+        assert_eq!(active_timings["headers"]["Discourse-Background"], "true");
+        assert_eq!(active_timings["headers"]["X-SILENCE-LOGGER"], "true");
+        assert_eq!(active_timings["headers"]["Discourse-Logged-In"], "true");
+        assert_eq!(active_timings["headers"]["Discourse-Present"], "true");
+
+        let idle_timings = &timings_cfgs[1];
+        assert_strict_wire_headers(idle_timings, "timings_idle");
+        assert_eq!(idle_timings["referrer"], "https://linux.do/t/topic/3453577");
+        assert_eq!(idle_timings["headers"]["Accept"], "*/*");
+        assert_eq!(idle_timings["headers"]["Discourse-Background"], "true");
+        assert_eq!(idle_timings["headers"]["X-SILENCE-LOGGER"], "true");
+        assert!(
+            idle_timings["headers"].get("Discourse-Present").is_none(),
+            "Idle POST /topics/timings must never send Discourse-Present on the wire"
+        );
+
+        let write_cfg = extract_cfg(&scripts, "https://linux.do/posts.json");
+        assert_strict_wire_headers(&write_cfg, "fg_write");
+        assert_eq!(write_cfg["headers"]["Discourse-Present"], "true");
+        assert!(write_cfg["headers"].get("Discourse-Background").is_none());
+    }
+
+    #[test]
+    fn bdd_timings_cf_403_arms_core_backoff_firewall_excludes_business_403_and_reports_timings_sync_diag() {
+        struct RecordingTimingsHost {
+            events: Arc<StdMutex<Vec<(String, Value)>>>,
+        }
+        impl crate::host::CoreHostBackend for RecordingTimingsHost {
+            fn emit_json(&self, event: &str, payload: Value) {
+                self.events.lock().unwrap().push((event.to_string(), payload));
+            }
+            fn open_external_url(&self, _url: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn bridge_engine(&self) -> Option<Arc<BridgeEngine>> {
+                None
+            }
+        }
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let events: Arc<StdMutex<Vec<(String, Value)>>> = Arc::new(StdMutex::new(Vec::new()));
+        let host = CoreHostHandle::from_arc(Arc::new(RecordingTimingsHost {
+            events: Arc::clone(&events),
+        }));
+        let engine = BridgeEngine::new(PersistedState::default());
+        engine.sync_host_session_auth(HostSessionAuthSync {
+            scope: Some("timings_firewall_test".into()),
+            username: Some("alice".into()),
+            user_id: Some(9),
+            is_logged_in: true,
+            session_generation: Some(1),
+            raw_cookies: Some("_t=tok_tf; cf_clearance=cf_tf_1".into()),
+            user_api_key: None,
+            user_api_client_id: None,
+            cf_clearance_updated_at_ms: Some(now_epoch_ms()),
+            defer_browser_t_sweep: false,
+        });
+        {
+            let mut inner = engine.inner.lock().unwrap();
+            inner.initialized = true;
+            inner.origin_ready = true;
+            inner.last_seeded_token = "tok_tf".to_string();
+        }
+
+        let wire_hits = Arc::new(AtomicUsize::new(0));
+        let wire_hits_hook = Arc::clone(&wire_hits);
+        let scripted_replies: Arc<StdMutex<std::collections::VecDeque<Value>>> =
+            Arc::new(StdMutex::new(std::collections::VecDeque::from(vec![
+                // 1. Business 403 `not_logged_in` (non-CF): MUST NOT count as cf403 or arm backoff
+                json!({ "status": 403, "body": "{\"errors\":[\"not_logged_in\"],\"error_type\":\"not_logged_in\"}", "contentType": "application/json" }),
+                // 2. Network timeout (HTTP 0 / netErr): records `netErr`
+                json!({ "netErr": "AbortError", "timedOut": true, "phase": "fetch" }),
+                // 3. Confirmed CF 403 #1 -> arms 120s Core backoff firewall; immediate retry MUST be blocked locally (`backoffSkip`)
+                json!({ "status": 403, "body": "<!DOCTYPE html><title>Just a moment...</title>", "challenge": "challenge", "contentType": "text/html" }),
+                // 4. After backoff reset, confirmed CF 403 #2
+                json!({ "status": 403, "body": "<!DOCTYPE html><title>Just a moment...</title>", "challenge": "challenge", "contentType": "text/html" }),
+                // 5. After backoff reset, confirmed CF 403 #3 -> emits `lindo://reading-sync-verify-needed: true`
+                json!({ "status": 403, "body": "<!DOCTYPE html><title>Just a moment...</title>", "challenge": "challenge", "contentType": "text/html" }),
+                // 6. After verify / healthy 200 -> clears pill (`false`), resets backoff, increments `ok`
+                json!({ "status": 200, "body": "{}", "contentType": "application/json" }),
+            ])));
+        let replies_hook = Arc::clone(&scripted_replies);
+        let hook: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
+            Arc::new(move |method, _| match method {
+                "evaluate" => {
+                    wire_hits_hook.fetch_add(1, Ordering::SeqCst);
+                    Ok(replies_hook
+                        .lock()
+                        .unwrap()
+                        .pop_front()
+                        .unwrap_or_else(|| json!({ "status": 200, "body": "{}" })))
+                }
+                _ => Ok(json!(true)),
+            });
+
+        let mut form = HashMap::new();
+        form.insert("topic_id".to_string(), "100".to_string());
+        form.insert("topic_time".to_string(), "1500".to_string());
+        form.insert("timings[1]".to_string(), "1500".to_string());
+
+        rt.block_on(TEST_NATIVE_CALL_HOOK.scope(hook, async {
+            // 1. Business 403 `not_logged_in`: neither cf403 nor timing backoff
+            let r1 = engine
+                .request(&host, "https://linux.do/topics/timings", "POST", Some(form.clone()), None)
+                .await
+                .unwrap();
+            assert_eq!(r1.status, 403);
+            assert!(!r1.is_challenge);
+            assert_eq!(engine.reading_sync_status_json()["consecutiveChallenges"], 0);
+
+            // 2. Timeout / netErr
+            let r2 = engine
+                .request(&host, "https://linux.do/topics/timings", "POST", Some(form.clone()), None)
+                .await;
+            assert!(r2.is_err());
+            assert_eq!(engine.reading_sync_status_json()["consecutiveChallenges"], 0);
+
+            // 3. Confirmed CF 403 #1 -> arms Core backoff firewall
+            let r3 = engine
+                .request(&host, "https://linux.do/topics/timings", "POST", Some(form.clone()), None)
+                .await
+                .unwrap();
+            assert!(r3.is_challenge);
+            let hits_before_skip = wire_hits.load(Ordering::SeqCst);
+
+            // Immediate retry during 120s backoff MUST be intercepted locally (`backoffSkip=1`, 0 extra wire hits!)
+            let r3_skip = engine
+                .request(&host, "https://linux.do/topics/timings", "POST", Some(form.clone()), None)
+                .await
+                .unwrap();
+            assert_eq!(r3_skip.diag.as_ref().map(|d| d.local_cooldown), Some(true));
+            assert_eq!(wire_hits.load(Ordering::SeqCst), hits_before_skip);
+
+            // 4 & 5. Simulate cooldown expiry twice -> 2nd & 3rd confirmed CF 403 trigger pill on 3rd hit
+            engine.reset_reading_timings_backoff();
+            let _ = engine
+                .request(&host, "https://linux.do/topics/timings", "POST", Some(form.clone()), None)
+                .await
+                .unwrap();
+            assert_eq!(engine.reading_sync_status_json()["verifyNeeded"], false);
+
+            engine.reset_reading_timings_backoff();
+            let _ = engine
+                .request(&host, "https://linux.do/topics/timings", "POST", Some(form.clone()), None)
+                .await
+                .unwrap();
+            assert_eq!(engine.reading_sync_status_json()["verifyNeeded"], true);
+
+            // 6. Healthy 200 clears pill & increments `ok`
+            engine.reset_reading_timings_backoff();
+            let r6 = engine
+                .request(&host, "https://linux.do/topics/timings", "POST", Some(form.clone()), None)
+                .await
+                .unwrap();
+            assert_eq!(r6.status, 200);
+            assert_eq!(engine.reading_sync_status_json()["verifyNeeded"], false);
+        }));
+
+        let emitted_reading_sync: Vec<bool> = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(ev, _)| ev == "lindo://reading-sync-verify-needed")
+            .filter_map(|(_, v)| v.as_bool())
+            .collect();
+        assert_eq!(emitted_reading_sync, vec![true, false]);
+
+        let snap = engine.diag_runtime_snapshot();
+        assert!(snap.timings_sync_diag.contains("ok=1"), "diag={}", snap.timings_sync_diag);
+        assert!(snap.timings_sync_diag.contains("cf403=3"), "diag={}", snap.timings_sync_diag);
+        assert!(snap.timings_sync_diag.contains("netErr=1"), "diag={}", snap.timings_sync_diag);
+        assert!(snap.timings_sync_diag.contains("backoffSkip=1"), "diag={}", snap.timings_sync_diag);
+        assert!(snap.timings_sync_diag.contains("otherErr=1"), "diag={}", snap.timings_sync_diag);
     }

@@ -1353,7 +1353,7 @@ export async function updateUserProfileInfo(
   }
 }
 
-/* ==================== 6b. Connect 保级与成长原生解析引擎 (1:1 对齐 ConnectStatsParser) ==================== */
+/* ==================== 6b. Connect 活跃度原生解析引擎 (1:1 对齐 ConnectStatsParser) ==================== */
 
 
 export async function fetchReadHistoryTopics(

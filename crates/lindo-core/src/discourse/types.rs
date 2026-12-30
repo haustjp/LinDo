@@ -711,4 +711,10 @@ pub struct TopicTimingsOutcome {
     pub transient_error: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_after_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cf_ray: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cf_mitigated: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
 }

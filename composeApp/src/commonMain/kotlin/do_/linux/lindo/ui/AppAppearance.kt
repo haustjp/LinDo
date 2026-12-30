@@ -79,7 +79,7 @@ object PlatformSessionRecovery {
     var openEmbeddedVerifyModal: (((VerificationDialogResult) -> Unit) -> (() -> Unit))? = null
     /** Explicit non-root forum page requested by a user's manual `[去验证]` tap (e.g. `https://linux.do/t/3065931`). */
     @Volatile var preferredVerifyPageUrl: String? = null
-    /** 平台静默过盾成功：UI 自动重试当前因站点验证失败的视图。 */
+    /** 平台站点验证通过：UI 自动重试当前因站点验证失败的视图。 */
     var onSilentVerifyPassed: (() -> Unit)? = null
     /** Rust `BridgeEngine` `lindo://verified` 带负载回调（支持区分 `autoReplaying` / `refreshBlocked` 防止过盾后双倍刷新突发）。 */
     var onBridgeVerified: ((autoReplaying: Boolean, refreshBlocked: Boolean) -> Unit)? = null

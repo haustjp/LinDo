@@ -10,10 +10,10 @@ fn bdd_screentrack_isolates_timings_challenges_retires_nagging_pill_and_enforces
         &json!({ "scope": scope, "nowMs": 1_000 }),
     );
 
-    // Given: `POST /topics/timings` hits 3 consecutive hard challenges on `wifi_home`
-    // Product invariant: user-facing "阅读计数受阻" nagging state (`readingSyncVerifyNeeded` / `triggered`)
-    // MUST NEVER become `true`, while `hasUnresolvedTimingsChallenge` tracks queued timings isolation cleanly.
-    for _ in 0..3 {
+    // Given: `POST /topics/timings` hits 3 consecutive confirmed remote CF 403 challenges on `wifi_home`
+    // 1st and 2nd stay quiet; 3rd surfaces the restrained user-initiated manual verify hint (`triggered=true`)
+    // without touching foreground verify attention or global background rate-limit gates.
+    for i in 0..3 {
         let res = dispatch_sync_command(
             "ug_net_note_reading_sync_challenge",
             &json!({
@@ -24,7 +24,7 @@ fn bdd_screentrack_isolates_timings_challenges_retires_nagging_pill_and_enforces
             }),
         )
         .unwrap();
-        assert_eq!(res["triggered"], false);
+        assert_eq!(res["triggered"], i == 2);
     }
 
     let net_status = dispatch_sync_command(
@@ -32,12 +32,12 @@ fn bdd_screentrack_isolates_timings_challenges_retires_nagging_pill_and_enforces
         &json!({ "scope": scope, "nowMs": 1_000 }),
     )
     .unwrap();
-    assert_eq!(net_status["readingSyncVerifyNeeded"], false);
+    assert_eq!(net_status["readingSyncVerifyNeeded"], true);
     assert_eq!(net_status["hasUnresolvedTimingsChallenge"], true);
     assert_eq!(net_status["verifyAttentionNeeded"], false);
     assert_eq!(net_status["shouldBlockBackgroundForRateLimit"], false);
 
-    // Dismiss & unresolved-verify 15m/30m route-scoped snooze state remains ABI-compatible and suppresses silent refresh
+    // Dismissing on `wifi_home` clears the pill and arms a 30m route-scoped snooze
     dispatch_sync_command(
         "ug_net_dismiss_reading_sync_hint",
         &json!({
@@ -89,6 +89,45 @@ fn bdd_screentrack_isolates_timings_challenges_retires_nagging_pill_and_enforces
         .unwrap();
         assert_eq!(res["triggered"], false);
     }
+
+    // Network change resets both snooze AND active timing backoff while preserving health counters
+    dispatch_sync_command(
+        "ug_net_record_timings_outcome",
+        &json!({ "scope": scope, "kind": "ok", "status": 200, "nowMs": 110_000 }),
+    );
+    dispatch_sync_command(
+        "ug_net_record_timings_outcome",
+        &json!({ "scope": scope, "kind": "netErr", "status": 0, "code": "timeout", "nowMs": 112_000 }),
+    );
+    dispatch_sync_command(
+        "ug_net_record_timings_outcome",
+        &json!({ "scope": scope, "kind": "backoffSkip", "nowMs": 113_000 }),
+    );
+    dispatch_sync_command(
+        "ug_net_defer_reading_timings",
+        &json!({ "scope": scope, "sessionGen": 42, "nowMs": 115_000 }),
+    );
+    dispatch_sync_command(
+        "ug_net_reset_on_network_change",
+        &json!({ "scope": scope, "nowMs": 120_000 }),
+    );
+    assert_eq!(
+        dispatch_sync_command(
+            "ug_net_reading_timings_remaining_ms",
+            &json!({ "scope": scope, "sessionGen": 42, "nowMs": 121_000 })
+        ),
+        Some(json!(0)),
+        "NetworkChanged must clear stale timing backoff for the new route"
+    );
+    let post_net_status = dispatch_sync_command(
+        "ug_net_reading_sync_status",
+        &json!({ "scope": scope, "nowMs": 125_000 }),
+    )
+    .unwrap();
+    let diag = post_net_status["timingsSyncDiag"].as_str().unwrap_or("");
+    assert!(diag.contains("ok=1"), "diag={diag}");
+    assert!(diag.contains("netErr=1"), "diag={diag}");
+    assert!(diag.contains("backoffSkip=1"), "diag={diag}");
 
     // Timing backoff & queue retry streak delays stay deterministic
     assert_eq!(verification_block_delay_ms_for_streak(1), 90_000);
@@ -170,14 +209,15 @@ fn bdd_screentrack_snooze_suppresses_silent_refresh_and_invalidates_on_network_s
     use lindo_core::domains::screentrack::ScreenTrackStateMachine;
 
     let mut sm = ScreenTrackStateMachine::default();
-    // Given: 3 hard challenges with no cf_clearance never light `reading_sync_verify_needed`
+    // Given: 3 confirmed remote CF 403 challenges surface the manual verify hint on the 3rd hit
     assert!(!sm.note_timings_hard_challenge(None, "wifi_a", 1_000));
     assert!(!sm.note_timings_hard_challenge(None, "wifi_a", 2_000));
-    assert!(!sm.note_timings_hard_challenge(None, "wifi_a", 3_000));
-    assert!(!sm.reading_sync_verify_needed);
+    assert!(sm.note_timings_hard_challenge(None, "wifi_a", 3_000));
+    assert!(sm.reading_sync_verify_needed);
 
     // When: user dismisses hint on `wifi_a`
     sm.dismiss_verify_hint(None, "wifi_a", 4_000);
+    assert!(!sm.reading_sync_verify_needed);
     assert_eq!(sm.reading_sync_snoozed_net_sig, "wifi_a");
     assert!(sm.reading_sync_snoozed_until_ms > 4_000);
 
@@ -186,10 +226,19 @@ fn bdd_screentrack_snooze_suppresses_silent_refresh_and_invalidates_on_network_s
     sm.on_verification_finished_without_pass("wifi_b", 20_000);
     assert_eq!(sm.reading_sync_snoozed_net_sig, "wifi_b");
     assert!(sm.unresolved_verify_snooze_active);
-    // Switching to `cell_5g` clears the route-scoped snooze cleanly without surfacing a verify prompt
+    // Switching to `cell_5g` clears the route-scoped snooze and restarts streak at 1 (no immediate pill on 1st hit)
     assert!(!sm.note_timings_hard_challenge(Some("cf_new_on_same_net"), "cell_5g", 33_000));
     assert!(!sm.reading_sync_verify_needed);
     assert!(!sm.unresolved_verify_snooze_active);
+    // 2nd & 3rd confirmed CF 403 on `cell_5g` surface the manual verify hint again
+    assert!(!sm.note_timings_hard_challenge(Some("cf_new_on_same_net"), "cell_5g", 34_000));
+    assert!(sm.note_timings_hard_challenge(Some("cf_new_on_same_net"), "cell_5g", 35_000));
+    assert!(sm.reading_sync_verify_needed);
+    // Network switch cleanly dismisses stale pill & resets timing backoff while preserving health stats
+    sm.health.record_ok(36_000);
+    assert!(sm.on_network_changed());
+    assert!(!sm.reading_sync_verify_needed);
+    assert_eq!(sm.health.ok_count, 1);
 
     // FFI exposure for canonical streak delay & isolated timing backoff handle lifecycle
     assert_eq!(

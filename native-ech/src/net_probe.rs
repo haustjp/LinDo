@@ -277,7 +277,7 @@ async fn fetch_trace_over_stream(
     }
     let ech_accepted = tls.ssl().ech_accepted();
     let req = format!(
-        "GET /cdn-cgi/trace HTTP/1.1\r\nHost: {host}\r\nUser-Agent: LindoNetProbe/1.0\r\nAccept: text/plain\r\nConnection: close\r\n\r\n"
+        "GET /cdn-cgi/trace HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Mozilla/5.0\r\nAccept: text/plain\r\nConnection: close\r\n\r\n"
     );
     if let Err(e) = timeout(PROBE_IO_TIMEOUT, async {
         tls.write_all(req.as_bytes()).await?;

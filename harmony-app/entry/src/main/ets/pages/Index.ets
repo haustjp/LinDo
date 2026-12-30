@@ -160,6 +160,7 @@ import { PinnedTopicsSheet } from '../ui/PinnedTopicsDrawer';
 import { QrLoginSheet, QrOverlayMode } from '../ui/QrLoginSheet';
 import {
   LinDoBottomToastPill,
+  ReadingSyncVerifyFloatingPill,
   SessionExpiredBannerPill,
   VerifyAttentionFloatingPill
 } from '../ui/SessionNoticeOverlays';
@@ -206,6 +207,7 @@ struct Index {
   // 外观与交互偏好
   @State private appearanceMode: AppearanceMode = 'system';
   @State private verifyAttentionNeeded: boolean = false;
+  @State private readingSyncVerifyNeeded: boolean = false;
   @State private sessionExpiredBannerUser: string = '';
   @State private qrDeepLinkMasked: boolean = false;
   @State private themeKey: BrandThemeKey = 'WARM_ORANGE';
@@ -541,8 +543,8 @@ struct Index {
         NetworkPolicyEngine.setVerifyAttentionNeeded(needed);
         this.verifyAttentionNeeded = needed;
       },
-      onReadingSyncVerifyChanged: (_needed: boolean) => {
-        // Retired non-blocking UI hint.
+      onReadingSyncVerifyChanged: (needed: boolean) => {
+        this.readingSyncVerifyNeeded = needed;
       },
       onMessageBusRecovered: () => {
         HarmonyMessageBusClient.shared().onVerifiedOrRecovered();
@@ -4934,6 +4936,7 @@ struct Index {
       this.lastCoreVerifyHandledAtMs = now;
     }
     this.verifyAttentionNeeded = false;
+    this.readingSyncVerifyNeeded = false;
     NetworkPolicyEngine.setVerifyAttentionNeeded(false);
     // Major 1: Synchronously clear verifying & background challenge cooldown BEFORE
     // `bumpMediaRecoveryEpoch()` so `PostRichContent.canResumePostImage()` is already true.
@@ -5056,12 +5059,14 @@ struct Index {
             QrAndOAuthFlowCoordinator.clearPendingBrowserOAuth();
             this.pendingBrowserOAuthUriAfterVerify = '';
             this.pendingQrRawAfterVerify = '';
+            this.readingSyncVerifyNeeded = NetworkPolicyEngine.isReadingSyncVerifyNeeded();
           }
         } catch (_err) {
           releaseFlow();
           QrAndOAuthFlowCoordinator.clearPendingBrowserOAuth();
           this.pendingBrowserOAuthUriAfterVerify = '';
           this.pendingQrRawAfterVerify = '';
+          this.readingSyncVerifyNeeded = NetworkPolicyEngine.isReadingSyncVerifyNeeded();
         } finally {
           releaseFlow();
         }
@@ -8425,7 +8430,7 @@ struct Index {
         .transition(this.opacityFadeTransition())
       }
 
-      // 常驻非侵入「需安全确认」悬浮胶囊（已按产品决策移除「阅读计数受阻」打扰胶囊）
+      // 常驻非侵入「需安全确认」悬浮胶囊 / 连续 3 次 CF 403 阅读同步手动验证胶囊
       if (this.verifyAttentionNeeded &&
         !this.showWelcome && !this.bridgeModalVisible && this.webModalMode === 'none') {
         Stack({
@@ -8459,6 +8464,40 @@ struct Index {
               if (this.isWideSplitLayout() || !this.mobileShowingDetail) {
                 this.loadFeed(true, true);
               }
+            }
+          })
+        }
+        .width('100%')
+        .height('100%')
+        .hitTestBehavior(HitTestMode.Transparent)
+        .zIndex(950)
+      } else if (this.readingSyncVerifyNeeded && this.currentUser !== null &&
+        !this.showWelcome && !this.bridgeModalVisible && this.webModalMode === 'none') {
+        Stack({
+          alignContent: (this.isWideSplitLayout() || this.mobileShowingDetail)
+            ? Alignment.BottomStart
+            : Alignment.BottomEnd
+        }) {
+          ReadingSyncVerifyFloatingPill({
+            palette: this.palette,
+            alignStart: this.isWideSplitLayout() || this.mobileShowingDetail,
+            bottomOffsetVp: this.keyboardHeightVp > 0
+              ? 14
+              : (this.mobileShowingDetail && !this.isWideSplitLayout()
+                ? this.bottomAvoidVp + 68
+                : floatingDockClearanceVp(this.bottomAvoidVp, this.palette.isLightweight) + 8),
+            onVerify: () => {
+              NetworkPolicyEngine.armReadingSyncForceVerify();
+              DiscourseClient.prepareForManualRecovery(false);
+              this.openWebModal('verify', '站点安全验证', 'https://linux.do/challenge', false, true);
+            },
+            onDismiss: () => {
+              const latestCf: string = ArkWebApiBridge.extractCookieValue(
+                ArkWebApiBridge.shared().readCookies(),
+                'cf_clearance'
+              ).trim();
+              this.readingSyncVerifyNeeded = false;
+              NetworkPolicyEngine.dismissReadingSyncVerifyNotice(latestCf);
             }
           })
         }
@@ -8512,11 +8551,13 @@ struct Index {
     .onTouch((ev: TouchEvent) => {
       if (ev.type === TouchType.Down || ev.type === TouchType.Up) {
         ArkWebApiBridge.shared().markUserActivity();
+        HarmonyMessageBusClient.shared().markUserActivity();
       }
     })
     .onKeyEvent((ev: KeyEvent): boolean => {
       if (ev.type === KeyType.Down) {
         ArkWebApiBridge.shared().markUserActivity();
+        HarmonyMessageBusClient.shared().markUserActivity();
       }
       return false;
     })

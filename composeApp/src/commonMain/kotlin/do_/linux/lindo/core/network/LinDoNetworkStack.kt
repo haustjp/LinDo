@@ -2333,7 +2333,7 @@ object LinuxDoRepository {
                 method = "POST",
                 formParams = form,
                 extraHeaders = mapOf(
-                    "X-Silence-Logger" to "true",
+                    "X-SILENCE-LOGGER" to "true",
                     "Discourse-Background" to "true"
                 ),
                 preserveFailure = true
@@ -5249,7 +5249,7 @@ object LinuxDoRepository {
             spec.headers.forEach { (k, v) ->
                 if (k.equals("X-LinDo-Referer", ignoreCase = true)) {
                     put("Referer", v)
-                } else {
+                } else if (!k.startsWith("X-LinDo-", ignoreCase = true)) {
                     put(k, v)
                 }
             }
@@ -7615,7 +7615,7 @@ object LinuxDoRepository {
                     put("topicId", batch.topicId)
                     put("topicTimeMs", batch.topicTimeMs)
                     put("timings", timingsObj)
-                    put("isPresent", UserPresenceService.isForeground)
+                    put("isPresent", UserPresenceService.isPresent())
                     put("background", true)
                 }
             )
@@ -7631,43 +7631,82 @@ object LinuxDoRepository {
         ) {
             return@withContext null
         }
+        val asyncCoreRunning = do_.linux.lindo.core.NativeLindoCoreBridge.isAsyncCoreStarted()
         val outcomeObj = res.getOrNull() as? JsonObject ?: run {
             val f = res.exceptionOrNull() as? LindoDiscourseClient.DiscourseCallFailure
-                ?: return@withContext null
+                ?: run {
+                    if (!asyncCoreRunning) NetworkPolicyEngine.recordTimingsOutcome("netErr", 0, "net_0")
+                    return@withContext null
+                }
             if (f.code == "local_cooldown" || f.code == "app_paused") {
+                if (!asyncCoreRunning) NetworkPolicyEngine.recordTimingsOutcome("backoffSkip")
                 return@withContext ScreenTrackEngine.STATUS_LOCALLY_DEFERRED
             }
             if (f.isChallenge) {
-                if (f.status != 429 && !do_.linux.lindo.core.NativeLindoCoreBridge.isAsyncCoreStarted()) {
-                    val latestCf = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]?.value
-                    NetworkPolicyEngine.noteTimingsHardChallenge(latestCf)
+                if (!asyncCoreRunning) {
+                    if (f.status == 403 && !f.isUnauthenticated) {
+                        NetworkPolicyEngine.recordTimingsOutcome("cf403", 403)
+                        val latestCf = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]?.value
+                        NetworkPolicyEngine.noteTimingsHardChallenge(latestCf)
+                    } else if (f.status == 429) {
+                        NetworkPolicyEngine.recordTimingsOutcome("rl429", 429)
+                    } else {
+                        NetworkPolicyEngine.recordTimingsOutcome("other", f.status)
+                    }
                 }
                 return@withContext ScreenTrackEngine.STATUS_SITE_VERIFICATION_REQUIRED
             }
-            if (f.isUnauthenticated) return@withContext 401
-            if (f.status == 403 || (f.status == 422 && f.retryable)) return@withContext 403
-            if (f.status == 429) return@withContext 429
+            if (f.isUnauthenticated) {
+                if (!asyncCoreRunning) NetworkPolicyEngine.recordTimingsOutcome("other", 401)
+                return@withContext 401
+            }
+            if (f.status == 422 && f.retryable) {
+                if (!asyncCoreRunning) NetworkPolicyEngine.recordTimingsOutcome("other", 422)
+                return@withContext ScreenTrackEngine.STATUS_TRANSIENT_RETRY
+            }
+            if (f.status == 403) {
+                if (!asyncCoreRunning) NetworkPolicyEngine.recordTimingsOutcome("other", 403)
+                return@withContext 403
+            }
+            if (f.status == 429) {
+                if (!asyncCoreRunning) NetworkPolicyEngine.recordTimingsOutcome("rl429", 429)
+                return@withContext 429
+            }
+            if (!asyncCoreRunning) NetworkPolicyEngine.recordTimingsOutcome("netErr", f.status, if (f.status == 0) "net_0" else "http_${f.status}")
             return@withContext null
         }
         if (outcomeObj["locallyDeferred"]?.jsonPrimitive?.booleanOrNull == true) {
+            if (!asyncCoreRunning) NetworkPolicyEngine.recordTimingsOutcome("backoffSkip")
             return@withContext ScreenTrackEngine.STATUS_LOCALLY_DEFERRED
         }
         val statusCode = outcomeObj["status"]?.jsonPrimitive?.intOrNull
+        val isUnauth = outcomeObj["isUnauthenticated"]?.jsonPrimitive?.booleanOrNull == true
         if (outcomeObj["isChallenge"]?.jsonPrimitive?.booleanOrNull == true) {
-            // 后台阅读时长上报撞盾：ScreenTrackEngine 自身挂起 90s，绝不 noteChallengeHit() 或暂停后台 GET；
-            // 绝不弹出“阅读计数受阻”提示条，保持非打断后台排队重试。
-            if (statusCode != 429 && !do_.linux.lindo.core.NativeLindoCoreBridge.isAsyncCoreStarted()) {
-                val latestCf = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]?.value
-                NetworkPolicyEngine.noteTimingsHardChallenge(latestCf)
+            // 后台阅读时长上报撞盾：ScreenTrackEngine 自身挂起并退避，绝不 noteChallengeHit() 或暂停后台 GET；
+            // 仅确认为远端 CF 403 质询（排除 429 及 not_logged_in 等业务 403）才累计 3 次手动验证提示。
+            if (!asyncCoreRunning) {
+                if (statusCode == 403 && !isUnauth) {
+                    NetworkPolicyEngine.recordTimingsOutcome("cf403", 403)
+                    val latestCf = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]?.value
+                    NetworkPolicyEngine.noteTimingsHardChallenge(latestCf)
+                } else if (statusCode == 429) {
+                    NetworkPolicyEngine.recordTimingsOutcome("rl429", 429)
+                } else {
+                    NetworkPolicyEngine.recordTimingsOutcome("other", statusCode ?: 0)
+                }
             }
             return@withContext ScreenTrackEngine.STATUS_SITE_VERIFICATION_REQUIRED
         }
-        if (outcomeObj["isUnauthenticated"]?.jsonPrimitive?.booleanOrNull == true) {
+        if (isUnauth) {
+            if (!asyncCoreRunning) NetworkPolicyEngine.recordTimingsOutcome("other", statusCode ?: 401)
             return@withContext 401
         }
-        if (outcomeObj["transientError"]?.jsonPrimitive?.booleanOrNull == true && statusCode == 422) {
-            // Non-challenge CSRF 422 marked transient by Rust Core must retry rather than permanently drop.
-            return@withContext 403
+        if (outcomeObj["transientError"]?.jsonPrimitive?.booleanOrNull == true &&
+            (statusCode == 403 || statusCode == 422)
+        ) {
+            if (!asyncCoreRunning) NetworkPolicyEngine.recordTimingsOutcome("other", statusCode)
+            // Core-confirmed non-challenge CSRF 403/422: retry boundedly instead of dropping.
+            return@withContext ScreenTrackEngine.STATUS_TRANSIENT_RETRY
         }
         if (statusCode != null && statusCode in 200..299 &&
             outcomeObj["ok"]?.jsonPrimitive?.booleanOrNull == true
@@ -7677,12 +7716,19 @@ object LinuxDoRepository {
             ) {
                 return@withContext null
             }
-            if (!do_.linux.lindo.core.NativeLindoCoreBridge.isAsyncCoreStarted()) {
+            if (!asyncCoreRunning) {
+                NetworkPolicyEngine.recordTimingsOutcome("ok", statusCode)
                 NetworkPolicyEngine.noteTimingsHealthy()
             }
             val maxConfirmedFloor = batch.timingsMs.keys.maxOrNull() ?: 0
             if (maxConfirmedFloor > 0) {
                 recordServerConfirmedReadFloor(batch.topicId, maxConfirmedFloor, notify = true)
+            }
+        } else if (!asyncCoreRunning) {
+            when (statusCode) {
+                429 -> NetworkPolicyEngine.recordTimingsOutcome("rl429", 429)
+                0, null -> NetworkPolicyEngine.recordTimingsOutcome("netErr", 0, "net_0")
+                else -> NetworkPolicyEngine.recordTimingsOutcome("other", statusCode)
             }
         }
         statusCode

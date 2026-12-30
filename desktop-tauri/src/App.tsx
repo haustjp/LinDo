@@ -177,7 +177,7 @@ export const App: React.FC = () => {
     authModalStartAdding, setAuthModalStartAdding, showQrLoginModal, setShowQrLoginModal,
     authCompleting, setAuthCompleting, switchingBusy, setSwitchingBusy, showLogoutConfirm,
     setShowLogoutConfirm, cfAttentionDismissed, setCfAttentionDismissed,
-    setReadingSyncVerifyNeeded, setReadingSyncDismissed,
+    readingSyncVerifyNeeded, setReadingSyncVerifyNeeded, readingSyncDismissed, setReadingSyncDismissed,
   } = useSessionStore();
   const {
     preferences, setPreferences, readFloors, setReadFloors, drafts, setDrafts,
@@ -4092,6 +4092,8 @@ export const App: React.FC = () => {
         if (ok) {
           dispatchVerification({ type: "verified" });
           setCfAttentionDismissed(false);
+          setReadingSyncVerifyNeeded(false);
+          setReadingSyncDismissed(false);
           recoveryStarted.current = currentRecoveryEpoch();
           recoveryRead.current = recoverVerifiedView.current();
           setLastVerifiedAtMs((prev) => Math.max(Date.now(), (prev ?? 0) + 1));
@@ -6698,9 +6700,12 @@ export const App: React.FC = () => {
         inMainApp={inMainApp}
         isWideLayout={isWideLayout && !sidebarCollapsed}
         isMacos={isMacos}
+        isAuthorized={isAuthorized}
         pillVisible={verification.pillVisible}
         cfAttentionNeeded={cfAttentionNeeded}
         cfAttentionDismissed={cfAttentionDismissed}
+        readingSyncVerifyNeeded={readingSyncVerifyNeeded}
+        readingSyncDismissed={readingSyncDismissed}
         composerOpen={Boolean(composerReq)}
         narrowShowingReader={narrowShowingReader}
         hasActiveSummary={Boolean(activeSummary)}
@@ -6717,6 +6722,8 @@ export const App: React.FC = () => {
           dispatchVerification({ type: "attention", needed: false });
           setCfAttentionDismissed(false);
         }}
+        onSetReadingSyncVerifyNeeded={setReadingSyncVerifyNeeded}
+        onSetReadingSyncDismissed={setReadingSyncDismissed}
         onDirectRetry={() => {
           if (currentTab === "MESSAGES" && msgSummary) {
             void openMessageTopic(msgSummary, {

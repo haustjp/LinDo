@@ -413,11 +413,13 @@ it("shows the existing re-login action when a security window confirms an expire
   }
 });
 
-it("never renders nagging SideRail shield or floating pill on reading-sync-verify-needed", async () => {
+it("renders restrained dismissible reading-sync verify pill on reading-sync-verify-needed without SideRail shield", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
   Object.defineProperty(window, "innerWidth", { value: 1280, configurable: true, writable: true });
-  invoke.mockReset().mockImplementation(async (cmd: string) => {
+  const calledCmds: Array<{ cmd: string; args?: any }> = [];
+  invoke.mockReset().mockImplementation(async (cmd: string, args?: any) => {
+    calledCmds.push({ cmd, args });
     if (cmd === "bootstrap_state") {
       return {
         platform: "macos",
@@ -436,9 +438,14 @@ it("never renders nagging SideRail shield or floating pill on reading-sync-verif
     expect(host.querySelector('[data-testid="siderail-shield-verify"]')).toBeNull();
     await act(async () => listeners.get("lindo://reading-sync-verify-needed")!({ payload: true }));
     expect(host.querySelector('[data-testid="siderail-shield-verify"]')).toBeNull();
+    const pill = host.querySelector('[data-testid="reading-sync-verify-pill"]');
+    expect(pill).not.toBeNull();
+    expect(pill?.textContent).toContain("阅读进度同步需验证 · 去验证");
+    const dismissBtn = host.querySelector<HTMLButtonElement>('[data-testid="reading-sync-verify-dismiss"]');
+    expect(dismissBtn).not.toBeNull();
+    await act(async () => dismissBtn!.click());
     expect(host.querySelector('[data-testid="reading-sync-verify-pill"]')).toBeNull();
-    expect(host.textContent).not.toContain("阅读计数受阻");
-    expect(host.textContent).not.toContain("阅读计数同步受阻");
+    expect(calledCmds.some((c) => c.cmd === "dismiss_reading_sync_verify_hint")).toBe(true);
   } finally {
     await act(async () => root.unmount());
     host.remove();
@@ -1717,10 +1724,15 @@ it("supports reverse rescue switching to smart_auto on non-macOS while keeping r
       args: { targetMode: "smart_auto" },
     });
 
-    // Narrow window never shows retired floating reading-sync nagging pill
+    // Narrow window surfaces restrained dismissible reading-sync verify pill after 3 confirmed CF 403 hits
     await act(async () => listeners.get("lindo://reading-sync-verify-needed")!({ payload: true }));
+    const pill = node.querySelector('[data-testid="reading-sync-verify-pill"]');
+    expect(pill).not.toBeNull();
+    expect(pill?.textContent).toContain("阅读进度同步需验证 · 去验证");
+    const dismissBtn = node.querySelector<HTMLButtonElement>('[data-testid="reading-sync-verify-dismiss"]');
+    expect(dismissBtn).not.toBeNull();
+    await act(async () => dismissBtn!.click());
     expect(node.querySelector('[data-testid="reading-sync-verify-pill"]')).toBeNull();
-    expect(node.querySelector('[data-testid="reading-sync-verify-dismiss"]')).toBeNull();
   } finally {
     await act(async () => root.unmount());
     node.remove();

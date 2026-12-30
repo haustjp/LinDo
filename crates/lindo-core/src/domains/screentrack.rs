@@ -69,9 +69,108 @@ pub fn verification_block_delay_ms_for_streak(streak: i32) -> i64 {
     (90_000i64.saturating_mul(1i64 << shift)).min(600_000)
 }
 
+/// Pure in-memory health counters for `POST /topics/timings` diagnostic reporting.
+/// Exposed as a single compact `TimingsSync` header line so diagnostics immediately distinguish
+/// healthy syncs (`ok>0`) from CF 403 blocks, 429 limits, transport aborts (`netErr`), and
+/// local backoff firewall skips (`backoffSkip`) without spamming log entries.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TimingsSyncHealthStats {
+    #[serde(default)]
+    pub ok_count: u64,
+    #[serde(default)]
+    pub cf_403_count: u64,
+    #[serde(default)]
+    pub rl_429_count: u64,
+    #[serde(default)]
+    pub net_err_count: u64,
+    #[serde(default)]
+    pub backoff_skip_count: u64,
+    #[serde(default)]
+    pub other_err_count: u64,
+    #[serde(default)]
+    pub last_ok_epoch_ms: i64,
+    #[serde(default)]
+    pub last_err_epoch_ms: i64,
+    #[serde(default)]
+    pub last_err_code: String,
+}
+
+impl TimingsSyncHealthStats {
+    pub fn record_ok(&mut self, now_ms: i64) {
+        self.ok_count = self.ok_count.saturating_add(1);
+        self.last_ok_epoch_ms = now_ms.max(0);
+    }
+
+    pub fn record_cf_403(&mut self, now_ms: i64) {
+        self.cf_403_count = self.cf_403_count.saturating_add(1);
+        self.last_err_epoch_ms = now_ms.max(0);
+        self.last_err_code = "403_cf".to_string();
+    }
+
+    pub fn record_rate_limit_429(&mut self, now_ms: i64) {
+        self.rl_429_count = self.rl_429_count.saturating_add(1);
+        self.last_err_epoch_ms = now_ms.max(0);
+        self.last_err_code = "429".to_string();
+    }
+
+    pub fn record_net_err(&mut self, now_ms: i64, code: &str) {
+        self.net_err_count = self.net_err_count.saturating_add(1);
+        self.last_err_epoch_ms = now_ms.max(0);
+        self.last_err_code = if code.trim().is_empty() {
+            "net_0".to_string()
+        } else {
+            code.trim().to_string()
+        };
+    }
+
+    pub fn record_backoff_skip(&mut self) {
+        self.backoff_skip_count = self.backoff_skip_count.saturating_add(1);
+    }
+
+    pub fn record_other_err(&mut self, now_ms: i64, status: u16) {
+        self.other_err_count = self.other_err_count.saturating_add(1);
+        self.last_err_epoch_ms = now_ms.max(0);
+        self.last_err_code = if status == 0 {
+            "other".to_string()
+        } else {
+            format!("http_{status}")
+        };
+    }
+
+    pub fn format_diag_line(&self, now_ms: i64) -> String {
+        let last_ok_age = if self.last_ok_epoch_ms > 0 && now_ms >= self.last_ok_epoch_ms {
+            format!("{}s", (now_ms - self.last_ok_epoch_ms) / 1_000)
+        } else {
+            "none".to_string()
+        };
+        let last_err = if self.last_err_code.is_empty() {
+            "none".to_string()
+        } else if self.last_err_epoch_ms > 0 && now_ms >= self.last_err_epoch_ms {
+            format!(
+                "{}({}s)",
+                self.last_err_code,
+                (now_ms - self.last_err_epoch_ms) / 1_000
+            )
+        } else {
+            self.last_err_code.clone()
+        };
+        format!(
+            "ok={} cf403={} rl429={} netErr={} backoffSkip={} otherErr={} lastOkAge={} lastErr={}",
+            self.ok_count,
+            self.cf_403_count,
+            self.rl_429_count,
+            self.net_err_count,
+            self.backoff_skip_count,
+            self.other_err_count,
+            last_ok_age,
+            last_err
+        )
+    }
+}
+
 /// Pure Light-DDD state machine for `POST /topics/timings` challenge isolation, network-signature
-/// snoozing, and timing backoff. Reading sync NEVER triggers silent background challenges or
-/// Turnstile refreshes.
+/// snoozing, user-initiated verification hint, timing backoff, and diagnostic health counters.
+/// Reading sync NEVER triggers background/hidden challenges or Turnstile refreshes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScreenTrackStateMachine {
     pub reading_sync_verify_needed: bool,
@@ -86,6 +185,8 @@ pub struct ScreenTrackStateMachine {
     #[serde(default)]
     pub unresolved_verify_snooze_active: bool,
     pub timing_backoff: ReadingTimingBackoffDomain,
+    #[serde(default)]
+    pub health: TimingsSyncHealthStats,
 }
 
 impl Default for ScreenTrackStateMachine {
@@ -102,6 +203,7 @@ impl Default for ScreenTrackStateMachine {
             reading_sync_snoozed_net_sig: String::new(),
             unresolved_verify_snooze_active: false,
             timing_backoff: ReadingTimingBackoffDomain::default(),
+            health: TimingsSyncHealthStats::default(),
         }
     }
 }
@@ -113,6 +215,35 @@ impl ScreenTrackStateMachine {
             .filter(|s| !s.is_empty())
             .unwrap_or("__none__")
             .to_string()
+    }
+
+    fn should_surface_verify_pill(
+        &self,
+        cf_key: &str,
+        cur_net_sig: &str,
+        now_ms: i64,
+    ) -> bool {
+        if self.consecutive_timings_hard_challenges < TIMINGS_HARD_CHALLENGE_THRESHOLD {
+            return false;
+        }
+        if !self.unresolved_verify_snooze_active
+            && self.dismissed_reading_sync_cf_key.as_deref() == Some(cf_key)
+        {
+            return false;
+        }
+        let brand_new_non_empty_ticket = !self.unresolved_verify_snooze_active
+            && cf_key != "__none__"
+            && self
+                .dismissed_reading_sync_cf_key
+                .as_deref()
+                .is_some_and(|k| k != "__none__" && k != cf_key);
+        if !brand_new_non_empty_ticket
+            && self.reading_sync_snoozed_until_ms > now_ms
+            && self.reading_sync_snoozed_net_sig == cur_net_sig
+        {
+            return false;
+        }
+        true
     }
 
     pub fn note_timings_hard_challenge(
@@ -148,18 +279,23 @@ impl ScreenTrackStateMachine {
             self.unresolved_verify_snooze_active = false;
             self.consecutive_timings_hard_challenges = 0;
         }
-        if cf_key != "__none__" && self.last_non_empty_timings_cf_key.as_deref() != Some(cf_key.as_str())
+        if cf_key != "__none__"
+            && self.last_non_empty_timings_cf_key.as_deref() != Some(cf_key.as_str())
         {
             if self.last_non_empty_timings_cf_key.is_some() {
                 self.consecutive_timings_hard_challenges = 0;
             }
-            self.last_non_empty_timings_cf_key = Some(cf_key);
+            self.last_non_empty_timings_cf_key = Some(cf_key.clone());
         }
         self.consecutive_timings_hard_challenges =
             self.consecutive_timings_hard_challenges.saturating_add(1);
-        // Never prompt or trigger background verification on reading-sync challenges.
-        self.reading_sync_verify_needed = false;
-        false
+        if !self.should_surface_verify_pill(&cf_key, cur_net_sig, now_ms) {
+            return false;
+        }
+        // Only surface a restrained, user-initiated manual verification hint after 3 confirmed
+        // remote CF 403 challenges; never trigger background/hidden challenge refreshes.
+        self.reading_sync_verify_needed = true;
+        true
     }
 
     pub fn note_timings_healthy(&mut self) {
@@ -236,7 +372,26 @@ impl ScreenTrackStateMachine {
         self.reading_sync_verify_needed = false;
     }
 
-    pub fn status_json(&self) -> Value {
+    /// Network route / interface switch: clear stale snooze, challenge streak, and backoff so
+    /// the new route is evaluated cleanly, while preserving cumulative session health counters.
+    /// Returns `true` if a previously visible manual verify hint should now be hidden.
+    pub fn on_network_changed(&mut self) -> bool {
+        let was_visible = self.reading_sync_verify_needed;
+        self.reset(true);
+        self.timing_backoff.reset();
+        was_visible
+    }
+
+    /// Account switch / logout: reset challenge state, backoff, and session health counters.
+    pub fn reset_for_session_change(&mut self, clear_dismiss: bool) -> bool {
+        let was_visible = self.reading_sync_verify_needed;
+        self.reset(clear_dismiss);
+        self.timing_backoff.reset();
+        self.health = TimingsSyncHealthStats::default();
+        was_visible
+    }
+
+    pub fn status_json_at(&self, now_ms: i64) -> Value {
         json!({
             "verifyNeeded": self.reading_sync_verify_needed,
             "consecutiveChallenges": self.consecutive_timings_hard_challenges,
@@ -245,6 +400,22 @@ impl ScreenTrackStateMachine {
             "verifyArmedInFlight": self.reading_sync_verify_armed_in_flight,
             "snoozedUntilMs": self.reading_sync_snoozed_until_ms,
             "snoozedNetSig": self.reading_sync_snoozed_net_sig,
+            "timingsSyncDiag": self.health.format_diag_line(now_ms),
+            "timingsHealth": {
+                "ok": self.health.ok_count,
+                "cf403": self.health.cf_403_count,
+                "rl429": self.health.rl_429_count,
+                "netErr": self.health.net_err_count,
+                "backoffSkip": self.health.backoff_skip_count,
+                "otherErr": self.health.other_err_count,
+                "lastOkEpochMs": self.health.last_ok_epoch_ms,
+                "lastErrEpochMs": self.health.last_err_epoch_ms,
+                "lastErrCode": self.health.last_err_code,
+            },
         })
+    }
+
+    pub fn status_json(&self) -> Value {
+        self.status_json_at(crate::bridge::now_epoch_ms() as i64)
     }
 }

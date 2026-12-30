@@ -579,11 +579,7 @@ impl BridgeEngine {
         };
         if let Some((cf_val, saved_ts)) = hydrated_cf {
             let mut auth = self.cf_authority.lock().unwrap();
-            let prev_incumbent = auth.incumbent.clone();
             auth.hydrate_persisted(&cf_val, saved_ts, now_epoch_ms());
-            if prev_incumbent.as_deref() != auth.incumbent.as_deref() {
-                self.inner.lock().unwrap().last_near_expiry_refresh_at = None;
-            }
         }
         if should_clear_cache {
             self.draft_seq_watermarks

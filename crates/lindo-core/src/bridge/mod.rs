@@ -68,7 +68,9 @@ pub use self::site_transport::{enable_high_refresh, native_call, SiteHttpRespons
 #[cfg(test)]
 pub(crate) use self::site_transport::TEST_NATIVE_CALL_HOOK;
 pub use self::verify_window::{AttachmentSessionSnapshot, UiActivityEventPayload, WebViewAttachmentFetchResult};
-pub(crate) use self::verify_window::{is_reprobeable_challenge_url, resolve_proactive_cf_presentation, should_allow_proactive_prewarm};
+pub(crate) use self::verify_window::is_reprobeable_challenge_url;
+#[cfg(test)]
+pub(crate) use self::verify_window::{resolve_proactive_cf_presentation, should_allow_proactive_prewarm};
 
 use self::js_transport::*;
 use self::media_clipboard::*;
@@ -163,7 +165,6 @@ pub struct BridgeRuntime {
     fallback_t_token: Option<(u64, String)>,
     last_challenge_url: Option<String>,
     last_cookie_sync: Option<Instant>,
-    last_near_expiry_refresh_at: Option<Instant>,
     last_login_at: Option<Instant>,
     browser_login_proof: Option<([u8; 32], Instant)>,
     last_expiry_check: Option<([u8; 32], Instant)>,
@@ -493,7 +494,6 @@ impl BridgeEngine {
                 fallback_t_token: None,
                 last_challenge_url: None,
                 last_cookie_sync: None,
-                last_near_expiry_refresh_at: None,
                 last_login_at: None,
                 browser_login_proof: None,
                 last_expiry_check: None,
