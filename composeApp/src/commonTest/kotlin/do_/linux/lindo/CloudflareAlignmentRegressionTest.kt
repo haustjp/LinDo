@@ -6,6 +6,7 @@ import do_.linux.lindo.core.cf.CookieSentinel
 import do_.linux.lindo.core.network.DiscourseSessionPage
 import do_.linux.lindo.core.network.SmartDohDns
 import do_.linux.lindo.core.network.readDiscourseSessionPage
+import do_.linux.lindo.core.network.resolveAndroidWebViewUserAgentForHost
 import do_.linux.lindo.core.network.sanitizeAndroidWebViewUserAgent
 import do_.linux.lindo.core.site.LinuxDoEmojiCatalog
 import java.net.InetAddress
@@ -171,6 +172,25 @@ class CloudflareAlignmentRegressionTest {
         val overriddenHints = ClientHints.fromUserAgent(cleaned, productBrandOverride = "Android WebView")
         assertTrue(overriddenHints["sec-ch-ua"].orEmpty().contains("\"Android WebView\";v=\"158\""))
         assertTrue(overriddenHints["sec-ch-ua"].orEmpty().contains("\"Chromium\";v=\"158\""))
+
+        // Host-scoped UA resolution: keep genuine native WebView UA on linux.do & Cloudflare so
+        // User-Agent and Sec-CH-UA ("Android WebView") stay 100% consistent; strip "; wv" ONLY on accounts.google.com.
+        assertEquals(
+            standardWebViewUa,
+            resolveAndroidWebViewUserAgentForHost(standardWebViewUa, "linux.do")
+        )
+        assertEquals(
+            standardWebViewUa,
+            resolveAndroidWebViewUserAgentForHost(standardWebViewUa, "challenges.cloudflare.com")
+        )
+        assertEquals(
+            cleaned,
+            resolveAndroidWebViewUserAgentForHost(standardWebViewUa, "accounts.google.com")
+        )
+        val nativeHints = ClientHints.fromUserAgent(
+            resolveAndroidWebViewUserAgentForHost(standardWebViewUa, "linux.do")
+        )
+        assertTrue(nativeHints["sec-ch-ua"].orEmpty().contains("\"Android WebView\";v=\"158\""))
     }
 
     @Test

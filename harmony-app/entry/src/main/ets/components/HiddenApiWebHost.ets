@@ -253,9 +253,9 @@ export struct HiddenApiWebHost {
     if (this.switchingRescueMode || targetMode.trim().length === 0) {
       return;
     }
-    const normalized: string = (targetMode === 'smart_auto' || targetMode === 'system_default')
+    const normalized: string = (targetMode === 'ech_force_direct' || targetMode === 'system_default')
       ? targetMode
-      : 'ech_force_direct';
+      : 'smart_auto';
     this.switchingRescueMode = true;
     try {
       await EchGatewayBridge.setRoutingMode(normalized).catch(() => {
@@ -525,8 +525,10 @@ export struct HiddenApiWebHost {
           })
           .onPageBegin((event) => {
             this.pageEpoch += 1;
-            this.bootstrapHttpChallenged = false;
             const pageUrl: string = event !== undefined ? event.url : '';
+            const preservedHttpError: boolean = HarmonyLindoWebViewHost.shared().notePageBegin(pageUrl);
+            this.bootstrapHttpChallenged = preservedHttpError &&
+              HarmonyLindoWebViewHost.shared().isMainFrameChallengeActive();
             if (pageUrl.length > 0 &&
               (!WebBridgeContract.isValidLinuxDoDocumentUrl(pageUrl) ||
                 HarmonyLindoWebViewHost.isChallengeOrAuthPathUrl(pageUrl))) {
@@ -536,7 +538,6 @@ export struct HiddenApiWebHost {
             } else {
               this.bridge.markOriginNavigationStarted();
             }
-            HarmonyLindoWebViewHost.shared().notePageBegin(pageUrl);
           })
           .onHttpErrorReceive((event) => {
             if (event === undefined || !event.request.isMainFrame()) {

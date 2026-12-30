@@ -238,12 +238,12 @@ pub struct InPlaceNetworkSwitchDecision {
 }
 
 fn normalize_routing_mode_key(raw: &str) -> &'static str {
-    if raw.eq_ignore_ascii_case("smart_auto") {
-        "smart_auto"
+    if raw.eq_ignore_ascii_case("ech_force_direct") || raw.eq_ignore_ascii_case("force_direct") {
+        "ech_force_direct"
     } else if raw.eq_ignore_ascii_case("system_default") {
         "system_default"
     } else {
-        "ech_force_direct"
+        "smart_auto"
     }
 }
 
@@ -370,8 +370,8 @@ pub fn decide_in_place_network_switch_with_loop_state(
     let current_mode = normalize_routing_mode_key(ech_mode).to_string();
     let available_modes: Vec<String> = if ech_supported {
         vec![
-            "ech_force_direct".to_string(),
             "smart_auto".to_string(),
+            "ech_force_direct".to_string(),
             "system_default".to_string(),
         ]
     } else {

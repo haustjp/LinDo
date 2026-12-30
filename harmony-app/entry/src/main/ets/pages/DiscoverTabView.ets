@@ -283,7 +283,7 @@ export struct DiscoverTabView {
   @Prop discoverSectionOrder: DiscoverSectionKey[] = DEFAULT_DISCOVER_SECTION_ORDER;
   @Prop enableAnimations: boolean = true;
   @Prop appIconArtwork: AppIconArtworkKey = 'emblem_auto';
-  @Prop echRoutingMode: string = 'ech_force_direct';
+  @Prop echRoutingMode: string = 'smart_auto';
   @Prop @Watch('onScrollToTopSignalChanged') scrollToTopSignal: number = 0;
 
   onSwitchHotPeriod: (period: 'daily' | 'weekly') => void = () => {};

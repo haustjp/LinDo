@@ -136,6 +136,16 @@ export class TopicTimingsQueue {
     }
   }
 
+  static dropPendingBatchesForRouteChange(): void {
+    TopicTimingsQueue.sessionGen += 1;
+    TopicTimingsQueue.clearDeferredTimer();
+    TopicTimingsQueue.queue.clear();
+    TopicTimingsQueue.blockUntilMs = 0;
+    TopicTimingsQueue.consecutiveVerificationBlocks = 0;
+    TopicTimingsQueue.lastPacedDispatchAtMs = 0;
+    NetworkPolicyEngine.resetReadingSyncChallengeState(true);
+  }
+
   static clearSendBlock(): void {
     TopicTimingsQueue.clearDeferredTimer();
     TopicTimingsQueue.blockUntilMs = 0;

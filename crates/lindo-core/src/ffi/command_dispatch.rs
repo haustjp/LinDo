@@ -278,6 +278,8 @@ pub(super) async fn dispatch_ffi_command_with_state_path(
             preferences.theme_style = normalize_theme_style(&preferences.theme_style);
             preferences.discover_section_order =
                 normalize_discover_section_order(&preferences.discover_section_order);
+            preferences.ech_default_direct_v71_migrated = true;
+            preferences.ech_proxy_first_v126_migrated = true;
             let next_ech_mode = preferences.ech_routing_mode.clone();
             let (ech_mode_changed, state_snap) = {
                 let _persist = state_persist_lock().lock().await;

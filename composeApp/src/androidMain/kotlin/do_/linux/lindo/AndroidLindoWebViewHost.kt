@@ -95,6 +95,13 @@ internal class AndroidLindoWebViewHost(
 ) : LindoWebViewHostExecutor {
 
     private data class PendingEval(val nonce: String, val reaper: Job)
+    private data class PreStartMainFrameHttpError(
+        val url: String,
+        val status: Int,
+        val isCfChallenge: Boolean,
+        val origin404: Boolean,
+        val atElapsedMs: Long
+    )
 
     private val json = Json { ignoreUnknownKeys = true }
     private val evalNonceRng = SecureRandom()
@@ -142,6 +149,9 @@ internal class AndroidLindoWebViewHost(
     @Volatile var mainFrameChallenge: Boolean = false
     @Volatile var mainFrameChallengeCount: Int = 0
     @Volatile private var docChallengeCounted: Boolean = false
+    @Volatile private var awaitingInitialPageStarted: Boolean = false
+    @Volatile private var currentPageHasHttpError: Boolean = false
+    @Volatile private var pendingPreStartHttpError: PreStartMainFrameHttpError? = null
     @Volatile var observedMainFrameChallenge: Boolean = false
     @Volatile var originCommitted: Boolean = false
     @Volatile var maskVisible: Boolean = false
@@ -209,14 +219,14 @@ internal class AndroidLindoWebViewHost(
     fun switchNetworkMode(targetModeRaw: String, onReloadWebView: () -> Unit) {
         if (!switchingDirectActive.compareAndSet(false, true)) return
         val normalized = when (targetModeRaw.trim().lowercase()) {
-            "smart_auto" -> "smart_auto"
+            "ech_force_direct", "force_direct" -> "ech_force_direct"
             "system_default" -> "system_default"
-            else -> "ech_force_direct"
+            else -> "smart_auto"
         }
         val kotlinMode = when (normalized) {
-            "smart_auto" -> EchRoutingMode.SMART_AUTO
+            "ech_force_direct" -> EchRoutingMode.FORCE_DIRECT
             "system_default" -> EchRoutingMode.SYSTEM_DEFAULT
-            else -> EchRoutingMode.FORCE_DIRECT
+            else -> EchRoutingMode.SMART_AUTO
         }
         runUiSafeStateWrite { bridgeSwitchingDirect = true }
         scope.launch {
@@ -683,21 +693,45 @@ internal class AndroidLindoWebViewHost(
         }
     }
 
-    fun notePageStarted(url: String?) {
+    fun notePageStarted(
+        url: String?,
+        nowElapsedMs: Long = System.nanoTime() / 1_000_000L
+    ): Boolean {
         navEpoch.incrementAndGet()
         consecutiveEvalTimeouts.set(0)
+        awaitingInitialPageStarted = false
         val cleanUrl = url.orEmpty()
         if (cleanUrl.isNotBlank()) {
             currentUrl = cleanUrl
             if (modalVisible && isLiveReloadableLinuxDoUrl(cleanUrl)) modalUrl = cleanUrl
         }
         loading = true
-        origin404 = false
         rendererCrashRecoveryPending.set(false)
-        mainFrameStatus = 0
-        mainFrameChallenge = false
-        docChallengeCounted = false
         lastNavigationError = ""
+        // Android SDK 37 (Chromium WebView 159) can deliver `onReceivedHttpError(403/404)`
+        // ~100ms BEFORE `onPageStarted(url)` for the exact same main-frame response.
+        // Consume a matching fresh pre-start error once instead of wiping `mainFrameStatus`,
+        // `mainFrameChallenge`, `docChallengeCounted`, and `origin404` back to zero.
+        val pending = pendingPreStartHttpError
+        pendingPreStartHttpError = null
+        val ageMs = if (pending != null) nowElapsedMs - pending.atElapsedMs else -1L
+        val preservedPreStartError = pending != null &&
+            ageMs in 0L..PRE_START_HTTP_ERROR_TTL_MS &&
+            sameNavigationUrl(cleanUrl, pending.url)
+        if (preservedPreStartError && pending != null) {
+            currentPageHasHttpError = true
+            mainFrameStatus = pending.status
+            mainFrameChallenge = pending.isCfChallenge
+            origin404 = pending.origin404
+            docChallengeCounted = pending.isCfChallenge
+            originCommitted = false
+        } else {
+            currentPageHasHttpError = false
+            origin404 = false
+            mainFrameStatus = 0
+            mainFrameChallenge = false
+            docChallengeCounted = false
+        }
         // Fail any in-flight `evaluate` commands from the previous V8 document immediately so
         // BridgeEngine never stalls for 27 seconds waiting on a destroyed context.
         failAllPendingEvals("WebView navigated")
@@ -705,6 +739,7 @@ internal class AndroidLindoWebViewHost(
             bridgeLoading = true
             if (isAllowedLinuxDoUrl(cleanUrl)) bridgeCurrentUrl = cleanUrl
         }
+        return preservedPreStartError
     }
 
     /**
@@ -832,6 +867,9 @@ internal class AndroidLindoWebViewHost(
         observedMainFrameChallenge = false
         mainFrameChallengeCount = 0
         docChallengeCounted = false
+        awaitingInitialPageStarted = false
+        currentPageHasHttpError = false
+        pendingPreStartHttpError = null
         runUiSafeStateWrite {
             bridgeModalLoginMode = false
             bridgeModalVisible = false
@@ -859,6 +897,9 @@ internal class AndroidLindoWebViewHost(
         observedMainFrameChallenge = false
         mainFrameChallengeCount = 0
         docChallengeCounted = false
+        awaitingInitialPageStarted = false
+        currentPageHasHttpError = false
+        pendingPreStartHttpError = null
         origin404 = false
         runUiSafeStateWrite {
             bridgeModalLoginMode = false
@@ -872,8 +913,19 @@ internal class AndroidLindoWebViewHost(
         syncAndroidVerifyingFlag()
     }
 
-    fun noteMainFrameNavigation(url: String?, httpStatus: Int, isCfChallenge: Boolean) {
+    fun noteMainFrameNavigation(
+        url: String?,
+        httpStatus: Int,
+        isCfChallenge: Boolean,
+        nowElapsedMs: Long = System.nanoTime() / 1_000_000L
+    ) {
         val cleanUrl = url.orEmpty()
+        val isPreStart = httpStatus >= 400 && (
+            awaitingInitialPageStarted ||
+                !loading ||
+                currentPageHasHttpError ||
+                (cleanUrl.isNotBlank() && currentUrl.isNotBlank() && !sameNavigationUrl(cleanUrl, currentUrl))
+            )
         if (cleanUrl.isNotBlank()) {
             currentUrl = cleanUrl
             if (modalVisible && isLiveReloadableLinuxDoUrl(cleanUrl)) modalUrl = cleanUrl
@@ -882,7 +934,7 @@ internal class AndroidLindoWebViewHost(
         mainFrameChallenge = isCfChallenge
         if (isCfChallenge) {
             observedMainFrameChallenge = true
-            if (!docChallengeCounted) {
+            if (isPreStart || !docChallengeCounted) {
                 docChallengeCounted = true
                 mainFrameChallengeCount += 1
             }
@@ -905,6 +957,24 @@ internal class AndroidLindoWebViewHost(
             if (httpStatus in 200..399) {
                 originCommitted = true
             }
+        }
+        if (httpStatus >= 400) {
+            if (isPreStart) {
+                pendingPreStartHttpError = PreStartMainFrameHttpError(
+                    url = cleanUrl,
+                    status = httpStatus,
+                    isCfChallenge = isCfChallenge,
+                    origin404 = origin404,
+                    atElapsedMs = nowElapsedMs
+                )
+                currentPageHasHttpError = false
+            } else {
+                pendingPreStartHttpError = null
+                currentPageHasHttpError = true
+            }
+        } else {
+            pendingPreStartHttpError = null
+            currentPageHasHttpError = false
         }
     }
 
@@ -964,6 +1034,9 @@ internal class AndroidLindoWebViewHost(
                             mainFrameChallenge = false
                             mainFrameChallengeCount = 0
                             docChallengeCounted = false
+                            awaitingInitialPageStarted = true
+                            currentPageHasHttpError = false
+                            pendingPreStartHttpError = null
                             observedMainFrameChallenge = false
                             originCommitted = false
                             lastNavigationError = ""
@@ -1141,6 +1214,9 @@ $script
                         observedMainFrameChallenge = false
                         mainFrameChallengeCount = 0
                         docChallengeCounted = false
+                        awaitingInitialPageStarted = false
+                        currentPageHasHttpError = false
+                        pendingPreStartHttpError = null
                         interactiveRequired = false
                         withContext(Dispatchers.Main) {
                             bridgeModalLoginMode = false
@@ -1377,6 +1453,14 @@ $script
     }
 
     companion object {
+        private const val PRE_START_HTTP_ERROR_TTL_MS: Long = 1_500L
+
+        internal fun sameNavigationUrl(a: String?, b: String?): Boolean {
+            val normA = a.orEmpty().trim().substringBefore('#').trimEnd('/')
+            val normB = b.orEmpty().trim().substringBefore('#').trimEnd('/')
+            return normA.isNotEmpty() && normA == normB
+        }
+
         internal fun isAllowedLinuxDoUrl(rawUrl: String): Boolean {
             if (!rawUrl.startsWith("https://", ignoreCase = true)) return false
             val host = runCatching { java.net.URI(rawUrl).host?.lowercase().orEmpty() }.getOrDefault("")

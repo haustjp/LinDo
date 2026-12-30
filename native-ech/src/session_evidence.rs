@@ -132,7 +132,8 @@ fn evidence(sent: Sent, status: u16, headers: &HeaderMap) -> Option<Evidence> {
     let logout = headers
         .get("discourse-logged-out")
         .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"true"));
-    let changed = t != "none" || rt != "none" || logout;
+    let timings_403 = sent.path == "timings" && status == 403;
+    let changed = t != "none" || rt != "none" || logout || timings_403;
     let ray = headers
         .get("cf-ray")
         .and_then(|v| v.to_str().ok())
@@ -243,5 +244,28 @@ mod tests {
         assert!(take("another").is_empty());
         assert!(take("a6ba80198decde0b-LAX").contains("setT=none"));
         assert!(take("a6ba80198decde0b-LAX").is_empty());
+    }
+    #[test]
+    fn timings_403_evidence_drains_without_exact_ray_and_redacts_secrets() {
+        let req = Request::builder()
+            .uri("/topics/timings")
+            .header(header::COOKIE, "_t=secret_t; cf_clearance=secret_cf_ticket; _rt=secret_rt")
+            .header("discourse-logged-in", "true")
+            .body(())
+            .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("cf-ray", "a720bd102db778ef-LAX".parse().unwrap());
+        observe(sent("linux.do", &req).unwrap(), 403, &headers);
+        let out = take("");
+        assert!(out.contains("route=timings status=403 cfRay=a720bd102db778ef-LAX"));
+        assert!(out.contains("sentTCount=1 sentCfCount=1 sentRt=true"));
+        assert!(!out.contains("secret_t") && !out.contains("secret_cf_ticket") && !out.contains("secret_rt"));
+
+        // Healthy 200 timings without Set-Cookie does not spam take("")
+        let mut ok_headers = HeaderMap::new();
+        ok_headers.insert("cf-ray", "a720bd102db778f0-LAX".parse().unwrap());
+        observe(sent("linux.do", &req).unwrap(), 200, &ok_headers);
+        assert!(take("").is_empty());
+        assert!(take("a720bd102db778f0-LAX").contains("route=timings status=200"));
     }
 }

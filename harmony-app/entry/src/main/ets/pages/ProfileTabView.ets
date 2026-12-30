@@ -6,6 +6,7 @@
 // Targeted test:  node scripts/test-harmony-static-gates.mjs
 
 import { ControlMaterial } from '../core/theme/ImmersiveGlass';
+import { ForceDirectInlineNotice, showForceDirectSwitchConfirm } from '../ui/ForceDirectConfirmPrompt';
 import { TopicTitleText } from '../components/TopicTitleText';
 import { inputMethod } from '@kit.IMEKit';
 import { UniversalBadgeEngine } from '../core/badge/UniversalBadgeEngine';
@@ -349,7 +350,7 @@ export struct ProfileTabView {
   @Prop previewChannel: boolean = false;
   @Prop latestVersion: string = '';
   @Prop betaChecking: boolean = false;
-  @Prop echRoutingMode: string = 'ech_force_direct';
+  @Prop echRoutingMode: string = 'smart_auto';
   @Prop echActiveRouteLabel: string = '';
   @Prop networkTestRunning: boolean = false;
   @Prop networkTestResult: string = '';
@@ -1782,16 +1783,16 @@ export struct ProfileTabView {
     if (raw === 'system_default') {
       return 'system_default';
     }
-    if (raw === 'smart_auto') {
-      return 'smart_auto';
+    if (raw === 'ech_force_direct' || raw === 'force_direct') {
+      return 'ech_force_direct';
     }
-    return 'ech_force_direct';
+    return 'smart_auto';
   }
 
   private echRoutingChoiceItems(): SettingsChoiceItem[] {
     return [
-      new SettingsChoiceItem('ech_force_direct', '内部默认'),
       new SettingsChoiceItem('smart_auto', '代理优先'),
+      new SettingsChoiceItem('ech_force_direct', '内置直连'),
       new SettingsChoiceItem('system_default', '跟随系统网络')
     ];
   }
@@ -1804,10 +1805,10 @@ export struct ProfileTabView {
     if (mode === 'system_default') {
       return '跟随系统网络';
     }
-    if (mode === 'smart_auto') {
-      return '代理优先';
+    if (mode === 'ech_force_direct') {
+      return '内置直连';
     }
-    return '内部默认';
+    return '代理优先';
   }
 
   private currentEchRoutingDesc(): string {
@@ -1818,10 +1819,10 @@ export struct ProfileTabView {
     if (mode === 'system_default') {
       return '关闭内置 ECH 直连，完全沿用系统默认 DNS、代理与网络栈；切换实时生效，无需重启';
     }
-    if (mode === 'smart_auto') {
-      return '检测到系统代理或 VPN 时优先走代理链路；无代理时自动启用内置 ECH 免代理直连；切换实时生效';
+    if (mode === 'ech_force_direct') {
+      return '强制启用内置 ECH 直连（开启代理或非锁定 VPN 时仍绑定物理网卡直连）；切换实时生效';
     }
-    return '默认启用内置 ECH 免代理直连（开启代理或非锁定 VPN 时自动绑定物理网卡直连）；切换实时生效';
+    return '默认推荐：优先走系统代理或 VPN 原生浏览器链路（未开代理时不自动回退内置 ECH 直连）；如需直连请手动切换「内置直连」';
   }
 
   @Builder
@@ -1833,11 +1834,22 @@ export struct ProfileTabView {
         palette: this.palette,
         enableAnimations: this.enableAnimations,
         onSelect: (k: string) => {
-          if (k !== this.normalizedEchRoutingMode()) {
-            this.onEchRoutingModeChange(k);
+          const cur: string = this.normalizedEchRoutingMode();
+          if (k !== cur) {
+            if (k === 'ech_force_direct') {
+              showForceDirectSwitchConfirm(this.getUIContext(), cur, () => {
+                this.onEchRoutingModeChange('ech_force_direct');
+              });
+            } else {
+              this.onEchRoutingModeChange(k);
+            }
           }
         }
       })
+
+      if (this.normalizedEchRoutingMode() === 'ech_force_direct') {
+        ForceDirectInlineNotice({ palette: this.palette })
+      }
 
       Text(this.currentEchRoutingDesc())
         .fontSize(12)
@@ -1953,18 +1965,18 @@ export struct ProfileTabView {
           !EchGatewayBridge.isFakeIpDetected()
         ) {
           Row({ space: 8 }) {
-            Text('未检测到代理或 VPN，直连建议开启内部默认')
+            Text('未检测到代理或 VPN，建议切回「代理优先」自动启用连接')
               .fontSize(11.5)
               .lineHeight(16)
               .fontColor(this.palette.inkSecondary)
               .layoutWeight(1)
-            Text('切回内部默认')
+            Text('切回代理优先')
               .fontSize(11.8)
               .fontWeight(600)
               .fontColor(this.palette.accent)
               .padding({ left: 6, right: 6, top: 2, bottom: 2 })
               .onClick(() => {
-                this.onEchRoutingModeChange('ech_force_direct');
+                this.onEchRoutingModeChange('smart_auto');
               })
           }
           .width('100%')

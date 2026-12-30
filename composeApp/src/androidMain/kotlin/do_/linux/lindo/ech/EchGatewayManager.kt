@@ -95,7 +95,7 @@ internal object NativeEchBridge {
 
 object EchGatewayManager {
     private const val PREF_NAME = "lindo_auth_prefs"
-    private const val PREF_KEY_MODE = do_.linux.lindo.core.network.ECH_ROUTING_MODE_PREF_KEY_V3
+    private const val PREF_KEY_MODE = do_.linux.lindo.core.network.ECH_ROUTING_MODE_PREF_KEY_V4
     private const val NETWORK_DNS_TTL_MS = 15_000L
     private const val NETWORK_DNS_WAIT_MS = 250L
     private const val CA_DIR = "ech_ca"

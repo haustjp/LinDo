@@ -52,9 +52,9 @@ object ClientHints {
 
 /**
  * Strips Android WebView identity markers (`; wv` inside UA parentheses and legacy `Version/4.0`)
- * matching DuckDuckGo Android / FluxDO / CFluxDo stable production behavior.
- * Applied uniformly to every in-app Android WebView so Cloudflare `cf_clearance` UA binding and
- * Google OAuth compatibility stay 100% consistent across all WebViews.
+ * strictly for third-party Google OAuth hosts (`accounts.google.com`) that reject `; wv` with
+ * `403 disallowed_useragent`. Forum and Cloudflare navigations MUST keep the genuine native
+ * Chromium WebView UA so `User-Agent` and `Sec-CH-UA: "Android WebView"` remain 100% consistent.
  */
 fun sanitizeAndroidWebViewUserAgent(rawUa: String?): String {
     val trimmed = rawUa?.trim().orEmpty()
@@ -66,4 +66,25 @@ fun sanitizeAndroidWebViewUserAgent(rawUa: String?): String {
         .replace(Regex("""Version/[^ ]+ *"""), "")
         .replace(Regex("""\s{2,}"""), " ")
         .trim()
+}
+
+fun isGoogleOAuthUserAgentHost(host: String?): Boolean {
+    val clean = host?.trim()?.lowercase().orEmpty()
+    return clean == "accounts.google.com" || clean.endsWith(".accounts.google.com")
+}
+
+/**
+ * Resolves the effective Android WebView `User-Agent` for a navigation target host:
+ * - `accounts.google.com`: strips `; wv` / `Version/4.0` so Google OAuth does not reject login;
+ * - all other hosts (including `linux.do` & Cloudflare): preserves the genuine native Chromium
+ *   WebView `User-Agent` untouched so `User-Agent` matches `Sec-CH-UA` (`"Android WebView"`).
+ */
+fun resolveAndroidWebViewUserAgentForHost(nativeUa: String?, host: String?): String {
+    val clean = nativeUa?.trim().orEmpty()
+    if (clean.isEmpty()) return ""
+    return if (isGoogleOAuthUserAgentHost(host)) {
+        sanitizeAndroidWebViewUserAgent(clean)
+    } else {
+        clean
+    }
 }

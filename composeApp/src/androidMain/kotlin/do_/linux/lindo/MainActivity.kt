@@ -102,7 +102,7 @@ import do_.linux.lindo.core.discourse.PlatformMediaPicker
 import do_.linux.lindo.core.network.QrLoginManager
 import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.network.accountCookieSnapshot
-import do_.linux.lindo.core.network.sanitizeAndroidWebViewUserAgent
+import do_.linux.lindo.core.network.resolveAndroidWebViewUserAgentForHost
 import do_.linux.lindo.ui.PlatformQrScanner
 import do_.linux.lindo.core.site.LinuxDoSiteRules
 import do_.linux.lindo.ui.AppAppearance
@@ -1869,6 +1869,7 @@ class MainActivity : ComponentActivity() {
                 val forceRefresh = oneShotForce || readingSyncForce
                 val preferredUrl = do_.linux.lindo.ui.PlatformSessionRecovery.preferredVerifyPageUrl
                 do_.linux.lindo.ui.PlatformSessionRecovery.preferredVerifyPageUrl = null
+                do_.linux.lindo.core.connect.ScreenTrackEngine.pauseAndDropForSiteVerification()
                 androidLindoWebViewHost.setOuterSiteVerifyActive(true)
                 try {
                     val res = do_.linux.lindo.core.NativeLindoCoreBridge.invokeAsync(
@@ -2885,15 +2886,12 @@ class MainActivity : ComponentActivity() {
             val wv = createSafeWebView(this, tag = "WebViewBridge").value
                 ?: error("Android WebView provider unavailable")
             bindWebViewToActiveProfile(wv)
-            // 统一剥离 Android WebView 身份标记 ("; wv" 与遗留 "Version/4.0")，对齐 FluxDO / CFluxDo 稳定版策略：
-            // 应用内所有 WebView（API 桥 + 验证页 + 登录页）严格共享同一清理后 UA，避免站点/OAuth 识别为嵌入式 WebView，
-            // 同时通过 androidWebViewClientHintsBrand 保持辅助请求 Client Hints 与 Chromium 真实发送头一致。
-            val sanitizedUa = sanitizeAndroidWebViewUserAgent(wv.settings.userAgentString)
-            if (sanitizedUa.isNotBlank() && wv.settings.userAgentString != sanitizedUa) {
-                wv.settings.userAgentString = sanitizedUa
-            }
-            UserApiKeyAuthManager.customUserAgent = sanitizedUa.ifBlank { wv.settings.userAgentString }
-            UserApiKeyAuthManager.androidWebViewClientHintsBrand = "Android WebView"
+            // 保留 Chromium Android WebView 原生 User-Agent，确保 User-Agent 与 Chromium 原生发送的
+            // Sec-CH-UA ("Android WebView") 100% 自洽，避免 UA 与 Client Hints 品牌冲突；
+            // 仅在三方 Google OAuth (accounts.google.com) 导航时按 host 临时切换并在回到主站后立即恢复。
+            val nativeWebViewUa = wv.settings.userAgentString.orEmpty().trim()
+            UserApiKeyAuthManager.customUserAgent = nativeWebViewUa
+            UserApiKeyAuthManager.androidWebViewClientHintsBrand = null
             wv.settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
@@ -3077,7 +3075,15 @@ class MainActivity : ComponentActivity() {
                             fullUrl = fullUrl
                         )
                     }.getOrDefault(false)
-                    if (allowed) return false
+                    if (allowed) {
+                        if (request.isForMainFrame && view != null && nativeWebViewUa.isNotBlank()) {
+                            val desiredUa = resolveAndroidWebViewUserAgentForHost(nativeWebViewUa, targetUri.host)
+                            if (desiredUa.isNotBlank() && view.settings.userAgentString != desiredUa) {
+                                runCatching { view.settings.userAgentString = desiredUa }
+                            }
+                        }
+                        return false
+                    }
                     if (request.isForMainFrame &&
                         androidLindoWebViewHost.bridgeModalVisible &&
                         (targetUri.scheme.equals("https", ignoreCase = true) || targetUri.scheme.equals("http", ignoreCase = true))
@@ -3107,14 +3113,21 @@ class MainActivity : ComponentActivity() {
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     super.onPageStarted(view, url, favicon)
                     if (view != null && view !== apiWebView) return
-                    androidLindoWebViewHost.notePageStarted(url)
+                    if (view != null && nativeWebViewUa.isNotBlank()) {
+                        val pageHost = runCatching { Uri.parse(url.orEmpty()).host }.getOrNull()
+                        val desiredUa = resolveAndroidWebViewUserAgentForHost(nativeWebViewUa, pageHost)
+                        if (desiredUa.isNotBlank() && view.settings.userAgentString != desiredUa) {
+                            runCatching { view.settings.userAgentString = desiredUa }
+                        }
+                    }
+                    val preservedPreStart = androidLindoWebViewHost.notePageStarted(url)
                     if (apiWebViewCommitSignal != null && url?.startsWith(BRIDGE_BOOTSTRAP_URL, ignoreCase = true) == true) {
                         restoreNavigationStarted = true
                     }
                     apiMainDocumentFailed = false
                     apiMainDocumentCommitted = false
                     apiWebViewOriginHealthy = false
-                    apiWebViewBootstrapChallenged = false
+                    apiWebViewBootstrapChallenged = preservedPreStart && androidLindoWebViewHost.mainFrameChallenge
                     val nextEpoch = apiWebViewDocEpoch.incrementAndGet()
                     // 捕获非预期主文档跳转，立即结算旧 docEpoch 挂起请求，杜绝 V8 上下文销毁后盲等 19s/28.5s
                     if (pendingHttpMeta.isNotEmpty()) {

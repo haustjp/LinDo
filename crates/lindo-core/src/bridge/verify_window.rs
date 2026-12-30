@@ -483,6 +483,8 @@ impl BridgeEngine {
             let mut st = self.state.lock().unwrap();
             if st.preferences.ech_routing_mode != target_mode {
                 st.preferences.ech_routing_mode = target_mode.to_string();
+                st.preferences.ech_default_direct_v71_migrated = true;
+                st.preferences.ech_proxy_first_v126_migrated = true;
                 (!crate::legacy::is_host_managed_encrypted_storage()).then(|| st.clone())
             } else {
                 None

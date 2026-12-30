@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Lindo",
-  "version": "1.2.6-beta.2",
+  "version": "1.2.6-beta.3",
   "identifier": "do.linux.lindo",
   "build": {
     "frontendDist": "../dist",
@@ -46,7 +46,7 @@
     ],
     "macOS": {
       "minimumSystemVersion": "11.0",
-      "bundleVersion": "1206.263.0",
+      "bundleVersion": "1206.264.0",
       "signingIdentity": "-"
     },
     "windows": {

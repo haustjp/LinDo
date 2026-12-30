@@ -132,7 +132,7 @@ export struct FeedTabView {
   @Prop customTopRangeConfig: CustomTopRangeConfig | null = null;
   @Prop @Watch('onRateLimitChanged') rateLimitUntilMs: number = 0;
   @Prop @Watch('onScrollToTopSignalChanged') scrollToTopSignal: number = 0;
-  @Prop echRoutingMode: string = 'ech_force_direct';
+  @Prop echRoutingMode: string = 'smart_auto';
   @Prop networkTestRunning: boolean = false;
   @Prop networkTestResult: string = '';
   @Prop pinnedTopicCount: number = 0;

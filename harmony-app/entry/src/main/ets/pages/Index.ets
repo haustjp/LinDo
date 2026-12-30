@@ -265,7 +265,7 @@ struct Index {
   @State private parsedDiscoverSectionOrder: DiscoverSectionKey[] = parseDiscoverSectionOrder('HOT_TOPICS,CATEGORIES,TAGS,ECOSYSTEM');
   @State private appIconArtwork: AppIconArtworkKey = 'emblem_auto';
   @State private appIconBg: AppIconBgKey = 'system';
-  @State private echRoutingMode: string = 'ech_force_direct';
+  @State private echRoutingMode: string = 'smart_auto';
   @State private echActiveRouteLabel: string = '';
   @State private networkTestRunning: boolean = false;
   @State private networkTestResult: string = '';
@@ -1234,7 +1234,7 @@ struct Index {
     if (!HarmonyLindoWebViewHost.shared().isAsyncBridgeReady()) {
       ArkWebApiBridge.shared().recycleHiddenBridge(reason);
     }
-    TopicTimingsQueue.clearSendBlock();
+    TopicTimingsQueue.dropPendingBatchesForRouteChange();
     this.refreshEchStatusState();
     this.bumpMediaRecoveryEpoch();
     if (this.showWelcome || !this.appInForeground || this.lastHiddenAtMs > 0 || this.isAnyWebModalActive()) {
@@ -5041,6 +5041,7 @@ struct Index {
           verifyArgs['url'] = effectiveUrl;
         }
         HarmonyLindoWebViewHost.shared().beginCoreExclusiveFlow();
+        pauseAndDropPendingTopicTimingsForColdVerify();
         let flowReleased: boolean = false;
         const releaseFlow = (): void => {
           if (!flowReleased) {

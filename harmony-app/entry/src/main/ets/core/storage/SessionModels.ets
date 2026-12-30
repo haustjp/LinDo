@@ -112,7 +112,7 @@ export class StoredPreferencesSnapshot {
   chatRich: boolean = true;
   navOrder: string = 'HOME,DISCOVER,PUBLISH,MESSAGES,PROFILE';
   discoverSectionOrder: string = 'HOT_TOPICS,CATEGORIES,TAGS,ECOSYSTEM';
-  echRoutingMode: string = 'ech_force_direct';
+  echRoutingMode: string = 'smart_auto';
   appIconArtwork: string = 'emblem_auto';
   appIconBg: string = 'system';
 }

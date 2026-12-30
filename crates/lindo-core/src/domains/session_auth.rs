@@ -92,12 +92,14 @@ impl SessionAuthStateMachine {
         recent_connect_failures: u32,
         recent_pop_hops: u32,
     ) -> SessionExpiryAttribution {
-        let mode_clean = if ech_mode.eq_ignore_ascii_case("smart_auto") {
-            "smart_auto"
+        let mode_clean = if ech_mode.eq_ignore_ascii_case("ech_force_direct")
+            || ech_mode.eq_ignore_ascii_case("force_direct")
+        {
+            "ech_force_direct"
         } else if ech_mode.eq_ignore_ascii_case("system_default") {
             "system_default"
         } else {
-            "ech_force_direct"
+            "smart_auto"
         };
         if mode_clean == "ech_force_direct" && (proxy_or_vpn_active || vpn_yielded) {
             return SessionExpiryAttribution {

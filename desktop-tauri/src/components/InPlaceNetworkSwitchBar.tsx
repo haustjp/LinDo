@@ -8,6 +8,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { decideInPlaceNetworkSwitch } from "../lib/bootstrap";
 import type { EchRoutingModePref, InPlaceNetworkSwitchDecision, UserPreferences } from "../lib/types";
+import { ForceDirectConfirmDialog } from "./ForceDirectConfirmDialog";
 import { LinDoIcons } from "./LinDoIcons";
 
 const MODE_LABELS: Record<EchRoutingModePref, string> = {
@@ -39,12 +40,13 @@ export const InPlaceNetworkSwitchBar: React.FC<InPlaceNetworkSwitchBarProps> = (
 }) => {
   const [decision, setDecision] = useState<InPlaceNetworkSwitchDecision | null>(null);
   const [switchingMode, setSwitchingMode] = useState<EchRoutingModePref | null>(null);
+  const [confirmForceDirectOpen, setConfirmForceDirectOpen] = useState(false);
   const switchingRef = useRef(false);
 
   const normalizedMode: EchRoutingModePref =
-    currentMode === "smart_auto" || currentMode === "system_default"
+    currentMode === "ech_force_direct" || currentMode === "system_default"
       ? currentMode
-      : "ech_force_direct";
+      : "smart_auto";
 
   useEffect(() => {
     const cleanErr = (errorMessage ?? "").trim();
@@ -77,7 +79,7 @@ export const InPlaceNetworkSwitchBar: React.FC<InPlaceNetworkSwitchBarProps> = (
     return null;
   }
 
-  const triggerSwitch = async (target: EchRoutingModePref) => {
+  const executeSwitch = async (target: EchRoutingModePref) => {
     if (switchingRef.current) return;
     switchingRef.current = true;
     setSwitchingMode(target);
@@ -89,9 +91,18 @@ export const InPlaceNetworkSwitchBar: React.FC<InPlaceNetworkSwitchBarProps> = (
     }
   };
 
+  const triggerSwitch = (target: EchRoutingModePref) => {
+    if (switchingRef.current) return;
+    if (target === "ech_force_direct" && normalizedMode !== "ech_force_direct") {
+      setConfirmForceDirectOpen(true);
+      return;
+    }
+    void executeSwitch(target);
+  };
+
   const modes = (decision.availableModes?.length
     ? decision.availableModes
-    : (["ech_force_direct", "smart_auto", "system_default"] as EchRoutingModePref[])) as EchRoutingModePref[];
+    : (["smart_auto", "ech_force_direct", "system_default"] as EchRoutingModePref[])) as EchRoutingModePref[];
   const recommended = decision.recommendedMode as EchRoutingModePref;
 
   return (
@@ -170,6 +181,15 @@ export const InPlaceNetworkSwitchBar: React.FC<InPlaceNetworkSwitchBarProps> = (
           })}
         </div>
       </div>
+      <ForceDirectConfirmDialog
+        open={confirmForceDirectOpen}
+        currentMode={normalizedMode}
+        onCancel={() => setConfirmForceDirectOpen(false)}
+        onConfirm={() => {
+          setConfirmForceDirectOpen(false);
+          void executeSwitch("ech_force_direct");
+        }}
+      />
     </div>
   );
 };

@@ -76,16 +76,16 @@ pub fn parse_ech_routing_mode(raw: &str) -> &'static str {
         "ech_force_direct" | "force_direct" => "ech_force_direct",
         "system_default" => "system_default",
         "ech_priority" | "direct_only" | "smart_bypass" | "smart_auto" => "smart_auto",
-        _ => "ech_force_direct",
+        _ => "smart_auto",
     }
 }
 
-pub fn migrate_ech_routing_mode_v71(stored_v3_pref: Option<&str>) -> Value {
-    let clean = stored_v3_pref.unwrap_or("").trim();
+pub fn migrate_ech_routing_mode_v126(stored_v4_pref: Option<&str>) -> Value {
+    let clean = stored_v4_pref.unwrap_or("").trim();
     if clean.is_empty() {
         json!({
-            "mode": "ech_force_direct",
-            "prefValue": "ech_force_direct",
+            "mode": "smart_auto",
+            "prefValue": "smart_auto",
             "migrated": true,
             "persist": true
         })
@@ -98,6 +98,10 @@ pub fn migrate_ech_routing_mode_v71(stored_v3_pref: Option<&str>) -> Value {
             "persist": false
         })
     }
+}
+
+pub fn migrate_ech_routing_mode_v71(stored_v4_pref: Option<&str>) -> Value {
+    migrate_ech_routing_mode_v126(stored_v4_pref)
 }
 
 pub fn parse_chromium_major_version(raw: &str) -> i32 {
@@ -417,13 +421,15 @@ pub fn decide_ech_gateway_route_full(
     can_bind_phys: bool,
 ) -> Value {
     let resolved = parse_ech_routing_mode(mode);
-    let want_bridge = has_ipv4_route && (!has_sys_proxy || sys_proxy_supported_for_bridge);
+    let has_proxy_route = vpn_now || has_sys_proxy || upstream_fake_ip_detected;
+    let want_bridge =
+        has_ipv4_route && has_proxy_route && (!has_sys_proxy || sys_proxy_supported_for_bridge);
     let (should_run, bypass_vpn, yielded, want_tls_bridge) = match resolved {
         "system_default" => (false, false, false, false),
         "smart_auto" => {
-            let run =
-                has_ipv4_route && !vpn_now && !has_sys_proxy && !upstream_fake_ip_detected;
-            (run, false, false, !run && want_bridge)
+            // Strict Proxy-First ("代理优先"): NEVER auto-fallback to built-in ECH direct when no
+            // proxy/VPN is detected. Built-in ECH direct requires manual opt-in via `ech_force_direct`.
+            (false, false, false, want_bridge)
         }
         // "ech_force_direct"
         _ => {
@@ -588,7 +594,7 @@ pub fn recommend_network_mode(input: &Value) -> Value {
         input
             .get("currentMode")
             .and_then(Value::as_str)
-            .unwrap_or("ech_force_direct"),
+            .unwrap_or("smart_auto"),
     );
     let has_sys_proxy = input
         .get("hasSysProxy")
@@ -676,32 +682,26 @@ pub fn recommend_network_mode(input: &Value) -> Value {
                 false,
             )
         } else if s_egress_split || (has_proxy_or_vpn && s_forum_ok && !s_chl_ok) {
-            if d_consistent && (!tun_active || can_bind_phys) {
-                (
-                    "ech_force_direct",
-                    "high",
-                    "proxy_split_bypass_with_ech",
-                    "推荐：内部默认（内置直连）",
-                    "检测到当前代理/VPN 分流导致论坛与 Cloudflare 验证码出口不一致（验证死循环根源），内置直连可同出口绕过。",
-                    false,
-                )
+            let detail = if d_consistent && (!tun_active || can_bind_phys) {
+                "检测到当前代理/VPN 分流导致 linux.do 与 challenges.cloudflare.com 出口不一致。建议保持「代理优先」并将二者放入同一代理策略组（或全局模式），以同时保障浏览与阅读数据同步。"
             } else {
-                (
-                    "smart_auto",
-                    "high",
-                    "proxy_split_requires_global_rule",
-                    "推荐：代理优先（并调整代理规则）",
-                    "检测到代理分流导致论坛与验证码出口不一致，且当前无法绕过代理直连。请将代理切为全局模式，或将 linux.do 与 challenges.cloudflare.com 放入同一策略组。",
-                    true,
-                )
-            }
+                "检测到代理分流导致论坛与验证码出口不一致，且当前无法绕过代理直连。请保持「代理优先」，并将代理切为全局模式或将 linux.do 与 challenges.cloudflare.com 放入同一策略组。"
+            };
+            (
+                "smart_auto",
+                "high",
+                "proxy_split_requires_global_rule",
+                "推荐：代理优先（并调整代理规则）",
+                detail,
+                true,
+            )
         } else if s_consistent && has_proxy_or_vpn && (!d_consistent || d_tls_reset || (!d_github_ok && s_github_ok)) {
             let detail = if d_tls_reset {
-                "直连通道出现 TLS 连接重置（中间链路干扰），当前代理/VPN 可稳定同出口访问论坛与验证码，建议切换「代理优先」。"
+                "直连通道出现 TLS 连接重置（中间链路干扰），当前代理/VPN 可稳定同出口访问论坛与验证码，建议保持「代理优先」。"
             } else if !d_consistent {
-                "直连通道当前受阻，而代理/VPN 可稳定同出口访问论坛与验证码，建议切换「代理优先」。"
+                "直连通道当前受阻，而代理/VPN 可稳定同出口访问论坛与验证码，建议保持「代理优先」。"
             } else {
-                "当前代理/VPN 可稳定同出口访问论坛、验证码与第三方登录（GitHub/OAuth），建议切换「代理优先」。"
+                "当前代理/VPN 可稳定同出口访问论坛、验证码与第三方登录（GitHub/OAuth），建议保持「代理优先」。"
             };
             (
                 "smart_auto",
@@ -722,11 +722,11 @@ pub fn recommend_network_mode(input: &Value) -> Value {
             )
         } else if d_consistent && (!s_both_ok || s_tls_reset) {
             (
-                "ech_force_direct",
+                "smart_auto",
                 "high",
                 "domestic_direct_ech_clean",
-                "推荐：内部默认（内置直连）",
-                "系统默认连接论坛受阻，内置 DoH + ECH 实测论坛与验证码同出口畅通，推荐保持「内部默认」。",
+                "推荐：开启代理并保持「代理优先」",
+                "当前未开启代理且默认网络访问受阻。「代理优先」不会静默回退内置直连；建议开启代理（确保 linux.do 与 challenges.cloudflare.com 走同一固定节点）以保障阅读计数与时长同步，无代理确需临时浏览可手动切换「内置直连」。",
                 false,
             )
         } else if d_consistent && s_consistent {
@@ -736,16 +736,16 @@ pub fn recommend_network_mode(input: &Value) -> Value {
                     "medium",
                     "both_clean_with_proxy",
                     "推荐：代理优先",
-                    "检测到系统已开启代理/VPN 且出口一致，走代理可同时保障论坛、验证码与第三方登录稳定。",
+                    "检测到系统已开启代理/VPN 且出口一致，走「代理优先」可同时保障论坛浏览、验证码、阅读数据同步与第三方登录稳定。",
                     false,
                 )
             } else {
                 (
-                    "ech_force_direct",
+                    "smart_auto",
                     "medium",
                     "both_clean_direct",
-                    "推荐：内部默认（内置直连）",
-                    "内置直连与系统网络均可连通，使用「内部默认」可固定同出口边缘节点，减少验证波动。",
+                    "推荐：代理优先",
+                    "当前网络连通正常，保持默认「代理优先」即可沿用原生浏览器网络栈（不会自动启用内置直连），完整保障阅读计数与时长同步。",
                     false,
                 )
             }
@@ -774,7 +774,7 @@ pub fn recommend_network_mode(input: &Value) -> Value {
     let mode_label = match recommended_mode {
         "smart_auto" => "代理优先",
         "system_default" => "跟随系统网络",
-        _ => "内部默认",
+        _ => "内置直连",
     };
     let action_label_zh = if recommended_mode == current_mode {
         "当前已是推荐模式".to_string()

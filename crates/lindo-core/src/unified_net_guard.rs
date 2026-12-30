@@ -299,8 +299,9 @@ mod tests {
     }
 
     #[test]
-    fn ech_routing_force_direct_migration_and_chromium_major() {
-        assert_eq!(parse_ech_routing_mode(""), "ech_force_direct");
+    fn ech_routing_proxy_first_migration_and_chromium_major() {
+        assert_eq!(parse_ech_routing_mode(""), "smart_auto");
+        assert_eq!(parse_ech_routing_mode("unknown"), "smart_auto");
         assert_eq!(parse_ech_routing_mode("force_direct"), "ech_force_direct");
         assert_eq!(parse_ech_routing_mode("ech_force_direct"), "ech_force_direct");
         assert_eq!(parse_ech_routing_mode("smart_auto"), "smart_auto");
@@ -308,12 +309,12 @@ mod tests {
         assert_eq!(parse_ech_routing_mode("system_default"), "system_default");
 
         let mig = migrate_ech_routing_mode_v71(None);
-        assert_eq!(mig["mode"], "ech_force_direct");
+        assert_eq!(mig["mode"], "smart_auto");
         assert_eq!(mig["migrated"], true);
         assert_eq!(mig["persist"], true);
 
-        let kept = migrate_ech_routing_mode_v71(Some("smart_auto"));
-        assert_eq!(kept["mode"], "smart_auto");
+        let kept = migrate_ech_routing_mode_v71(Some("ech_force_direct"));
+        assert_eq!(kept["mode"], "ech_force_direct");
         assert_eq!(kept["migrated"], false);
         assert_eq!(kept["persist"], false);
 
@@ -336,11 +337,16 @@ mod tests {
         assert_eq!(vpn_lock["yielded"], true);
         assert_eq!(vpn_lock["wantTlsBridge"], true);
 
-        // SMART_AUTO yields on VPN/proxy/FakeIP
+        // SMART_AUTO never auto-falls back to ECH direct, while enabling OkHttp SystemTlsBridge only when proxy/VPN/FakeIP is active
         let smart_yield = decide_ech_gateway_route_full("smart_auto", false, true, true, false, true, true);
         assert_eq!(smart_yield["shouldRun"], false);
         assert_eq!(smart_yield["wantTlsBridge"], true);
         assert_eq!(smart_yield["yielded"], false);
+
+        let smart_unproxied = decide_ech_gateway_route_full("smart_auto", false, false, true, false, true, true);
+        assert_eq!(smart_unproxied["shouldRun"], false);
+        assert_eq!(smart_unproxied["wantTlsBridge"], false);
+        assert_eq!(smart_unproxied["yielded"], false);
 
         // SYSTEM_DEFAULT always off
         let sys = decide_ech_gateway_route_full("system_default", false, false, true, false, true, true);

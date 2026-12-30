@@ -669,6 +669,7 @@ fun InPlaceNetworkSwitchStrip(
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
     var switching by remember { mutableStateOf(false) }
+    var pendingConfirmForceDirect by remember { mutableStateOf(false) }
     val amberAccent = Color(0xFFD97706)
     val bannerBg = palette.subtleSurface
     val bannerBorder = amberAccent.copy(alpha = 0.36f)
@@ -680,7 +681,7 @@ fun InPlaceNetworkSwitchStrip(
             EchRoutingMode.SYSTEM_DEFAULT -> "跟随系统"
         }
     }
-    fun switchAndRetry(target: EchRoutingMode) {
+    fun executeSwitchAndRetry(target: EchRoutingMode) {
         if (switching) return
         switching = true
         scope.launch {
@@ -694,6 +695,24 @@ fun InPlaceNetworkSwitchStrip(
                 switching = false
             }
         }
+    }
+    fun switchAndRetry(target: EchRoutingMode) {
+        if (switching) return
+        if (target == EchRoutingMode.FORCE_DIRECT && currentMode != EchRoutingMode.FORCE_DIRECT) {
+            pendingConfirmForceDirect = true
+            return
+        }
+        executeSwitchAndRetry(target)
+    }
+    if (pendingConfirmForceDirect) {
+        ForceDirectConfirmDialog(
+            currentMode = currentMode,
+            onDismiss = { pendingConfirmForceDirect = false },
+            onConfirm = {
+                pendingConfirmForceDirect = false
+                executeSwitchAndRetry(EchRoutingMode.FORCE_DIRECT)
+            }
+        )
     }
     Column(
         modifier = modifier
