@@ -19,6 +19,24 @@ const DROP_COOLDOWN_IDLE_RESET_MS = 10 * 60 * 1000;
 const MAX_DROP_COOLDOWN_MS = 10 * 60 * 1000;
 let dropCooldownStreak = 0;
 let lastDropCooldownAtMs = 0;
+const cooldownResetListeners = new Set<() => void>();
+
+export function registerTimingsCooldownResetListener(listener: () => void): () => void {
+  cooldownResetListeners.add(listener);
+  return () => {
+    cooldownResetListeners.delete(listener);
+  };
+}
+
+function notifyTimingsCooldownResetListeners(): void {
+  for (const listener of Array.from(cooldownResetListeners)) {
+    try {
+      listener();
+    } catch {
+      // ignore listener cleanup errors
+    }
+  }
+}
 
 function resetDropCooldown(): void {
   dropCooldownStreak = 0;
@@ -116,9 +134,21 @@ export function pauseAndDropPendingTimings(): void {
   desktopScreenTrack.pauseAndDropPending();
 }
 
-export function resumeTimingsAfterVerify(): void {
+export function resumeTimingsAfterVerify(options?: { clearCooldown?: boolean }): void {
+  const clearCooldown = options?.clearCooldown !== false;
+  if (clearCooldown) {
+    resetDropCooldown();
+    desktopScreenTrack.resumeAfterVerify(undefined, { clearCooldown: true });
+    notifyTimingsCooldownResetListeners();
+  } else {
+    desktopScreenTrack.resumeAfterVerify(undefined, { clearCooldown: false });
+  }
+}
+
+export function clearTimingsCooldownOnRouteChange(): void {
   resetDropCooldown();
-  desktopScreenTrack.resumeAfterVerify();
+  desktopScreenTrack.clearSendBlock();
+  notifyTimingsCooldownResetListeners();
 }
 
 export async function flushTopicTimingsNow(): Promise<void> {

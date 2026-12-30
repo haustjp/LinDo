@@ -1234,6 +1234,7 @@ struct Index {
     if (!HarmonyLindoWebViewHost.shared().isAsyncBridgeReady()) {
       ArkWebApiBridge.shared().recycleHiddenBridge(reason);
     }
+    TopicTimingsQueue.clearSendBlock();
     this.refreshEchStatusState();
     this.bumpMediaRecoveryEpoch();
     if (this.showWelcome || !this.appInForeground || this.lastHiddenAtMs > 0 || this.isAnyWebModalActive()) {
@@ -4941,6 +4942,7 @@ struct Index {
     // Major 1: Synchronously clear verifying & background challenge cooldown BEFORE
     // `bumpMediaRecoveryEpoch()` so `PostRichContent.canResumePostImage()` is already true.
     ArkWebApiBridge.shared().clearPostVerifyCooldowns();
+    TopicTimingsQueue.resumeAfterVerify();
     ArkWebApiBridge.shared().noteVerifyPassed(!isSilent).catch(() => {});
     this.bumpMediaRecoveryEpoch();
     const wakeVerifySessionSeq: number = this.accountSessionSeq;

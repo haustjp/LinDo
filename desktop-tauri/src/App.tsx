@@ -721,7 +721,7 @@ export const App: React.FC = () => {
     } else if (wasPausedForTimings.current) {
       wasPausedForTimings.current = false;
       if (!deferTimingsResume.current) {
-        resumeTimingsAfterVerify();
+        resumeTimingsAfterVerify({ clearCooldown: false });
       }
     }
   }, [pauseTimings]);

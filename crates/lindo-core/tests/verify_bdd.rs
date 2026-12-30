@@ -1315,3 +1315,94 @@ fn bdd_ffi_in_place_switch_loop_detection_fg_write_challenge_and_harmony_canonic
     assert_eq!(android_has_writes, json!(true));
     let _ = dispatch_sync_command("ug_bg_tracker_reset", &json!({ "scope": "harmony" }));
 }
+
+#[test]
+fn bdd_challenge_pre_purge_and_first_pass_live_breakout_grace() {
+    use lindo_core::domains::verify_routing::{
+        should_allow_live_clearance_breakout, should_pre_purge_clearance_before_challenge,
+        LIVE_CLEARANCE_FIRST_PASS_GRACE_MS,
+    };
+
+    // Given: ReadingSync pill click (`effective_force_refresh = true`) or unresolved write challenge
+    // even when ordinary GETs still treat the incumbent `cf_clearance` as healthy / recently passed.
+    // Then: MUST pre-purge before navigating to `/challenge` so Cloudflare mints a fresh ticket.
+    assert!(should_pre_purge_clearance_before_challenge(
+        true, false, true, true, false
+    ));
+    assert!(should_pre_purge_clearance_before_challenge(
+        false, true, true, true, false
+    ));
+    // Non-force passive entry still protects a healthy or recent incumbent unless sticky IP rotated.
+    assert!(!should_pre_purge_clearance_before_challenge(
+        false, false, true, false, false
+    ));
+    assert!(!should_pre_purge_clearance_before_challenge(
+        false, false, false, true, false
+    ));
+    assert!(should_pre_purge_clearance_before_challenge(
+        false, false, true, true, true
+    ));
+    assert!(should_pre_purge_clearance_before_challenge(
+        false, false, false, false, false
+    ));
+
+    // Given: First `/challenge` Turnstile pass (`challenge_responses == 1`) where an in-process
+    // CookieManager (Android) exposes fresh `cf_clearance` before Turnstile finishes reloading.
+    // Then: NEVER interrupt while loading/pending or before `LIVE_CLEARANCE_FIRST_PASS_GRACE_MS`.
+    assert!(!should_allow_live_clearance_breakout(
+        true,
+        true,
+        false,
+        true,
+        true,
+        2,
+        Some(10_000),
+    ));
+    assert!(!should_allow_live_clearance_breakout(
+        true,
+        false,
+        true,
+        true,
+        true,
+        2,
+        Some(10_000),
+    ));
+    assert!(!should_allow_live_clearance_breakout(
+        true,
+        false,
+        false,
+        true,
+        true,
+        1,
+        Some(0),
+    ));
+    assert!(!should_allow_live_clearance_breakout(
+        true,
+        false,
+        false,
+        true,
+        true,
+        1,
+        Some(LIVE_CLEARANCE_FIRST_PASS_GRACE_MS - 1),
+    ));
+    // Once settled idle past the grace window without navigating, fallback breakout activates.
+    assert!(should_allow_live_clearance_breakout(
+        true,
+        false,
+        false,
+        false,
+        false,
+        1,
+        Some(LIVE_CLEARANCE_FIRST_PASS_GRACE_MS),
+    ));
+    // Once Cloudflare genuinely loops (`challenge_responses >= 2`) and settles, break out immediately.
+    assert!(should_allow_live_clearance_breakout(
+        true,
+        false,
+        false,
+        true,
+        true,
+        2,
+        Some(0),
+    ));
+}

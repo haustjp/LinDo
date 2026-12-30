@@ -5770,13 +5770,25 @@ async function verifySessionStabilityAndCoreGovernance() {
         TopicTimingsQueue.syncOwner(true, 'tl3_tester')
         assert.ok(clearedOwners.includes('tl3_tester'), 'syncOwner must purge any legacy persisted pending timings key')
 
-        // Challenge drops batch immediately without hoarding
+        // Challenge drops batch immediately without hoarding, and arms local cooldown
         TopicTimingsQueue.consolidateBatch(3390001, 4500, new Map([[1, 2000], [2, 2500]]), 0, 0)
         activeDiscourseClient.sendTopicTimingsWithResult = async () => ({
           ok: false, rateLimited: false, challengeRequired: true, retryAfterMs: 0, transientError: false, status: 403, unauthenticated: false
         })
         await TopicTimingsQueue.drain()
         assert.equal(TopicTimingsQueue.hasPending(), false, 'TopicTimingsQueue must drop batch cleanly on CF challenge')
+
+        // Post-verify / route-change resumeAfterVerify() MUST clear the active challenge cooldown immediately
+        fakeNow += 20_000
+        TopicTimingsQueue.resumeAfterVerify()
+        TopicTimingsQueue.consolidateBatch(3390004, 3000, new Map([[1, 3000]]), 0, 0)
+        let resumedPostVerifyTopic = 0
+        activeDiscourseClient.sendTopicTimingsWithResult = async (topicId) => {
+          resumedPostVerifyTopic = topicId
+          return { ok: true, rateLimited: false, challengeRequired: false, retryAfterMs: 0, transientError: false, status: 200, unauthenticated: false }
+        }
+        await TopicTimingsQueue.drain()
+        assert.equal(resumedPostVerifyTopic, 3390004, 'resumeAfterVerify must clear stale CF challenge cooldown immediately')
 
         // HTTP 429 drops batch immediately without hoarding
         fakeNow += 400_000

@@ -136,6 +136,20 @@ export class TopicTimingsQueue {
     }
   }
 
+  static clearSendBlock(): void {
+    TopicTimingsQueue.clearDeferredTimer();
+    TopicTimingsQueue.blockUntilMs = 0;
+    TopicTimingsQueue.consecutiveVerificationBlocks = 0;
+    NetworkPolicyEngine.resetReadingSyncChallengeState(true);
+    if (TopicTimingsQueue.queue.size > 0 && TopicTimingsQueue.currentOwner()) {
+      TopicTimingsQueue.scheduleDeferredDrain(200);
+    }
+  }
+
+  static resumeAfterVerify(): void {
+    TopicTimingsQueue.clearSendBlock();
+  }
+
   static syncOwner(isLoggedIn: boolean, username: string): boolean {
     const nextOwner: string = isLoggedIn ? username.trim().toLowerCase() : '';
     if (!isLoggedIn || nextOwner.length === 0) {
@@ -423,4 +437,12 @@ export function clearPendingTopicTimings(): void {
 
 export function pauseAndDropPendingTopicTimingsForColdVerify(): void {
   TopicTimingsQueue.pauseAndDropQueuedBatchesForColdVerify();
+}
+
+export function clearTopicTimingsSendBlock(): void {
+  TopicTimingsQueue.clearSendBlock();
+}
+
+export function resumeTopicTimingsAfterVerify(): void {
+  TopicTimingsQueue.resumeAfterVerify();
 }

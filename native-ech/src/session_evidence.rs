@@ -17,6 +17,7 @@ static RECENT: Mutex<VecDeque<Evidence>> = Mutex::new(VecDeque::new());
 pub(crate) struct Sent {
     path: &'static str,
     t_count: usize,
+    cf_count: usize,
     has_rt: bool,
     logged_in: bool,
 }
@@ -41,6 +42,7 @@ pub(crate) fn sent<B>(host: &str, req: &Request<B>) -> Option<Sent> {
     let mut sent = Sent {
         path,
         t_count: 0,
+        cf_count: 0,
         has_rt: false,
         logged_in: req.headers().contains_key("discourse-logged-in"),
     };
@@ -57,6 +59,7 @@ pub(crate) fn sent<B>(host: &str, req: &Request<B>) -> Option<Sent> {
             }
             match name {
                 "_t" => sent.t_count += 1,
+                "cf_clearance" => sent.cf_count += 1,
                 "_rt" => sent.has_rt = true,
                 _ => {}
             }
@@ -142,8 +145,8 @@ fn evidence(sent: Sent, status: u16, headers: &HeaderMap) -> Option<Evidence> {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
-    let line = format!("atMs={ms} route={} status={status} cfRay={} sentTCount={} sentRt={} loggedInHeader={} loggedOutHeader={logout} setT={t} setRt={rt} setFs={fs} setCf={cf}",
-        sent.path, if ray.is_empty() { "unknown" } else { ray }, sent.t_count, sent.has_rt, sent.logged_in);
+    let line = format!("atMs={ms} route={} status={status} cfRay={} sentTCount={} sentCfCount={} sentRt={} loggedInHeader={} loggedOutHeader={logout} setT={t} setRt={rt} setFs={fs} setCf={cf}",
+        sent.path, if ray.is_empty() { "unknown" } else { ray }, sent.t_count, sent.cf_count, sent.has_rt, sent.logged_in);
     Some(Evidence {
         ray: ray.to_owned(),
         changed,
@@ -199,8 +202,8 @@ mod tests {
     fn private_fields_never_leave_the_header_parser() {
         let req = Request::builder()
             .uri("/session/otp/private?secret=hidden")
-            .header(header::COOKIE, "_t=first; _rt=runtime")
-            .header(header::COOKIE, "_t=second")
+            .header(header::COOKIE, "_t=first; cf_clearance=sent_cf_1; _rt=runtime")
+            .header(header::COOKIE, "_t=second; cf_clearance=sent_cf_2")
             .body(())
             .unwrap();
         assert!(sent("cdn.linux.do", &req).is_none());
@@ -213,12 +216,14 @@ mod tests {
         headers.append(header::SET_COOKIE, "cf_clearance=ticket".parse().unwrap());
         headers.insert("cf-ray", "untrusted".parse().unwrap());
         let ev = evidence(sent("linux.do", &req).unwrap(), 200, &headers).unwrap();
-        assert!(ev.line.contains("sentTCount=2 sentRt=true"));
+        assert!(ev.line.contains("sentTCount=2 sentCfCount=2 sentRt=true"));
         assert!(ev.line.contains("setT=mixed"));
         assert!(ev.line.contains("setCf=set"));
         for secret in [
             "first",
             "second",
+            "sent_cf_1",
+            "sent_cf_2",
             "runtime",
             "replacement",
             "ticket",
