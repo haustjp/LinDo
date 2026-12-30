@@ -61,7 +61,7 @@ export const HOT_SEARCH_KEYWORDS = [
   "Linux",
   "Docker",
   "API",
-  "保级",
+  "OpenAI",
   "教程",
 ] as const;
 

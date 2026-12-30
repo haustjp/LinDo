@@ -156,6 +156,7 @@ export class SessionStore {
   static savePendingFeedNewTopicsOnly(onlyNew: boolean): void { PreferencesStore.savePendingFeedNewTopicsOnly(onlyNew); }
   static loadMiniAppsRaw(ownerKey: string): string { return PreferencesStore.loadMiniAppsRaw(ownerKey); }
   static saveMiniAppsRaw(ownerKey: string, jsonStr: string): void { PreferencesStore.saveMiniAppsRaw(ownerKey, jsonStr); }
+  static clearLegacyPendingTimings(ownerKey: string): void { PreferencesStore.clearLegacyPendingTimings(ownerKey); }
   static loadBookmarkTagsRaw(ownerKey: string): string { return PreferencesStore.loadBookmarkTagsRaw(ownerKey); }
   static saveBookmarkTagsRaw(ownerKey: string, jsonStr: string): void { PreferencesStore.saveBookmarkTagsRaw(ownerKey, jsonStr); }
   static loadUserBadgesRaw(ownerKey: string): string { return PreferencesStore.loadUserBadgesRaw(ownerKey); }

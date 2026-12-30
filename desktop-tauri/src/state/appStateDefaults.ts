@@ -62,6 +62,7 @@ export const DEFAULT_PREFS: UserPreferences = {
   pendingFeedNewTopicsOnly: false,
   defaultFeedSort: "latest",
   externalLinkOpenMode: "ask",
+  showInAppBrowserRailButton: false,
   enhanceReading: false,
   readerFontFamily: "sans",
   readerFontStep: 0,
@@ -125,6 +126,7 @@ export function normalizeUserPreferences(raw?: Partial<UserPreferences> | null):
   merged.pendingFeedNewTopicsOnly = Boolean(merged.pendingFeedNewTopicsOnly);
   merged.defaultFeedSort = normalizeDefaultFeedSort(merged.defaultFeedSort);
   merged.externalLinkOpenMode = normalizeExternalLinkOpenMode(merged.externalLinkOpenMode);
+  merged.showInAppBrowserRailButton = Boolean(merged.showInAppBrowserRailButton);
   merged.enhanceReading = Boolean(merged.enhanceReading);
   merged.colorSchemePreset = normalizeColorSchemePreset(merged.colorSchemePreset);
   merged.readerFontFamily = normalizeReaderFontFamily(merged.readerFontFamily);

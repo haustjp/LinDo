@@ -13,24 +13,11 @@ export const MAX_TRACKING_TIME_PER_POST_MS = 6 * 60 * 1000;
 export const FLUSH_INTERVAL_MS = 60_000;
 export const UNREAD_RUSH_MIN_MS = 1_000;
 const MIN_RUSH_FLUSH_GAP_MS = 6_000; // Same per-topic interval as Android ScreenTrackEngine.
-export const MAX_TOPIC_RETRIES = 3;
-export const MAX_RETRY_QUEUE_SIZE = 200;
+export const MAX_TOPIC_RETRIES = 2;
+export const MAX_RETRY_QUEUE_SIZE = 32;
 export const MAX_POSTS_PER_BATCH = 25;
 export const BACKOFF_DELAYS_MS = [5_000, 10_000, 20_000, 40_000] as const;
-const PERSIST_KEY_PREFIX = "lindo_pending_timings_v1:";
-
-interface PersistedTimingBatchDto {
-  topicId: number;
-  topicTimeMs: number;
-  timings: Record<string, number>;
-  lastAccumulatedAtMs?: number;
-}
-
-interface PersistedTimingQueueDto {
-  version: number;
-  owner: string;
-  batches: PersistedTimingBatchDto[];
-}
+const LEGACY_PERSIST_KEY_PREFIX = "lindo_pending_timings_v1:";
 
 export interface TimingBatchPayload {
   topicId: number;
@@ -84,7 +71,6 @@ export class ScreenTrackController {
   private queue: QueuedTimingBatch[] = [];
   private inFlight = false;
   private queueGeneration = 0;
-  private accountResetGeneration = 0;
   private consecutiveFailures = 0;
   private blockSendingUntilMs = 0;
   private readonly autoDrainEnabled: boolean;
@@ -112,8 +98,8 @@ export class ScreenTrackController {
     }
   }
 
-  private storageKeyFor(ownerKey: string): string {
-    return `${PERSIST_KEY_PREFIX}${ownerKey}`;
+  private legacyStorageKeyFor(ownerKey: string): string {
+    return `${LEGACY_PERSIST_KEY_PREFIX}${ownerKey}`;
   }
 
   private normalizeOwnerKey(username: string | null | undefined): string | null {
@@ -121,50 +107,27 @@ export class ScreenTrackController {
     return clean && clean !== "linuxdo_user" ? clean : null;
   }
 
-  private persistQueueToDisk(): void {
-    if (!this.accountOwnerKey) return;
+  private purgeLegacyPersistedQueue(ownerKey: string | null): void {
+    if (!ownerKey) return;
     const storage = this.getStorage();
     if (!storage) return;
-    const key = this.storageKeyFor(this.accountOwnerKey);
     try {
-      if (this.queue.length === 0) {
-        storage.removeItem(key);
-        return;
-      }
-      const payload: PersistedTimingQueueDto = {
-        version: 1,
-        owner: this.accountOwnerKey,
-        batches: this.queue.map((b) => {
-          const timings: Record<string, number> = {};
-          for (const [postNum, ms] of b.timings.entries()) {
-            if (postNum > 0 && ms > 0) timings[String(postNum)] = Math.round(ms);
-          }
-          return {
-            topicId: b.topicId,
-            topicTimeMs: Math.max(100, Math.round(b.topicTimeMs)),
-            timings,
-            lastAccumulatedAtMs: this.nowFn(),
-          };
-        }),
-      };
-      storage.setItem(key, JSON.stringify(payload));
+      storage.removeItem(this.legacyStorageKeyFor(ownerKey));
     } catch {
-      // Ignore quota/storage errors; keep in-memory queue intact.
+      // Ignore storage errors.
     }
   }
 
   setAccountScope(username: string | null | undefined): number {
     const nextOwner = this.normalizeOwnerKey(username);
+    // Proactively wipe any legacy persisted pending-timings entry left by older builds;
+    // ScreenTrack matches official Discourse screen-track.js and stays strictly in-memory.
+    this.purgeLegacyPersistedQueue(nextOwner);
     if (nextOwner === this.accountOwnerKey) return 0;
     const nowMs = this.nowFn();
-    // Consolidate any active in-topic dwell and save current account's pending batches before detaching.
-    if (this.accountOwnerKey) {
-      this.consolidateCurrentTopicInMemory(nowMs);
-      this.persistQueueToDisk();
-    }
     if (this.accountOwnerKey !== null && nextOwner !== this.accountOwnerKey) {
+      this.purgeLegacyPersistedQueue(this.accountOwnerKey);
       this.queueGeneration++;
-      this.accountResetGeneration++;
       this.clearAutoDrainTimer();
       this.lastFlushMs = null;
       this.lastSentAtMs = 0;
@@ -180,48 +143,7 @@ export class ScreenTrackController {
       this.blockSendingUntilMs = 0;
     }
     this.accountOwnerKey = nextOwner;
-    if (!nextOwner) return 0;
-
-    const storage = this.getStorage();
-    if (!storage) return 0;
-    let restored = 0;
-    try {
-      const raw = storage.getItem(this.storageKeyFor(nextOwner));
-      if (!raw) return 0;
-      const dto = JSON.parse(raw) as Partial<PersistedTimingQueueDto> | null;
-      if (!dto || String(dto.owner ?? "").trim().toLowerCase() !== nextOwner || !Array.isArray(dto.batches)) {
-        return 0;
-      }
-      for (const item of dto.batches) {
-        if (!item || typeof item.topicId !== "number" || item.topicId <= 0) continue;
-        if (typeof item.topicTimeMs !== "number" || item.topicTimeMs <= 0) continue;
-        if (!item.timings || typeof item.timings !== "object") continue;
-        const timings = new Map<number, number>();
-        for (const [k, v] of Object.entries(item.timings)) {
-          const postNum = Number(k);
-          const ms = Number(v);
-          if (Number.isFinite(postNum) && postNum > 0 && Number.isFinite(ms) && ms > 0) {
-            timings.set(postNum, Math.min(MAX_TRACKING_TIME_PER_POST_MS, Math.round(ms)));
-            this.reportedReadPosts.add(`${item.topicId}:${postNum}`);
-          }
-        }
-        if (timings.size === 0) continue;
-        this.mergeBatchInMemory(
-          item.topicId,
-          Math.min(MAX_TRACKING_TIME_PER_POST_MS, Math.round(item.topicTimeMs)),
-          timings,
-          0
-        );
-        restored += 1;
-      }
-      if (restored > 0) {
-        this.persistQueueToDisk();
-        this.scheduleAutoDrain();
-      }
-    } catch {
-      // Ignore corrupt persisted entry.
-    }
-    return restored;
+    return 0;
   }
 
   clearPersistedAccount(username: string | null | undefined): void {
@@ -231,12 +153,7 @@ export class ScreenTrackController {
       this.resetAll();
       this.accountOwnerKey = null;
     }
-    const storage = this.getStorage();
-    try {
-      storage?.removeItem(this.storageKeyFor(owner));
-    } catch {
-      // Ignore storage errors.
-    }
+    this.purgeLegacyPersistedQueue(owner);
   }
 
   private clearAutoDrainTimer(): void {
@@ -476,9 +393,10 @@ export class ScreenTrackController {
     this.queueGeneration++;
     this.clearAutoDrainTimer();
     this.pausedForVerify = true;
-    this.consolidateCurrentTopicLocked(this.nowFn());
-    this.clearAutoDrainTimer();
-    this.persistQueueToDisk();
+    this.currentTimingsMs.clear();
+    this.currentTopicTimeMs = 0;
+    this.accumulatedSinceFlushMs = 0;
+    this.queue = [];
   }
 
   resumeAfterVerify(nowMs = this.nowFn()): void {
@@ -491,18 +409,8 @@ export class ScreenTrackController {
     this.scheduleAutoDrain();
   }
 
-  resumeAfterSilentRecovery(nowMs = this.nowFn()): void {
-    this.pausedForVerify = false;
-    this.consecutiveFailures = 0;
-    this.lastTickMs = nowMs;
-    this.lastActivityMs = nowMs;
-    this.blockSendingUntilMs = nowMs + 1_500;
-    this.scheduleAutoDrain();
-  }
-
   resetAll(): void {
     this.queueGeneration++;
-    this.accountResetGeneration++;
     this.clearAutoDrainTimer();
     this.lastFlushMs = null;
     this.lastSentAtMs = 0;
@@ -549,7 +457,6 @@ export class ScreenTrackController {
 
   private consolidateCurrentTopicLocked(nowMs: number): void {
     if (this.consolidateCurrentTopicInMemory(nowMs)) {
-      this.persistQueueToDisk();
       this.scheduleAutoDrain();
     }
   }
@@ -596,7 +503,6 @@ export class ScreenTrackController {
 
   private enqueueBatch(topicId: number, topicTimeMs: number, timings: Map<number, number>, retries = 0): void {
     this.mergeBatchInMemory(topicId, topicTimeMs, timings, retries);
-    this.persistQueueToDisk();
     this.scheduleAutoDrain();
   }
 
@@ -657,8 +563,6 @@ export class ScreenTrackController {
           curNow - this.lastActivityMs <= PAUSE_UNLESS_SCROLLED_MS;
 
         const generation = this.queueGeneration;
-        const sentResetGen = this.accountResetGeneration;
-        const sentOwner = this.accountOwnerKey;
         let outcome: TimingSendOutcome;
         try {
           outcome = await this.sendBatch({
@@ -672,32 +576,16 @@ export class ScreenTrackController {
         }
 
         if (generation !== this.queueGeneration) {
-          // M14: Restore in-flight `headEntries` whenever the SAME account is still active
-          // (covering both still-paused and quick pause -> resume before sendBatch resolves),
-          // without double-counting dwell time. Never leak across account switch / resetAll().
-          if (
-            outcome !== "ok" &&
-            outcome !== "drop" &&
-            sentResetGen === this.accountResetGeneration &&
-            this.accountOwnerKey === sentOwner
-          ) {
-            this.mergeBatchInMemory(
-              batch.topicId,
-              Math.max(100, Math.round(batch.topicTimeMs)),
-              new Map(headEntries),
-              batch.retries,
-              true
-            );
-            this.persistQueueToDisk();
-          }
+          // Account changed or verification pause dropped pending queue; discard in-flight batch.
           break;
         }
         if (typeof outcome === "object") {
           this.blockSendingUntilMs = Math.max(this.blockSendingUntilMs, this.nowFn() + outcome.deferMs);
-          // Only an actual rejection consumes a retry. Local gates send no HTTP.
-          const retries = batch.retries + (outcome.local ? 0 : 1);
-          if (retries <= MAX_TOPIC_RETRIES) {
-            this.enqueueBatch(batch.topicId, batch.topicTimeMs, new Map(headEntries), retries);
+          if (outcome.local) {
+            const retries = batch.retries + 1;
+            if (retries <= MAX_TOPIC_RETRIES) {
+              this.enqueueBatch(batch.topicId, batch.topicTimeMs, new Map(headEntries), retries);
+            }
           }
           break;
         }
@@ -734,7 +622,6 @@ export class ScreenTrackController {
       }
     } finally {
       this.inFlight = false;
-      this.persistQueueToDisk();
       this.scheduleAutoDrain();
     }
   }

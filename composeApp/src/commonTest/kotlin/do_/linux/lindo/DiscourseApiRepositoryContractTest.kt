@@ -1122,10 +1122,10 @@ class DiscourseApiRepositoryContractTest {
                         200 to singlePmListJson(6003, "最近阅读历史话题")
                     url == "https://linux.do/follow/alice.json" && (method == "PUT" || method == "DELETE") ->
                         200 to """{"success":"OK"}"""
-                    url == "https://linux.do/u/lucas/follow/following.json" ->
-                        200 to """{"users":[{"id":88,"username":"alice","name":"Alice","trust_level":3,"avatar_template":"/user_avatar/linux.do/alice/{size}/1.png"}]}"""
-                    url == "https://linux.do/u/lucas/follow/followers.json" ->
-                        200 to """{"users":[{"id":88,"username":"alice","name":"Alice","trust_level":3},{"id":89,"username":"stranger","name":"Stranger","trust_level":2}]}"""
+                    url == "https://linux.do/u/lucas/follow/following_v2.json" ->
+                        200 to """{"users":[{"id":88,"username":"alice","name":"Alice","trust_level":3,"avatar_template":"/user_avatar/linux.do/alice/{size}/1.png"}],"has_more":false,"next_cursor":null}"""
+                    url == "https://linux.do/u/lucas/follow/followers_v2.json" ->
+                        200 to """{"users":[{"id":88,"username":"alice","name":"Alice","trust_level":3},{"id":89,"username":"stranger","name":"Stranger","trust_level":2}],"has_more":false,"next_cursor":null}"""
                     url == "https://linux.do/follow/posts/lucas.json?limit=30" ->
                         200 to """{"posts":[{"id":801,"topic_id":6004,"post_number":1,"username":"alice","title":"Alice 的新帖","excerpt":"关注流内容","category_id":4,"created_at":"2026-11-12T06:00:00.000Z"}],"extras":{"has_more":false}}"""
                     url == "https://linux.do/u/lucas.json" && method == "PUT" -> {
@@ -1135,7 +1135,7 @@ class DiscourseApiRepositoryContractTest {
                     url.contains("/session/current.json") ->
                         200 to """{"current_user":{"id":42,"username":"lucas","name":"Lucas Updated","trust_level":3,"avatar_template":"/user_avatar/linux.do/lucas/{size}/1.png"}}"""
                     url == "https://linux.do/u/lucas.json" && method == "GET" ->
-                        200 to """{"user":{"id":42,"username":"lucas","name":"Lucas Updated","trust_level":3,"title":"开源先锋","bio_raw":"KMP Developer","badge_count":10}}"""
+                        200 to """{"user":{"id":42,"username":"lucas","name":"Lucas Updated","trust_level":3,"title":"开源先锋","bio_raw":"KMP Developer","badge_count":10,"is_followed":true,"can_follow":true}}"""
                     url == "https://linux.do/u/lucas/summary.json" ->
                         200 to """{"user_summary":{"days_visited":88,"topics_entered":320,"posts_read_count":5000,"likes_given":120,"likes_received":95,"topic_count":12,"post_count":150,"time_read":54000}}"""
                     url == "https://linux.do/user-badges/lucas.json?grouped=true" ->
@@ -1247,6 +1247,10 @@ class DiscourseApiRepositoryContractTest {
             assertEquals(2, followers.size)
             assertTrue(followers.first { it.username == "alice" }.isFollowing)
             assertFalse(followers.first { it.username == "stranger" }.isFollowing)
+
+            val card = assertNotNull(LinuxDoRepository.fetchPublicUserCard("lucas"))
+            assertTrue(card.isFollowing)
+            assertTrue(card.canFollow)
 
             val followFeed = LinuxDoRepository.fetchUserFollowFeed("lucas", page = 0)
             assertEquals(6004, followFeed.single().topicId)

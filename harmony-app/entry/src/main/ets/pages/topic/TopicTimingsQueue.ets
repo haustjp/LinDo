@@ -9,6 +9,7 @@ import { DiagnosticLogger } from '../../core/diagnostics/DiagnosticLogger';
 import { ArkWebApiBridge } from '../../core/network/ArkWebApiBridge';
 import { DiscourseClient, TimingsSendResult } from '../../core/network/DiscourseClient';
 import { NetworkPolicyEngine } from '../../core/network/NetworkPolicyEngine';
+import { SessionStore } from '../../core/storage/SessionStore';
 
 class ConsolidatedTimingBatch {
   owner: string = '';
@@ -42,9 +43,9 @@ export class TopicTimingsQueue {
 
   private static readonly MAX_PER_POST_MS: number = 360000;
   private static readonly RATE_LIMIT_MIN_BLOCK_MS: number = 30000;
-  private static readonly MAX_RETRIES: number = 4;
+  private static readonly MAX_RETRIES: number = 2;
   private static readonly RETRY_BACKOFFS_MS: number[] = [5000, 10000, 20000, 40000];
-  private static readonly MAX_QUEUED_TOPICS: number = 24;
+  private static readonly MAX_QUEUED_TOPICS: number = 32;
   private static readonly MIN_DISPATCH_SPACING_MS: number = 15000;
   private static lastPacedDispatchAtMs: number = 0;
   private static deferredDrainTimerId: number = -1;
@@ -126,22 +127,12 @@ export class TopicTimingsQueue {
   }
 
   static pauseAndDropQueuedBatchesForColdVerify(): void {
+    TopicTimingsQueue.sessionGen += 1;
     TopicTimingsQueue.clearDeferredTimer();
     TopicTimingsQueue.queue.clear();
     TopicTimingsQueue.consecutiveVerificationBlocks = 0;
     if (TopicTimingsQueue.ownerGeneration >= 0) {
       NetworkPolicyEngine.deferReadingTimings(TopicTimingsQueue.ownerGeneration, Date.now());
-    }
-  }
-
-  static resumeAfterSilentRecovery(): void {
-    TopicTimingsQueue.blockUntilMs = 0;
-    TopicTimingsQueue.consecutiveVerificationBlocks = 0;
-    TopicTimingsQueue.lastPacedDispatchAtMs = 0;
-    // Reset both reading-sync challenge state AND scope('harmony') timing_backoff so drain() runs promptly.
-    NetworkPolicyEngine.resetReadingSyncChallengeState(false);
-    if (TopicTimingsQueue.queue.size > 0) {
-      TopicTimingsQueue.scheduleDeferredDrain(2000);
     }
   }
 
@@ -164,6 +155,8 @@ export class TopicTimingsQueue {
     }
     TopicTimingsQueue.ownerKey = nextOwner;
     TopicTimingsQueue.ownerGeneration = generation;
+    // Proactively wipe any legacy persisted pending-timings entry left by older builds.
+    SessionStore.clearLegacyPendingTimings(nextOwner);
     return changed;
   }
 
@@ -173,6 +166,10 @@ export class TopicTimingsQueue {
 
   static hasPending(): boolean {
     return TopicTimingsQueue.queue.size > 0;
+  }
+
+  static pendingCount(): number {
+    return TopicTimingsQueue.queue.size;
   }
 
   static consolidateBatch(
@@ -320,15 +317,7 @@ export class TopicTimingsQueue {
           : NetworkPolicyEngine.deferReadingTimings(TopicTimingsQueue.ownerGeneration, nowAfter);
         const blockUntil: number = nowAfter + Math.max(streakDelayMs, backoffMs);
         TopicTimingsQueue.blockUntilMs = Math.max(TopicTimingsQueue.blockUntilMs, blockUntil);
-        if (activeBatch.attempts < TopicTimingsQueue.MAX_RETRIES) {
-          TopicTimingsQueue.consolidateBatch(
-            activeBatch.topicId,
-            activeBatch.topicTimeMs,
-            activeBatch.timings,
-            activeBatch.attempts + 1,
-            blockUntil
-          );
-        }
+        // Drop cleanly on Cloudflare challenge (matches official Discourse screen-track.js).
       } else if (res.rateLimited) {
         const nowAfter: number = Date.now();
         let backoffMs: number = res.retryAfterMs;
@@ -344,37 +333,14 @@ export class TopicTimingsQueue {
         const blockMs: number = Math.max(TopicTimingsQueue.RATE_LIMIT_MIN_BLOCK_MS, backoffMs);
         const blockUntil: number = nowAfter + blockMs;
         TopicTimingsQueue.blockUntilMs = Math.max(TopicTimingsQueue.blockUntilMs, blockUntil);
-        if (activeBatch.attempts < TopicTimingsQueue.MAX_RETRIES) {
-          TopicTimingsQueue.consolidateBatch(
-            activeBatch.topicId,
-            activeBatch.topicTimeMs,
-            activeBatch.timings,
-            activeBatch.attempts + 1,
-            blockUntil
-          );
-        }
+        // Drop cleanly on HTTP 429 rate-limit instead of hoarding/replaying.
       } else {
         const httpStatus: number = res.status !== undefined ? res.status : 0;
         const isUnauth: boolean = res.unauthenticated === true || !ArkWebApiBridge.shared().hasAuthCookie();
         const isPermanentDropStatus: boolean =
-          isUnauth || httpStatus === 400 || httpStatus === 401 || httpStatus === 404 || httpStatus === 410;
-        const isRecoverableCsrfOrForbidden: boolean =
-          !isPermanentDropStatus && (httpStatus === 403 || httpStatus === 422);
-        if (isRecoverableCsrfOrForbidden) {
-          // Never drop Connect reading floors or dwell time on non-unauthenticated HTTP 403/422 (e.g. BAD CSRF).
-          const idx: number = Math.min(
-            TopicTimingsQueue.RETRY_BACKOFFS_MS.length - 1,
-            activeBatch.attempts
-          );
-          const backoffMs: number = TopicTimingsQueue.RETRY_BACKOFFS_MS[idx];
-          TopicTimingsQueue.consolidateBatch(
-            activeBatch.topicId,
-            activeBatch.topicTimeMs,
-            activeBatch.timings,
-            activeBatch.attempts + 1,
-            Date.now() + backoffMs
-          );
-        } else if (!isPermanentDropStatus && (res.transientError || (httpStatus >= 500 && httpStatus <= 599) || httpStatus === 408)) {
+          isUnauth || httpStatus === 400 || httpStatus === 401 || httpStatus === 403 ||
+          httpStatus === 404 || httpStatus === 410 || httpStatus === 422;
+        if (!isPermanentDropStatus && (res.transientError || (httpStatus >= 500 && httpStatus <= 599) || httpStatus === 408)) {
           if (activeBatch.attempts < TopicTimingsQueue.MAX_RETRIES) {
             const idx: number = Math.min(
               TopicTimingsQueue.RETRY_BACKOFFS_MS.length - 1,

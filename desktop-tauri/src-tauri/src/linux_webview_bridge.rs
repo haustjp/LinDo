@@ -15,48 +15,7 @@ use url::Url;
 const BRIDGE_WINDOW_LABEL: &str = "lindo-bridge-host";
 const BROWSER_WINDOW_LABEL: &str = "lindo-forum-browser";
 
-/// 当前内置浏览器窗口的真实域名。窗口标题始终带域名前缀，
-/// 防止外站用伪造页面标题冒充 LINUX DO 授权页。
-static BROWSER_CURRENT_HOST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-static BRIDGE_CURRENT_HOST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 static BROWSER_ALLOW_EXTERNAL: AtomicBool = AtomicBool::new(false);
-
-fn remember_browser_host(url: &Url) {
-    if let Some(host) = url.host_str() {
-        if let Ok(mut current) = BROWSER_CURRENT_HOST.lock() {
-            *current = host.to_ascii_lowercase();
-        }
-    }
-}
-
-fn remember_bridge_host(url: &Url) {
-    if let Some(host) = url.host_str() {
-        if let Ok(mut current) = BRIDGE_CURRENT_HOST.lock() {
-            *current = host.to_ascii_lowercase();
-        }
-    }
-}
-
-fn current_window_host(window_label: &str) -> String {
-    let lock = if window_label == BROWSER_WINDOW_LABEL {
-        &BROWSER_CURRENT_HOST
-    } else {
-        &BRIDGE_CURRENT_HOST
-    };
-    lock.lock().map(|h| h.clone()).unwrap_or_default()
-}
-
-fn browser_title_with_host(title: &str) -> String {
-    let host = BROWSER_CURRENT_HOST
-        .lock()
-        .map(|h| h.clone())
-        .unwrap_or_default();
-    if host.is_empty() || title == host || title.starts_with(&format!("{host} ")) {
-        title.to_string()
-    } else {
-        format!("{host} — {title}")
-    }
-}
 
 const ISOLATED_WORLD_NAME: &str = "lindo_isolated";
 
@@ -579,8 +538,11 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
     let app_for_nav = app.clone();
     builder = builder.on_navigation(move |nav_url| {
         if is_auth_redirect_scheme(nav_url) {
-            let current_host = current_window_host(window_label);
-            if !crate::platform_bridge::is_auth_callback_allowed(nav_url, Some(&current_host)) {
+            let committed_host = app_for_nav
+                .get_webview_window(window_label)
+                .and_then(|w| w.url().ok())
+                .and_then(|u| u.host_str().map(|s| s.to_string()));
+            if !crate::platform_bridge::is_auth_callback_allowed(nav_url, committed_host.as_deref()) {
                 return false;
             }
             let raw = nav_url.as_str().to_string();
@@ -611,14 +573,13 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
             if !crate::platform_bridge::is_browser_navigation_allowed(nav_url, allow_ext) {
                 return false;
             }
-            remember_browser_host(nav_url);
-        } else if window_label == BRIDGE_WINDOW_LABEL && matches!(nav_url.scheme(), "https" | "http") {
-            remember_bridge_host(nav_url);
         }
         if window_label == BRIDGE_WINDOW_LABEL
             && crate::platform_bridge::is_cloudflare_challenge_nav_url(nav_url)
         {
             BRIDGE_RUNTIME_STATE.challenge.observe();
+        } else if window_label == BROWSER_WINDOW_LABEL {
+            return matches!(nav_url.scheme(), "https" | "http" | "about");
         }
         true
     });
@@ -686,7 +647,6 @@ fn open_or_reuse_browser_window(
         (1120.0, 780.0, 720.0, 520.0)
     };
     let initial_title = target_url.host_str().unwrap_or("linux.do").to_string();
-    remember_browser_host(&target_url);
     let mode_pref = app
         .try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>()
         .map(|e| e.state.lock().unwrap().preferences.ech_routing_mode.clone())
@@ -725,7 +685,12 @@ fn open_or_reuse_browser_window(
     .on_document_title_changed(|window, title| {
         let clean = title.trim();
         if !clean.is_empty() {
-            let _ = window.set_title(&browser_title_with_host(clean));
+            let host = window
+                .url()
+                .ok()
+                .and_then(|u| u.host_str().map(|s| s.to_string()))
+                .unwrap_or_default();
+            let _ = window.set_title(&crate::platform_bridge::format_browser_title_with_host(&host, clean));
         }
     })
     .on_new_window(move |url, _features| {
@@ -1302,20 +1267,13 @@ pub async fn native_call(
             let raw_url = params.get("url").and_then(|v| v.as_str()).unwrap_or("");
             let parsed: Url = raw_url
                 .parse()
-                .map_err(|_| "无效的社区链接".to_string())?;
-            let allow_external = params
-                .get("allowExternal")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let forum_url = parsed.scheme() == "https" && is_forum_host(parsed.host_str());
-            let external_url =
-                allow_external && matches!(parsed.scheme(), "https" | "http") && parsed.host_str().is_some();
-            if !forum_url && !external_url {
-                return Err("仅允许在内置浏览器打开 linux.do 域名".to_string());
+                .map_err(|_| "无效的网页链接".to_string())?;
+            if !matches!(parsed.scheme(), "https" | "http") || parsed.host_str().is_none() {
+                return Err("仅允许在内置浏览器打开 http/https 链接".to_string());
             }
             let dark = params.get("dark").and_then(|v| v.as_bool()).unwrap_or(true);
             let compact = params.get("compact").and_then(|v| v.as_bool()).unwrap_or(false);
-            open_or_reuse_browser_window(&app, parsed, dark, compact, allow_external)?;
+            open_or_reuse_browser_window(&app, parsed, dark, compact, true)?;
             Ok(json!({}))
         }
         "show" => {

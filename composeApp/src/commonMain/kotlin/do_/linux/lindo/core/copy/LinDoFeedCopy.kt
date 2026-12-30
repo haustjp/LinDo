@@ -86,7 +86,7 @@ enum class LinDoFeedCopy(override val text: String) : LinDoCopyEntry {
     SUBCATEGORY_COUNT_BADGE("{0} 子项"),
 
     PORTAL_CONNECT_TITLE("Connect 中心"),
-    PORTAL_CONNECT_SUB("保级 / 邮箱 / DeepLX"),
+    PORTAL_CONNECT_SUB("信任等级 / 邮箱 / DeepLX"),
     PORTAL_LEADERBOARD_TITLE("积分与活跃榜"),
     PORTAL_LEADERBOARD_SUB("全站获赞与活跃排行"),
     PORTAL_BADGES_TITLE("全站徽章墙"),

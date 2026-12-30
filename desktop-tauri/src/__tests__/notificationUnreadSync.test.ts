@@ -1285,4 +1285,45 @@ describe("Foreground unread notification parsing and live badge sync", () => {
       client.stop();
     }
   });
+
+  it("switches hidden desktop MessageBus polls to 60s short-polling (disableLongPolling=true, foreground=false)", async () => {
+    vi.useFakeTimers();
+    const hiddenSpy = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    const pollParams: Array<{ foreground?: boolean; disableLongPolling?: boolean }> = [];
+    mockIPC((cmd, args: any) => {
+      if (cmd === "discourse_call" && args?.op === "poll_message_bus") {
+        pollParams.push({
+          foreground: args?.params?.foreground,
+          disableLongPolling: args?.params?.disableLongPolling,
+        });
+        return {
+          messages: [],
+          liveConfirmed: true,
+          nextDelayMs: 2_000,
+        };
+      }
+      return {};
+    });
+
+    const client = new DiscourseMessageBusClient();
+    const unsub = client.subscribe("/notification/42", vi.fn(), 10);
+    try {
+      await vi.advanceTimersByTimeAsync(4_600);
+      expect(pollParams).toHaveLength(1);
+      expect(pollParams[0]).toEqual({ foreground: false, disableLongPolling: true });
+
+      // Must NOT re-poll after 2s or 10s while hidden (aligns with official Discourse 60s backgroundCallbackInterval)
+      await vi.advanceTimersByTimeAsync(50_000);
+      expect(pollParams).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(11_000);
+      expect(pollParams).toHaveLength(2);
+      expect(pollParams[1]).toEqual({ foreground: false, disableLongPolling: true });
+    } finally {
+      unsub();
+      client.stop();
+      hiddenSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 });

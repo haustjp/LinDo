@@ -73,10 +73,12 @@ internal object AndroidVerificationEnginePolicy {
     fun shouldAllowModalNavigation(
         isForMainFrame: Boolean,
         scheme: String?,
-        fullUrl: String?
+        fullUrl: String?,
+        allowHttp: Boolean = false
     ): Boolean {
         if (!isForMainFrame) return true
         if (scheme.equals("https", ignoreCase = true)) return true
+        if (allowHttp && scheme.equals("http", ignoreCase = true)) return true
         val normalizedUrl = fullUrl?.trim().orEmpty()
         return normalizedUrl.equals("about:blank", ignoreCase = true)
     }

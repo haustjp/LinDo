@@ -52,6 +52,7 @@ export class PreferencesStore {
   private static readonly KEY_PENDING_FEED_NEW_TOPICS_ONLY: string = 'ui_pending_feed_new_topics_only';
   private static readonly KEY_CHAT_RICH: string = 'ui_chat_rich_v1';
   private static readonly KEY_MINI_APPS_PREFIX: string = 'lindo_mini_apps_v1_';
+  private static readonly KEY_PENDING_TIMINGS_PREFIX: string = 'lindo_pending_timings_v1_';
   private static readonly KEY_BOOKMARK_TAGS_PREFIX: string = 'lindo_bookmark_tags_';
   private static readonly KEY_USER_BADGES_PREFIX: string = 'lindo_user_badges_v1_';
   private static readonly KEY_LAST_VIEWED_FLOORS: string = 'topic_last_viewed_floors';
@@ -374,6 +375,15 @@ export class PreferencesStore {
     } else {
       PreferenceBackend.putSyncAndFlush(key, cleanJson);
     }
+  }
+
+  static clearLegacyPendingTimings(ownerKey: string): void {
+    const cleanOwner: string = ownerKey.trim().toLowerCase().replace(/^@/, '').replace(/[^a-z0-9._-]/g, '_');
+    if (cleanOwner.length === 0) {
+      return;
+    }
+    const key: string = PreferencesStore.KEY_PENDING_TIMINGS_PREFIX + cleanOwner;
+    PreferenceBackend.deleteSyncAndFlush(key);
   }
 
   static loadUserBadgesRaw(ownerKey: string): string {

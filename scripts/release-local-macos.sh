@@ -169,10 +169,19 @@ done
 if [[ -z "$RUN_ID" ]]; then
   echo "==> [2/4] Finding GitHub Actions release.yml run for ${TAG}..."
   TAG_SHA="$(git rev-list -n 1 "refs/tags/${TAG}")"
-  RUN_ID="$(gh run list --repo "$REPO" --workflow release.yml --branch "$TAG" --limit 5 --json databaseId --jq '.[0].databaseId // empty')"
-  if [[ -z "$RUN_ID" ]]; then
-    RUN_ID="$(gh run list --repo "$REPO" --workflow release.yml --commit "$TAG_SHA" --limit 5 --json databaseId --jq '.[0].databaseId // empty')"
-  fi
+  for attempt in 1 2 3 4 5 6; do
+    RUN_ID="$(gh run list --repo "$REPO" --workflow release.yml --branch "$TAG" --limit 5 --json databaseId --jq '.[0].databaseId // empty')"
+    if [[ -z "$RUN_ID" ]]; then
+      RUN_ID="$(gh run list --repo "$REPO" --workflow release.yml --commit "$TAG_SHA" --limit 5 --json databaseId --jq '.[0].databaseId // empty')"
+    fi
+    if [[ -n "$RUN_ID" ]]; then
+      break
+    fi
+    if [[ "$attempt" -lt 6 ]]; then
+      echo "Waiting for GitHub Actions to register release.yml run for ${TAG} (attempt ${attempt}/6)..."
+      sleep 5
+    fi
+  done
   if [[ -z "$RUN_ID" ]]; then
     echo "ERROR: Could not find a release.yml run for ${TAG} (${TAG_SHA:0:8}). Pass --run-id <id> explicitly." >&2
     exit 1
@@ -304,7 +313,42 @@ if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
     "${PRE_CREATE_FLAG[@]}"
 fi
 
-gh release upload "$TAG" "${UPLOAD_DIR}"/* --repo "$REPO" --clobber
+# Upload local artifacts in parallel (up to 4 concurrent uploads) to cut upload wall time ~3x.
+upload_assets_parallel() {
+  local max_jobs=4
+  local pids=()
+  local files=()
+  local failed_files=()
+  local f pid idx
+
+  for f in "${UPLOAD_DIR}"/*; do
+    [[ -f "$f" ]] || continue
+    gh release upload "$TAG" "$f" --repo "$REPO" --clobber &
+    pids+=("$!")
+    files+=("$f")
+    if (( ${#pids[@]} >= max_jobs )); then
+      for idx in "${!pids[@]}"; do
+        if ! wait "${pids[$idx]}"; then
+          failed_files+=("${files[$idx]}")
+        fi
+      done
+      pids=()
+      files=()
+    fi
+  done
+  for idx in "${!pids[@]}"; do
+    if ! wait "${pids[$idx]}"; then
+      failed_files+=("${files[$idx]}")
+    fi
+  done
+
+  if (( ${#failed_files[@]} > 0 )); then
+    echo "Retrying ${#failed_files[@]} asset(s) sequentially after parallel upload hiccup..." >&2
+    gh release upload "$TAG" "${failed_files[@]}" --repo "$REPO" --clobber
+  fi
+}
+
+upload_assets_parallel
 
 if [[ "$FAST_DRAFT_MODE" -eq 1 ]]; then
   gh release delete-asset "$TAG" "cloud-assets-meta.json" --repo "$REPO" --yes >/dev/null 2>&1 || true

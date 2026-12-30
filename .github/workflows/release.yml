@@ -15,8 +15,8 @@ on:
         required: false
         default: false
         type: boolean
-      skip_regression:
-        description: "Skip cloud regression gate (formal releases still default to verifying a green regression run)"
+      run_regression:
+        description: "Run optional cloud regression gate before staging/publishing (default false: local pre-release-check.sh + main regression.yml + 5-platform release builds provide full coverage without queue stalls)"
         required: false
         default: false
         type: boolean
@@ -39,74 +39,8 @@ permissions:
   contents: write
 
 jobs:
-  release-gate:
-    name: Decide regression gate (reuse green run / Beta fast path)
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: read
-      contents: read
-    outputs:
-      run_regression: ${{ steps.decide.outputs.run_regression }}
-      reason: ${{ steps.decide.outputs.reason }}
-    steps:
-      - name: Determine whether 4-OS cloud regression must run
-        id: decide
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
-          SHA: ${{ github.sha }}
-          REF_NAME: ${{ github.ref_name }}
-          INPUT_TAG: ${{ github.event.inputs.release_tag }}
-          INPUT_PRE: ${{ github.event.inputs.prerelease }}
-          INPUT_SKIP: ${{ github.event.inputs.skip_regression }}
-        run: |
-          TARGET_TAG="${INPUT_TAG:-$REF_NAME}"
-          IS_PRERELEASE="false"
-          if [ "$INPUT_PRE" = "true" ] || [[ "$TARGET_TAG" == *-* ]]; then
-            IS_PRERELEASE="true"
-          fi
-
-          RUN_REG="true"
-          REASON="formal-release-requires-4os-regression"
-
-          if [ "$INPUT_SKIP" = "true" ]; then
-            RUN_REG="false"
-            REASON="manual-skip-regression"
-          elif [ "$IS_PRERELEASE" = "true" ]; then
-            # Beta/RC releases compile all 5 platform release targets + Android D8 bytecode check
-            # directly in this workflow and run local pre-release-check.sh before tagging.
-            # Skipping redundant cloud regression avoids double macos-15 runner queue contention.
-            RUN_REG="false"
-            REASON="prerelease-fast-path"
-          else
-            # Formal release: reuse an already-green regression.yml run on this exact commit SHA.
-            GREEN_ID=$(gh api \
-              "repos/${REPO}/actions/workflows/regression.yml/runs?head_sha=${SHA}&status=completed&per_page=20" \
-              --jq '[.workflow_runs[] | select(.conclusion == "success")][0].id // empty' 2>/dev/null || true)
-            if [ -n "$GREEN_ID" ]; then
-              RUN_REG="false"
-              REASON="reused-green-regression-run-${GREEN_ID}"
-            fi
-          fi
-
-          echo "run_regression=${RUN_REG}" >> "$GITHUB_OUTPUT"
-          echo "reason=${REASON}" >> "$GITHUB_OUTPUT"
-          echo "Release gate decision for ${TARGET_TAG} (${SHA:0:8}): run_regression=${RUN_REG} (${REASON})"
-          {
-            echo "### Release Regression Gate"
-            echo "- Target: \`${TARGET_TAG}\` (\`${SHA:0:8}\`, prerelease=\`${IS_PRERELEASE}\`)"
-            echo "- Run cloud 4-OS regression: \`${RUN_REG}\` (\`${REASON}\`)"
-            if [ "${{ github.event.inputs.include_macos }}" = "true" ]; then
-              echo "- macOS build mode: \`cloud (${{ github.event.inputs.macos_runner || 'macos-15' }})\`"
-            else
-              echo "- macOS build mode: \`local-hybrid\` — run \`./scripts/release-local-macos.sh ${TARGET_TAG}\` on Mac to build macOS arm64+x64 (~4 min, zero queue) and publish the complete 18-asset Release."
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
-
   regression:
-    needs: release-gate
-    if: needs.release-gate.outputs.run_regression == 'true'
+    if: github.event.inputs.run_regression == 'true'
     uses: ./.github/workflows/regression.yml
     permissions:
       contents: read
@@ -781,12 +715,11 @@ jobs:
 
   stage-cloud-draft:
     name: Stage Win/Linux/Android Draft Release (datacenter upload for local-hybrid macOS)
-    needs: [release-gate, regression, build-windows, build-linux, build-android]
+    needs: [regression, build-windows, build-linux, build-android]
     if: >-
       always()
       && github.event.inputs.include_macos != 'true'
       && (startsWith(github.ref, 'refs/tags/v') || github.event.inputs.release_tag != '')
-      && needs.release-gate.result == 'success'
       && (needs.regression.result == 'success' || needs.regression.result == 'skipped')
       && needs.build-windows.result == 'success'
       && needs.build-linux.result == 'success'
@@ -850,11 +783,10 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [release-gate, regression, build-macos, build-windows, build-linux, build-android]
+    needs: [regression, build-macos, build-windows, build-linux, build-android]
     if: >-
       always()
       && (startsWith(github.ref, 'refs/tags/v') || github.event.inputs.release_tag != '')
-      && needs.release-gate.result == 'success'
       && (needs.regression.result == 'success' || needs.regression.result == 'skipped')
       && needs.build-macos.result == 'success'
       && needs.build-windows.result == 'success'

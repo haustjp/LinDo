@@ -279,6 +279,9 @@ impl BridgeEngine {
         };
         let base_url = obj.get("baseUrl").and_then(Value::as_str);
         let shared_key = obj.get("sharedSessionKey").and_then(Value::as_str);
+        if base_url.is_none() && shared_key.is_none() {
+            return;
+        }
         let owner = self.current_message_bus_owner();
         let now_ms = now_epoch_ms() as i64;
         let mut rt = self.inner.lock().unwrap();
@@ -329,7 +332,6 @@ impl BridgeEngine {
             let mut rt = self.inner.lock().unwrap();
             if rt.verifying
                 || rt.login_window_open
-                || rt.silent_reading_sync_active
                 || !rt.initialized
                 || !rt.origin_ready
                 || rt.bootstrap_challenged
@@ -465,7 +467,7 @@ impl BridgeEngine {
         let is_foreground = params
             .get("foreground")
             .and_then(Value::as_bool)
-            .unwrap_or(true);
+            .unwrap_or(false);
         let disable_long_polling = params
             .get("disableLongPolling")
             .and_then(Value::as_bool)
@@ -493,7 +495,7 @@ impl BridgeEngine {
             let rt = self.inner.lock().unwrap();
             let defer_reason: Option<(&str, i64)> = if owner.is_empty() {
                 Some(("logged_out", 12_000))
-            } else if rt.verifying || rt.login_window_open || rt.silent_reading_sync_active {
+            } else if rt.verifying || rt.login_window_open {
                 Some(("verifying", 8_000))
             } else if !rt.initialized || !rt.origin_ready || rt.bootstrap_challenged || rt.bridge_evicted_idle {
                 Some(("bridge_not_ready", 12_000))

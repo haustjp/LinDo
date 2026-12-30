@@ -14,6 +14,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BASE_REF=""
 ALWAYS_RUN=false
+CHECK_ONLY=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -27,6 +28,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --always-run)
       ALWAYS_RUN=true
+      shift
+      ;;
+    --check-only)
+      CHECK_ONLY=true
       shift
       ;;
     -h|--help)
@@ -179,6 +184,11 @@ if [[ -n "$TOUCHED_TIER0" ]]; then
   echo "[CORE-GUARD] Reminder: routine UI/feature tasks MUST NOT touch Tier-0 Core files."
 else
   echo "[CORE-GUARD] Running full Core Golden Invariant BDD + bridge::tests suites (--always-run)."
+fi
+
+if [[ "$CHECK_ONLY" == "true" ]]; then
+  echo "[CORE-GUARD] Audit complete (--check-only: full crates/lindo-core --lib --tests superset runs in Desktop Rust gate)."
+  exit 0
 fi
 
 cargo test \

@@ -1261,22 +1261,6 @@ object LinuxDoRepository {
         }
     }
 
-    internal val connectOAuthClient: HttpClient by lazy {
-        HttpClient(OkHttp) {
-            followRedirects = false
-            engine {
-                config {
-                    dns(SmartDohDns)
-                    followRedirects(false)
-                    followSslRedirects(false)
-                    connectTimeout(8, TimeUnit.SECONDS)
-                    readTimeout(15, TimeUnit.SECONDS)
-                    retryOnConnectionFailure(false)
-                }
-            }
-        }
-    }
-
     internal val uploadHttpClient: HttpClient by lazy {
         HttpClient(OkHttp) {
             engine {
@@ -2324,7 +2308,7 @@ object LinuxDoRepository {
                     buildJsonObject {
                         put("clientId", clientId)
                         put("channels", channelsJson)
-                        put("foreground", UserPresenceService.isForeground)
+                        put("foreground", UserPresenceService.isPresent())
                     }
                 )
             }

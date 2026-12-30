@@ -14,7 +14,7 @@ LinDoCategoryBadge,
 LinDoIcons
 } from "../components/LinDoIcons";
 import { MascotIllustration } from "../components/MascotIllustration";
-import { fetchPublicUserProfile, fetchUserActivityItems, fetchUserBadges, fetchUserFollowList, toggleFollowUser } from "../lib/topics/api";
+import { fetchPublicUserProfile, fetchUserActivityItems, fetchUserBadges, toggleFollowUser } from "../lib/topics/api";
 import { saveBinaryFileInRust } from "../lib/bootstrap";
 import { copyTextSafely } from "../lib/clipboard";
 import {
@@ -52,7 +52,6 @@ import {
 import { formatProfileReadTime, userActionTypeLabel } from "./SearchScreen";
 import { AvatarWithFlair, OfficialBadgeIcon, SafeForumExcerptHtml, StatusEmojiIcon, trustLevelLabel } from "./sharedUi";
 import { ExternalLinkSafetyModal } from "./UpdateNotice";
-import { openExternalLinkWithChoice, resolveExternalLinkAction } from "../lib/externalLinks";
 
 export const PublicUserCardModal: React.FC<{
   username: string;
@@ -66,7 +65,8 @@ export const PublicUserCardModal: React.FC<{
   onInspectUser?: (username: string) => void;
   onInspectBadge?: (badge: GrantedBadge) => void;
   onOpenSiteBadges?: () => void;
-  onOpenInAppUrl?: (url: string) => void;
+  onOpenInAppUrl?: (url: string, opts?: { compact?: boolean; appTitle?: string; forceInApp?: boolean }) => void;
+  openExternalLinksInAppWindow?: boolean;
   onRequestGuestLogin?: (title: string, subtitle: string, target?: GuestTarget) => void;
   onNotify?: (message: string) => void;
   onClose: () => void;
@@ -83,6 +83,7 @@ export const PublicUserCardModal: React.FC<{
   onInspectBadge,
   onOpenSiteBadges,
   onOpenInAppUrl,
+  openExternalLinksInAppWindow = false,
   onRequestGuestLogin,
   onNotify,
   onClose,
@@ -156,6 +157,7 @@ export const PublicUserCardModal: React.FC<{
   useEffect(() => {
     let alive = true;
     setProfile(null);
+    setFollowing(false);
     setLoading(true);
     setLoadError(null);
     setFollowError(null);
@@ -178,9 +180,11 @@ export const PublicUserCardModal: React.FC<{
         setProfile(loadedProfile);
         setAllActions(initialActions);
         setHasMoreAll(initialActions.length >= 20);
-        if (typeof loadedProfile.isFollowedHint === "boolean") {
-          setFollowing(loadedProfile.isFollowedHint);
-        }
+        const authoritativeFollow =
+          typeof loadedProfile.isFollowing === "boolean"
+            ? loadedProfile.isFollowing
+            : loadedProfile.isFollowedHint === true;
+        setFollowing(Boolean(isAuthorized && !isSelf && authoritativeFollow));
       } catch (err: any) {
         if (!alive) return;
         setLoadError(classifyVerifyRecoveryError(err, "加载用户资料失败，请重试"));
@@ -192,27 +196,7 @@ export const PublicUserCardModal: React.FC<{
     return () => {
       alive = false;
     };
-  }, [username, reloadToken]);
-
-  // Authoritative follow state via current user's following list (never rely solely on unreliable card flags)
-  useEffect(() => {
-    if (!isAuthorized || isSelf || !currentUsername) {
-      setFollowing(false);
-      return;
-    }
-    let alive = true;
-    fetchUserFollowList(currentUsername, false)
-      .then((list) => {
-        if (!alive) return;
-        setFollowing(list.some((u) => u.username.toLowerCase() === username.toLowerCase()));
-      })
-      .catch(() => {
-        // retain profile.isFollowedHint fallback if following list call fails
-      });
-    return () => {
-      alive = false;
-    };
-  }, [username, isAuthorized, isSelf, currentUsername]);
+  }, [username, reloadToken, isAuthorized, isSelf]);
 
   // Lazy-load secondary tabs on selection
   useEffect(() => {
@@ -315,21 +299,24 @@ export const PublicUserCardModal: React.FC<{
       }
     }
     const assessment = classifyExternalUrl(href, anchorEl?.textContent);
-    const action = resolveExternalLinkAction(assessment.tier);
-    if (action === "blocked") {
+    if (assessment.tier === "BLOCKED") {
       setBlockedLinkNotice(assessment.riskReason || "已拦截不安全链接");
       return;
     }
-    if (action === "internal") {
+    if (assessment.tier === "INTERNAL") {
       if (onOpenInAppUrl) onOpenInAppUrl(assessment.normalizedUrl);
       else openUrl(assessment.normalizedUrl);
       return;
     }
-    if (action === "prompt") {
-      setPendingExternalLink(assessment);
+    if (assessment.tier === "TRUSTED") {
+      if (openExternalLinksInAppWindow && onOpenInAppUrl && /^https?:\/\//i.test(assessment.normalizedUrl)) {
+        onOpenInAppUrl(assessment.normalizedUrl, { forceInApp: true });
+      } else {
+        openUrl(assessment.normalizedUrl);
+      }
       return;
     }
-    void openExternalLinkWithChoice(assessment.normalizedUrl, action);
+    setPendingExternalLink(assessment);
   };
 
   const handleFollowClick = async () => {
@@ -345,6 +332,7 @@ export const PublicUserCardModal: React.FC<{
     setFollowError(null);
     try {
       await toggleFollowUser(profile.username, next);
+      setProfile((cur) => (cur ? { ...cur, isFollowing: next, isFollowedHint: next } : cur));
     } catch (err: any) {
       setFollowing(prev);
       setFollowError(
@@ -1183,14 +1171,27 @@ export const PublicUserCardModal: React.FC<{
       {pendingExternalLink && (
         <ExternalLinkSafetyModal
           assessment={pendingExternalLink}
+          preferInApp={openExternalLinksInAppWindow}
           onCancel={() => setPendingExternalLink(null)}
-          onConfirm={(remember, choice) => {
+          onConfirmInApp={
+            onOpenInAppUrl
+              ? (remember) => {
+                  const target = pendingExternalLink;
+                  setPendingExternalLink(null);
+                  if (remember && target.canRememberHost && target.hostname) {
+                    rememberTrustedExternalHost(target.hostname);
+                  }
+                  onOpenInAppUrl(target.normalizedUrl, { forceInApp: true });
+                }
+              : undefined
+          }
+          onConfirm={(remember) => {
             const target = pendingExternalLink;
             setPendingExternalLink(null);
             if (remember && target.canRememberHost && target.hostname) {
               rememberTrustedExternalHost(target.hostname);
             }
-            void openExternalLinkWithChoice(target.normalizedUrl, choice);
+            openUrl(target.normalizedUrl);
           }}
         />
       )}

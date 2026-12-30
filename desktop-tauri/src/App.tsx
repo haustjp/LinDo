@@ -152,7 +152,7 @@ import {
 } from "./components/FloatingRefreshButton";
 import { AuthModal, ConfirmDialog, GuestLoginGuideModal, QrLoginModal } from "./screens/AuthModals";
 import { BadgeDetailModal } from "./screens/BadgeDetailModal";
-import { DesktopUpdateModal, DesktopUpdateNotice, SiteBadgesModal } from "./screens/UpdateNotice";
+import { DesktopUpdateModal, DesktopUpdateNotice, InAppBrowserLauncherModal, SiteBadgesModal } from "./screens/UpdateNotice";
 import { createDiscoverSession, DiscoverView } from "./screens/DiscoverScreen";
 import { GlobalSearchModal } from "./screens/SearchScreen";
 import { ImageLightboxModal, PublicUserCardModal } from "./screens/UserAndMediaModals";
@@ -993,6 +993,7 @@ export const App: React.FC = () => {
   }, [preferences.keepOpenTopics, rememberOpenTopic]);
 
   const inMainApp = isAuthorized || isGuestMode;
+  const [showInAppBrowserLauncher, setShowInAppBrowserLauncher] = useState(false);
   const visibleReader = useRef(false);
   visibleReader.current = readingForum && (isWideLayout || narrowShowingReader);
   useEffect(() => {
@@ -2521,7 +2522,7 @@ export const App: React.FC = () => {
     };
   }, [openFeature]);
   const handleOpenInAppUrl = useCallback(
-    (url: string, opts?: { compact?: boolean; appTitle?: string }) => {
+    (url: string, opts?: { compact?: boolean; appTitle?: string; forceInApp?: boolean }) => {
       const local = resolveFeature(url);
       if (local) { openFeature(local); return; }
       const trimmed = url.trim();
@@ -2565,8 +2566,15 @@ export const App: React.FC = () => {
         setCommunity({ page: "profile" });
         return;
       }
-      recordApp(communityOwner, trimmed, opts?.appTitle);
-      const compact = Boolean(opts?.compact || isCompactForumPanelUrl(trimmed));
+      const isForumSubdomain = /^https?:\/\/(?:[^/]+\.)?linux\.do(?:[:/?#]|$)/i.test(trimmed);
+      if (!isForumSubdomain && !opts?.forceInApp && preferencesRef.current.openExternalLinksInAppWindow !== true) {
+        void openUrl(trimmed);
+        return;
+      }
+      if (isForumSubdomain) {
+        recordApp(communityOwner, trimmed, opts?.appTitle);
+      }
+      const compact = Boolean(opts?.compact || (isForumSubdomain && isCompactForumPanelUrl(trimmed)));
       openInAppForumPanel(trimmed, isDark, compact ? { compact: true } : undefined).catch(() => {
         if (/^https?:\/\/connect\.linux\.do(?:[/?#]|$)/i.test(trimmed)) {
           setGlobalNotice("暂时无法打开 Connect，请稍后再试");
@@ -5008,6 +5016,9 @@ export const App: React.FC = () => {
             collapsed={sidebarCollapsed}
             onOpenSearch={() => setShowGlobalSearch(true)}
             onHomeAccountAction={(action) => openAccountManagement(action === "add")}
+            canSwitchAccount={isAuthorized || savedAccounts.length > 0}
+            showInAppBrowserButton={preferences.showInAppBrowserRailButton === true}
+            onOpenInAppBrowserLauncher={() => setShowInAppBrowserLauncher(true)}
             navOrder={preferences.navOrder}
             currentTab={currentTab}
             currentUser={isAuthorized ? currentUser : null}
@@ -5215,6 +5226,7 @@ export const App: React.FC = () => {
                 }}
                 onRequestGuestLogin={requestGuestLogin}
                 onOpenInAppUrl={handleOpenInAppUrl}
+                onOpenInAppBrowserLauncher={() => setShowInAppBrowserLauncher(true)}
                 onRequestLogout={() => setShowLogoutConfirm(true)}
                 onOpenTopicById={(tid, title, floor, opts) => {
                   // 「我的」个人中心里的话题入口：开启增强阅读时改用弹窗。
@@ -5827,6 +5839,7 @@ export const App: React.FC = () => {
                       onSelectCategory={handleSelectCategoryFromReader}
                       onSelectTag={handleSelectTagFromReader}
                       onOpenInAppUrl={handleOpenInAppUrl}
+                      openExternalLinksInAppWindow={preferences.openExternalLinksInAppWindow === true}
                       onPmArchiveChanged={() => requestPmRefresh()}
                       onRequestGuestLogin={requestGuestLogin}
                       onTriggerVerify={handleReactiveVerify}
@@ -6135,6 +6148,7 @@ export const App: React.FC = () => {
                   onSelectCategory={handleSelectCategoryFromReader}
                   onSelectTag={handleSelectTagFromReader}
                   onOpenInAppUrl={handleOpenInAppUrl}
+                  openExternalLinksInAppWindow={preferences.openExternalLinksInAppWindow === true}
                   onPmArchiveChanged={() => requestPmRefresh()}
                   onRequestGuestLogin={requestGuestLogin}
                   onTriggerVerify={handleReactiveVerify}
@@ -6343,6 +6357,10 @@ export const App: React.FC = () => {
         />
       )}
 
+      {showInAppBrowserLauncher && (
+        <InAppBrowserLauncherModal onClose={() => setShowInAppBrowserLauncher(false)} />
+      )}
+
       {/* 账号管理 / 切换账号 / 添加账号弹窗 */}
       {showAuthModal && (
         <AuthModal
@@ -6525,6 +6543,7 @@ export const App: React.FC = () => {
           onInspectBadge={(b) => setInspectedBadge(b)}
           onOpenSiteBadges={() => setShowSiteBadgesModal(true)}
           onOpenInAppUrl={handleOpenInAppUrl}
+          openExternalLinksInAppWindow={preferences.openExternalLinksInAppWindow === true}
           onRequestGuestLogin={(title, subtitle, target) => {
             setInspectedUsername(null);
             requestGuestLogin(title, subtitle, target);

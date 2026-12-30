@@ -314,7 +314,7 @@ class MainActivity : ComponentActivity() {
 
         /**
          * Returns `true` when [rawUrl] targets a Cloudflare challenge or login/OTP document
-         * (`/challenge`, `/__lindo_silent_challenge__`, `/login`, `/session/otp`).
+         * (`/challenge`, `/login`, `/session/otp`).
          * Uses pure string parsing so JVM unit tests run without mocking `android.net.Uri`.
          */
         internal fun isChallengeOrAuthDocumentUrl(rawUrl: String?): Boolean {
@@ -328,7 +328,6 @@ class MainActivity : ComponentActivity() {
                 withoutQuery
             }.lowercase()
             return path.startsWith("/challenge") ||
-                path.startsWith("/__lindo_silent_challenge__") ||
                 path.startsWith("/login") ||
                 path.startsWith("/session/otp")
         }
@@ -475,11 +474,6 @@ class MainActivity : ComponentActivity() {
     internal val prefs by lazy {
         KeystorePreferences(applicationContext)
     }
-    internal val screenTrackPrefs by lazy {
-        applicationContext.getSharedPreferences("lindo_screen_track_v1", MODE_PRIVATE)
-    }
-    @Volatile
-    internal var lastRestoredTimingsOwnerKey: String? = null
     @Volatile
     internal var savedAccountsDeferredForKeystore = false
     @Volatile internal var sessionRestoreIncomplete = false
@@ -1626,24 +1620,16 @@ class MainActivity : ComponentActivity() {
         UserApiKeyAuthManager.onPersistQrClientId = { savedQrId ->
             runCatching { prefs.edit().putString("qr_client_id", savedQrId).apply() }
         }
-        ScreenTrackEngine.ownerUsernameProvider = {
-            UserApiKeyAuthManager.currentUser?.username?.trim()?.takeIf { it.isNotEmpty() && it != "linuxdo_user" }
-        }
-        ScreenTrackEngine.onPersistPendingQueue = { ownerKey, json ->
-            runCatching {
-                val storageKey = "pending_v1_${ownerKey.lowercase()}"
-                val editor = screenTrackPrefs.edit()
-                if (json.isNullOrBlank()) editor.remove(storageKey) else editor.putString(storageKey, json)
-                editor.apply()
-            }
+        // Purge any legacy persisted pending timings left by older builds; ScreenTrack is strictly in-memory.
+        runCatching {
+            applicationContext.getSharedPreferences("lindo_screen_track_v1", MODE_PRIVATE)
+                .edit().clear().apply()
         }
         restoreSessionFromDisk()
-        restorePendingTimingsForActiveAccount()
         val prevAuthChangedForTimings = UserApiKeyAuthManager.onAuthStateChanged
         previousAuthStateListener = prevAuthChangedForTimings
         val boundAuthListener: () -> Unit = {
             prevAuthChangedForTimings?.invoke()
-            restorePendingTimingsForActiveAccount()
             do_.linux.lindo.core.network.LindoDiscourseClient.clearCache(all = false)
             androidLindoWebViewHost.syncHostSessionAuth()
         }
@@ -1728,9 +1714,9 @@ class MainActivity : ComponentActivity() {
         }
         initPersistentApiWebView()
 
-        // 3. 注册系统浏览器 & Chrome Custom Tabs 隔离跳转桥接器（LD-027 防自环 + LD-028 CustomTabs 外链隔离 + LD-025 话题导出）
+        // 3. 注册系统默认浏览器 & OAuth Custom Tabs 隔离跳转桥接器（LD-027 防自环 + 尊重系统默认浏览器 + LD-025 话题导出）
         UserApiKeyAuthManager.openExternalUrlLauncher = { url: String ->
-            launchExternalOrInAppCustomTabUrl(url)
+            launchExternalBrowserUrl(url)
         }
         UserApiKeyAuthManager.openAuthTabLauncher = { url: String ->
             launchBrowserAuthCustomTab(url)
@@ -2960,14 +2946,14 @@ class MainActivity : ComponentActivity() {
                 if (live !== apiWebView) return
                 // Never evaluate into `pageWorld`, inject `window.__lindoFetchBinary`, or mark
                 // `apiWebViewOriginHealthy = true` while `apiWebView` is on a Cloudflare Turnstile
-                // challenge or login/OTP document (`/challenge`, `/__lindo_silent_challenge__`, `/login`, `/session/otp`).
+                // challenge or login/OTP document (`/challenge`, `/login`, `/session/otp`).
                 if (MainActivity.isChallengeOrAuthDocumentUrl(live.url)) {
                     apiWebViewOriginHealthy = false
                     return
                 }
                 val capturedNavEpoch = androidLindoWebViewHost.currentNavEpoch()
                 live.evaluateJavascript(
-                    """(function(){if(!window.location||window.location.origin!=='https://linux.do'||window.location.protocol!=='https:')return 'bad';var p=(window.location.pathname||'').toLowerCase();if(p.indexOf('/challenge')===0||p.indexOf('/__lindo_silent_challenge__')===0||p.indexOf('/login')===0||p.indexOf('/session/otp')===0)return 'skip';return 'ok';})();"""
+                    """(function(){if(!window.location||window.location.origin!=='https://linux.do'||window.location.protocol!=='https:')return 'bad';var p=(window.location.pathname||'').toLowerCase();if(p.indexOf('/challenge')===0||p.indexOf('/login')===0||p.indexOf('/session/otp')===0)return 'skip';return 'ok';})();"""
                 ) { raw ->
                     if (live !== apiWebView || androidLindoWebViewHost.currentNavEpoch() != capturedNavEpoch) {
                         return@evaluateJavascript
@@ -3096,7 +3082,7 @@ class MainActivity : ComponentActivity() {
                         androidLindoWebViewHost.bridgeModalVisible &&
                         (targetUri.scheme.equals("https", ignoreCase = true) || targetUri.scheme.equals("http", ignoreCase = true))
                     ) {
-                        runOnUiThread { launchExternalOrInAppCustomTabUrl(fullUrl) }
+                        runOnUiThread { launchExternalBrowserUrl(fullUrl) }
                     }
                     return true
                 }
@@ -3975,36 +3961,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun launchExternalOrInAppCustomTabUrl(url: String) {
+    private fun launchExternalBrowserUrl(url: String) {
         val targetUri = runCatching { Uri.parse(url) }.getOrNull() ?: return
-        val scheme = targetUri.scheme?.lowercase()
-        val isHttp = scheme == "http" || scheme == "https"
-        val isExternalHost = !do_.linux.lindo.core.links.AndroidExternalBrowserPolicy.isLinuxDoHost(targetUri.host)
-        if (isHttp && isExternalHost && CommunityCustomization.preferences.openExternalLinksInAppTab) {
-            val customTabsPkg = resolveCustomTabsBrowserPackage()
-            if (customTabsPkg != null) {
-                val launchedTab = runCatching {
-                    val isDark = isCurrentThemeDark()
-                    val barColor = if (isDark) 0xFF14161A.toInt() else 0xFFF4F6F8.toInt()
-                    val colorScheme = if (isDark) CustomTabsIntent.COLOR_SCHEME_DARK else CustomTabsIntent.COLOR_SCHEME_LIGHT
-                    val colorParams = CustomTabColorSchemeParams.Builder()
-                        .setToolbarColor(barColor)
-                        .setNavigationBarColor(barColor)
-                        .build()
-                    val customTabsIntent = CustomTabsIntent.Builder()
-                        .setColorScheme(colorScheme)
-                        .setDefaultColorSchemeParams(colorParams)
-                        .setShowTitle(true)
-                        .setUrlBarHidingEnabled(true)
-                        .setShareState(CustomTabsIntent.SHARE_STATE_DEFAULT)
-                        .build()
-                    customTabsIntent.intent.setPackage(customTabsPkg)
-                    customTabsIntent.launchUrl(this, targetUri)
-                    true
-                }.getOrDefault(false)
-                if (launchedTab) return
-            }
-        }
         launchExternalBrowserViewIntentExcludingSelf(targetUri)
     }
 
@@ -4607,7 +4565,6 @@ class MainActivity : ComponentActivity() {
             }
         }
         GuestStartup.deferred = sessionRestoreIncomplete || prefs.hasAnyTransientlyUnreadable("raw_cookies", "api_key", "saved_accounts")
-        restorePendingTimingsForActiveAccount()
         LinuxDoRepository.resumePendingSessionCheck()
         do_.linux.lindo.core.network.NetworkPolicyEngine.consumePendingInteractiveVerify()
     }
@@ -4624,7 +4581,6 @@ class MainActivity : ComponentActivity() {
                 do_.linux.lindo.ech.EchGatewayManager.recordSessionEvidence()
                 do_.linux.lindo.core.compose.LocalComposerDrafts.flushPendingPersist()
                 do_.linux.lindo.core.site.TopicLastViewedFloorStore.flushPendingPersist()
-                ScreenTrackEngine.flushPendingPersist()
                 currentWebViewCookieManager().flush()
                 mirrorActiveCookiesToDefaultProfile()
             }

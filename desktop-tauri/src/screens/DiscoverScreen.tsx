@@ -176,12 +176,12 @@ export const DiscoverView: React.FC<{
   const ecoPortals = [
     {
       title: "Connect 中心",
-      sub: "保级 / 邮箱 / DeepLX",
+      sub: "信任等级 / 邮箱 / DeepLX",
       url: "https://connect.linux.do/",
       color: "#3B82F6",
       requiresAuth: true,
       guestTitle: "登录后访问 Connect 中心",
-      guestSub: "查看信任等级进度、保级指标与专属社区权益",
+      guestSub: "查看信任等级进度与专属社区权益",
       icon: <LinDoIcons.ShieldCheck size={19} />,
     },
     {

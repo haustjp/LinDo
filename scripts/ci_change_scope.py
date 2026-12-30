@@ -213,9 +213,14 @@ def resolve_changed_files_from_git(base_ref: str, head_ref: str, cwd: Path) -> l
     return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
 
 
-def build_desktop_matrix(flags: dict[str, bool]) -> list[str]:
+def build_desktop_matrix(flags: dict[str, bool], *, include_macos: bool = False) -> list[str]:
     if flags.get("run_desktop_win_mac"):
-        return ["ubuntu-24.04", "windows-latest", "macos-15"]
+        if include_macos:
+            return ["ubuntu-24.04", "windows-latest", "macos-15"]
+        # macOS unit, BDD, Obj-C WebKit contract tests & arm64/x64 release builds run natively
+        # on local Apple Silicon Mac (pre-release-check.sh + release-local-macos.sh); excluding
+        # hosted macos-15 by default prevents 15m+ GitHub runner queue cancellations.
+        return ["ubuntu-24.04", "windows-latest"]
     # Always return a non-empty vector: GitHub Actions validates `strategy.matrix`
     # even when the job-level `if: needs.detect-changes.outputs.run_desktop_linux == 'true'` skips the job.
     return ["ubuntu-24.04"]
@@ -227,6 +232,7 @@ def main() -> int:
     parser.add_argument("--base", default="", help="Base git commit SHA for diff")
     parser.add_argument("--head", default="HEAD", help="Head git commit SHA for diff")
     parser.add_argument("--force-all", action="store_true")
+    parser.add_argument("--include-macos", action="store_true")
     parser.add_argument("--github-output", default=os.environ.get("GITHUB_OUTPUT", ""))
     args = parser.parse_args()
 
@@ -241,7 +247,7 @@ def main() -> int:
             force = True
 
     flags = classify_changed_files(changed or [], force_all=force)
-    desktop_matrix = build_desktop_matrix(flags)
+    desktop_matrix = build_desktop_matrix(flags, include_macos=args.include_macos)
     matrix_json = json.dumps(desktop_matrix)
 
     print(f"[ci-scope] event={args.event or 'local'} force_all={force} changed_files={len(changed or [])}")

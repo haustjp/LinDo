@@ -22,7 +22,6 @@ pub fn is_challenge_route_url(raw_url: &str) -> bool {
     }
     let path = parsed.path().trim_end_matches('/');
     path.eq_ignore_ascii_case("/challenge")
-        || path.eq_ignore_ascii_case("/__lindo_silent_challenge__")
 }
 
 pub fn is_forum_root_url(raw_url: &str) -> bool {
@@ -482,7 +481,7 @@ pub fn decide_in_place_network_switch_with_loop_state(
             "当前代理线路出口变化导致验证失效",
             "切换到内置直连固定同一出口后即可稳定访问",
         )
-    } else if current_mode == "ech_force_direct" && (proxy_or_vpn_active || vpn_yielded) {
+    } else if current_mode == "ech_force_direct" && vpn_yielded {
         (
             "vpn_conflict",
             "当前代理或 VPN 可能影响了内置直连",
@@ -498,7 +497,7 @@ pub fn decide_in_place_network_switch_with_loop_state(
         (
             "transport_failure",
             "站点连接暂不可用",
-            "可就地切换接入方式并立即重试",
+            "可先点重试，或就地切换接入方式重新连接",
         )
     };
 
@@ -862,8 +861,8 @@ impl VerifySessionStateMachine {
     }
 }
 
-/// Canonical presentation mode for `SiteWindow::Verification` across manual user clicks,
-/// foreground headless-first auto-verify (Pop-On-Demand), and strictly silent background refresh.
+/// Canonical presentation mode for `SiteWindow::Verification` across manual user clicks
+/// and foreground headless-first auto-verify (Pop-On-Demand).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AutoVerifyWindowMode {
@@ -874,9 +873,6 @@ pub enum AutoVerifyWindowMode {
     /// pops up on demand (`0ms`) ONLY when Cloudflare mounts an interactive Turnstile checkbox,
     /// tunnel rescue is needed, or after 12s when the user is not actively typing in IME.
     HeadlessPopOnDemand,
-    /// Background interactive search / tag picker (`Discourse-Background: true`): strictly silent
-    /// (`shown` NEVER becomes `true`, zero focus theft, zero global attention banner).
-    SilentOnly,
 }
 
 /// Pure single-track rule deciding whether `SiteWindow` should reveal its UI overlay now.
@@ -905,7 +901,6 @@ pub fn should_reveal_verify_window(
             }
             interactive || (challenge && elapsed_ms >= 12_000)
         }
-        AutoVerifyWindowMode::SilentOnly => false,
     }
 }
 

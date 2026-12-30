@@ -272,12 +272,16 @@ pub struct UserPreferences {
     #[serde(default)]
     pub multi_tab_browser_click_mode: bool,
     #[serde(default)]
+    pub open_external_links_in_app_window: bool,
+    #[serde(default)]
     pub pending_feed_new_topics_only: bool,
     #[serde(default = "default_feed_sort")]
     pub default_feed_sort: String,
     /// "ask" | "inApp" | "system" — how external links open (inApp shares the LINUX DO session).
     #[serde(default = "default_external_link_open_mode")]
     pub external_link_open_mode: String,
+    #[serde(default)]
+    pub show_in_app_browser_rail_button: bool,
     #[serde(default)]
     pub enhance_reading: bool,
     #[serde(default = "default_reader_font_family")]
@@ -565,9 +569,11 @@ impl Default for UserPreferences {
             play_animated_signatures: true,
             mouse_side_button_toggle_feed: false,
             multi_tab_browser_click_mode: false,
+            open_external_links_in_app_window: false,
             pending_feed_new_topics_only: false,
             default_feed_sort: default_feed_sort(),
             external_link_open_mode: default_external_link_open_mode(),
+            show_in_app_browser_rail_button: false,
             enhance_reading: false,
             reader_font_family: default_reader_font_family(),
             reader_font_step: 0,

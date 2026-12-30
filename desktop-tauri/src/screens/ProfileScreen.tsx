@@ -60,9 +60,8 @@ isHolographicTitle,
 normalizeColorSchemePreset,
 resolveCategoryVisual
 } from "../lib/palette";
-import { normalizeExternalLinkOpenMode } from "../lib/externalLinks";
 import type {
-CloudDraftItem,ComposerLaunchRequest,DefaultFeedSortPref,DesktopUpdateInfo,ExternalLinkOpenMode,FollowUserEntry,
+CloudDraftItem,ComposerLaunchRequest,DefaultFeedSortPref,DesktopUpdateInfo,FollowUserEntry,
 GrantedBadge,
 LocalDraftRecord,
 LocalHistoryItem,PendingPostItem,ProfileWorkbenchSection,SavedAccountEntry,
@@ -142,6 +141,28 @@ export function resolveConnectQuickChipLabel(trustLevel?: number | null): string
   return "Connect";
 }
 
+interface ProfileMyStats {
+  daysVisited: number;
+  postsReadCount: number;
+  likesReceived: number;
+  postCount: number;
+}
+
+const MY_STATS_CACHE_TTL_MS = 5 * 60 * 1000;
+const myStatsCache = new Map<string, { stats: ProfileMyStats; fetchedAt: number }>();
+
+function readCachedMyStats(username?: string | null): ProfileMyStats | null {
+  const key = username?.trim().toLowerCase();
+  if (!key) return null;
+  const hit = myStatsCache.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.fetchedAt >= MY_STATS_CACHE_TTL_MS) {
+    myStatsCache.delete(key);
+    return null;
+  }
+  return hit.stats;
+}
+
 export const ProfileSettingsView: React.FC<{
   isAuthorized: boolean;
   isDark: boolean;
@@ -160,6 +181,7 @@ export const ProfileSettingsView: React.FC<{
   onOpenQrLoginSheet: () => void;
   onRequestGuestLogin: (title: string, subtitle: string) => void;
   onOpenInAppUrl: (url: string) => void;
+  onOpenInAppBrowserLauncher?: () => void;
   onDiagnosticChat?: (channel: number) => void;
   onRequestLogout: () => void;
   onOpenTopicById: (
@@ -230,6 +252,7 @@ export const ProfileSettingsView: React.FC<{
   onOpenQrLoginSheet,
   onRequestGuestLogin,
   onOpenInAppUrl,
+  onOpenInAppBrowserLauncher,
   onDiagnosticChat,
   onRequestLogout,
   onOpenTopicById,
@@ -292,7 +315,6 @@ export const ProfileSettingsView: React.FC<{
     | "multiTabMode"
     | "bookmarkMode"
     | "defaultFeedSort"
-    | "externalLinkOpenMode"
     | "shortcuts"
     | null
   >(null);
@@ -340,36 +362,64 @@ export const ProfileSettingsView: React.FC<{
   const [cacheClearedNotice, setCacheClearedNotice] = useState<string | null>(null);
   const [showArchiveConfirm, setShowArchiveConfirm] = useState(false);
 
-  // 「我的」页数据条：访问天数 / 已读帖子 / 获赞 / 发帖数，来自公开资料 summary。
-  const [myStats, setMyStats] = useState<{
-    daysVisited: number;
-    postsReadCount: number;
-    likesReceived: number;
-    postCount: number;
-  } | null>(null);
+  // 「我的」页数据条：访问天数 / 已读帖子 / 获赞 / 发帖数，来自公开资料 summary（5 分钟内存缓存，支持手动刷新）。
+  const [myStats, setMyStats] = useState<ProfileMyStats | null>(() =>
+    isAuthorized ? readCachedMyStats(currentUser?.username) : null
+  );
+  const prevStatsOwnerRef = useRef<string>("");
+  const [myStatsRefreshing, setMyStatsRefreshing] = useState(false);
+  const [myStatsRefreshNonce, setMyStatsRefreshNonce] = useState(0);
+  const handleRefreshMyStats = () => {
+    const username = currentUser?.username?.trim().toLowerCase();
+    if (!isAuthorized || !username || myStatsRefreshing) return;
+    myStatsCache.delete(username);
+    setMyStatsRefreshNonce((n) => n + 1);
+  };
   useEffect(() => {
-    if (!isAuthorized || !currentUser?.username) {
+    const username = currentUser?.username?.trim();
+    if (!isAuthorized || !username) {
+      prevStatsOwnerRef.current = "";
       setMyStats(null);
+      setMyStatsRefreshing(false);
       return;
     }
+    const ownerKey = username.toLowerCase();
+    const ownerChanged = prevStatsOwnerRef.current !== ownerKey;
+    prevStatsOwnerRef.current = ownerKey;
+    const cached = readCachedMyStats(username);
+    if (cached) {
+      setMyStats(cached);
+      setMyStatsRefreshing(false);
+      return;
+    }
+    if (ownerChanged) {
+      setMyStats(null);
+    }
     let cancelled = false;
-    fetchPublicUserProfile(currentUser.username)
+    setMyStatsRefreshing(true);
+    fetchPublicUserProfile(username)
       .then((profile) => {
         if (cancelled) return;
-        setMyStats({
+        const stats: ProfileMyStats = {
           daysVisited: profile.daysVisited,
           postsReadCount: profile.postsReadCount,
           likesReceived: profile.likesReceived,
           postCount: profile.postCount,
-        });
+        };
+        if (myStatsCache.size >= 20) myStatsCache.clear();
+        myStatsCache.set(username.toLowerCase(), { stats, fetchedAt: Date.now() });
+        setMyStats(stats);
       })
       .catch(() => {
-        if (!cancelled) setMyStats(null);
+        if (!cancelled) setMyStats((prev) => prev);
+      })
+      .finally(() => {
+        if (!cancelled) setMyStatsRefreshing(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [isAuthorized, currentUser?.username]);
+  }, [isAuthorized, currentUser?.username, myStatsRefreshNonce]);
 
   useEffect(() => {
     if (
@@ -1005,27 +1055,40 @@ export const ProfileSettingsView: React.FC<{
               <div
                 role="group"
                 aria-label="我的社区数据"
-                className="mt-3 grid w-full grid-cols-4 rounded-2xl px-2 py-3"
+                className="mt-3 flex w-full items-center gap-1 rounded-2xl px-2 py-3"
                 style={{ backgroundColor: "var(--subtle-surface)" }}
               >
-                {[
-                  { label: "访问天数", value: myStats?.daysVisited },
-                  { label: "已读帖子", value: myStats?.postsReadCount },
-                  { label: "获赞", value: myStats?.likesReceived },
-                  { label: "发帖数", value: myStats?.postCount },
-                ].map((item) => (
-                  <div key={item.label} className="flex min-w-0 flex-col items-center gap-0.5">
-                    <span
-                      className="text-[17px] font-bold leading-tight tabular-nums"
-                      style={{ color: "var(--ink-primary)" }}
-                    >
-                      {item.value == null ? "—" : formatCompactCount(item.value)}
-                    </span>
-                    <span className="text-[11.5px]" style={{ color: "var(--ink-tertiary)" }}>
-                      {item.label}
-                    </span>
-                  </div>
-                ))}
+                <div className="grid flex-1 min-w-0 grid-cols-4">
+                  {[
+                    { label: "访问天数", value: myStats?.daysVisited },
+                    { label: "已读帖子", value: myStats?.postsReadCount },
+                    { label: "获赞", value: myStats?.likesReceived },
+                    { label: "发帖数", value: myStats?.postCount },
+                  ].map((item) => (
+                    <div key={item.label} className="flex min-w-0 flex-col items-center gap-0.5">
+                      <span
+                        className="text-[17px] font-bold leading-tight tabular-nums"
+                        style={{ color: "var(--ink-primary)" }}
+                      >
+                        {item.value == null ? "—" : formatCompactCount(item.value)}
+                      </span>
+                      <span className="text-[11.5px]" style={{ color: "var(--ink-tertiary)" }}>
+                        {item.label}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleRefreshMyStats}
+                  disabled={myStatsRefreshing}
+                  title="立即刷新社区数据"
+                  aria-label="刷新社区数据"
+                  className="lindo-interactive flex h-8 w-8 shrink-0 items-center justify-center rounded-full cursor-pointer disabled:opacity-50"
+                  style={{ color: "var(--ink-secondary)" }}
+                >
+                  <SmoothRefreshIcon spinning={myStatsRefreshing} size={15} />
+                </button>
               </div>
             )}
 
@@ -1038,7 +1101,7 @@ export const ProfileSettingsView: React.FC<{
                     url: "https://connect.linux.do/",
                     icon: <LinDoIcons.ShieldCheck size={14.5} style={{ color: "#3B82F6" }} />,
                     guestTitle: "登录后访问 Connect 中心",
-                    guestSub: "查看信任等级进度、保级指标与专属社区权益",
+                    guestSub: "查看信任等级进度与专属社区权益",
                   },
                   {
                     key: "credit",
@@ -1677,38 +1740,23 @@ export const ProfileSettingsView: React.FC<{
                 }
               />
             </ExpandableSetting>
-            <ExpandableSetting
-              icon={<LinDoIcons.Globe size={19} />}
-              title="外链打开方式"
-              value={
-                (
-                  {
-                    ask: "每次询问",
-                    inApp: "内置浏览器",
-                    system: "系统浏览器",
-                  } as Record<ExternalLinkOpenMode, string>
-                )[normalizeExternalLinkOpenMode(preferences.externalLinkOpenMode)]
-              }
-              info="外链确认弹窗默认每次让你选「系统浏览器」或「内置浏览器」（内置浏览器与 LinDo 共用 LINUX DO 登录态，可完成 OAuth 授权）。风险链接仍会弹窗确认。"
-              expanded={expandedRow === "externalLinkOpenMode"}
-              onToggle={() =>
-                setExpandedRow(
-                  expandedRow === "externalLinkOpenMode" ? null : "externalLinkOpenMode"
-                )
-              }
-            >
-              <SettingsSegmentedChoices
-                options={[
-                  { key: "ask" as ExternalLinkOpenMode, label: "每次询问" },
-                  { key: "inApp" as ExternalLinkOpenMode, label: "内置浏览器" },
-                  { key: "system" as ExternalLinkOpenMode, label: "系统浏览器" },
-                ]}
-                selected={normalizeExternalLinkOpenMode(preferences.externalLinkOpenMode)}
-                onSelect={(externalLinkOpenMode) =>
-                  onUpdatePreferences({ ...preferences, externalLinkOpenMode })
-                }
+            {onOpenInAppBrowserLauncher && (
+              <SettingRow
+                icon={<LinDoIcons.ExternalLink size={19} />}
+                title="内置浏览器打开链接"
+                value="输入链接"
+                onClick={onOpenInAppBrowserLauncher}
               />
-            </ExpandableSetting>
+            )}
+            <ToggleSettingRow
+              icon={<LinDoIcons.Sidebar size={19} />}
+              title="左侧菜单栏展示内置浏览器入口"
+              info="开启后在左侧导航栏底部显示地球快捷图标，点击即可弹窗输入链接并用内置浏览器打开。"
+              checked={preferences.showInAppBrowserRailButton === true}
+              onChange={(showInAppBrowserRailButton) =>
+                onUpdatePreferences({ ...preferences, showInAppBrowserRailButton })
+              }
+            />
             <ToggleSettingRow
               icon={<LinDoIcons.BookOpen size={19} />}
               title="启动后自动打开首帖"
@@ -1753,6 +1801,15 @@ export const ProfileSettingsView: React.FC<{
               checked={preferences.verticalFloorScrubber === true}
               onChange={(verticalFloorScrubber) =>
                 onUpdatePreferences({ ...preferences, verticalFloorScrubber })
+              }
+            />
+            <ToggleSettingRow
+              icon={<LinDoIcons.Globe size={19} />}
+              title="应用内窗口打开站外链接"
+              info="开启后点击外部网页将在 Lindo 内置网页窗口中打开，可直接复用 Linux.do 登录态（便于公益站/福利站授权）；关闭后优先使用系统默认浏览器，外链确认弹窗内仍可随时临时切换。"
+              checked={preferences.openExternalLinksInAppWindow === true}
+              onChange={(openExternalLinksInAppWindow) =>
+                onUpdatePreferences({ ...preferences, openExternalLinksInAppWindow })
               }
             />
             <ToggleSettingRow

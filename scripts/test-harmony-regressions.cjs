@@ -8,7 +8,14 @@ const read = name => fs.readFileSync(root + name + '.ets','utf8')
 const noop = () => {}
 const defaultMocks = new Proxy({}, {get:()=>noop})
 const lib = {
-  SessionStore:{saveSessionCookies:async()=>{}, refreshSavedAccountCookiesIfPresent:async()=>{}, loadLastUsername:()=>'', loadUserBadgesRaw:()=>'', saveUserBadgesRaw:noop},
+  SessionStore:{
+    saveSessionCookies:async()=>{},
+    refreshSavedAccountCookiesIfPresent:async()=>{},
+    loadLastUsername:()=>'',
+    loadUserBadgesRaw:()=>'',
+    saveUserBadgesRaw:noop,
+    clearLegacyPendingTimings:noop
+  },
   util:{Base64Helper: class {}}, DiagnosticLogger:defaultMocks, EchGatewayBridge:defaultMocks,
   NotificationItem:class {}, GrantedBadgeItem:class {},
   asRecord:x=>x, asArray:x=>Array.isArray(x)?x:[], readNum:(o,k,d)=>o?.[k]??d, readStr:(o,k,d)=>o?.[k]??d, readBool:(o,k,d)=>Boolean(o?.[k]??d)
@@ -2187,7 +2194,9 @@ async function repro(){
       queue.consolidateBatch(9,1000,new Map([[3,1000]]))
       await queue.drain()
       assert.equal(attempts,1)
-      assert.equal(queue.hasPending(),true)
+      // HTTP 429 drops cleanly without hoarding/replaying while honoring the 60s rate-limit block
+      assert.equal(queue.hasPending(),false)
+      queue.consolidateBatch(9,1000,new Map([[4,1000]]))
       now+=59000
       await queue.drain()
       assert.equal(attempts,1)
@@ -3654,11 +3663,9 @@ async function verifySessionStabilityAndCoreGovernance() {
         assert.ok(cookieJar.includes('cf_clearance=cf_win_domain'))
         assert.ok(cookieJar.includes('_t=keep_harmony_t'))
 
-        // isChallengeOrAuthPathUrl matches /__lindo_silent_challenge__ & /challenge
-        assert.equal(H.isChallengeOrAuthPathUrl('https://linux.do/__lindo_silent_challenge__'), true)
-        assert.equal(H.isChallengeOrAuthPathUrl('https://linux.do/__lindo_silent_challenge__?x=1'), true)
+        // isChallengeOrAuthPathUrl matches /challenge only (silent sentinel aliases are retired)
         assert.equal(H.isChallengeOrAuthPathUrl('https://linux.do/challenge'), true)
-        assert.equal(H.isLiveReloadableLinuxDoUrl('https://linux.do/__lindo_silent_challenge__'), false)
+        assert.equal(H.isChallengeOrAuthPathUrl('https://linux.do/__lindo_silent_challenge__'), false)
 
         // noteOriginProbeClean unlocks HTTP 200 forum reload after Turnstile while preserving `/challenge` 404
         h.notePageBegin('https://linux.do/t/3438630')
@@ -3733,7 +3740,7 @@ async function verifySessionStabilityAndCoreGovernance() {
         )
       }
 
-      // v1.2.0 Connect TopicTimingsQueue 403 requeue, no double noteVerifyPassed, silent vs autoReplaying lindo://verified, & Composer forceRefresh=true
+      // TopicTimingsQueue drops cleanly on HTTP 403 / 404, no double noteVerifyPassed, silent vs autoReplaying lindo://verified
       {
         const { TopicTimingsQueue } = load('pages/topic/TopicTimingsQueue')
         const { bridge: br } = makeBrowser()
@@ -3747,8 +3754,8 @@ async function verifySessionStabilityAndCoreGovernance() {
           br.setCsrfOwner('alice')
           TopicTimingsQueue.clearPendingTimings()
           TopicTimingsQueue.syncOwner(true, 'alice')
-          TopicTimingsQueue.consolidateBatch(777, 8000, new Map([[1, 4000], [2, 4000]]), 5, 0)
-          // Even at attempts=5 (>= MAX_RETRIES), recoverable non-challenge HTTP 403 (e.g. BAD CSRF) MUST requeue instead of dropping!
+          TopicTimingsQueue.consolidateBatch(777, 8000, new Map([[1, 4000], [2, 4000]]), 0, 0)
+          // HTTP 403 drops cleanly instead of hoarding
           activeDiscourseClient.sendTopicTimingsWithResult = async () => ({
             ok: false,
             rateLimited: false,
@@ -3759,10 +3766,11 @@ async function verifySessionStabilityAndCoreGovernance() {
             unauthenticated: false,
           })
           await TopicTimingsQueue.drain()
-          assert.equal(TopicTimingsQueue.hasPending(), true, 'HTTP 403 (BAD CSRF) must requeue timing batch instead of dropping')
+          assert.equal(TopicTimingsQueue.hasPending(), false, 'HTTP 403 must drop timing batch without hoarding')
 
           // Permanent drop statuses (400 / 401 / 404 / 410 or unauthenticated) DO drop cleanly
           t += 60_000
+          TopicTimingsQueue.consolidateBatch(778, 8000, new Map([[1, 4000]]), 0, 0)
           activeDiscourseClient.sendTopicTimingsWithResult = async () => ({
             ok: false,
             rateLimited: false,
@@ -5321,31 +5329,43 @@ async function verifySessionStabilityAndCoreGovernance() {
           assert.equal(removeProxyCalls, 1, 'smart_auto under VPN must clear ArkWeb ProxyOverride')
 
           // Step 5: Re-establish EchDirect on force_direct, then verify >2 exhausted physNetId=0 probes AND permanent EPERM(1) both yield cleanly
-          canBindMap.set(202, { ok: true, errno: 0 })
-          await LiveBridge.setRoutingMode('ech_force_direct')
-          assert.equal(LiveBridge.isEchDirectActive(), true)
-          const removesBeforeExhaust = removeProxyCalls
-          activePhysNets = []
-          await LiveBridge.enqueueReconcile('net_lost', true) // hit 1 -> keep
-          await LiveBridge.enqueueReconcile('transient_phys_keepalive_retry', true) // hit 2 -> keep
-          assert.equal(LiveBridge.isEchDirectActive(), true)
-          assert.equal(removeProxyCalls, removesBeforeExhaust)
-          await LiveBridge.enqueueReconcile('transient_phys_keepalive_retry', true) // hit 3 -> budget exhausted -> YieldToSystem!
-          assert.equal(LiveBridge.isEchDirectActive(), false, '3rd consecutive physNetId=0 probe must yield to system')
-          assert.equal(LiveBridge.getSnapshot().vpnLockdownYielded, true)
-          assert.equal(removeProxyCalls, removesBeforeExhaust + 1)
+          const origDateNow = Date.now
+          let keepaliveClock = origDateNow()
+          Date.now = () => keepaliveClock
+          try {
+            canBindMap.set(202, { ok: true, errno: 0 })
+            await LiveBridge.setRoutingMode('ech_force_direct')
+            assert.equal(LiveBridge.isEchDirectActive(), true)
+            const removesBeforeExhaust = removeProxyCalls
+            activePhysNets = []
+            await LiveBridge.enqueueReconcile('net_lost', true) // hit 1 -> keep
+            keepaliveClock += 4
+            await LiveBridge.enqueueReconcile('net_caps_changed', true) // +4ms burst -> coalesced into hit 1
+            assert.equal(LiveBridge.isEchDirectActive(), true)
+            keepaliveClock += 750
+            await LiveBridge.enqueueReconcile('transient_phys_keepalive_retry', true) // hit 2 -> keep
+            assert.equal(LiveBridge.isEchDirectActive(), true)
+            assert.equal(removeProxyCalls, removesBeforeExhaust)
+            keepaliveClock += 750
+            await LiveBridge.enqueueReconcile('transient_phys_keepalive_retry', true) // hit 3 -> budget exhausted -> YieldToSystem!
+            assert.equal(LiveBridge.isEchDirectActive(), false, '3rd consecutive physNetId=0 probe must yield to system')
+            assert.equal(LiveBridge.getSnapshot().vpnLockdownYielded, true)
+            assert.equal(removeProxyCalls, removesBeforeExhaust + 1)
 
-          // Re-establish and test permanent EPERM(1) immediate yield on 1st hit
-          activePhysNets = [{ netId: 303, bearer: 1 }]
-          canBindMap.set(303, { ok: true, errno: 0 })
-          await LiveBridge.enqueueReconcile('net_available', true)
-          assert.equal(LiveBridge.isEchDirectActive(), true)
-          const removesBeforeEperm = removeProxyCalls
-          canBindMap.set(303, { ok: false, errno: 1 }) // EPERM(1) VPN lockdown
-          await LiveBridge.enqueueReconcile('net_caps_changed', true)
-          assert.equal(LiveBridge.isEchDirectActive(), false, 'permanent EPERM(1) must yield immediately on 1st probe')
-          assert.equal(LiveBridge.getSnapshot().vpnLockdownYielded, true)
-          assert.equal(removeProxyCalls, removesBeforeEperm + 1)
+            // Re-establish and test permanent EPERM(1) immediate yield on 1st hit
+            activePhysNets = [{ netId: 303, bearer: 1 }]
+            canBindMap.set(303, { ok: true, errno: 0 })
+            await LiveBridge.enqueueReconcile('net_available', true)
+            assert.equal(LiveBridge.isEchDirectActive(), true)
+            const removesBeforeEperm = removeProxyCalls
+            canBindMap.set(303, { ok: false, errno: 1 }) // EPERM(1) VPN lockdown
+            await LiveBridge.enqueueReconcile('net_caps_changed', true)
+            assert.equal(LiveBridge.isEchDirectActive(), false, 'permanent EPERM(1) must yield immediately on 1st probe')
+            assert.equal(LiveBridge.getSnapshot().vpnLockdownYielded, true)
+            assert.equal(removeProxyCalls, removesBeforeEperm + 1)
+          } finally {
+            Date.now = origDateNow
+          }
 
           LiveBridge.destroy()
         } finally {
@@ -5593,6 +5613,62 @@ async function verifySessionStabilityAndCoreGovernance() {
       } finally {
         HarmonyLocalNotificationBridge.setCustomDeliverHook(null)
         HarmonyLocalNotificationBridge.reset('harmony')
+      }
+    }
+
+    // TopicTimingsQueue compliance: volatile in-memory only, clears legacy persisted key on syncOwner,
+    // and drops cleanly on Cloudflare challenge or HTTP 429 without hoarding/replaying.
+    {
+      const { TopicTimingsQueue } = load('pages/topic/TopicTimingsQueue')
+      const activeDiscourseClient = lib.DiscourseClient
+      const activeBridge = lib.ArkWebApiBridge.shared()
+      const origSend = activeDiscourseClient.sendTopicTimingsWithResult
+      const origClearLegacy = lib.SessionStore.clearLegacyPendingTimings
+      const origNow = Date.now
+      const clearedOwners = []
+      lib.SessionStore.clearLegacyPendingTimings = (owner) => clearedOwners.push(owner)
+      let fakeNow = 2_500_000
+      try {
+        Date.now = () => fakeNow
+        N.resetForTest()
+        activeBridge.setCsrfOwner('tl3_tester')
+        TopicTimingsQueue.clearPendingTimings()
+        TopicTimingsQueue.syncOwner(true, 'tl3_tester')
+        assert.ok(clearedOwners.includes('tl3_tester'), 'syncOwner must purge any legacy persisted pending timings key')
+
+        // Challenge drops batch immediately without hoarding
+        TopicTimingsQueue.consolidateBatch(3390001, 4500, new Map([[1, 2000], [2, 2500]]), 0, 0)
+        activeDiscourseClient.sendTopicTimingsWithResult = async () => ({
+          ok: false, rateLimited: false, challengeRequired: true, retryAfterMs: 0, transientError: false, status: 403, unauthenticated: false
+        })
+        await TopicTimingsQueue.drain()
+        assert.equal(TopicTimingsQueue.hasPending(), false, 'TopicTimingsQueue must drop batch cleanly on CF challenge')
+
+        // HTTP 429 drops batch immediately without hoarding
+        fakeNow += 400_000
+        TopicTimingsQueue.consolidateBatch(3390002, 4500, new Map([[1, 2000]]), 0, 0)
+        activeDiscourseClient.sendTopicTimingsWithResult = async () => ({
+          ok: false, rateLimited: true, challengeRequired: false, retryAfterMs: 30_000, transientError: false, status: 429, unauthenticated: false
+        })
+        await TopicTimingsQueue.drain()
+        assert.equal(TopicTimingsQueue.hasPending(), false, 'TopicTimingsQueue must drop batch cleanly on HTTP 429')
+
+        // Normal HTTP 200 in-session flush succeeds
+        fakeNow += 400_000
+        TopicTimingsQueue.consolidateBatch(3390003, 4500, new Map([[1, 2000], [2, 2500]]), 0, 0)
+        let drainedPayload = null
+        activeDiscourseClient.sendTopicTimingsWithResult = async (topicId, topicTimeMs, timings) => {
+          drainedPayload = { topicId, topicTimeMs, post1: timings.get(1), post2: timings.get(2) }
+          return { ok: true, rateLimited: false, challengeRequired: false, retryAfterMs: 0, transientError: false, status: 200, unauthenticated: false }
+        }
+        await TopicTimingsQueue.drain()
+        assert.deepEqual(drainedPayload, { topicId: 3390003, topicTimeMs: 4500, post1: 2000, post2: 2500 })
+        assert.equal(TopicTimingsQueue.hasPending(), false)
+      } finally {
+        Date.now = origNow
+        activeDiscourseClient.sendTopicTimingsWithResult = origSend
+        TopicTimingsQueue.clearPendingTimings()
+        lib.SessionStore.clearLegacyPendingTimings = origClearLegacy
       }
     }
 

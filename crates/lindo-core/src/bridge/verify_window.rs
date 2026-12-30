@@ -532,12 +532,218 @@ impl BridgeEngine {
     pub(super) async fn park_hidden_bridge_frame() {
         #[cfg(any(
             target_os = "macos",
+            target_os = "windows",
             target_os = "ios",
             target_os = "android",
             target_env = "ohos"
         ))]
         {
             let _ = native_call("parkHiddenFrame", json!({}), 3).await;
+        }
+    }
+
+    pub(super) fn extract_forum_cookie_value(store: &Value, cookie_name: &str) -> String {
+        store
+            .get("cookies")
+            .and_then(Value::as_array)
+            .and_then(|arr| {
+                arr.iter()
+                    .filter(|item| {
+                        Self::is_forum_root_cookie_domain(item)
+                            && item.get("name").and_then(Value::as_str) == Some(cookie_name)
+                            && item
+                                .get("value")
+                                .and_then(Value::as_str)
+                                .is_some_and(|v| !v.trim().is_empty())
+                    })
+                    .max_by_key(|item| item.get("hostOnly").and_then(Value::as_bool).unwrap_or(false))
+                    .and_then(|item| item.get("value").and_then(Value::as_str))
+                    .map(|v| v.trim().to_string())
+            })
+            .unwrap_or_default()
+    }
+
+    pub(super) fn schedule_desktop_post_login_settle(
+        &self,
+        app: &CoreHostHandle,
+        expected_gen: u64,
+        baseline_rt: String,
+        initially_finished: bool,
+    ) {
+        let seq = self
+            .post_login_settle_seq
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
+        if app.bridge_engine().is_none() {
+            return;
+        }
+        let app_clone = app.clone();
+        spawn_async(async move {
+            if let Some(eng) = app_clone.bridge_engine() {
+                eng.run_post_login_settle_loop(
+                    &app_clone,
+                    expected_gen,
+                    seq,
+                    baseline_rt,
+                    initially_finished,
+                    Duration::from_millis(750),
+                )
+                .await;
+            }
+        });
+    }
+
+    /// Keeps the hidden post-login Discourse document live & un-throttled until Discourse's
+    /// post-boot initializers (`initializers/fingerprint` -> `_rt` rotation, `/srv/pv`) settle
+    /// according to the single-track `SessionAuthStateMachine::evaluate_post_login_settle_tick`
+    /// policy (aligned 1:1 with Android `MainActivity.parkAuthenticatedLoginWebViewForSettle`
+    /// and HarmonyOS `WebModalOverlay.beginPostLoginSettle`), and ONLY THEN neutralizes the
+    /// DOM and parks the hidden bridge frame to reclaim RAM/CPU.
+    pub(super) async fn run_post_login_settle_loop(
+        &self,
+        app: &CoreHostHandle,
+        expected_gen: u64,
+        seq: u64,
+        mut baseline_rt: String,
+        initially_finished: bool,
+        poll_interval: Duration,
+    ) -> Option<&'static str> {
+        let parked_at = Instant::now();
+        let mut page_finished_at: Option<Instant> = initially_finished.then_some(parked_at);
+        let mut rt_rotated = false;
+
+        let is_session_matching = || -> bool {
+            if self.post_login_settle_seq.load(Ordering::Acquire) != seq
+                || self.session_generation.load(Ordering::Acquire) != expected_gen
+            {
+                return false;
+            }
+            let user_ok = {
+                let st = self.state.lock().unwrap();
+                st.current_user.is_some() && !st.account_change_pending
+            };
+            if !user_ok {
+                return false;
+            }
+            let rt = self.inner.lock().unwrap();
+            !rt.verifying
+                && !rt.login_window_open
+                && !rt.bridge_evicted_idle
+        };
+
+        loop {
+            if !poll_interval.is_zero() {
+                tokio::time::sleep(poll_interval).await;
+            }
+            let still_matching = is_session_matching();
+            if still_matching {
+                if page_finished_at.is_none() {
+                    if let Ok(st) = native_call("status", json!({}), 3).await {
+                        if st["loading"] != true && st["documentPending"] != true {
+                            page_finished_at = Some(Instant::now());
+                        }
+                    }
+                }
+                if let Ok(store) = native_call("cookies", json!({}), 4).await {
+                    let live_rt = Self::extract_forum_cookie_value(&store, "_rt");
+                    if !live_rt.is_empty() && live_rt != baseline_rt {
+                        rt_rotated = true;
+                        baseline_rt = live_rt;
+                    }
+                }
+            }
+
+            let parked_elapsed_ms = parked_at.elapsed().as_millis().min(i64::MAX as u128) as i64;
+            let finished_elapsed_ms = page_finished_at
+                .map(|at| at.elapsed().as_millis().min(i64::MAX as u128) as i64);
+            match crate::domains::session_auth::SessionAuthStateMachine::evaluate_post_login_settle_tick(
+                parked_elapsed_ms,
+                finished_elapsed_ms,
+                rt_rotated,
+                still_matching && is_session_matching(),
+            ) {
+                crate::domains::session_auth::PostLoginSettleDecision::Continue => {
+                    if poll_interval.is_zero() {
+                        tokio::task::yield_now().await;
+                    }
+                }
+                crate::domains::session_auth::PostLoginSettleDecision::AbortSessionChanged => {
+                    emit_diag(
+                        app,
+                        "INFO",
+                        "AUTH",
+                        "PostLoginSettle",
+                        "登录后静置已礼让新会话或验证流程",
+                        Some(&format!(
+                            "rtRotated={rt_rotated} pageFinished={} parkedMs={parked_elapsed_ms}",
+                            page_finished_at.is_some()
+                        )),
+                    );
+                    return None;
+                }
+                crate::domains::session_auth::PostLoginSettleDecision::Complete(reason) => {
+                    if !is_session_matching() {
+                        return None;
+                    }
+                    if let Ok((_, snapshot)) = self
+                        .sync_cookies_from_webkit_verified_with_snapshot(false, true)
+                        .await
+                    {
+                        let live_rt = Self::extract_forum_cookie_value(&snapshot, "_rt");
+                        if !live_rt.is_empty() && live_rt != baseline_rt {
+                            rt_rotated = true;
+                        }
+                        if is_session_matching() {
+                            let digests = reply_cookie_digests(&snapshot);
+                            let mut rt = self.inner.lock().unwrap();
+                            if let Some(ref mut win) = rt.last_user_window {
+                                if win.generation == expected_gen {
+                                    win.cookies = digests;
+                                }
+                            }
+                        }
+                    }
+                    // Only neutralize & park when no exclusive nav/verify grabbed `nav_lock.write()`.
+                    if let Ok(_nav_read) = self.nav_lock.try_read() {
+                        if is_session_matching() {
+                            let settle_finalize_js = format!(
+                                r#"(() => {{
+                                    const mbConfig = ({extract_mb});
+                                    if (location.origin === 'https://linux.do') {{
+                                        {neutralize}
+                                    }}
+                                    return {{ ok: true, mbConfig }};
+                                }})()"#,
+                                extract_mb = super::message_bus::EXTRACT_MESSAGE_BUS_CONFIG_JS,
+                                neutralize = NEUTRALIZE_HIDDEN_BRIDGE_DOCUMENT_JS,
+                            );
+                            if let Ok(fin) =
+                                native_call("evaluate", json!({ "script": settle_finalize_js }), 4)
+                                    .await
+                            {
+                                if let Some(mb_cfg) = fin.get("mbConfig").filter(|v| !v.is_null()) {
+                                    self.apply_dom_message_bus_config(mb_cfg);
+                                }
+                            }
+                            if is_session_matching() {
+                                Self::park_hidden_bridge_frame().await;
+                            }
+                        }
+                    }
+                    emit_diag(
+                        app,
+                        "INFO",
+                        "AUTH",
+                        "PostLoginSettle",
+                        "登录后静置收敛完成，已回收隐藏页并同步最新会话指纹",
+                        Some(&format!(
+                            "reason={reason} rtRotated={rt_rotated} pageFinished={} parkedMs={parked_elapsed_ms}",
+                            page_finished_at.is_some()
+                        )),
+                    );
+                    return Some(reason);
+                }
+            }
         }
     }
 
@@ -562,7 +768,7 @@ impl BridgeEngine {
                 "isolated": true,
                 "script": format!(r#"(() => {{
                     if (location.origin !== 'https://linux.do' || document.readyState === 'loading') return false;
-                    if (/^\/(?:challenge|__lindo_silent_challenge__|login|session\/otp)(?:\/|$)/i.test(location.pathname || '')) return false;
+                    if (/^\/(?:challenge|login|session\/otp)(?:\/|$)/i.test(location.pathname || '')) return false;
                     if (!{allow_syn} && location.pathname === '/__lindo_bridge__') return false;
                     const page = ({FORUM_DOCUMENT})(document);
                     return !page.challenge && !!(page.forum || page.csrf || document.querySelector({ready_sel}));
@@ -853,6 +1059,15 @@ impl BridgeEngine {
                 }
             }
         }
+        if login && self.inner.lock().unwrap().login_window_open {
+            let _ = native_call(
+                "show",
+                json!({ "dark": is_dark, "login": true, "forumConnection": false }),
+                5,
+            )
+            .await;
+            return Ok(false);
+        }
         let window = if login { SiteWindow::Login } else { SiteWindow::Verification };
         self.verify_internal(app, window, is_dark, effective_force_refresh, preferred_url).await
     }
@@ -958,6 +1173,8 @@ impl BridgeEngine {
         };
         let _active_verify_op = self.enter_active_bridge_op();
         let changes_account = !matches!(window, SiteWindow::Verification);
+        self.post_login_settle_seq.fetch_add(1, Ordering::AcqRel);
+        self.inner.lock().unwrap().pending_post_login_settle = None;
         let _flag = VerifyingFlagGuard::enter(&self.inner, changes_account);
         self.site_window_force_reveal.store(false, Ordering::Release);
         self.cancel_active_message_bus_poll();
@@ -1004,11 +1221,6 @@ impl BridgeEngine {
         }
         let live_pres_final = live_presentation
             .map(|p| VerifyPresentation::from_u8(p.load(Ordering::Acquire)));
-        let is_silent_only = window_mode
-            == crate::domains::verify_routing::AutoVerifyWindowMode::SilentOnly
-            && live_pres_final.is_none_or(|pres| {
-                matches!(pres, VerifyPresentation::Silent | VerifyPresentation::Proactive)
-            });
         let was_manual_window = window_mode
             == crate::domains::verify_routing::AutoVerifyWindowMode::ManualOrInteractive
             || live_pres_final == Some(VerifyPresentation::Manual);
@@ -1031,12 +1243,10 @@ impl BridgeEngine {
                 if !changes_account {
                     self.note_reading_sync_verify_finished_without_pass(Some(app));
                 }
-                if !is_silent_only {
-                    let _ = app.emit(
-                        "lindo://auth-notice",
-                        format!("站点限制了请求频率，请在 {} 秒后重试。", ms.div_ceil(1000)),
-                    );
-                }
+                let _ = app.emit(
+                    "lindo://auth-notice",
+                    format!("站点限制了请求频率，请在 {} 秒后重试。", ms.div_ceil(1000)),
+                );
                 return Ok(false);
             }
             Ok(SiteWindowResult::TransportStalled) => {
@@ -1046,19 +1256,15 @@ impl BridgeEngine {
                 {
                     let mut rt = self.inner.lock().unwrap();
                     rt.origin_ready = false;
-                    if !is_silent_only {
-                        rt.bootstrap_challenged = true;
-                        rt.cf_attention_notified = true;
-                    }
+                    rt.bootstrap_challenged = true;
+                    rt.cf_attention_notified = true;
                     rt.pause_background(Instant::now() + Duration::from_secs(30));
                 }
                 if !changes_account {
                     self.note_reading_sync_verify_finished_without_pass(Some(app));
                 }
-                if !is_silent_only {
-                    let _ = app.emit("lindo://cf-attention-needed", true);
-                    let _ = app.emit("lindo://auth-notice", "验证连接超时，请稍后重试");
-                }
+                let _ = app.emit("lindo://cf-attention-needed", true);
+                let _ = app.emit("lindo://auth-notice", "验证连接超时，请稍后重试");
                 return Ok(false);
             }
             Ok(SiteWindowResult::OriginReachedWithoutChallenge) => {
@@ -1071,22 +1277,18 @@ impl BridgeEngine {
                 )
                 .await;
                 let _ = native_call("hide", json!({}), 5).await;
-                if !is_silent_only {
-                    self.reset_challenge_429_state();
-                    self.clear_reading_sync_challenge_state(Some(app));
-                    {
-                        let mut rt = self.inner.lock().unwrap();
-                        rt.cf_attention_notified = false;
-                        rt.bootstrap_challenged = false;
-                        rt.origin_ready = false;
-                        rt.last_challenge_url = None;
-                    }
-                    let _ = app.emit("lindo://cf-attention-needed", false);
-                    if was_manual_window {
-                        let _ = app.emit("lindo://cf-origin-without-challenge", ());
-                    }
-                } else {
-                    self.inner.lock().unwrap().origin_ready = false;
+                self.reset_challenge_429_state();
+                self.clear_reading_sync_challenge_state(Some(app));
+                {
+                    let mut rt = self.inner.lock().unwrap();
+                    rt.cf_attention_notified = false;
+                    rt.bootstrap_challenged = false;
+                    rt.origin_ready = false;
+                    rt.last_challenge_url = None;
+                }
+                let _ = app.emit("lindo://cf-attention-needed", false);
+                if was_manual_window {
+                    let _ = app.emit("lindo://cf-origin-without-challenge", ());
                 }
                 emit_diag(app, "INFO", "AUTH", "SiteWindow", "已到达站点，本轮没有可完成的挑战", None);
                 return Ok(false);
@@ -1192,12 +1394,8 @@ impl BridgeEngine {
                     self.restore_about_origin_context().await
                 };
                 if recovery == OriginRecovery::Challenged {
-                    if !is_silent_only {
-                        self.inner.lock().unwrap().cf_attention_notified = true;
-                        let _ = app.emit("lindo://cf-attention-needed", true);
-                    } else {
-                        self.inner.lock().unwrap().bootstrap_challenged = false;
-                    }
+                    self.inner.lock().unwrap().cf_attention_notified = true;
+                    let _ = app.emit("lindo://cf-attention-needed", true);
                 } else if outcome_was_closed && recovery == OriginRecovery::Ready {
                     // Defense-in-depth: if the user manually closed the sheet after Turnstile had already
                     // minted a fresh unchallenged `cf_clearance` in WebKit (and `/session/csrf.json` or `/about`
@@ -1329,6 +1527,21 @@ impl BridgeEngine {
                     }
                 }
             }
+        }
+        let post_login_seed = if matches!(result, Ok(true)) {
+            self.inner.lock().unwrap().pending_post_login_settle.take()
+        } else {
+            self.inner.lock().unwrap().pending_post_login_settle = None;
+            None
+        };
+        drop(_cookies);
+        drop(_navigation);
+        drop(_account);
+        drop(_flag);
+        drop(_active_verify_op);
+        drop(_guard);
+        if let Some((expected_gen, baseline_rt, page_finished)) = post_login_seed {
+            self.schedule_desktop_post_login_settle(app, expected_gen, baseline_rt, page_finished);
         }
         result
     }
@@ -2032,14 +2245,7 @@ impl BridgeEngine {
             Some(&format!("mode={kind} window={window_id} openMs={}", opened_instant().duration_since(started).as_millis())));
         let mut mode_switch_reload_grace: Option<(Instant, bool)> = None;
         let mut force_reveal_pending = false;
-        let mut deadline = Instant::now()
-            + if effective_window_mode
-                == crate::domains::verify_routing::AutoVerifyWindowMode::SilentOnly
-            {
-                Duration::from_secs(9)
-            } else {
-                Duration::from_secs(300)
-            };
+        let mut deadline = Instant::now() + Duration::from_secs(300);
         while Instant::now() < deadline {
             if let Some(esc) = escalate_notify {
                 tokio::select! {
@@ -2068,13 +2274,6 @@ impl BridgeEngine {
                     effective_window_mode =
                         crate::domains::verify_routing::AutoVerifyWindowMode::ManualOrInteractive;
                     force_reveal_pending = true;
-                    deadline = started + Duration::from_secs(300);
-                } else if effective_window_mode
-                    == crate::domains::verify_routing::AutoVerifyWindowMode::SilentOnly
-                    && live_pres == VerifyPresentation::Blocking
-                {
-                    effective_window_mode =
-                        crate::domains::verify_routing::AutoVerifyWindowMode::HeadlessPopOnDemand;
                     deadline = started + Duration::from_secs(300);
                 }
             }
@@ -2494,12 +2693,7 @@ impl BridgeEngine {
             let ech_snap_for_rescue = crate::ech_desktop::current_snapshot();
             let is_force_direct_mode = ech_snap_for_rescue.mode.eq_ignore_ascii_case("ech_force_direct")
                 || ech_snap_for_rescue.mode.eq_ignore_ascii_case("FORCE_DIRECT");
-            let is_silent_only_mode = effective_window_mode
-                == crate::domains::verify_routing::AutoVerifyWindowMode::SilentOnly;
             let (_, typing_guard_now) = self.ui_typing_guard_state(now_epoch_ms());
-            if is_silent_only_mode && status["interactiveRequired"] == true {
-                return Ok(SiteWindowResult::Closed);
-            }
             let last_pass_age_secs = if !ech_snap_for_rescue.active {
                 self.challenge_loop_detector
                     .lock()
@@ -2509,7 +2703,6 @@ impl BridgeEngine {
                 None
             };
             let rescue_trigger = if !closed
-                && !is_silent_only_mode
                 && !rescue_emitted
                 && !widget_blocked_handled
                 && route_stable
@@ -2527,7 +2720,6 @@ impl BridgeEngine {
             {
                 Some(crate::domains::verify_routing::RescueReason::WidgetBlocked)
             } else if !closed
-                && !is_silent_only_mode
                 && !rescue_emitted
                 && !loop_rescue_emitted
                 && route_stable
@@ -2586,7 +2778,7 @@ impl BridgeEngine {
                         show_native_button,
                         ..
                     } => {
-                        if !shown && !is_silent_only_mode && !typing_guard_now {
+                        if !shown && !typing_guard_now {
                             show().await?;
                             shown = true;
                             force_reveal_pending = false;
@@ -3033,7 +3225,7 @@ impl BridgeEngine {
                         LoginProbeRecoveryAction::Fail(msg) => return Err(msg.into()),
                     },
                 }
-                let _ = native_call("hide", json!({}), 5).await;
+                let _ = native_call("hide", json!({ "keepActive": true }), 5).await;
             } else {
                 let poll_step = Self::evaluate_verify_poll_step(&page, &status, closed, verify_sm.saw_challenge);
                 let mut connection_result = poll_step.connection_result;
@@ -3236,9 +3428,6 @@ impl BridgeEngine {
                 };
                 report_observation(observation, &status, &Value::Null);
                 transport.interaction |= observation == "widget";
-                if is_silent_only_mode && observation == "widget" {
-                    return Ok(SiteWindowResult::Closed);
-                }
                 if !closed
                     && !shown
                     && observation == "widget"
@@ -3423,15 +3612,40 @@ impl BridgeEngine {
                     None => continue,
                 }
             }
+            let mut post_login_page_finished = !loading;
+            if needs_user && loading {
+                // Login dialog is already visually hidden (`keepActive: true`); give Discourse's
+                // `<script defer>` bootstrap a bounded pre-handoff window to finish loading before
+                // releasing `nav_lock` and emitting `state-updated` (prevents startup XHR bursts
+                // from racing initial bundle execution while keeping modal close instant).
+                let pre_handoff_deadline = Instant::now() + Duration::from_millis(2_000);
+                while Instant::now() < pre_handoff_deadline {
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                    match native_call("status", json!({}), 2).await {
+                        Ok(st) if st["loading"] != true && st["documentPending"] != true => {
+                            post_login_page_finished = true;
+                            break;
+                        }
+                        Ok(st) if st["cancelled"] == true => break,
+                        _ => {}
+                    }
+                }
+            }
             let window_id = uuid::Uuid::new_v4().to_string();
             let csrf_owner = self.current_csrf_owner();
-            let finalize_js = Self::build_post_verify_finalize_script(&window_id, &csrf_owner, true);
+            // For login (`needs_user == true`), NEVER execute `NEUTRALIZE_HIDDEN_BRIDGE_DOCUMENT_JS`
+            // (`window.stop()` + `<script>` removal) or drop WebView2 to low-memory immediately:
+            // keep the hidden authenticated document alive for `SessionAuthStateMachine::evaluate_post_login_settle_tick`
+            // so `initializers/fingerprint` and `_rt` rotation complete without server session revocation.
+            let finalize_js = Self::build_post_verify_finalize_script(&window_id, &csrf_owner, !needs_user);
             if let Ok(fin) = native_call("evaluate", json!({ "script": finalize_js }), 4).await {
                 if let Some(mb_cfg) = fin.get("mbConfig").filter(|v| !v.is_null()) {
                     self.apply_dom_message_bus_config(mb_cfg);
                 }
             }
-            Self::park_hidden_bridge_frame().await;
+            if !needs_user {
+                Self::park_hidden_bridge_frame().await;
+            }
             let cookies_val = if let Some(store) = login_cookie_store {
                 store
             } else {
@@ -3440,7 +3654,13 @@ impl BridgeEngine {
                     .await?;
                 snapshot
             };
+            let baseline_rt = if needs_user {
+                Self::extract_forum_cookie_value(&cookies_val, "_rt")
+            } else {
+                String::new()
+            };
             let cookies = reply_cookie_digests(&cookies_val);
+            let current_gen = self.session_generation.load(Ordering::Acquire);
             self.apply_verified_site_window_cooldown_reset(needs_user, verify_sm.saw_challenge);
             self.clear_reading_sync_challenge_state(Some(app));
             {
@@ -3453,9 +3673,13 @@ impl BridgeEngine {
                 rt.message_bus.on_verify_passed();
                 rt.last_user_window = Some(ReplySessionSnapshot {
                     window: window_id,
-                    generation: self.session_generation.load(Ordering::Acquire),
+                    generation: current_gen,
                     cookies,
                 });
+                if needs_user {
+                    rt.pending_post_login_settle =
+                        Some((current_gen, baseline_rt, post_login_page_finished));
+                }
             }
             let _ = app.emit("lindo://cf-attention-needed", false);
             emit_diag(app, "INFO", "AUTH", "SiteWindow", "站点页面已就绪，将继续使用当前 WebView", None);

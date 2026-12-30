@@ -44,48 +44,7 @@ use windows_core::{Interface, HSTRING, PCWSTR, PWSTR};
 const BRIDGE_WINDOW_LABEL: &str = "lindo-bridge-host";
 const BROWSER_WINDOW_LABEL: &str = "lindo-forum-browser";
 
-/// 当前内置浏览器窗口的真实域名。窗口标题始终带域名前缀，
-/// 防止外站用伪造页面标题冒充 LINUX DO 授权页。
-static BROWSER_CURRENT_HOST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-static BRIDGE_CURRENT_HOST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 static BROWSER_ALLOW_EXTERNAL: AtomicBool = AtomicBool::new(false);
-
-fn remember_browser_host(url: &Url) {
-    if let Some(host) = url.host_str() {
-        if let Ok(mut current) = BROWSER_CURRENT_HOST.lock() {
-            *current = host.to_ascii_lowercase();
-        }
-    }
-}
-
-fn remember_bridge_host(url: &Url) {
-    if let Some(host) = url.host_str() {
-        if let Ok(mut current) = BRIDGE_CURRENT_HOST.lock() {
-            *current = host.to_ascii_lowercase();
-        }
-    }
-}
-
-fn current_window_host(window_label: &str) -> String {
-    let lock = if window_label == BROWSER_WINDOW_LABEL {
-        &BROWSER_CURRENT_HOST
-    } else {
-        &BRIDGE_CURRENT_HOST
-    };
-    lock.lock().map(|h| h.clone()).unwrap_or_default()
-}
-
-fn browser_title_with_host(title: &str) -> String {
-    let host = BROWSER_CURRENT_HOST
-        .lock()
-        .map(|h| h.clone())
-        .unwrap_or_default();
-    if host.is_empty() || title == host || title.starts_with(&format!("{host} ")) {
-        title.to_string()
-    } else {
-        format!("{host} — {title}")
-    }
-}
 
 static BRIDGE_BROWSER_PROCESS_EXITED: AtomicBool = AtomicBool::new(false);
 static MAIN_MEMORY_LOW: AtomicBool = AtomicBool::new(false);
@@ -345,12 +304,8 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
                     if !crate::platform_bridge::is_browser_navigation_allowed(url, allow_ext) {
                         return false;
                     }
-                    remember_browser_host(url);
                 }
                 if window_label == BRIDGE_WINDOW_LABEL {
-                    if matches!(url.scheme(), "https" | "http") {
-                        remember_bridge_host(url);
-                    }
                     // `observe_main_document`'s `NavigationStarting` handler runs after `on_navigation`
                     // and resets per-document challenge state via `BRIDGE_RUNTIME_STATE.challenge.begin_document()` before
                     // observing challenge URLs, so track post-challenge navs and wake verifier here.
@@ -367,11 +322,16 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
                             engine.notify_verify_event();
                         }
                     }
+                } else if window_label == BROWSER_WINDOW_LABEL {
+                    return matches!(url.scheme(), "https" | "http" | "about");
                 }
                 return true;
             }
-            let current_host = current_window_host(window_label);
-            if !crate::platform_bridge::is_auth_callback_allowed(url, Some(&current_host)) {
+            let committed_host = host
+                .get_webview_window(window_label)
+                .and_then(|w| w.url().ok())
+                .and_then(|u| u.host_str().map(|s| s.to_string()));
+            if !crate::platform_bridge::is_auth_callback_allowed(url, committed_host.as_deref()) {
                 return false;
             }
             let left_site_window = window_label == BRIDGE_WINDOW_LABEL;
@@ -779,7 +739,6 @@ fn open_or_reuse_browser_window(
         (1120.0, 780.0, 720.0, 520.0)
     };
     let initial_title = target_url.host_str().unwrap_or("linux.do").to_string();
-    remember_browser_host(&target_url);
     if let Some(existing) = app.get_webview_window(BROWSER_WINDOW_LABEL) {
         set_window_memory_low(&existing, false);
         let _ = existing.set_theme(Some(theme));
@@ -809,7 +768,12 @@ fn open_or_reuse_browser_window(
     .on_document_title_changed(|window, title| {
         let clean = title.trim();
         if !clean.is_empty() {
-            let _ = window.set_title(&browser_title_with_host(clean));
+            let host = window
+                .url()
+                .ok()
+                .and_then(|u| u.host_str().map(|s| s.to_string()))
+                .unwrap_or_default();
+            let _ = window.set_title(&crate::platform_bridge::format_browser_title_with_host(&host, clean));
         }
     })
     .on_new_window(move |url, _features| {
@@ -1222,20 +1186,13 @@ pub async fn native_call(
             let raw_url = params.get("url").and_then(|v| v.as_str()).unwrap_or("");
             let parsed: Url = raw_url
                 .parse()
-                .map_err(|_| "无效的社区链接".to_string())?;
-            let allow_external = params
-                .get("allowExternal")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let forum_url = parsed.scheme() == "https" && is_forum_host(parsed.host_str());
-            let external_url =
-                allow_external && matches!(parsed.scheme(), "https" | "http") && parsed.host_str().is_some();
-            if !forum_url && !external_url {
-                return Err("仅允许在内置浏览器打开 linux.do 域名".to_string());
+                .map_err(|_| "无效的网页链接".to_string())?;
+            if !matches!(parsed.scheme(), "https" | "http") || parsed.host_str().is_none() {
+                return Err("仅允许在内置浏览器打开 http/https 链接".to_string());
             }
             let dark = params.get("dark").and_then(|v| v.as_bool()).unwrap_or(true);
             let compact = params.get("compact").and_then(|v| v.as_bool()).unwrap_or(false);
-            open_or_reuse_browser_window(&app, parsed, dark, compact, allow_external)?;
+            open_or_reuse_browser_window(&app, parsed, dark, compact, true)?;
             Ok(json!({}))
         }
         "show" => {
@@ -1264,13 +1221,19 @@ pub async fn native_call(
             Ok(json!({}))
         }
         "hide" => {
+            let keep_active = params
+                .get("keepActive")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             crate::platform_bridge_state::RESCUE_BAR_TRACKER.clear();
             BRIDGE_RUNTIME_STATE.challenge.begin_round();
             BRIDGE_RUNTIME_STATE.post_challenge_navs.store(0, Ordering::Relaxed);
             if let Some(wv) = app.get_webview_window(BRIDGE_WINDOW_LABEL) {
                 let _ = wv.eval(crate::platform_bridge_state::build_rescue_bar_sync_js(None));
                 wv.hide().map_err(|err| err.to_string())?;
-                set_window_memory_low(&wv, true);
+                if !keep_active {
+                    set_window_memory_low(&wv, true);
+                }
                 if BRIDGE_BROWSER_PROCESS_EXITED.load(Ordering::Acquire) {
                     let _ = wv.destroy();
                 }
@@ -1416,8 +1379,7 @@ pub async fn native_call(
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false)
                 && !wv.is_visible().unwrap_or(false);
-            let is_challenge_nav = parsed.path().contains("/challenge")
-                || parsed.path().contains("/__lindo_silent_challenge__");
+            let is_challenge_nav = parsed.path().contains("/challenge");
             if is_challenge_nav {
                 // Temporarily lift WebView2 to NORMAL memory usage so Chromium never throttles
                 // Cloudflare's background JS challenge timers while solving in a hidden window.

@@ -262,3 +262,45 @@ fn bdd_sticky_ip_rotation_non_destructive_cf_authority_linkage_and_chromium_ua_p
         None
     );
 }
+
+#[test]
+fn bdd_desktop_post_login_settle_policy_requires_rt_rotation_or_post_finish_window_before_neutralize() {
+    use lindo_core::domains::session_auth::PostLoginSettleDecision;
+
+    // Given: Desktop just finished login (`identity_ready` at 90ms while `loading == true`)
+    // When: evaluated immediately at 100ms before page finishes or `_rt` rotates
+    // Then: MUST Continue (NEVER neutralize/stop the page at 90ms while Discourse fingerprint runs!)
+    assert_eq!(
+        SessionAuthStateMachine::evaluate_post_login_settle_tick(100, None, false, true),
+        PostLoginSettleDecision::Continue
+    );
+    // Even right after `loading == false` (pageFinished = 500ms), MUST keep document alive for fingerprint settle
+    assert_eq!(
+        SessionAuthStateMachine::evaluate_post_login_settle_tick(1_500, Some(500), true, true),
+        PostLoginSettleDecision::Continue
+    );
+    // Once `_rt` rotated AND page has been finished for >= 3000ms -> complete settle & allow neutralize/park
+    assert_eq!(
+        SessionAuthStateMachine::evaluate_post_login_settle_tick(3_800, Some(3_000), true, true),
+        PostLoginSettleDecision::Complete("rt_rotated_and_settled")
+    );
+    // Without observed `_rt` rotation, keep alive until pageFinished >= 6500ms before neutralizing
+    assert_eq!(
+        SessionAuthStateMachine::evaluate_post_login_settle_tick(6_000, Some(5_900), false, true),
+        PostLoginSettleDecision::Continue
+    );
+    assert_eq!(
+        SessionAuthStateMachine::evaluate_post_login_settle_tick(7_000, Some(6_500), false, true),
+        PostLoginSettleDecision::Complete("post_finish_settled")
+    );
+    // Hard ceiling at 18_000ms prevents indefinite memory retention if a subresource stalls
+    assert_eq!(
+        SessionAuthStateMachine::evaluate_post_login_settle_tick(18_000, None, false, true),
+        PostLoginSettleDecision::Complete("hard_cap_reached")
+    );
+    // Session change / logout / new verification immediately aborts settle without neutralizing
+    assert_eq!(
+        SessionAuthStateMachine::evaluate_post_login_settle_tick(4_000, Some(3_500), true, false),
+        PostLoginSettleDecision::AbortSessionChanged
+    );
+}

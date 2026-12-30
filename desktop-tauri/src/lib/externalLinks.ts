@@ -50,6 +50,31 @@ export function resolveExternalLinkAction(
   }
 }
 
+export function normalizeInAppBrowserInputUrl(
+  raw: string
+): { ok: true; url: string } | { ok: false; reason: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: false, reason: "请输入要打开的链接" };
+  }
+  const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)
+    ? trimmed
+    : `https://${trimmed}`;
+  let parsed: URL;
+  try {
+    parsed = new URL(withScheme);
+  } catch {
+    return { ok: false, reason: "链接格式无效，请检查后重试" };
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    return { ok: false, reason: "仅支持 http:// 或 https:// 链接" };
+  }
+  if (!parsed.hostname) {
+    return { ok: false, reason: "链接缺少有效域名" };
+  }
+  return { ok: true, url: parsed.toString() };
+}
+
 /**
  * 按用户选择打开外链。内置打开失败（例如当前平台不支持）时回退系统浏览器，
  * 不能让点击悄悄丢失。

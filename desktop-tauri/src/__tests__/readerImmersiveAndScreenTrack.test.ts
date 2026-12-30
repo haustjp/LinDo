@@ -483,26 +483,18 @@ describe("desktop-tauri v1.1.75-beta.4 reader UX parity", () => {
     expect(sendBatch).toHaveBeenCalledTimes(1);
     expect(controller.getPendingQueueLength()).toBe(1);
 
-    // Pause for Cloudflare verification -> queue MUST stay intact
+    // Pause for Cloudflare verification -> pending queue MUST be dropped cleanly (never hoarded)
     controller.pauseAndDropPending();
-    expect(controller.getPendingQueueLength()).toBe(1);
-
-    // Hide > 10 minutes and return -> queue MUST still be preserved
-    controller.setDocumentVisible(false, now);
-    now += 15 * 60 * 1_000;
-    controller.setDocumentVisible(true, now);
-    controller.resumeAfterVerify(now);
-    expect(controller.getPendingQueueLength()).toBe(1);
-
-    // After post-verify quiet window, preserved batch drains and clears on ok
-    sendBatch.mockResolvedValueOnce("ok" as const);
-    now += 20_500;
-    await controller.flushNow(now);
     expect(controller.getPendingQueueLength()).toBe(0);
-    expect(sendBatch).toHaveBeenCalledTimes(2);
+
+    // Resume after verification -> no stale pre-verify batches replay
+    controller.resumeAfterVerify(now);
+    expect(controller.getPendingQueueLength()).toBe(0);
+    await controller.flushNow(now + 20_500);
+    expect(sendBatch).toHaveBeenCalledTimes(1);
   });
 
-  it("restores in-flight ScreenTrack headEntries after rapid pause -> resume without doubling dwell time", async () => {
+  it("discards in-flight ScreenTrack batch when paused for verification instead of re-queueing", async () => {
     let now = 1_500_000;
     let resolveInFlight: (v: TimingSendOutcome) => void = () => {};
     const sendBatch = vi.fn<() => Promise<TimingSendOutcome>>(
@@ -514,23 +506,21 @@ describe("desktop-tauri v1.1.75-beta.4 reader UX parity", () => {
     await flush(1);
     expect(sendBatch).toHaveBeenCalledTimes(1);
 
-    // Pause then immediately resume while the batch is still in flight
+    // Pause while batch is in flight -> drop cleanly on settle
     controller.pauseAndDropPending();
     controller.resumeAfterVerify(now);
     resolveInFlight("retryable");
     await flush(2);
-    expect(controller.getPendingQueueLength()).toBe(1);
-
-    // Retry succeeds cleanly
-    sendBatch.mockResolvedValueOnce("ok");
-    await controller.flushNow(now + 100);
     expect(controller.getPendingQueueLength()).toBe(0);
-    expect(sendBatch).toHaveBeenCalledTimes(2);
   });
 
-  it("persists pending ScreenTrack batches per account across reloads and clears on explicit removal", async () => {
+  it("keeps ScreenTrack strictly in-memory and proactively purges legacy persisted timing keys", async () => {
     let now = 2_000_000;
     const store = new Map<string, string>();
+    store.set(
+      "lindo_pending_timings_v1:alice",
+      JSON.stringify({ version: 1, owner: "alice", batches: [{ topicId: 7711, topicTimeMs: 1500, timings: { "1": 1500 } }] })
+    );
     const prevStorage = globalThis.localStorage;
     Object.defineProperty(globalThis, "localStorage", {
       configurable: true,
@@ -543,38 +533,21 @@ describe("desktop-tauri v1.1.75-beta.4 reader UX parity", () => {
     });
     try {
       const c1 = new ScreenTrackController({ now: () => now, sendBatch: async () => "retryable" });
-      c1.setAccountScope("Alice");
+      expect(c1.setAccountScope("Alice")).toBe(0);
+      // Legacy persisted key is purged immediately and never restored
+      expect(store.has("lindo_pending_timings_v1:alice")).toBe(false);
+      expect(c1.getPendingQueueLength()).toBe(0);
+
       c1.recordManualTimings(7711, [1, 2], 1500, now);
       await flush(1);
       expect(c1.getPendingQueueLength()).toBe(1);
-      expect(store.has("lindo_pending_timings_v1:alice")).toBe(true);
+      // Retryable failures stay strictly in-memory and NEVER write to localStorage
+      expect(store.has("lindo_pending_timings_v1:alice")).toBe(false);
 
-      // Simulate fresh app restart on same account
-      const sent: number[] = [];
-      let outcome: TimingSendOutcome = "ok";
-      const c2 = new ScreenTrackController({
-        now: () => now,
-        sendBatch: async (b) => {
-          sent.push(b.topicId);
-          return outcome;
-        },
-      });
-      // Different account does NOT restore Alice's queue
-      expect(c2.setAccountScope("Bob")).toBe(0);
-      expect(c2.setAccountScope("alice")).toBe(1);
-      expect(c2.getPendingQueueLength()).toBe(1);
-      await c2.flushNow(now + 10_000);
-      expect(sent).toEqual([7711]);
+      // Fresh app restart starts with an empty queue (zero cross-restart replay)
+      const c2 = new ScreenTrackController({ now: () => now, sendBatch: async () => "ok" });
+      expect(c2.setAccountScope("alice")).toBe(0);
       expect(c2.getPendingQueueLength()).toBe(0);
-      expect(store.has("lindo_pending_timings_v1:alice")).toBe(false);
-
-      // Explicit removal clears persisted data for that account
-      outcome = "retryable";
-      c2.recordManualTimings(7722, [3], 1200, now);
-      await flush(1);
-      expect(store.has("lindo_pending_timings_v1:alice")).toBe(true);
-      c2.clearPersistedAccount("Alice");
-      expect(store.has("lindo_pending_timings_v1:alice")).toBe(false);
     } finally {
       Object.defineProperty(globalThis, "localStorage", { configurable: true, value: prevStorage });
     }

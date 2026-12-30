@@ -197,29 +197,10 @@ object ScreenTrackEngine {
     // 对齐官方 Discourse screen-track.js FLUSH_INTERVAL = 60000ms（新读楼层通过 hasUnreadRush 节流上报），降低后台写请求触发 CF 风控概率
     private const val FLUSH_INTERVAL_MS = 60_000L
     private const val MIN_RUSH_FLUSH_GAP_MS = 6_000L
-    private const val MAX_TOPIC_RETRIES = 3
-    internal const val MAX_PENDING_TOPICS = 200
+    private const val MAX_TOPIC_RETRIES = 2
+    internal const val MAX_PENDING_TOPICS = 32
     private const val MAX_TRACKED_READ_POSTS = 2_000
     private val BACKOFF_DELAYS_MS = longArrayOf(5_000L, 10_000L, 20_000L, 40_000L)
-    private val persistJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-
-    @Serializable
-    internal data class PersistedTimingBatchDto(
-        val topicId: Int,
-        val topicTimeMs: Int,
-        val timings: Map<Int, Int>,
-        val lastAccumulatedAtMs: Long = 0L
-    )
-
-    @Serializable
-    internal data class PersistedTimingQueueDto(
-        val version: Int = 1,
-        val owner: String,
-        val batches: List<PersistedTimingBatchDto>
-    )
-
-    var ownerUsernameProvider: (() -> String?)? = null
-    var onPersistPendingQueue: ((ownerKey: String, json: String?) -> Unit)? = null
 
     internal fun verificationBlockDelayMsForStreak(streak: Int): Long {
         val fallback = (90_000L shl (streak - 3).coerceIn(0, 3)).coerceAtMost(600_000L)
@@ -543,7 +524,6 @@ object ScreenTrackEngine {
             }
         }
         drainFlushSignalOutsideLock()
-        if (enqueued) flushPendingPersist()
         return enqueued
     }
 
@@ -572,11 +552,10 @@ object ScreenTrackEngine {
     }
 
     internal fun enqueueCurrentTopic(nowMs: Long = System.currentTimeMillis()) {
-        val enqueued = synchronized(lock) {
+        synchronized(lock) {
             enqueueCurrentTopicTimingsLocked(nowMs)
         }
         drainFlushSignalOutsideLock()
-        if (enqueued) flushPendingPersist()
     }
 
     private fun enqueueCurrentTopicTimingsLocked(nowMs: Long = System.currentTimeMillis()): Boolean {
@@ -620,7 +599,6 @@ object ScreenTrackEngine {
             onTopicExitedLocked(topicId, nowMs)
         }
         drainFlushSignalOutsideLock()
-        flushPendingPersist()
     }
 
     private fun onTopicExitedLocked(topicId: Int, nowMs: Long) {
@@ -661,7 +639,6 @@ object ScreenTrackEngine {
             consolidateBatchLocked(topicId, topicTimeMs, timingsMs)
         }
         drainFlushSignalOutsideLock()
-        flushPendingPersist()
     }
 
     private fun consolidateBatchLocked(
@@ -754,17 +731,21 @@ object ScreenTrackEngine {
     }
 
     /**
-     * Cloudflare 验证期间仅暂停发送阅读时长批次（保留并合并未确认队列，严禁丢弃 Connect 阅读数据），
-     * 恢复后通过静默窗口与 `readingTimingsMinSpacingMs` 节流平滑补发，同时保留 `readPostsSet` 避免每秒 tick 触发风暴。
+     * Cloudflare 验证期间暂停发送并直接丢弃内存中的待发阅读时长批次（不落盘、不囤积重放），
+     * 同时保留 `readPostsSet` 避免每秒 tick 触发重复风暴。
      */
     fun pauseAndDropForSiteVerification(nowMs: Long = System.currentTimeMillis()) {
-        val enqueued = synchronized(lock) {
-            val didEnqueue = enqueueCurrentTopicTimingsLocked(nowMs)
+        synchronized(lock) {
+            currentTimingsMs.clear()
+            currentTopicTimeMs = 0
+            accumulatedSinceFlushMs = 0L
+            consolidatedQueue.clear()
+            retryCounts.clear()
             blockSendingUntilEpochMs = maxOf(blockSendingUntilEpochMs, nowMs + 90_000L)
-            didEnqueue
+            runUiSafeStateWrite {
+                pendingBatchesCount = 0
+            }
         }
-        drainFlushSignalOutsideLock()
-        if (enqueued) flushPendingPersist()
     }
 
     fun deferSendingAfterResume(
@@ -776,64 +757,8 @@ object ScreenTrackEngine {
         }
     }
 
-    private fun exportPendingQueueJsonLocked(owner: String): String? {
-        val cleanOwner = owner.trim().lowercase()
-        if (cleanOwner.isEmpty() || consolidatedQueue.isEmpty()) return null
-        val dto = PersistedTimingQueueDto(
-            version = 1,
-            owner = cleanOwner,
-            batches = consolidatedQueue.map { batch ->
-                PersistedTimingBatchDto(
-                    topicId = batch.topicId,
-                    topicTimeMs = batch.topicTimeMs.coerceAtLeast(100),
-                    timings = batch.timingsMs.filter { (k, v) -> k > 0 && v > 0 }
-                )
-            }.filter { it.topicId > 0 && it.timings.isNotEmpty() }
-        )
-        if (dto.batches.isEmpty()) return null
-        return runCatching { persistJson.encodeToString(dto) }.getOrNull()
-    }
-
-    fun exportPendingQueueJson(owner: String): String? = synchronized(lock) {
-        exportPendingQueueJsonLocked(owner)
-    }
-
-    fun restorePendingQueueJson(raw: String?, expectedOwner: String): Int {
-        val cleanExpected = expectedOwner.trim().lowercase()
-        if (raw.isNullOrBlank() || cleanExpected.isEmpty()) return 0
-        val dto = runCatching { persistJson.decodeFromString<PersistedTimingQueueDto>(raw) }.getOrNull() ?: return 0
-        if (!dto.owner.trim().equals(cleanExpected, ignoreCase = true)) return 0
-        var restored = 0
-        synchronized(lock) {
-            for (batch in dto.batches) {
-                if (batch.topicId <= 0 || batch.topicTimeMs <= 0 || batch.timings.isEmpty()) continue
-                val cleanTimings = batch.timings.filter { (k, v) -> k > 0 && v > 0 }
-                if (cleanTimings.isEmpty()) continue
-                consolidateBatchLocked(batch.topicId, batch.topicTimeMs, cleanTimings)
-                for (postNum in cleanTimings.keys) {
-                    addBoundedReadPostLocked(readPostsSet, batch.topicId to postNum)
-                }
-                restored += 1
-            }
-        }
-        drainFlushSignalOutsideLock()
-        return restored
-    }
-
-    fun flushPendingPersist() {
-        val cb = onPersistPendingQueue ?: return
-        val owner = ownerUsernameProvider?.invoke()?.trim()?.takeIf { it.isNotEmpty() && it != "linuxdo_user" } ?: return
-        val payload = synchronized(lock) { exportPendingQueueJsonLocked(owner) }
-        cb(owner.lowercase(), payload)
-    }
-
-    fun clearPersistedQueueForAccount(owner: String?) {
-        val clean = owner?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it != "linuxdo_user" } ?: return
-        onPersistPendingQueue?.invoke(clean, null)
-    }
-
     fun onBatchSendResult(batch: ConsolidatedTimingBatch, statusCode: Int?, nowMs: Long = System.currentTimeMillis()) {
-        val shouldPersist = synchronized(lock) {
+        synchronized(lock) {
             // M14: Drop stale in-flight results from a previous account/session epoch so failed or
             // delayed batches from account A never leak into account B's queue or confirmed read state.
             if (batch.queueEpoch != queueEpochCounter.get()) {
@@ -856,43 +781,34 @@ object ScreenTrackEngine {
                             serverConfirmedReadVersion += 1L
                         }
                     }
-                    true
                 }
                 TimingBatchOutcome.LOCALLY_DEFERRED -> {
                     // A gate closed between dequeue and dispatch. No packet left this client.
                     blockSendingUntilEpochMs = maxOf(blockSendingUntilEpochMs, nowMs + 1_000L)
                     consolidateBatchLocked(batch.topicId, batch.topicTimeMs, batch.timingsMs, moveToTail = true)
-                    false
                 }
                 TimingBatchOutcome.SITE_VERIFICATION_BLOCKED -> {
-                    // 遭遇 Cloudflare 站点验证挑战：按指数退避（90s×3 -> 3m -> 6m -> 10m）挂起后台 timings 发送，
-                    // 严禁清空 readPostsSet（否则每秒 tick 触发 hasUnreadRush 进入 1s 无限风暴）！
+                    // 遭遇 Cloudflare 站点验证挑战：按退避挂起后台 timings 并直接丢弃当前批次，
+                    // 绝不囤积重放，同时保留 readPostsSet 避免每秒 tick 触发风暴。
                     consecutiveVerificationBlocks += 1
                     val blockDelayMs = verificationBlockDelayMsForStreak(consecutiveVerificationBlocks)
                     blockSendingUntilEpochMs = maxOf(blockSendingUntilEpochMs, nowMs + blockDelayMs)
-                    consolidateBatchLocked(batch.topicId, batch.topicTimeMs, batch.timingsMs, moveToTail = true)
-                    true
+                    retryCounts.remove(batch.topicId)
                 }
                 TimingBatchOutcome.PERMANENT_DROP -> {
                     retryCounts.remove(batch.topicId)
                     releaseUnconfirmedFloorTrackingLocked(batch)
-                    true
                 }
                 TimingBatchOutcome.RETRYABLE_FAILURE -> {
-                    val isTransportOffline = statusCode == null || statusCode == 0
-                    // Never drop queued Connect reading batches on recoverable HTTP 403 / 429 (e.g. CSRF or WAF gate).
-                    val isRecoverableForbiddenOrRateLimit = statusCode == 403 || statusCode == 429
-                    if (!UserPresenceService.isForeground || isTransportOffline || isRecoverableForbiddenOrRateLimit) {
-                        val delayMs = if (!UserPresenceService.isForeground) {
-                            15_000L
-                        } else {
-                            val delayIdx = consecutiveFailures.coerceIn(0, BACKOFF_DELAYS_MS.lastIndex)
-                            consecutiveFailures += 1
-                            BACKOFF_DELAYS_MS[delayIdx]
-                        }
-                        blockSendingUntilEpochMs = maxOf(blockSendingUntilEpochMs, nowMs + delayMs)
-                        consolidateBatchLocked(batch.topicId, batch.topicTimeMs, batch.timingsMs, moveToTail = true)
-                        false
+                    // Drop cleanly on HTTP 403 / 429 (matches official Discourse screen-track.js: never hoard on WAF/rate-limit).
+                    if (statusCode == 403 || statusCode == 429) {
+                        val delayIdx = consecutiveFailures.coerceIn(0, BACKOFF_DELAYS_MS.lastIndex)
+                        consecutiveFailures += 1
+                        blockSendingUntilEpochMs = maxOf(blockSendingUntilEpochMs, nowMs + BACKOFF_DELAYS_MS[delayIdx])
+                        retryCounts.remove(batch.topicId)
+                    } else if (!UserPresenceService.isForeground) {
+                        // Drop on background failure instead of hoarding across app sessions.
+                        retryCounts.remove(batch.topicId)
                     } else {
                         val retries = (retryCounts[batch.topicId] ?: 0) + 1
                         if (retries >= MAX_TOPIC_RETRIES) {
@@ -901,22 +817,18 @@ object ScreenTrackEngine {
                                 blockSendingUntilEpochMs = maxOf(blockSendingUntilEpochMs, nowMs + 30_000L)
                             }
                             releaseUnconfirmedFloorTrackingLocked(batch)
-                            true
                         } else {
                             retryCounts[batch.topicId] = retries
                             val delayIdx = consecutiveFailures.coerceIn(0, BACKOFF_DELAYS_MS.lastIndex)
                             consecutiveFailures += 1
                             blockSendingUntilEpochMs = nowMs + BACKOFF_DELAYS_MS[delayIdx]
-                            // 失败不丢数据：重新合并回队列尾部等待退避后重发（FIFO 不阻塞其他话题）
                             consolidateBatchLocked(batch.topicId, batch.topicTimeMs, batch.timingsMs, moveToTail = true)
-                            false
                         }
                     }
                 }
             }
         }
         drainFlushSignalOutsideLock()
-        if (shouldPersist) flushPendingPersist()
     }
 
     private fun resetCurrentTopicStateLocked(nowMs: Long) {

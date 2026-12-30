@@ -85,9 +85,11 @@ export interface UserPreferences {
   playAnimatedSignatures?: boolean;
   mouseSideButtonToggleFeed?: boolean;
   multiTabBrowserClickMode?: boolean;
+  openExternalLinksInAppWindow?: boolean;
   pendingFeedNewTopicsOnly?: boolean;
   defaultFeedSort?: DefaultFeedSortPref;
   externalLinkOpenMode?: ExternalLinkOpenMode;
+  showInAppBrowserRailButton?: boolean;
   enhanceReading?: boolean;
   readerFontFamily?: ReaderFontFamily;
   readerFontStep?: number;
@@ -831,6 +833,7 @@ export interface PublicUserProfile {
   canFollow: boolean;
   canChatUser?: boolean;
   isFollowedHint?: boolean;
+  isFollowing?: boolean;
 }
 
 export interface UserActivityItem {
