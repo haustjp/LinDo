@@ -208,7 +208,7 @@ internal fun VpnBypassAssistantCard(
                     val statusLine = when (routeState) {
                         VpnBypassRouteState.BYPASSED -> "直连已生效，无需配置"
                         VpnBypassRouteState.BLOCKED -> "直连被拦截，按步骤放行后点「重新检测」"
-                        VpnBypassRouteState.PROXY_MODE -> "当前走代理模式，切回「内部默认」可直连"
+                        VpnBypassRouteState.PROXY_MODE -> "当前走代理优先（推荐） · 如需物理直连可手动切至「内置直连」"
                         VpnBypassRouteState.NO_VPN -> "未开启 VPN · 包名 $pkg"
                     }
                     Row(

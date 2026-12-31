@@ -7,9 +7,10 @@
 
 import React, { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
+import { invoke } from "@tauri-apps/api/core";
 import { LinDoIcons } from "../LinDoIcons";
 import { extractTauriErrorMessage, markManualRetryIntent } from "../../lib/session/desktopSessionContext";
-import { switchNetworkModeAndRetrySiteWindow, switchToForceDirectAndRetrySiteWindow } from "../../lib/bootstrap";
+import { switchNetworkModeAndRetrySiteWindow } from "../../lib/bootstrap";
 import { useUiVisualMode } from "../../lib/uiVisualMode";
 import type { SiteWindowRescueEvent, UserPreferences } from "../../lib/types";
 
@@ -89,9 +90,12 @@ export interface ReadingSyncVerifyPillProps {
   inMainApp: boolean;
   isWideLayout: boolean;
   isMacos?: boolean;
+  isAuthorized: boolean;
   pillVisible: boolean;
   cfAttentionNeeded: boolean;
   cfAttentionDismissed: boolean;
+  readingSyncVerifyNeeded: boolean;
+  readingSyncDismissed: boolean;
   composerOpen: boolean;
   narrowShowingReader: boolean;
   hasActiveSummary: boolean;
@@ -104,6 +108,8 @@ export interface ReadingSyncVerifyPillProps {
   onTriggerVerify: (opts: { source: "pill"; forceRefresh?: boolean }) => void;
   onClearAttention: () => void;
   onDirectRetry: () => void;
+  onSetReadingSyncVerifyNeeded: (needed: boolean) => void;
+  onSetReadingSyncDismissed: (dismissed: boolean) => void;
   onSetRescueSwitching: (switching: boolean) => void;
   onSetSiteWindowRescue: React.Dispatch<React.SetStateAction<SiteWindowRescueEvent | null>>;
   onSetPreferences: React.Dispatch<React.SetStateAction<UserPreferences>>;
@@ -114,9 +120,12 @@ export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = React
   inMainApp,
   isWideLayout,
   isMacos = false,
+  isAuthorized,
   pillVisible,
   cfAttentionNeeded,
   cfAttentionDismissed,
+  readingSyncVerifyNeeded,
+  readingSyncDismissed,
   composerOpen,
   narrowShowingReader,
   hasActiveSummary,
@@ -129,6 +138,8 @@ export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = React
   onTriggerVerify,
   onClearAttention,
   onDirectRetry,
+  onSetReadingSyncVerifyNeeded,
+  onSetReadingSyncDismissed,
   onSetRescueSwitching,
   onSetSiteWindowRescue,
   onSetPreferences,
@@ -219,13 +230,85 @@ export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = React
           </div>
         )}
 
+      {/* 阅读进度同步连续 3 次遇到真实 CF 403 质询时的克制可关闭手动验证入口（绝不自动弹窗、绝不后台隐藏过盾） */}
+      {inMainApp &&
+        isAuthorized &&
+        readingSyncVerifyNeeded &&
+        !readingSyncDismissed &&
+        !pillVisible &&
+        !cfAttentionNeeded &&
+        !composerOpen &&
+        !authCompleting &&
+        !switchingBusy && (
+          <div
+            role="status"
+            aria-live="polite"
+            data-testid="reading-sync-verify-pill"
+            className="fixed bottom-5 right-5 z-[45] flex items-center gap-1.5"
+          >
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                onTriggerVerify({ source: "pill", forceRefresh: true });
+              }}
+              title="阅读进度同步遇到站点安全验证，点击手动完成验证"
+              className="lindo-interactive group flex w-max whitespace-nowrap items-center gap-2 rounded-full px-3.5 py-1.5 shadow-lg transition-[background-color,color,border-color,opacity] duration-150 cursor-pointer"
+              style={{
+                backgroundColor: "color-mix(in srgb, var(--card-surface) 92%, transparent)",
+                backdropFilter: "blur(12px)",
+                WebkitBackdropFilter: "blur(12px)",
+                border: "0.5px solid var(--hairline)",
+                color: "var(--ink-primary)",
+              }}
+            >
+              <span
+                className="h-2 w-2 rounded-full shrink-0"
+                style={{ backgroundColor: "var(--brand-gold)" }}
+              />
+              <span className="text-[12px] font-medium" style={{ color: "var(--ink-primary)" }}>
+                阅读进度同步需验证 · 去验证
+              </span>
+              <LinDoIcons.ChevronRight
+                size={12.5}
+                className="opacity-65 group-hover:opacity-100 transition-opacity"
+                style={{ color: "var(--ink-tertiary)" }}
+              />
+            </button>
+            <button
+              type="button"
+              data-testid="reading-sync-verify-dismiss"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                onSetReadingSyncDismissed(true);
+                onSetReadingSyncVerifyNeeded(false);
+                void invoke("dismiss_reading_sync_verify_hint").catch(() => {});
+              }}
+              aria-label="忽略阅读进度同步验证提示"
+              title="暂时忽略（30 分钟内不再提示）"
+              className="lindo-interactive flex h-[31px] w-[31px] items-center justify-center rounded-full shadow-lg transition-[background-color,color,border-color,opacity] duration-150 cursor-pointer hover:opacity-90"
+              style={{
+                backgroundColor: "color-mix(in srgb, var(--card-surface) 92%, transparent)",
+                backdropFilter: "blur(12px)",
+                WebkitBackdropFilter: "blur(12px)",
+                border: "0.5px solid var(--hairline)",
+                color: "var(--ink-secondary)",
+              }}
+            >
+              <LinDoIcons.Close size={13.5} />
+            </button>
+          </div>
+        )}
+
       {/* 验证/登录/OTP 窗口检测到验证码受阻/循环时的双向救援条 */}
       {siteWindowRescue?.visible &&
         typeof document !== "undefined" &&
         (() => {
+          const rawMode = siteWindowRescue.recommendedMode;
           const targetMode =
-            siteWindowRescue.recommendedMode ??
-            (siteWindowRescue.canForceDirect ? "ech_force_direct" : null);
+            rawMode === "smart_auto" || rawMode === "system_default"
+              ? rawMode
+              : null;
           // macOS native sheet already displays `_forceDirectBtn` in its header bar for
           // verify/login/otp windows; suppress duplicate background clickable card on macOS
           // while preserving `browser_callback` and text-only VPN guidance (`targetMode == null`).
@@ -233,31 +316,27 @@ export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = React
             return null;
           }
           const targetLabel =
-            targetMode === "ech_force_direct"
-              ? "切换内置直连"
-              : targetMode === "smart_auto"
-                ? "切换代理优先"
-                : targetMode === "system_default"
-                  ? "跟随系统网络"
-                  : null;
+            targetMode === "smart_auto"
+              ? "切换代理优先"
+              : targetMode === "system_default"
+                ? "跟随系统网络"
+                : null;
           const summaryText =
             siteWindowRescue.reason === "challenge_loop"
               ? siteWindowRescue.vpnYielded
                 ? "验证反复跳转，可切换代理为全局模式重试"
-                : targetMode === "ech_force_direct"
-                  ? "验证反复跳转，可切换内置直连重试"
-                  : targetMode === "smart_auto"
-                    ? "验证反复跳转，可切换代理优先重试"
-                    : targetMode === "system_default"
-                      ? "验证反复跳转，可切换跟随系统网络重试"
-                      : "验证反复跳转"
+                : targetMode === "smart_auto"
+                  ? "直连验证反复跳转，可切换代理优先重试"
+                  : targetMode === "system_default"
+                    ? "直连验证反复跳转，可切换跟随系统网络重试"
+                    : "验证反复跳转或触发限流，请固定代理单节点并稍候重试"
               : siteWindowRescue.vpnYielded
                 ? "验证码加载受阻，可切换代理为全局模式重试"
                 : targetMode === "smart_auto"
                   ? "直连验证码受阻，可切换代理优先重试"
                   : targetMode === "system_default"
                     ? "直连验证码受阻，可切换跟随系统网络重试"
-                    : "验证码加载受阻";
+                    : "验证码加载较慢，请检查代理节点后刷新重试";
           return createPortal(
             <div
               role="status"
@@ -280,57 +359,43 @@ export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = React
             <span className="min-w-0 text-[12.2px] font-medium leading-snug">
               {summaryText}
             </span>
-            {targetMode && targetLabel && (
-              <button
-                type="button"
-                data-testid="site-window-rescue-force-direct-btn"
-                disabled={rescueSwitching}
-                onClick={() => {
-                  onSetRescueSwitching(true);
-                  const invokeSwitch =
-                    targetMode === "ech_force_direct"
-                      ? switchToForceDirectAndRetrySiteWindow()
-                      : switchNetworkModeAndRetrySiteWindow(targetMode);
-                  void invokeSwitch
-                    .then((snap) => {
-                      if (!mountedRef.current) return;
-                      onSetPreferences((prev) => ({ ...prev, echRoutingMode: targetMode }));
-                      if (targetMode !== "ech_force_direct" || !snap?.vpnYielded) {
-                        onSetSiteWindowRescue(null);
-                        onSetGlobalNotice(`已${targetLabel}`);
-                      } else {
-                        onSetSiteWindowRescue((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                canForceDirect: false,
-                                recommendedMode: "smart_auto",
-                                vpnYielded: true,
-                              }
-                            : prev
-                        );
-                      }
-                    })
-                    .catch((err) => {
-                      if (!mountedRef.current) return;
-                      onSetGlobalNotice(extractTauriErrorMessage(err, `${targetLabel}失败，请重试`));
-                    })
-                    .finally(() => {
-                      // Always clear parent rescueSwitching even if this overlay unmounted mid-flight
-                      // so App.tsx can never stay stuck in switching state.
-                      onSetRescueSwitching(false);
-                    });
-                }}
-                className="lindo-interactive shrink-0 whitespace-nowrap w-max rounded-full px-2.5 py-1 text-[11.6px] font-medium cursor-pointer disabled:opacity-60"
-                style={{
-                  backgroundColor: "color-mix(in srgb, var(--brand-gold) 14%, transparent)",
-                  border: "0.5px solid color-mix(in srgb, var(--brand-gold) 36%, transparent)",
-                  color: "var(--brand-gold)",
-                }}
-              >
-                {rescueSwitching ? "切换中…" : targetLabel}
-              </button>
-            )}
+            {targetMode && targetLabel && (() => {
+              const executeRescueSwitch = () => {
+                onSetRescueSwitching(true);
+                void switchNetworkModeAndRetrySiteWindow(targetMode)
+                  .then(() => {
+                    if (!mountedRef.current) return;
+                    onSetPreferences((prev) => ({ ...prev, echRoutingMode: targetMode }));
+                    onSetSiteWindowRescue(null);
+                    onSetGlobalNotice(`已${targetLabel}`);
+                  })
+                  .catch((err) => {
+                    if (!mountedRef.current) return;
+                    onSetGlobalNotice(extractTauriErrorMessage(err, `${targetLabel}失败，请重试`));
+                  })
+                  .finally(() => {
+                    // Always clear parent rescueSwitching even if this overlay unmounted mid-flight
+                    // so App.tsx can never stay stuck in switching state.
+                    onSetRescueSwitching(false);
+                  });
+              };
+              return (
+                <button
+                  type="button"
+                  data-testid="site-window-rescue-force-direct-btn"
+                  disabled={rescueSwitching}
+                  onClick={executeRescueSwitch}
+                  className="lindo-interactive shrink-0 whitespace-nowrap w-max rounded-full px-2.5 py-1 text-[11.6px] font-medium cursor-pointer disabled:opacity-60"
+                  style={{
+                    backgroundColor: "color-mix(in srgb, var(--brand-gold) 14%, transparent)",
+                    border: "0.5px solid color-mix(in srgb, var(--brand-gold) 36%, transparent)",
+                    color: "var(--brand-gold)",
+                  }}
+                >
+                  {rescueSwitching ? "切换中…" : targetLabel}
+                </button>
+              );
+            })()}
             <button
               type="button"
               aria-label="关闭提示"

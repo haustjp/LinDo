@@ -29,6 +29,8 @@ import { OpenTopicBar, OpenTopicTabEntry } from '../ui/CommunityCustomization';
 import { LinDoIcon } from '../components/LinDoIcon';
 import { SmartAvatar } from '../ui/components/SmartAvatarAndBadges';
 import { AppIconArtworkKey } from '../ui/LinDoAppIcon';
+import { AppAnnouncementInfo } from '../core/update/AppUpdateManager';
+import { AppAnnouncementBannerCard } from '../ui/AppAnnouncementControls';
 import { LinDoBrandWordmark } from '../ui/LinDoBrand';
 import {
   InPlaceNetworkSwitchStrip,
@@ -132,7 +134,7 @@ export struct FeedTabView {
   @Prop customTopRangeConfig: CustomTopRangeConfig | null = null;
   @Prop @Watch('onRateLimitChanged') rateLimitUntilMs: number = 0;
   @Prop @Watch('onScrollToTopSignalChanged') scrollToTopSignal: number = 0;
-  @Prop echRoutingMode: string = 'ech_force_direct';
+  @Prop echRoutingMode: string = 'smart_auto';
   @Prop networkTestRunning: boolean = false;
   @Prop networkTestResult: string = '';
   @Prop pinnedTopicCount: number = 0;
@@ -169,6 +171,9 @@ export struct FeedTabView {
   onSwitchNetworkModeAndRetry: (mode: string) => void = () => {};
   onTestConnection: () => void = () => {};
   onOpenPinnedTopics: () => void = () => {};
+  @Prop activeAnnouncement: AppAnnouncementInfo | null = null;
+  onOpenAnnouncementTopic: (topicId: number) => void = () => {};
+  onDismissAnnouncement: (id: string) => void = () => {};
 
   @State private categoryBarExpanded: boolean = false;
   @State private pinnedTopicsExpanded: boolean = false;
@@ -1430,6 +1435,27 @@ export struct FeedTabView {
                 .backgroundColor(this.palette.subtleSurface)
                 .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
                 .alignItems(VerticalAlign.Center)
+              }
+            }
+
+            if (this.activeAnnouncement !== null &&
+              this.activeAnnouncement.active &&
+              this.activeAnnouncement.display === 'banner') {
+              ListItem() {
+                Row() {
+                  AppAnnouncementBannerCard({
+                    palette: this.palette,
+                    info: this.activeAnnouncement,
+                    onOpenTopic: (tid: number) => {
+                      this.onOpenAnnouncementTopic(tid);
+                    },
+                    onDismiss: (id: string) => {
+                      this.onDismissAnnouncement(id);
+                    }
+                  })
+                }
+                .width('100%')
+                .padding({ left: 12, right: 12, top: 6, bottom: 4 })
               }
             }
 

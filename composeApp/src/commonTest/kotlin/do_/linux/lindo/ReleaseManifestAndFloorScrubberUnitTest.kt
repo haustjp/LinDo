@@ -149,23 +149,26 @@ class ReleaseManifestAndFloorScrubberUnitTest {
 
     @Test
     fun timingsVerifyStability_snoozeAndBackoff() {
-        // User-facing "阅读计数受阻" (`readingSyncVerifyNeeded`) nagging state is permanently retired:
-        // repeated timings hard challenges record isolated unresolved state without ever lighting up UI pills.
+        // Restrained user-initiated verify hint surfaces ONLY on the 3rd confirmed CF 403 hit,
+        // snoozes 30m after manual dismiss, and clears immediately on healthy 200.
         NetworkPolicyEngine.resetReadingSyncChallengeState()
         assertFalse(NetworkPolicyEngine.hasUnresolvedTimingsChallenge())
-        repeat(3) {
-            assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge("cf_old", nowMs = 1_000L))
-        }
-        assertFalse(NetworkPolicyEngine.readingSyncVerifyNeeded)
+        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge("cf_old", nowMs = 1_000L))
+        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge("cf_old", nowMs = 1_000L))
+        assertTrue(NetworkPolicyEngine.noteTimingsHardChallenge("cf_old", nowMs = 1_000L))
+        assertTrue(NetworkPolicyEngine.readingSyncVerifyNeeded)
         assertFalse(NetworkPolicyEngine.verifyAttentionNeeded)
         assertTrue(NetworkPolicyEngine.hasUnresolvedTimingsChallenge())
 
         NetworkPolicyEngine.dismissReadingSyncVerifyHint("cf_old", nowMs = 1_000L)
         assertFalse(NetworkPolicyEngine.readingSyncVerifyNeeded)
-        repeat(3) {
-            assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge("cf_brand_new", nowMs = 3_000L))
-        }
-        assertFalse(NetworkPolicyEngine.readingSyncVerifyNeeded)
+        // Same ticket stays snoozed
+        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge("cf_old", nowMs = 2_000L))
+        // Rotated brand-new ticket needs 3 fresh hits to surface again
+        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge("cf_brand_new", nowMs = 3_000L))
+        assertFalse(NetworkPolicyEngine.noteTimingsHardChallenge("cf_brand_new", nowMs = 3_000L))
+        assertTrue(NetworkPolicyEngine.noteTimingsHardChallenge("cf_brand_new", nowMs = 3_000L))
+        assertTrue(NetworkPolicyEngine.readingSyncVerifyNeeded)
 
         NetworkPolicyEngine.noteTimingsHealthy()
         assertFalse(NetworkPolicyEngine.hasUnresolvedTimingsChallenge())

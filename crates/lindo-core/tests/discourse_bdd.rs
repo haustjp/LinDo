@@ -138,27 +138,62 @@ fn bdd_connect_html_parser_utf8_script_rawtext_and_session_baseline() {
     );
     assert_eq!(normalize_short_upload_key("https://evil.example/uploads/short-url/x.png"), None);
 
-    // send_topic_timings defaults includePresentHeader to false (official Discourse screen-track.js),
-    // keeps background + X-SILENCE-LOGGER headers, and treats non-challenge BAD CSRF 403/422 as transientError=true
-    let mut captured_req: Option<HttpRequestSpec> = None;
+    // send_topic_timings matches official Linux.do Web headers:
+    // - `Accept: */*`, `Referer: https://linux.do/t/topic/{id}`, `Discourse-Background: true`, `X-SILENCE-LOGGER: true`
+    // - `Discourse-Present: true` ONLY when `isPresent: true`; omitted when `isPresent: false` or omitted
+    // - propagates diagnostic cf-ray / cf-mitigated / content-type on failures, and marks non-challenge CSRF 403/422 transient
+    let mut captured_present_req: Option<HttpRequestSpec> = None;
     let timing_res = run_sans_io_script(
         "bdd_connect",
         "send_topic_timings",
-        json!({ "topicId": 1234, "topicTimeMs": 5000, "timings": { "1": 3000, "2": 2000 } }),
+        json!({ "topicId": 1234, "topicTimeMs": 5000, "timings": { "1": 3000, "2": 2000 }, "isPresent": true }),
         |req| {
-            captured_req = Some(req.clone());
+            captured_present_req = Some(req.clone());
             HttpResponseInput { status: 200, body: "{}".into(), ..Default::default() }
         },
     )
     .unwrap();
     assert_eq!(timing_res["ok"], true);
-    let req = captured_req.unwrap();
-    assert!(req.is_background);
-    assert_eq!(req.headers.get("X-SILENCE-LOGGER").map(String::as_str), Some("true"));
-    assert!(
-        !req.headers.contains_key("Discourse-Present"),
-        "send_topic_timings must omit Discourse-Present by default to match official screen-track.js"
+    let present_req = captured_present_req.unwrap();
+    assert!(present_req.is_background);
+    assert_eq!(present_req.headers.get("Accept").map(String::as_str), Some("*/*"));
+    assert_eq!(present_req.headers.get("X-SILENCE-LOGGER").map(String::as_str), Some("true"));
+    assert_eq!(present_req.headers.get("Discourse-Present").map(String::as_str), Some("true"));
+    assert_eq!(
+        present_req.headers.get("X-LinDo-Referer").map(String::as_str),
+        Some("https://linux.do/t/topic/1234")
     );
+
+    let mut captured_idle_req: Option<HttpRequestSpec> = None;
+    let idle_res = run_sans_io_script(
+        "bdd_connect",
+        "send_topic_timings",
+        json!({ "topicId": 1234, "topicTimeMs": 5000, "timings": { "1": 3000 } }),
+        |req| {
+            captured_idle_req = Some(req.clone());
+            let mut headers = std::collections::BTreeMap::new();
+            headers.insert("cf-ray".to_string(), "9a1b2c3d-LAX".to_string());
+            headers.insert("cf-mitigated".to_string(), "challenge".to_string());
+            headers.insert("content-type".to_string(), "text/html; charset=UTF-8".to_string());
+            HttpResponseInput {
+                status: 403,
+                body: "<!DOCTYPE html><title>Just a moment...</title>".into(),
+                headers,
+                is_challenge: true,
+                ..Default::default()
+            }
+        },
+    )
+    .unwrap();
+    assert!(
+        !captured_idle_req.unwrap().headers.contains_key("Discourse-Present"),
+        "send_topic_timings must omit Discourse-Present when isPresent is omitted or false"
+    );
+    assert_eq!(idle_res["ok"], false);
+    assert_eq!(idle_res["isChallenge"], true);
+    assert_eq!(idle_res["cfRay"], "9a1b2c3d-LAX");
+    assert_eq!(idle_res["cfMitigated"], "challenge");
+    assert_eq!(idle_res["contentType"], "text/html; charset=UTF-8");
 
     for (csrf_status, csrf_body) in [
         (403, r#"{"errors":["BAD CSRF"]}"#),

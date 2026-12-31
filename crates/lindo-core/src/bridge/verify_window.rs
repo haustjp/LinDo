@@ -434,10 +434,12 @@ pub struct WebViewAttachmentFetchResult {
 /// Aligns with Android `SilentVerifyPolicy.shouldAllowProactivePrewarm`:
 /// Unauthenticated guest/Welcome sessions must never auto-escalate background cold-start or
 /// near-expiry prewarms into interactive security modals.
+#[cfg(test)]
 pub(crate) fn should_allow_proactive_prewarm(has_authenticated_user: bool) -> bool {
     has_authenticated_user
 }
 
+#[cfg(test)]
 pub(crate) fn resolve_proactive_cf_presentation(
     reason: &str,
     has_authenticated_user: bool,
@@ -481,6 +483,8 @@ impl BridgeEngine {
             let mut st = self.state.lock().unwrap();
             if st.preferences.ech_routing_mode != target_mode {
                 st.preferences.ech_routing_mode = target_mode.to_string();
+                st.preferences.ech_default_direct_v71_migrated = true;
+                st.preferences.ech_proxy_first_v126_migrated = true;
                 (!crate::legacy::is_host_managed_encrypted_storage()).then(|| st.clone())
             } else {
                 None
@@ -2070,7 +2074,13 @@ impl BridgeEngine {
                         .unwrap()
                         .last_pass_age_secs(now_epoch_ms())
                         .is_some_and(|age| (0..=25).contains(&age));
-                    if (!has_healthy_incumbent && !recent_pass) || sticky_unconfirmed {
+                    if crate::domains::verify_routing::should_pre_purge_clearance_before_challenge(
+                        effective_force_refresh,
+                        had_unresolved_write,
+                        has_healthy_incumbent,
+                        recent_pass,
+                        sticky_unconfirmed,
+                    ) {
                         self.purge_challenged_clearance_before_challenge_nav(
                             initial_jar_clearances,
                         )
@@ -2109,6 +2119,7 @@ impl BridgeEngine {
             }
         };
         let mut last_live_challenge_cookie_poll: Option<Instant> = None;
+        let mut fresh_cf_observed_since: Option<(String, Instant)> = None;
         let mut probed_failed_clearances: std::collections::HashSet<String> =
             std::collections::HashSet::new();
         let mut probed_clearance_attempts: std::collections::HashMap<String, u8> =
@@ -2152,6 +2163,9 @@ impl BridgeEngine {
             }
         }
         let is_otp_window = matches!(window, SiteWindow::Otp(_));
+        let original_user_target = target.clone();
+        let mut login_pivoted_to_challenge = false;
+        let mut login_returning_from_challenge_masked = false;
         let make_login_check = |nonce: &str| -> String {
             let probe = if needs_user {
                 let login_probe = include_str!("../../assets/visible-login-session.js");
@@ -2302,6 +2316,9 @@ impl BridgeEngine {
                     && !crate::domains::verify_routing::is_challenge_route_url(&verify_sm.target_url)
                 {
                     verify_sm.on_escalate_to_challenge_route(false);
+                    transport.challenge_responses = 0;
+                    transport.first_challenge_at = None;
+                    fresh_cf_observed_since = None;
                     target = "https://linux.do/challenge".to_string();
                     let (has_healthy_incumbent, sticky_unconfirmed) = {
                         let auth = self.cf_authority.lock().unwrap();
@@ -2316,7 +2333,13 @@ impl BridgeEngine {
                         .unwrap()
                         .last_pass_age_secs(now_epoch_ms())
                         .is_some_and(|age| (0..=25).contains(&age));
-                    if (!has_healthy_incumbent && !recent_pass) || sticky_unconfirmed {
+                    if crate::domains::verify_routing::should_pre_purge_clearance_before_challenge(
+                        effective_force_refresh,
+                        had_unresolved_write,
+                        has_healthy_incumbent,
+                        recent_pass,
+                        sticky_unconfirmed,
+                    ) {
                         self.purge_challenged_clearance_before_challenge_nav(initial_jar_clearances)
                             .await;
                     } else {
@@ -2379,6 +2402,7 @@ impl BridgeEngine {
                     tried_rescue_modes.push(active_mode.clone());
                 }
                 last_live_challenge_cookie_poll = None;
+                fresh_cf_observed_since = None;
                 probed_failed_clearances.clear();
                 probed_clearance_attempts.clear();
                 if !needs_user {
@@ -2387,6 +2411,9 @@ impl BridgeEngine {
                     // Cloudflare does not loop rejecting an IP-mismatched cookie.
                     self.purge_challenged_clearance_before_challenge_nav(initial_jar_clearances)
                         .await;
+                } else {
+                    login_pivoted_to_challenge = false;
+                    target = original_user_target.clone();
                 }
                 emit_diag(
                     app,
@@ -2409,6 +2436,7 @@ impl BridgeEngine {
                 if let Some(u) = status["url"].as_str().map(str::trim) {
                     if u.starts_with("https://linux.do")
                         && !u.starts_with("https://linux.do/session/otp/")
+                        && !crate::domains::verify_routing::is_challenge_route_url(u)
                     {
                         otp_url_departed = true;
                     }
@@ -2567,6 +2595,97 @@ impl BridgeEngine {
             verify_sm.target_url = observed_url
                 .map(str::to_string)
                 .unwrap_or_else(|| target.clone());
+            if needs_user && !closed {
+                let raw_main_status = status["mainFrameStatus"].as_u64().unwrap_or(0) as u16;
+                let main_challenged = status["mainFrameChallenge"] == true;
+                let eff_status = if raw_main_status == 0 && status["origin404"] == true && !main_challenged {
+                    404
+                } else {
+                    raw_main_status
+                };
+                if login_returning_from_challenge_masked
+                    && !crate::domains::verify_routing::is_challenge_route_url(&verify_sm.target_url)
+                    && (origin_committed || main_challenged || !loading)
+                {
+                    login_returning_from_challenge_masked = false;
+                    let _ = native_call(
+                        "setVerifyMask",
+                        json!({ "visible": false, "dark": is_dark }),
+                        2,
+                    )
+                    .await;
+                }
+                match crate::domains::verify_routing::decide_login_challenge_pivot(
+                    &target,
+                    &verify_sm.target_url,
+                    true,
+                    eff_status,
+                    main_challenged,
+                    login_pivoted_to_challenge,
+                ) {
+                    crate::domains::verify_routing::LoginChallengePivotAction::PivotToTier2Challenge => {
+                        login_pivoted_to_challenge = true;
+                        transport.challenge_responses = 0;
+                        transport.first_challenge_at = None;
+                        self.purge_challenged_clearance_before_challenge_nav(
+                            initial_jar_clearances,
+                        )
+                        .await;
+                        target = "https://linux.do/challenge".to_string();
+                        verify_sm.target_url = target.clone();
+                        leaving = self.next_nav_nonce();
+                        self.stamp_leaving_nonce(&leaving).await;
+                        check = make_login_check(&leaving);
+                        emit_diag(
+                            app,
+                            "INFO",
+                            "AUTH",
+                            "SiteWindow",
+                            "登录/授权页触发站点验证，已切换至 /challenge 签发完整会话票据",
+                            Some(&format!("otp={is_otp_window}")),
+                        );
+                        native_call("navigate", json!({ "url": target }), 10).await?;
+                        next_poll_delay = Self::verify_poll_interval(true, false, needs_user);
+                        continue;
+                    }
+                    crate::domains::verify_routing::LoginChallengePivotAction::ReturnFromTier2ChallengeToLogin => {
+                        login_returning_from_challenge_masked = true;
+                        let _ = native_call(
+                            "setVerifyMask",
+                            json!({
+                                "visible": true,
+                                "dark": is_dark,
+                                "originReached": true,
+                                "message": "正在确认验证结果…"
+                            }),
+                            2,
+                        )
+                        .await;
+                        let _ = self.sync_cookies_from_webkit(false).await;
+                        target = original_user_target.clone();
+                        verify_sm.target_url = target.clone();
+                        verify_sm.saw_challenge = false;
+                        verify_sm.challenge_active = false;
+                        transport.challenge_responses = 0;
+                        transport.first_challenge_at = None;
+                        leaving = self.next_nav_nonce();
+                        self.stamp_leaving_nonce(&leaving).await;
+                        check = make_login_check(&leaving);
+                        emit_diag(
+                            app,
+                            "INFO",
+                            "AUTH",
+                            "SiteWindow",
+                            "/challenge 验证完成，正在返回登录/授权确认页",
+                            Some(&format!("otp={is_otp_window}")),
+                        );
+                        native_call("navigate", json!({ "url": target }), 10).await?;
+                        next_poll_delay = Self::verify_poll_interval(true, false, needs_user);
+                        continue;
+                    }
+                    crate::domains::verify_routing::LoginChallengePivotAction::None => {}
+                }
+            }
             match verify_sm.step_main_frame_status(
                 status["mainFrameStatus"].as_u64(),
                 status["mainFrameChallenge"] == true,
@@ -2792,7 +2911,6 @@ impl BridgeEngine {
                             loop_rescue_emitted = true;
                         }
                         let action_label = match recommended_mode {
-                            Some("ech_force_direct") => "切换内置直连重试",
                             Some("smart_auto") => "切换代理优先重试",
                             Some("system_default") => "跟随系统网络重试",
                             _ => "",
@@ -2840,6 +2958,12 @@ impl BridgeEngine {
                             }
                             (crate::domains::verify_routing::RescueReason::ChallengeLoop, Some("system_default")) => {
                                 "检测到验证反复跳转循环，已提示切换跟随系统网络重试"
+                            }
+                            (crate::domains::verify_routing::RescueReason::ChallengeLoop, None) => {
+                                "检测到验证反复循环或限流，已提示固定代理单节点并稍候重试"
+                            }
+                            (crate::domains::verify_routing::RescueReason::WidgetBlocked, None) => {
+                                "检测到验证码加载较慢，已提示检查代理节点后刷新重试"
                             }
                             _ => "检测到验证受阻或反复跳转，已展示救援指引",
                         };
@@ -2904,22 +3028,28 @@ impl BridgeEngine {
                         opened_at.elapsed().as_millis(), verify_sm.saw_challenge, status["interactiveRequired"] == true)));
             }
             // Live fresh-clearance break-out for Turnstile loops ("Stuck looping?"):
-            // On `/challenge`, poll CookieStore every ~750ms after seeing a challenge.
-            // On normal forum pages (`/`, `/t/...`), only engage when the challenge page is
-            // settled/looping (`!loading && !documentPending && (mainFrameChallenge || challenge_active || challenge_responses >= 2)`)
-            // so we never race a healthy 200 forum load or bypass guest-session expiry checks.
+            // Never interrupt a loading/pending document or the first Turnstile pass before
+            // Turnstile finishes its natural post-clearance reload to Discourse origin (HTTP 200
+            // or `/challenge` origin 404). Track when a fresh `cf_clearance` first appears while
+            // settled and only break out once Cloudflare genuinely loops (`challenge_responses >= 2`)
+            // or stalls idle past `LIVE_CLEARANCE_FIRST_PASS_GRACE_MS`.
             let on_challenge_route =
                 crate::domains::verify_routing::is_challenge_route_url(&verify_sm.target_url);
-            let allow_live_clearance_breakout = on_challenge_route
-                || (!loading
-                    && status["documentPending"] != true
-                    && (status["mainFrameChallenge"] == true
-                        || verify_sm.challenge_active
-                        || transport.challenge_responses >= 2));
+            let document_pending = status["documentPending"] == true;
+            let main_frame_challenge_now = status["mainFrameChallenge"] == true;
+            let can_poll_live_clearance = !loading
+                && !document_pending
+                && (on_challenge_route
+                    || main_frame_challenge_now
+                    || verify_sm.challenge_active
+                    || transport.challenge_responses >= 2);
+            if loading || document_pending {
+                fresh_cf_observed_since = None;
+            }
             if !needs_user
                 && !closed
                 && verify_sm.saw_challenge
-                && allow_live_clearance_breakout
+                && can_poll_live_clearance
                 && last_live_challenge_cookie_poll
                     .is_none_or(|t| t.elapsed() >= Duration::from_millis(750))
             {
@@ -2951,8 +3081,26 @@ impl BridgeEngine {
                     &probed_failed_clearances,
                     |cf| self.cf_authority.lock().unwrap().is_challenged(cf),
                 ) {
-                    let csrf_owner = self.current_csrf_owner();
-                    let live_probe_js = format!(
+                    let observed_ms = match fresh_cf_observed_since.as_ref() {
+                        Some((seen_cf, since)) if seen_cf == &fresh_cf => {
+                            since.elapsed().as_millis() as u64
+                        }
+                        _ => {
+                            fresh_cf_observed_since = Some((fresh_cf.clone(), Instant::now()));
+                            0
+                        }
+                    };
+                    if crate::domains::verify_routing::should_allow_live_clearance_breakout(
+                        on_challenge_route,
+                        loading,
+                        document_pending,
+                        main_frame_challenge_now,
+                        verify_sm.challenge_active,
+                        transport.challenge_responses,
+                        Some(observed_ms),
+                    ) {
+                        let csrf_owner = self.current_csrf_owner();
+                        let live_probe_js = format!(
                         r#"(async () => {{
                             if (location.origin !== 'https://linux.do') return {{ onOrigin: false, ok: false, status: 0, challenged: false }};
                             const ctrl = new AbortController();
@@ -2990,118 +3138,128 @@ impl BridgeEngine {
                         }})()"#,
                         owner = json!(csrf_owner)
                     );
-                    if let Ok(probe_val) = native_call("evaluate", json!({ "script": live_probe_js }), 4).await {
-                        let on_origin = probe_val["onOrigin"] == true;
-                        let probe_ok = probe_val["ok"] == true;
-                        let probe_status = probe_val["status"].as_u64().unwrap_or(0);
-                        let probe_challenged = probe_val["challenged"] == true;
-                        if on_origin && probe_ok {
-                            // On non-`/challenge` routes where `/challenge` was NOT yet attempted,
-                            // re-probe the originally blocked URL BEFORE hiding so a still-challenged
-                            // endpoint escalates to `/challenge` instead of mis-triggering 30-60s cooldown.
-                            if !verify_sm.challenge_route_attempted {
-                                if let Some(blocked_url) = challenged_reprobe_url
-                                    .as_deref()
-                                    .filter(|_| !challenged_path_reprobed)
-                                {
-                                    match self
-                                        .reprobe_challenged_path(app, blocked_url, false)
-                                        .await
+                        if let Ok(probe_val) = native_call("evaluate", json!({ "script": live_probe_js }), 4).await {
+                            let on_origin = probe_val["onOrigin"] == true;
+                            let probe_ok = probe_val["ok"] == true;
+                            let probe_status = probe_val["status"].as_u64().unwrap_or(0);
+                            let probe_challenged = probe_val["challenged"] == true;
+                            if on_origin && probe_ok {
+                                // On non-`/challenge` routes where `/challenge` was NOT yet attempted,
+                                // re-probe the originally blocked URL BEFORE hiding so a still-challenged
+                                // endpoint escalates to `/challenge` instead of mis-triggering 30-60s cooldown.
+                                if !verify_sm.challenge_route_attempted {
+                                    if let Some(blocked_url) = challenged_reprobe_url
+                                        .as_deref()
+                                        .filter(|_| !challenged_path_reprobed)
                                     {
-                                        ReprobeChallengedPathOutcome::Complete => {
-                                            challenged_path_reprobed = true;
-                                        }
-                                        ReprobeChallengedPathOutcome::AuthDenied { .. } => {
-                                            challenged_path_reprobed = true;
-                                            reprobe_auth_denied = true;
-                                        }
-                                        ReprobeChallengedPathOutcome::RateLimited(ms) => {
-                                            return Ok(SiteWindowResult::RateLimited(ms));
-                                        }
-                                        ReprobeChallengedPathOutcome::EscalateToChallengeRoute {
-                                            status: blocked_status,
-                                        } => {
-                                            verify_sm.on_escalate_to_challenge_route(true);
-                                            self.purge_challenged_clearance_before_challenge_nav(
-                                                initial_jar_clearances,
-                                            )
-                                            .await;
-                                            target = verify_sm.target_url.clone();
-                                            leaving = self.next_nav_nonce();
-                                            self.stamp_leaving_nonce(&leaving).await;
-                                            check = make_login_check(&leaving);
-                                            emit_diag(
-                                                app,
-                                                "INFO",
-                                                "AUTH",
-                                                "SiteWindow",
-                                                "活体新票放行会话但原受阻接口仍受挑战，升级至 /challenge 触发验证",
-                                                Some(&format!("blockedStatus={blocked_status}")),
-                                            );
-                                            native_call("navigate", json!({ "url": target }), 10).await?;
-                                            next_poll_delay =
-                                                Self::verify_poll_interval(true, false, needs_user);
-                                            continue;
+                                        match self
+                                            .reprobe_challenged_path(app, blocked_url, false)
+                                            .await
+                                        {
+                                            ReprobeChallengedPathOutcome::Complete => {
+                                                challenged_path_reprobed = true;
+                                            }
+                                            ReprobeChallengedPathOutcome::AuthDenied { .. } => {
+                                                challenged_path_reprobed = true;
+                                                reprobe_auth_denied = true;
+                                            }
+                                            ReprobeChallengedPathOutcome::RateLimited(ms) => {
+                                                return Ok(SiteWindowResult::RateLimited(ms));
+                                            }
+                                            ReprobeChallengedPathOutcome::EscalateToChallengeRoute {
+                                                status: blocked_status,
+                                            } => {
+                                                verify_sm.on_escalate_to_challenge_route(true);
+                                                transport.challenge_responses = 0;
+                                                transport.first_challenge_at = None;
+                                                fresh_cf_observed_since = None;
+                                                self.purge_challenged_clearance_before_challenge_nav(
+                                                    initial_jar_clearances,
+                                                )
+                                                .await;
+                                                target = verify_sm.target_url.clone();
+                                                leaving = self.next_nav_nonce();
+                                                self.stamp_leaving_nonce(&leaving).await;
+                                                check = make_login_check(&leaving);
+                                                emit_diag(
+                                                    app,
+                                                    "INFO",
+                                                    "AUTH",
+                                                    "SiteWindow",
+                                                    "活体新票放行会话但原受阻接口仍受挑战，升级至 /challenge 触发验证",
+                                                    Some(&format!("blockedStatus={blocked_status}")),
+                                                );
+                                                native_call("navigate", json!({ "url": target }), 10).await?;
+                                                next_poll_delay =
+                                                    Self::verify_poll_interval(true, false, needs_user);
+                                                continue;
+                                            }
                                         }
                                     }
                                 }
-                            }
-                            emit_diag(
-                                app,
-                                "INFO",
-                                "AUTH",
-                                "SiteWindow",
-                                "验证窗口检测到新签发 cf_clearance 且 /session/csrf.json 已放行，直接结束验证",
-                                Some(&format!(
-                                    "panelShown={shown} elapsedMs={} status={probe_status}",
-                                    opened_instant().elapsed().as_millis()
-                                )),
-                            );
-                            let remaining_reprobe = challenged_reprobe_url
-                                .as_deref()
-                                .filter(|_| !challenged_path_reprobed);
-                            if let InPlaceSettleOutcome::Completed(settled) = self
-                                .settle_post_challenge_origin_404_in_place_with_preconfirmed(
+                                emit_diag(
                                     app,
-                                    shown,
-                                    is_dark,
-                                    opened_instant(),
-                                    remaining_reprobe,
-                                    verify_sm.pre_verify_cf.as_deref(),
-                                    initial_jar_clearances,
-                                    Some(fresh_cf.clone()),
-                                    reprobe_auth_denied,
-                                    had_unresolved_write,
-                                )
-                                .await?
-                            {
-                                return Ok(settled);
-                            }
-                            probed_failed_clearances.insert(fresh_cf);
-                        } else {
-                            match crate::domains::verify_routing::classify_live_clearance_probe_failure(
-                                true,
-                                on_origin,
-                                probe_status,
-                                probe_challenged,
-                                loading,
-                            ) {
-                                crate::domains::verify_routing::LiveClearanceProbeFailureDisposition::BlacklistImmediately => {
-                                    probed_failed_clearances.insert(fresh_cf);
+                                    "INFO",
+                                    "AUTH",
+                                    "SiteWindow",
+                                    "验证窗口检测到新签发 cf_clearance 且 /session/csrf.json 已放行，触发兜底结束验证",
+                                    Some(&format!(
+                                        "panelShown={shown} elapsedMs={} status={probe_status} chlResponses={} freshObservedMs={observed_ms}",
+                                        opened_instant().elapsed().as_millis(),
+                                        transport.challenge_responses
+                                    )),
+                                );
+                                let remaining_reprobe = challenged_reprobe_url
+                                    .as_deref()
+                                    .filter(|_| !challenged_path_reprobed);
+                                if let InPlaceSettleOutcome::Completed(settled) = self
+                                    .settle_post_challenge_origin_404_in_place_with_preconfirmed(
+                                        app,
+                                        shown,
+                                        is_dark,
+                                        opened_instant(),
+                                        remaining_reprobe,
+                                        verify_sm.pre_verify_cf.as_deref(),
+                                        initial_jar_clearances,
+                                        Some(fresh_cf.clone()),
+                                        reprobe_auth_denied,
+                                        had_unresolved_write,
+                                    )
+                                    .await?
+                                {
+                                    return Ok(settled);
                                 }
-                                crate::domains::verify_routing::LiveClearanceProbeFailureDisposition::CountFailureAttempt => {
-                                    let attempts = probed_clearance_attempts
-                                        .entry(fresh_cf.clone())
-                                        .or_insert(0);
-                                    *attempts = attempts.saturating_add(1);
-                                    if *attempts >= 2 {
+                                probed_failed_clearances.insert(fresh_cf);
+                                fresh_cf_observed_since = None;
+                            } else {
+                                match crate::domains::verify_routing::classify_live_clearance_probe_failure(
+                                    true,
+                                    on_origin,
+                                    probe_status,
+                                    probe_challenged,
+                                    loading,
+                                ) {
+                                    crate::domains::verify_routing::LiveClearanceProbeFailureDisposition::BlacklistImmediately => {
                                         probed_failed_clearances.insert(fresh_cf);
+                                        fresh_cf_observed_since = None;
                                     }
+                                    crate::domains::verify_routing::LiveClearanceProbeFailureDisposition::CountFailureAttempt => {
+                                        let attempts = probed_clearance_attempts
+                                            .entry(fresh_cf.clone())
+                                            .or_insert(0);
+                                        *attempts = attempts.saturating_add(1);
+                                        if *attempts >= 2 {
+                                            probed_failed_clearances.insert(fresh_cf);
+                                            fresh_cf_observed_since = None;
+                                        }
+                                    }
+                                    crate::domains::verify_routing::LiveClearanceProbeFailureDisposition::TransientNavigationIgnore => {}
                                 }
-                                crate::domains::verify_routing::LiveClearanceProbeFailureDisposition::TransientNavigationIgnore => {}
                             }
                         }
                     }
+                } else {
+                    fresh_cf_observed_since = None;
                 }
             }
             // Until the new document commits, WebKit can still return the previous
@@ -3319,6 +3477,9 @@ impl BridgeEngine {
                             if had_unresolved_write && !verify_sm.challenge_route_attempted =>
                         {
                             verify_sm.on_escalate_to_challenge_route(false);
+                            transport.challenge_responses = 0;
+                            transport.first_challenge_at = None;
+                            fresh_cf_observed_since = None;
                             self.purge_challenged_clearance_before_challenge_nav(
                                 initial_jar_clearances,
                             )
@@ -3361,6 +3522,9 @@ impl BridgeEngine {
                                     }
                                     ReprobeChallengedPathOutcome::EscalateToChallengeRoute { status: blocked_status } => {
                                         verify_sm.on_escalate_to_challenge_route(true);
+                                        transport.challenge_responses = 0;
+                                        transport.first_challenge_at = None;
+                                        fresh_cf_observed_since = None;
                                         self.purge_challenged_clearance_before_challenge_nav(
                                             initial_jar_clearances,
                                         )
@@ -3396,6 +3560,9 @@ impl BridgeEngine {
                         }
                         UnchallengedVerifyOriginDecision::EscalateToChallengeRoute => {
                             verify_sm.on_escalate_to_challenge_route(false);
+                            transport.challenge_responses = 0;
+                            transport.first_challenge_at = None;
+                            fresh_cf_observed_since = None;
                             self.purge_challenged_clearance_before_challenge_nav(
                                 initial_jar_clearances,
                             )
@@ -4157,14 +4324,25 @@ impl BridgeEngine {
         //    Keep `rt.verifying = true` until `reprobe_challenged_path` finishes so `confirm_passive_expiry`
         //    cannot race concurrently if reprobe returns `AuthDenied` and enters guest-session confirmation.
         let _ = native_call("hide", json!({}), 5).await;
+        let (settle_summary, settle_mode) = if bypass_challenge_rechallenge_guard {
+            (
+                "验证循环兜底确认新 cf_clearance 后关闭验证窗",
+                "live_breakout",
+            )
+        } else {
+            (
+                "/challenge 过盾到达源站 404，原地确认新 cf_clearance 后秒关验证窗",
+                "origin_404",
+            )
+        };
         emit_diag(
             app,
             "INFO",
             "AUTH",
             "SiteWindow",
-            "/challenge 过盾到达源站 404，原地确认新 cf_clearance 后秒关验证窗",
+            settle_summary,
             Some(&format!(
-                "panelShown={shown} settleMs={} totalMs={}",
+                "mode={settle_mode} panelShown={shown} settleMs={} totalMs={}",
                 poll_started.elapsed().as_millis(),
                 opened_at.elapsed().as_millis()
             )),

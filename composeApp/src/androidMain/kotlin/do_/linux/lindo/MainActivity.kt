@@ -102,7 +102,7 @@ import do_.linux.lindo.core.discourse.PlatformMediaPicker
 import do_.linux.lindo.core.network.QrLoginManager
 import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.network.accountCookieSnapshot
-import do_.linux.lindo.core.network.sanitizeAndroidWebViewUserAgent
+import do_.linux.lindo.core.network.resolveAndroidWebViewUserAgentForHost
 import do_.linux.lindo.ui.PlatformQrScanner
 import do_.linux.lindo.core.site.LinuxDoSiteRules
 import do_.linux.lindo.ui.AppAppearance
@@ -184,6 +184,11 @@ class MainActivity : ComponentActivity() {
         private const val BRIDGE_BOOTSTRAP_URL = "https://linux.do/__lindo_bridge__"
         private const val BRIDGE_BOOTSTRAP_HTML =
             "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"lindo-bridge-document\" content=\"1\"><meta name=\"referrer\" content=\"origin\"><link rel=\"icon\" href=\"data:,\"><title>Lindo</title></head><body></body></html>"
+        // Passive DocumentStart listener matching macOS/iOS WKUserScript: Cloudflare Managed Challenge
+        // mounts its Turnstile iframe inside a closed Shadow Root (`querySelector('iframe')` is null)
+        // and posts `{source:'cloudflare-challenge', event:'interactiveBegin'}` to `window`.
+        private const val CF_CHALLENGE_INTERACTIVE_DOC_START_JS =
+            "(function(){try{if(window.__lindoCfMsgInstalled)return;window.__lindoCfMsgInstalled=true;var sent=false;function notify(){if(!sent){sent=true;try{if(window.LinDoJsBridge&&window.LinDoJsBridge.onCfInteractive)window.LinDoJsBridge.onCfInteractive();}catch(_){}}}window.addEventListener('message',function(e){try{var d=e&&e.data;if(typeof d==='string'){var t=d.trim();if(t==='interactiveBegin'||t==='interactive-begin'||t==='interactiveTimeout'){notify();return;}if(t.charAt(0)==='{'){d=JSON.parse(t);}}if(d&&d.source==='cloudflare-challenge'&&(d.event==='interactiveBegin'||d.event==='interactiveTimeout')){notify();}}catch(_){}},false);}catch(_){}})();"
 
         private fun createSyntheticBridgeOriginResponse(): android.webkit.WebResourceResponse =
             android.webkit.WebResourceResponse(
@@ -1332,6 +1337,12 @@ class MainActivity : ComponentActivity() {
 
     inner class LinDoJsBridge(private val boundWebViewGeneration: Long) {
         @JavascriptInterface
+        fun onCfInteractive() {
+            if (boundWebViewGeneration != apiWebViewGeneration) return
+            androidLindoWebViewHost.noteModalChallengeDetected(interactive = true)
+        }
+
+        @JavascriptInterface
         fun onHttpResult(reqId: String, status: Int, body: String) {
             pendingHttpCallbacks.remove(reqId)?.complete(status to body)
         }
@@ -1529,9 +1540,19 @@ class MainActivity : ComponentActivity() {
         AppUpdateManager.persistPromptedRelease = { release ->
             updatePrefs.edit().putString("last_prompted_release", release).apply()
         }
+        AppUpdateManager.dismissedAnnouncementIds = updatePrefs.getString("dismissed_announcements_v1", "")
+            ?.split(',')
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            .orEmpty()
+        AppUpdateManager.persistDismissedAnnouncements = { ids ->
+            updatePrefs.edit().putString("dismissed_announcements_v1", ids.joinToString(",")).apply()
+        }
         AppUpdateManager.cacheDirProvider = { java.io.File(cacheDir, "updates") }
         activityScope.launch(Dispatchers.IO) {
             AppUpdateManager.cleanupObsoleteCache()
+            kotlinx.coroutines.delay(1_400L)
+            AppUpdateManager.checkAnnouncement(force = true)
         }
         runCatching {
             val savedTrustedHosts = prefs.getString("trusted_ext_hosts_v1", "")
@@ -1869,6 +1890,7 @@ class MainActivity : ComponentActivity() {
                 val forceRefresh = oneShotForce || readingSyncForce
                 val preferredUrl = do_.linux.lindo.ui.PlatformSessionRecovery.preferredVerifyPageUrl
                 do_.linux.lindo.ui.PlatformSessionRecovery.preferredVerifyPageUrl = null
+                do_.linux.lindo.core.connect.ScreenTrackEngine.pauseAndDropForSiteVerification()
                 androidLindoWebViewHost.setOuterSiteVerifyActive(true)
                 try {
                     val res = do_.linux.lindo.core.NativeLindoCoreBridge.invokeAsync(
@@ -2885,15 +2907,12 @@ class MainActivity : ComponentActivity() {
             val wv = createSafeWebView(this, tag = "WebViewBridge").value
                 ?: error("Android WebView provider unavailable")
             bindWebViewToActiveProfile(wv)
-            // 统一剥离 Android WebView 身份标记 ("; wv" 与遗留 "Version/4.0")，对齐 FluxDO / CFluxDo 稳定版策略：
-            // 应用内所有 WebView（API 桥 + 验证页 + 登录页）严格共享同一清理后 UA，避免站点/OAuth 识别为嵌入式 WebView，
-            // 同时通过 androidWebViewClientHintsBrand 保持辅助请求 Client Hints 与 Chromium 真实发送头一致。
-            val sanitizedUa = sanitizeAndroidWebViewUserAgent(wv.settings.userAgentString)
-            if (sanitizedUa.isNotBlank() && wv.settings.userAgentString != sanitizedUa) {
-                wv.settings.userAgentString = sanitizedUa
-            }
-            UserApiKeyAuthManager.customUserAgent = sanitizedUa.ifBlank { wv.settings.userAgentString }
-            UserApiKeyAuthManager.androidWebViewClientHintsBrand = "Android WebView"
+            // 保留 Chromium Android WebView 原生 User-Agent，确保 User-Agent 与 Chromium 原生发送的
+            // Sec-CH-UA ("Android WebView") 100% 自洽，避免 UA 与 Client Hints 品牌冲突；
+            // 仅在三方 Google OAuth (accounts.google.com) 导航时按 host 临时切换并在回到主站后立即恢复。
+            val nativeWebViewUa = wv.settings.userAgentString.orEmpty().trim()
+            UserApiKeyAuthManager.customUserAgent = nativeWebViewUa
+            UserApiKeyAuthManager.androidWebViewClientHintsBrand = null
             wv.settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
@@ -3024,11 +3043,12 @@ class MainActivity : ComponentActivity() {
                         "interactive" -> androidLindoWebViewHost.noteModalChallengeDetected(interactive = true)
                         "challenge" -> {
                             androidLindoWebViewHost.noteModalChallengeDetected(interactive = false)
-                            if (retryIndex < 3) {
+                            if (retryIndex < 4) {
                                 val delayMs = when (retryIndex) {
-                                    0 -> 1_100L
-                                    1 -> 1_500L
-                                    else -> 1_900L
+                                    0 -> 600L
+                                    1 -> 1_100L
+                                    2 -> 1_700L
+                                    else -> 2_300L
                                 }
                                 live.postDelayed({
                                     if (!isDestroyed &&
@@ -3042,13 +3062,32 @@ class MainActivity : ComponentActivity() {
                                 }, delayMs)
                             }
                         }
-                        "ok" -> androidLindoWebViewHost.noteOriginProbeClean(live.url ?: pageUrl)
+                        "ok" -> {
+                            val resolvedUrl = live.url ?: pageUrl
+                            if (!MainActivity.isChallengeOrAuthDocumentUrl(resolvedUrl)) {
+                                androidLindoWebViewHost.noteOriginProbeClean(resolvedUrl)
+                            }
+                        }
                     }
                 }
             }
             val nextWebViewGeneration = apiWebViewGeneration + 1L
             wv.addJavascriptInterface(LinDoJsBridge(nextWebViewGeneration), "LinDoJsBridge")
             wv.addJavascriptInterface(androidLindoWebViewHost.evalJsBridge, "LinDoCoreEval")
+            if (runCatching {
+                    androidx.webkit.WebViewFeature.isFeatureSupported(
+                        androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT
+                    )
+                }.getOrDefault(false)
+            ) {
+                runCatching {
+                    androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
+                        wv,
+                        CF_CHALLENGE_INTERACTIVE_DOC_START_JS,
+                        setOf("https://linux.do")
+                    )
+                }
+            }
             wv.webChromeClient = object : android.webkit.WebChromeClient() {
                 override fun onPermissionRequest(request: android.webkit.PermissionRequest?) {
                     runCatching { request?.deny() }
@@ -3077,7 +3116,15 @@ class MainActivity : ComponentActivity() {
                             fullUrl = fullUrl
                         )
                     }.getOrDefault(false)
-                    if (allowed) return false
+                    if (allowed) {
+                        if (request.isForMainFrame && view != null && nativeWebViewUa.isNotBlank()) {
+                            val desiredUa = resolveAndroidWebViewUserAgentForHost(nativeWebViewUa, targetUri.host)
+                            if (desiredUa.isNotBlank() && view.settings.userAgentString != desiredUa) {
+                                runCatching { view.settings.userAgentString = desiredUa }
+                            }
+                        }
+                        return false
+                    }
                     if (request.isForMainFrame &&
                         androidLindoWebViewHost.bridgeModalVisible &&
                         (targetUri.scheme.equals("https", ignoreCase = true) || targetUri.scheme.equals("http", ignoreCase = true))
@@ -3107,14 +3154,21 @@ class MainActivity : ComponentActivity() {
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     super.onPageStarted(view, url, favicon)
                     if (view != null && view !== apiWebView) return
-                    androidLindoWebViewHost.notePageStarted(url)
+                    if (view != null && nativeWebViewUa.isNotBlank()) {
+                        val pageHost = runCatching { Uri.parse(url.orEmpty()).host }.getOrNull()
+                        val desiredUa = resolveAndroidWebViewUserAgentForHost(nativeWebViewUa, pageHost)
+                        if (desiredUa.isNotBlank() && view.settings.userAgentString != desiredUa) {
+                            runCatching { view.settings.userAgentString = desiredUa }
+                        }
+                    }
+                    val preservedPreStart = androidLindoWebViewHost.notePageStarted(url)
                     if (apiWebViewCommitSignal != null && url?.startsWith(BRIDGE_BOOTSTRAP_URL, ignoreCase = true) == true) {
                         restoreNavigationStarted = true
                     }
                     apiMainDocumentFailed = false
                     apiMainDocumentCommitted = false
                     apiWebViewOriginHealthy = false
-                    apiWebViewBootstrapChallenged = false
+                    apiWebViewBootstrapChallenged = preservedPreStart && androidLindoWebViewHost.mainFrameChallenge
                     val nextEpoch = apiWebViewDocEpoch.incrementAndGet()
                     // 捕获非预期主文档跳转，立即结算旧 docEpoch 挂起请求，杜绝 V8 上下文销毁后盲等 19s/28.5s
                     if (pendingHttpMeta.isNotEmpty()) {
@@ -3145,6 +3199,15 @@ class MainActivity : ComponentActivity() {
                     if (do_.linux.lindo.core.network.AndroidWebViewBridgeContract.isValidLinuxDoDocumentUrl(url)) {
                         if (!apiWebViewBootstrapChallenged) {
                             androidLindoWebViewHost.notePageCommitVisible(url)
+                        }
+                        if (androidLindoWebViewHost.isRegistered() && androidLindoWebViewHost.mainFrameChallenge) {
+                            view?.evaluateJavascript(CF_CHALLENGE_INTERACTIVE_DOC_START_JS, null)
+                            probeBridgeManagedChallengeOrForum(
+                                view,
+                                url,
+                                androidLindoWebViewHost.currentNavEpoch(),
+                                retryIndex = 0
+                            )
                         }
                         confirmCommittedLinuxDoOrigin(view, neutralizeChallengeDom = false)
                     }
@@ -3291,6 +3354,18 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     val bridgeManaged = androidLindoWebViewHost.isRegistered()
+                    if (bridgeManaged) {
+                        // Must run even on `https://linux.do/challenge` (where `confirmCommittedLinuxDoOrigin`
+                        // intentionally skips marking `apiWebViewOriginHealthy`), matching HarmonyOS
+                        // `HiddenApiWebHost.probeOrigin` so interactive Turnstile widgets reveal immediately
+                        // instead of waiting 12s for `HeadlessPopOnDemand` fallback.
+                        probeBridgeManagedChallengeOrForum(
+                            view,
+                            url,
+                            androidLindoWebViewHost.currentNavEpoch(),
+                            retryIndex = 0
+                        )
+                    }
                     confirmCommittedLinuxDoOrigin(view, neutralizeChallengeDom = !bridgeManaged) { verifiedNavEpoch ->
                         if (bridgeManaged) {
                             probeBridgeManagedChallengeOrForum(view, url, verifiedNavEpoch, retryIndex = 0)
@@ -4338,6 +4413,7 @@ class MainActivity : ComponentActivity() {
             do_.linux.lindo.core.network.SmartDohDns.vpnOrProxyDetector = null
             do_.linux.lindo.core.network.SmartDohDns.onFakeIpObserved = null
             AppUpdateManager.persistPromptedRelease = {}
+            AppUpdateManager.persistDismissedAnnouncements = {}
             AppUpdateManager.cacheDirProvider = null
             AppUpdateManager.apkInstaller = null
             LinuxDoSiteRules.onPersistTrustedHosts = null
@@ -4463,6 +4539,9 @@ class MainActivity : ComponentActivity() {
         val pausedAt = lastPausedAtEpochMs
         lastPausedAtEpochMs = 0L
         do_.linux.lindo.ech.EchGatewayManager.refreshStatusAsync()
+        activityScope.launch(Dispatchers.IO) {
+            AppUpdateManager.checkAnnouncement(force = false)
+        }
         UserPresenceService.setAppForeground(true)
         do_.linux.lindo.core.NativeLindoCoreBridge.setForeground(true)
         requestHighRefreshRateDisplay()

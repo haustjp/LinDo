@@ -1,6 +1,7 @@
 import { LinDoCopy } from '../core/copy/LinDoCopy';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette, LIGHTWEIGHT_STYLE_KEY, withHexAlpha } from '../core/theme/LinDoPalette';
 import { LinDoIcon } from '../components/LinDoIcon';
+import { showForceDirectSwitchConfirm } from './ForceDirectConfirmPrompt';
 import { AppIconArtworkKey, LinDoIconArtworkView } from './LinDoAppIcon';
 import { EchGatewayBridge, EchStatusSnapshot } from '../core/network/EchGatewayBridge';
 import { decideInPlaceNetworkSwitch, InPlaceNetworkSwitchDecision } from '../core/network/WebBridgeContract';
@@ -679,7 +680,7 @@ export struct InPlaceNetworkSwitchStrip {
   @Prop errorMessage: string = '';
   @Prop rateLimitRemainSecs: number = 0;
   @Prop challengeRequired: boolean = false;
-  @Prop echRoutingMode: string = 'ech_force_direct';
+  @Prop echRoutingMode: string = 'smart_auto';
   @Prop compact: boolean = false;
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
   onSwitchModeAndRetry: (nextMode: string) => void = () => {};
@@ -688,7 +689,7 @@ export struct InPlaceNetworkSwitchStrip {
 
   private computeDecision(): InPlaceNetworkSwitchDecision {
     const snap: EchStatusSnapshot = EchGatewayBridge.getSnapshot();
-    const normMode: string = this.echRoutingMode.trim().length > 0 ? this.echRoutingMode.trim() : 'ech_force_direct';
+    const normMode: string = this.echRoutingMode.trim().length > 0 ? this.echRoutingMode.trim() : 'smart_auto';
     return decideInPlaceNetworkSwitch(
       false,
       false,
@@ -713,7 +714,7 @@ export struct InPlaceNetworkSwitchStrip {
     return '内置直连';
   }
 
-  private triggerSwitch(target: string): void {
+  private executeSwitch(target: string): void {
     if (this.switchingMode.length > 0) {
       return;
     }
@@ -725,6 +726,20 @@ export struct InPlaceNetworkSwitchStrip {
         this.switchingMode = '';
       }, 650);
     }
+  }
+
+  private triggerSwitch(target: string): void {
+    if (this.switchingMode.length > 0) {
+      return;
+    }
+    const curMode: string = this.computeDecision().currentMode;
+    if (target === 'ech_force_direct' && curMode !== 'ech_force_direct') {
+      showForceDirectSwitchConfirm(this.getUIContext(), curMode, () => {
+        this.executeSwitch('ech_force_direct');
+      });
+      return;
+    }
+    this.executeSwitch(target);
   }
 
   build() {
@@ -822,7 +837,7 @@ export struct LinDoLoadFailure {
   @Prop compact: boolean = false;
   @Prop challengeRequired: boolean = false;
   @Prop isGuestLogin: boolean = false;
-  @Prop echRoutingMode: string = 'ech_force_direct';
+  @Prop echRoutingMode: string = 'smart_auto';
   @Prop rateLimitRemainSecs: number = 0;
   @Prop enableNetworkSwitch: boolean = false;
   onRetry: () => void = () => {};

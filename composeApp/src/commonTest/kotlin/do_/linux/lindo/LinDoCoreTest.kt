@@ -165,9 +165,9 @@ class LinDoCoreTest {
         assertEquals(1200, batch.timingsMs[2])
         assertEquals(2, ScreenTrackEngine.sessionPostsRead)
 
-        // 模拟 429 限流，验证未上报时长不会丢失而是合并回队列
+        // 模拟 429 限流，验证遵循官方合规策略直接丢弃并进入退避冷却（不囤积重放）
         ScreenTrackEngine.onBatchSendResult(batch, statusCode = 429, nowMs = t0 + 1_200L)
-        assertEquals(1, ScreenTrackEngine.pendingBatchesCount)
+        assertEquals(0, ScreenTrackEngine.pendingBatchesCount)
 
         // 3. ConnectStatsParser 解析 connect.linux.do HTML 卡片
         val sampleConnectHtml = """

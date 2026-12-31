@@ -10,6 +10,7 @@ import { AppIconArtworkKey, AppIconBgKey, isBrandV4Artwork, LinDoIconArtworkView
 import { LinDoBrandWordmark } from '../ui/LinDoBrand';
 import { VpnBypassAssistantCard } from '../ui/VpnBypassAssistantControls';
 import { VerificationFaqCollapsibleCard } from '../ui/VerificationFaqControls';
+import { ForceDirectInlineNotice, showForceDirectSwitchConfirm } from '../ui/ForceDirectConfirmPrompt';
 
 // Keep the three sections of Android LinDoWelcomeScreen in a single scroll
 // container. Only surplus viewport height is shared around the greeting.
@@ -23,7 +24,7 @@ export struct WelcomeView {
   onRetrySessionRestore: () => void = () => {};
   @Prop savedAccountCount: number = 0;
   @Prop enableAnimations: boolean = true;
-  @Prop echRoutingMode: string = 'ech_force_direct';
+  @Prop echRoutingMode: string = 'smart_auto';
   @Prop networkTestRunning: boolean = false;
   onEchRoutingModeChange: (mode: string) => void = () => {};
   onTestConnection: () => void = () => {};
@@ -312,7 +313,7 @@ export struct WelcomeView {
                   title: '网络设置',
                   valueText: this.echRoutingMode === 'system_default'
                     ? '跟随系统网络'
-                    : (this.echRoutingMode === 'smart_auto' ? '代理优先' : '内部默认'),
+                    : (this.echRoutingMode === 'ech_force_direct' ? '内置直连' : '代理优先'),
                   palette: this.palette,
                   enableAnimations: this.enableAnimations,
                   contentBuilder: () => {
@@ -364,7 +365,7 @@ export struct WelcomeView {
 struct WelcomeNetworkControls {
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
   @Prop enableAnimations: boolean = true;
-  @Prop mode: string = 'ech_force_direct';
+  @Prop mode: string = 'smart_auto';
   @Prop testing: boolean = false;
   onSelect: (mode: string) => void = () => {};
   onTest: () => void = () => {};
@@ -388,8 +389,8 @@ struct WelcomeNetworkControls {
     Column({ space: 4 }) {
       SettingsChoices({
         options: [
-          new SettingsChoiceItem('ech_force_direct', '内部默认'),
           new SettingsChoiceItem('smart_auto', '代理优先'),
+          new SettingsChoiceItem('ech_force_direct', '内置直连'),
           new SettingsChoiceItem('system_default', '跟随系统网络')
         ],
         selectedKey: this.mode,
@@ -398,11 +399,21 @@ struct WelcomeNetworkControls {
         onSelect: (mode: string) => {
           this.cancelClear();
           if (mode !== this.mode) {
-            this.onSelect(mode);
+            if (mode === 'ech_force_direct') {
+              showForceDirectSwitchConfirm(this.getUIContext(), this.mode, () => {
+                this.onSelect('ech_force_direct');
+              });
+            } else {
+              this.onSelect(mode);
+            }
           }
         }
       })
       .enabled(!this.testing)
+
+      if (this.mode === 'ech_force_direct') {
+        ForceDirectInlineNotice({ palette: this.palette })
+      }
 
       Row({ space: 8 }) {
         Button() {

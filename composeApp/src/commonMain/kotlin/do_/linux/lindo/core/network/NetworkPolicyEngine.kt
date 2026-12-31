@@ -30,7 +30,6 @@ import kotlin.math.max
 
 
 object NetworkPolicyEngine {
-    const val CF_NEAR_EXPIRY_SILENT_REFRESH_SECS: Long = 10L * 3600L + 1800L
     const val FIRST_SOFT_CHALLENGE429_CROSS_OP_GUARD_MS: Long = 6_000L
 
     val verifyCoordinator = VerifyCoordinator.sharedSingleton()
@@ -124,7 +123,11 @@ object NetworkPolicyEngine {
     const val READING_SYNC_DISMISS_SNOOZE_MS = 30L * 60L * 1000L
     const val READING_SYNC_UNRESOLVED_VERIFY_SNOOZE_MS = 15L * 60L * 1000L
 
-    /** User-facing "阅读计数受阻" nagging state is permanently retired (always `false`). */
+    /**
+     * Restrained manual verification hint: surfaces ONLY after `TIMINGS_HARD_CHALLENGE_THRESHOLD` (3)
+     * confirmed remote CF 403 challenges on `POST /topics/timings` (never business 403 / 429 / local cooldown),
+     * controlled single-track by Rust Core `ScreenTrackStateMachine`.
+     */
     var readingSyncVerifyNeeded by mutableStateOf(false)
         private set
 
@@ -132,8 +135,8 @@ object NetworkPolicyEngine {
         runUiSafeStateWrite { verifyAttentionNeeded = needed }
     }
 
-    internal fun syncReadingSyncVerifyFromCore(@Suppress("UNUSED_PARAMETER") needed: Boolean) {
-        runUiSafeStateWrite { readingSyncVerifyNeeded = false }
+    internal fun syncReadingSyncVerifyFromCore(needed: Boolean) {
+        runUiSafeStateWrite { readingSyncVerifyNeeded = needed }
     }
 
     fun hasUnresolvedTimingsChallenge(): Boolean {
@@ -144,11 +147,40 @@ object NetworkPolicyEngine {
         return res["hasUnresolved"]?.jsonPrimitive?.booleanOrNull ?: false
     }
 
+    fun timingsSyncDiagLine(nowMs: Long = System.currentTimeMillis()): String {
+        val res = safeJniObject(
+            "ug_net_reading_sync_status",
+            buildJsonObject {
+                put("scope", ANDROID_SCOPE)
+                put("nowMs", nowMs)
+            }
+        )
+        return res["timingsSyncDiag"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: ""
+    }
+
+    fun recordTimingsOutcome(
+        kind: String,
+        status: Int = 0,
+        code: String = "",
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        safeJniObject(
+            "ug_net_record_timings_outcome",
+            buildJsonObject {
+                put("scope", ANDROID_SCOPE)
+                put("kind", kind)
+                put("status", status)
+                put("code", code)
+                put("nowMs", nowMs)
+            }
+        )
+    }
+
     fun noteTimingsHardChallenge(
         carriedCf: String? = null,
         nowMs: Long = System.currentTimeMillis()
     ): Boolean {
-        safeJniObject(
+        val res = safeJniObject(
             "ug_net_note_reading_sync_challenge",
             buildJsonObject {
                 put("scope", ANDROID_SCOPE)
@@ -157,8 +189,9 @@ object NetworkPolicyEngine {
                 put("nowMs", nowMs)
             }
         )
-        runUiSafeStateWrite { readingSyncVerifyNeeded = false }
-        return false
+        val needed = res["verifyNeeded"]?.jsonPrimitive?.booleanOrNull ?: false
+        runUiSafeStateWrite { readingSyncVerifyNeeded = needed }
+        return needed
     }
 
     fun noteTimingsHealthy() {
@@ -533,19 +566,6 @@ object NetworkPolicyEngine {
                 put("url", url)
             }
         )
-
-    fun shouldTriggerNearExpirySilentRefresh(
-        ageSecs: Long?,
-        activeFgRequests: Int,
-        isVerifying: Boolean
-    ): Boolean = safeJniBool(
-        "ug_should_near_expiry_silent_refresh",
-        buildJsonObject {
-            put("ageSecs", ageSecs?.let(::JsonPrimitive) ?: JsonNull)
-            put("activeFgRequests", activeFgRequests)
-            put("isVerifying", isVerifying)
-        }
-    )
 
     fun buildHealthSnapshot(
         profileName: String = "default",

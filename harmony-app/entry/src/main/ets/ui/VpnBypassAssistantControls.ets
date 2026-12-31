@@ -190,7 +190,7 @@ export struct VpnBypassAssistantCard {
       return '直连被拦截，按步骤放行后点「重新检测」';
     }
     if (st === 'PROXY_MODE') {
-      return '当前走代理模式，切回「内部默认」可直连';
+      return '当前走代理优先（推荐） · 如需物理直连可手动切至「内置直连」';
     }
     return '未开启 VPN · 包名 ' + HARMONY_BUNDLE_NAME;
   }

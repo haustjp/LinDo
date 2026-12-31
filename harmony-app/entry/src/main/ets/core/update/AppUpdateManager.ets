@@ -2,7 +2,8 @@ import { bundleManager } from '@kit.AbilityKit';
 import { HarmonyPreview } from './HarmonyPreview';
 import { http } from '@kit.NetworkKit';
 import { DiagnosticLogger } from '../diagnostics/DiagnosticLogger';
-import { asArray, asRecord, readBool, readStr } from '../model/LinuxDoModels';
+import { asArray, asRecord, readBool, readNum, readStr } from '../model/LinuxDoModels';
+import { HarmonyRustSync } from '../network/LindoCoreSyncDispatcher';
 import { NetworkPolicyEngine } from '../network/NetworkPolicyEngine';
 import { SessionStore } from '../storage/SessionStore';
 
@@ -100,9 +101,9 @@ export class UpdateCheckInfo {
   hasHapAsset: boolean = false;
   shouldAutoPrompt: boolean = false;
   isPrerelease: boolean = false;
-  currentVersion: string = '1.2.5';
-  latestVersion: string = '1.2.5';
-  tagName: string = 'v1.2.5';
+  currentVersion: string = '1.2.6';
+  latestVersion: string = '1.2.6';
+  tagName: string = 'v1.2.6';
   notes: string[] = [];
   releaseUrl: string = 'https://github.com/lucaslus/LinDo/releases';
   updatedAt: string = '';
@@ -112,17 +113,30 @@ export class UpdateCheckInfo {
 /**
  * GitHub Release 更新检查器（1:1 对齐 Android `AppUpdateManager.kt` v1.1.64-beta.3，含静态 Manifest / 302 抗 403 降级、ETag 304 复用与 Beta 通道）。
  */
+export class AppAnnouncementInfo {
+  active: boolean = false;
+  reason: string = '';
+  id: string = '';
+  display: string = 'banner';
+  level: string = 'info';
+  title: string = '';
+  body: string = '';
+  topicId: number = 0;
+  actionText: string = '';
+}
+
 export class AppUpdateManager {
   static readonly GITHUB_LATEST_RELEASE_API: string = 'https://api.github.com/repos/lucaslus/LinDo/releases/latest';
   static readonly GITHUB_RELEASES_LIST_API: string = 'https://api.github.com/repos/lucaslus/LinDo/releases?per_page=20';
   static readonly DOWNLOAD_PAGE_URL: string = 'https://github.com/lucaslus/LinDo/releases';
   static readonly PAGES_STATIC_UPDATE_MANIFEST_URL: string = 'https://lucaslus.github.io/LinDo/update-manifest.json';
+  static readonly PAGES_ANNOUNCEMENT_URL: string = 'https://lucaslus.github.io/LinDo/announcement.json';
   static readonly RELEASE_ASSET_STATIC_UPDATE_MANIFEST_URL: string =
     'https://github.com/lucaslus/LinDo/releases/latest/download/update-manifest.json';
   static readonly GITHUB_LATEST_RELEASE_REDIRECT_URL: string = 'https://github.com/lucaslus/LinDo/releases/latest';
-  static readonly CURRENT_VERSION: string = '1.2.5';
-  static readonly CURRENT_BUILD_NUMBER: number = 261;
-  static readonly CURRENT_HARMONY_VERSION_CODE: number = 1002261;
+  static readonly CURRENT_VERSION: string = '1.2.6';
+  static readonly CURRENT_BUILD_NUMBER: number = 265;
+  static readonly CURRENT_HARMONY_VERSION_CODE: number = 1002265;
   private static readonly CHECK_THROTTLE_MS: number = 30 * 60_000;
   private static readonly PREVIEW_FAILURE_RETRY_MS: number = 60_000;
   private static readonly releaseBackoff: ReleaseCheckBackoff = new ReleaseCheckBackoff();
@@ -137,6 +151,11 @@ export class AppUpdateManager {
   private static betaCheckingNow: boolean = false;
   private static lastCheckAtMs: number = 0;
   private static lastFailedPreviewCheckAtMs: number = 0;
+  private static readonly ANNOUNCEMENT_COOLDOWN_MS: number = 60_000;
+  private static readonly MAX_ANNOUNCEMENT_BYTES: number = 16_384;
+  private static lastAnnouncementCheckAtMs: number = 0;
+  private static announcementCheckingNow: boolean = false;
+  private static activeAnnouncementCache: AppAnnouncementInfo | null = null;
 
   static resetPreviewStateForTest(): void {
     AppUpdateManager.previewRequest = null;
@@ -952,6 +971,128 @@ export class AppUpdateManager {
       try {
         req.destroy();
       } catch (_) {
+      }
+    }
+  }
+
+  static evaluateAnnouncementRaw(
+    rawJson: string,
+    dismissedIds: string[],
+    nowEpochMs: number = Date.now()
+  ): AppAnnouncementInfo {
+    const out: AppAnnouncementInfo = new AppAnnouncementInfo();
+    const argsObj: Record<string, Object> = {};
+    argsObj['rawJson'] = rawJson;
+    argsObj['platform'] = 'harmony';
+    argsObj['appVersion'] = AppUpdateManager.CURRENT_VERSION;
+    argsObj['nowEpochMs'] = nowEpochMs;
+    argsObj['dismissedIds'] = dismissedIds;
+    const rec: Record<string, Object> | null = HarmonyRustSync.callObj(
+      'ug_evaluate_announcement',
+      JSON.stringify(argsObj)
+    );
+    if (rec === null) {
+      out.reason = 'bridge_unavailable';
+      return out;
+    }
+    out.active = readBool(rec, 'active', false);
+    out.reason = readStr(rec, 'reason', '');
+    out.id = readStr(rec, 'id', '');
+    out.display = readStr(rec, 'display', 'banner');
+    out.level = readStr(rec, 'level', 'info');
+    out.title = readStr(rec, 'title', '');
+    out.body = readStr(rec, 'body', '');
+    out.topicId = Math.max(0, Math.floor(readNum(rec, 'topicId', 0)));
+    out.actionText = readStr(rec, 'actionText', '');
+    return out;
+  }
+
+  static dismissAnnouncement(id: string): void {
+    const clean: string = id.trim();
+    if (clean.length === 0) {
+      return;
+    }
+    SessionStore.recordDismissedAnnouncementId(clean);
+    if (AppUpdateManager.activeAnnouncementCache !== null &&
+      AppUpdateManager.activeAnnouncementCache.id === clean) {
+      AppUpdateManager.activeAnnouncementCache = null;
+    }
+  }
+
+  static resetAnnouncementStateForTest(): void {
+    AppUpdateManager.activeAnnouncementCache = null;
+    AppUpdateManager.lastAnnouncementCheckAtMs = 0;
+    AppUpdateManager.announcementCheckingNow = false;
+  }
+
+  static filterUndismissedAnnouncement(info: AppAnnouncementInfo | null): AppAnnouncementInfo | null {
+    if (info === null || !info.active || info.id.length === 0) {
+      return null;
+    }
+    const dismissed: string[] = SessionStore.loadDismissedAnnouncementIds();
+    for (let i = 0; i < dismissed.length; i++) {
+      if (dismissed[i] === info.id) {
+        if (AppUpdateManager.activeAnnouncementCache !== null &&
+          AppUpdateManager.activeAnnouncementCache.id === info.id) {
+          AppUpdateManager.activeAnnouncementCache = null;
+        }
+        return null;
+      }
+    }
+    return info;
+  }
+
+  static async checkAnnouncement(force: boolean = false): Promise<AppAnnouncementInfo | null> {
+    const now: number = Date.now();
+    if (!force &&
+      AppUpdateManager.lastAnnouncementCheckAtMs > 0 &&
+      (now - AppUpdateManager.lastAnnouncementCheckAtMs) < AppUpdateManager.ANNOUNCEMENT_COOLDOWN_MS) {
+      return AppUpdateManager.filterUndismissedAnnouncement(AppUpdateManager.activeAnnouncementCache);
+    }
+    if (AppUpdateManager.announcementCheckingNow) {
+      return AppUpdateManager.filterUndismissedAnnouncement(AppUpdateManager.activeAnnouncementCache);
+    }
+    AppUpdateManager.announcementCheckingNow = true;
+    const req: http.HttpRequest = http.createHttp();
+    try {
+      const targetUrl: string = AppUpdateManager.PAGES_ANNOUNCEMENT_URL + '?_t=' + now.toString();
+      const opts: http.HttpRequestOptions = {
+        method: http.RequestMethod.GET,
+        usingCache: false,
+        maxLimit: AppUpdateManager.MAX_ANNOUNCEMENT_BYTES,
+        header: {
+          'Accept': 'application/json',
+          'Cache-Control': 'no-cache',
+          'User-Agent': 'Lindo-Harmony/' + AppUpdateManager.CURRENT_VERSION
+        },
+        expectDataType: http.HttpDataType.STRING,
+        connectTimeout: 8000,
+        readTimeout: 10000
+      };
+      const res: http.HttpResponse = await req.request(targetUrl, opts);
+      AppUpdateManager.lastAnnouncementCheckAtMs = Date.now();
+      if (res.responseCode < 200 || res.responseCode >= 300) {
+        return AppUpdateManager.filterUndismissedAnnouncement(AppUpdateManager.activeAnnouncementCache);
+      }
+      const rawText: string = typeof res.result === 'string' ? res.result : '';
+      if (rawText.length === 0 || rawText.length > AppUpdateManager.MAX_ANNOUNCEMENT_BYTES) {
+        return AppUpdateManager.filterUndismissedAnnouncement(AppUpdateManager.activeAnnouncementCache);
+      }
+      const dismissed: string[] = SessionStore.loadDismissedAnnouncementIds();
+      const evaluated: AppAnnouncementInfo = AppUpdateManager.evaluateAnnouncementRaw(rawText, dismissed);
+      const next: AppAnnouncementInfo | null = AppUpdateManager.filterUndismissedAnnouncement(
+        (evaluated.active && evaluated.id.length > 0) ? evaluated : null
+      );
+      AppUpdateManager.activeAnnouncementCache = next;
+      return next;
+    } catch (_err) {
+      AppUpdateManager.lastAnnouncementCheckAtMs = Date.now();
+      return AppUpdateManager.filterUndismissedAnnouncement(AppUpdateManager.activeAnnouncementCache);
+    } finally {
+      AppUpdateManager.announcementCheckingNow = false;
+      try {
+        req.destroy();
+      } catch (_ignore) {
       }
     }
   }

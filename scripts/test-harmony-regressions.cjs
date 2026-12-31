@@ -1978,8 +1978,9 @@ async function repro(){
     const timing=C.sendTopicTimingsWithResult(99,2500,new Map([[2,2100],[3,400]]))
     const post=await wait('/topics/timings')
     assert.equal(post.options.method,'POST')
-    assert.equal(post.options.referrer,'https://linux.do/t/99')
-    for(const name of ['Discourse-Background','X-SILENCE-LOGGER']){
+    assert.equal(post.options.referrer,'https://linux.do/t/topic/99')
+    assert.equal(post.options.headers['Accept'],'*/*')
+    for(const name of ['Discourse-Background','X-SILENCE-LOGGER','Discourse-Present']){
       assert.equal(post.options.headers[name],'true',name)
     }
     assert.deepEqual(Object.fromEntries(new URLSearchParams(post.options.body)),
@@ -2322,14 +2323,17 @@ async function verifySessionStabilityAndCoreGovernance() {
   S.pref = prefs
   await S.initializeVault(prefs)
 
-  // 1. v71 one-time migration to 'ech_force_direct' + sticky user override
-  values.set('ech_routing_mode', 'smart_auto')
-  assert.equal(S.loadEchRoutingMode(), 'ech_force_direct')
-  assert.equal(values.get('ech_routing_mode_v3'), 'ech_force_direct')
-  S.saveEchRoutingMode('smart_auto')
+  // 1. v126 one-time override of legacy v2/v3 to 'smart_auto' + sticky user override in v4
+  values.set('ech_routing_mode', 'ech_force_direct')
+  values.set('ech_routing_mode_v3', 'ech_force_direct')
   assert.equal(S.loadEchRoutingMode(), 'smart_auto')
+  assert.equal(values.get('ech_routing_mode_v4'), 'smart_auto')
+  S.saveEchRoutingMode('ech_force_direct')
+  assert.equal(S.loadEchRoutingMode(), 'ech_force_direct')
   S.saveEchRoutingMode('system_default')
   assert.equal(S.loadEchRoutingMode(), 'system_default')
+  S.saveEchRoutingMode('smart_auto')
+  assert.equal(S.loadEchRoutingMode(), 'smart_auto')
 
   const sharedOrig = B.shared
   try {
@@ -2451,13 +2455,18 @@ async function verifySessionStabilityAndCoreGovernance() {
       assert.equal(bridge.isBackgroundChallengeCooldownActive(), false, 'timings 403 must never set backgroundChallengeUntilMs')
       assert.equal(bridge.canResumePostImage(), true, 'timings 403 must never freeze EchImage post images & avatars')
       assert.equal(N.getCfBlockUntilMs(), 0)
-      assert.equal(N.getReadingTimingBackoffRemainingMs(bridge.getSessionGen()), 0, 'non-429 timings challenge must not call deferReadingTimings in ArkWebApiBridge')
+      assert.equal(N.getReadingTimingBackoffRemainingMs(bridge.getSessionGen()), 0, 'non-429 timings challenge must not call deferReadingTimings in ArkWebApiBridge JS mock')
       assert.equal(N.isReadingSyncVerifyNeeded(), false)
       N.noteTimingsHardChallenge('cf_keep_alive')
       N.noteTimingsHardChallenge('cf_keep_alive')
       assert.equal(N.isReadingSyncVerifyNeeded(), false)
       N.noteTimingsHardChallenge('cf_keep_alive')
-      assert.equal(N.isReadingSyncVerifyNeeded(), false, 'retired user-facing readingSyncVerifyNeeded must stay false')
+      assert.equal(N.isReadingSyncVerifyNeeded(), true, '3rd confirmed CF 403 must surface restrained manual verify hint')
+      N.recordTimingsOutcome('cf403', 403)
+      N.recordTimingsOutcome('netErr', 0, 'timeout')
+      N.recordTimingsOutcome('backoffSkip')
+      const tsDiag = N.getTimingsSyncDiagLine()
+      assert.ok(tsDiag.includes('cf403=') && tsDiag.includes('netErr=') && tsDiag.includes('backoffSkip='), 'TimingsSync diag line must report cf403/netErr/backoffSkip: ' + tsDiag)
       N.resetReadingSyncChallengeState()
       assert.equal(N.isReadingSyncVerifyNeeded(), false)
 
@@ -2515,13 +2524,15 @@ async function verifySessionStabilityAndCoreGovernance() {
       isVerificationChallengeLooping,
       canOfferForceDirectRecovery,
       canOfferSmartAutoRecovery,
+      decideLoginChallengePivot,
     } = load('core/network/WebBridgeContract')
 
     assert.equal(CoreSync.hasInvoker(), true, 'Harmony sync dispatcher must be backed by live Rust lindo-core')
     const callsBeforeCoreSuite = liveRustSyncCalls
 
     // 1. ECH routing mode normalization, Chromium UA parsing, and route decision matrix
-    assert.equal(normalizeEchRoutingMode(''), 'ech_force_direct')
+    assert.equal(normalizeEchRoutingMode(''), 'smart_auto')
+    assert.equal(normalizeEchRoutingMode('unknown_future_mode'), 'smart_auto')
     assert.equal(normalizeEchRoutingMode('force_direct'), 'ech_force_direct')
     assert.equal(normalizeEchRoutingMode('smart_auto'), 'smart_auto')
     assert.equal(normalizeEchRoutingMode('ech_priority'), 'smart_auto')
@@ -2543,7 +2554,7 @@ async function verifySessionStabilityAndCoreGovernance() {
     assert.equal(smartAutoVpn.wantTlsBridge, true)
     assert.equal(smartAutoVpn.yielded, false)
     const smartAutoClean = decideHarmonyEchRoute('smart_auto', false, false, false, false, true, true)
-    assert.equal(smartAutoClean.wantEchDirect, true)
+    assert.equal(smartAutoClean.wantEchDirect, false)
     assert.equal(smartAutoClean.wantTlsBridge, false)
     assert.equal(smartAutoClean.yielded, false)
     const systemDefaultClean = decideHarmonyEchRoute('system_default', false, false, false, false, true, true)
@@ -2576,9 +2587,17 @@ async function verifySessionStabilityAndCoreGovernance() {
       [[2, 99999], [3, 7999], [3, 8000], [4, 0], [4, 1000]].map(([r, e]) => isVerificationChallengeLooping(r, e)),
       [false, false, true, true, true]
     )
-    assert.equal(canOfferForceDirectRecovery('smart_auto', true, false, false, true, ''), true)
+    assert.equal(canOfferForceDirectRecovery('smart_auto', true, false, false, true, ''), false)
     assert.equal(canOfferForceDirectRecovery('ech_force_direct', true, false, false, true, ''), false)
     assert.equal(canOfferForceDirectRecovery('smart_auto', true, false, false, true, 'native library missing'), false)
+    assert.equal(
+      decideLoginChallengePivot('https://linux.do/session/otp/tok', 'https://linux.do/session/otp/tok', true, 403, true, false),
+      'pivot_to_tier2_challenge'
+    )
+    assert.equal(
+      decideLoginChallengePivot('https://linux.do/challenge', 'https://linux.do/challenge', true, 404, false, true),
+      'return_from_tier2_challenge_to_login'
+    )
     assert.equal(canOfferSmartAutoRecovery('system_default', true, false, false, true, ''), true)
     assert.equal(canOfferSmartAutoRecovery('smart_auto', true, false, false, true, ''), false)
     assert.deepEqual(
@@ -2684,14 +2703,15 @@ async function verifySessionStabilityAndCoreGovernance() {
     assert.equal(N.getReadingTimingBackoffRemainingMs(8, 35_000), 0)
     assert.equal(N.noteTimingsHardChallenge('cf_a', 40_000, 'wifi_home'), false)
     assert.equal(N.noteTimingsHardChallenge('cf_a', 40_000, 'wifi_home'), false)
-    assert.equal(N.noteTimingsHardChallenge('cf_a', 40_000, 'wifi_home'), false)
+    assert.equal(N.noteTimingsHardChallenge('cf_a', 40_000, 'wifi_home'), true)
     assert.equal(N.getReadingSyncStatus().streak, 3)
+    assert.equal(N.isReadingSyncVerifyNeeded(), true)
     N.dismissReadingSyncVerifyNotice('cf_a', 41_000, 'wifi_home')
     assert.equal(N.isReadingSyncVerifyNeeded(), false)
     assert.equal(N.noteTimingsHardChallenge('cf_a', 42_000, 'wifi_home'), false)
     assert.equal(N.noteTimingsHardChallenge('cf_b', 43_000, 'wifi_home'), false)
     assert.equal(N.noteTimingsHardChallenge('cf_b', 43_000, 'wifi_home'), false)
-    assert.equal(N.noteTimingsHardChallenge('cf_b', 43_000, 'wifi_home'), false)
+    assert.equal(N.noteTimingsHardChallenge('cf_b', 43_000, 'wifi_home'), true)
     N.noteTimingsHealthy()
     assert.equal(N.getReadingSyncStatus().streak, 0)
     assert.equal(N.isReadingSyncVerifyNeeded(), false)
@@ -2852,9 +2872,9 @@ async function verifySessionStabilityAndCoreGovernance() {
       TopicTimingsQueue.clearPendingTimings()
       assert.equal(TopicTimingsQueue.noteHardChallenge('cf_t1', 50_000, 'wifi_1'), false)
       assert.equal(TopicTimingsQueue.noteHardChallenge('cf_t1', 50_000, 'wifi_1'), false)
-      assert.equal(TopicTimingsQueue.noteHardChallenge('cf_t1', 50_000, 'wifi_1'), false)
+      assert.equal(TopicTimingsQueue.noteHardChallenge('cf_t1', 50_000, 'wifi_1'), true)
       assert.equal(TopicTimingsQueue.getReadingSyncStatus().streak, 3)
-      assert.equal(TopicTimingsQueue.isReadingSyncVerifyNeeded(), false)
+      assert.equal(TopicTimingsQueue.isReadingSyncVerifyNeeded(), true)
       TopicTimingsQueue.armReadingSyncForceVerify()
       assert.equal(TopicTimingsQueue.isReadingSyncVerifyNeeded(), false)
       assert.equal(TopicTimingsQueue.consumeReadingSyncForceVerify(), true)
@@ -3261,6 +3281,97 @@ async function verifySessionStabilityAndCoreGovernance() {
         }
         await TopicTimingsQueue.drain()
         assert.equal(TopicTimingsQueue.getTimingBackoffRemainingMs(t), 115_000)
+
+        // Case D (P1-3): locallyDeferred must NOT consume retry attempts even across > MAX_RETRIES deferrals
+        N.resetForTest()
+        TopicTimingsQueue.clearPendingTimings()
+        TopicTimingsQueue.syncOwner(true, 'alice')
+        TopicTimingsQueue.consolidateBatch(104, 5000, new Map([[4, 5000]]))
+        let deferredCount = 0
+        let sentFinalOk = false
+        activeDiscourseClient.sendTopicTimingsWithResult = async () => {
+          if (deferredCount < 4) {
+            deferredCount += 1
+            return { ok: false, rateLimited: false, challengeRequired: false, locallyDeferred: true, retryAfterMs: 5000, transientError: false }
+          }
+          sentFinalOk = true
+          return { ok: true, rateLimited: false, challengeRequired: false, retryAfterMs: 0, transientError: false }
+        }
+        for (let step = 0; step < 5; step++) {
+          t += 20_000
+          await TopicTimingsQueue.drain()
+        }
+        assert.equal(deferredCount, 4, 'locallyDeferred should retry 4 times without dropping batch')
+        assert.equal(sentFinalOk, true, 'locallyDeferred batch must survive and flush 200 ok once unblocked')
+
+        // Case E (P2-2): Non-challenge business 403 drops ONLY that topic without setting a 120s global block
+        N.resetForTest()
+        TopicTimingsQueue.clearPendingTimings()
+        TopicTimingsQueue.syncOwner(true, 'alice')
+        TopicTimingsQueue.consolidateBatch(105, 5000, new Map([[1, 5000]]))
+        let business403NextSent = false
+        activeDiscourseClient.sendTopicTimingsWithResult = async (topicId) => {
+          if (topicId === 105) {
+            return { ok: false, status: 403, rateLimited: false, challengeRequired: false, retryAfterMs: 0, transientError: false }
+          }
+          business403NextSent = true
+          return { ok: true, status: 200, rateLimited: false, challengeRequired: false, retryAfterMs: 0, transientError: false }
+        }
+        t += 20_000
+        await TopicTimingsQueue.drain()
+        assert.equal(TopicTimingsQueue.getTimingBackoffRemainingMs(t), 0)
+        TopicTimingsQueue.consolidateBatch(106, 5000, new Map([[1, 5000]]))
+        t += 20_000
+        await TopicTimingsQueue.drain()
+        assert.equal(business403NextSent, true, 'Business 403 on topic 105 must not block healthy topic 106 for 120s')
+
+        // Case F (P1-4): executeDiscourseSpecFallback strips lowercase x-lindo-single-attempt regardless of value
+        const { BridgeHttpResponse } = lib
+        const origExecHttp = br.executeHttp.bind(br)
+        const observedFallbackCalls = []
+        try {
+          br.executeHttp = async (url, method, headers, body, isBg, ref, opts) => {
+            observedFallbackCalls.push({ url, method, headers: headers ? Array.from(headers.entries()) : [], ref, opts })
+            return new BridgeHttpResponse(200, '{}')
+          }
+          await activeDiscourseClient.executeDiscourseSpecFallback({
+            method: 'POST',
+            url: 'https://linux.do/topics/timings',
+            headers: {
+              'x-lindo-single-attempt': '1',
+              'x-lindo-referer': 'https://linux.do/t/topic/88',
+              'Accept': '*/*',
+              'discourse-background': 'true',
+            },
+            formEntries: [{ key: 'topic_id', value: '88' }],
+            jsonBody: null,
+            isBackground: true,
+          })
+          await activeDiscourseClient.executeDiscourseSpecFallback({
+            method: 'POST',
+            url: 'https://linux.do/topics/timings',
+            headers: {
+              'x-lindo-single-attempt': '0',
+              'Accept': '*/*',
+            },
+            formEntries: [{ key: 'topic_id', value: '89' }],
+            jsonBody: null,
+            isBackground: true,
+          })
+        } finally {
+          br.executeHttp = origExecHttp
+        }
+        assert.equal(observedFallbackCalls.length, 2)
+        for (const call of observedFallbackCalls) {
+          assert.equal(
+            call.headers.some(([k]) => k.toLowerCase().startsWith('x-lindo-')),
+            false,
+            'No X-LinDo-* header of any case or value may leak onto wire'
+          )
+        }
+        assert.equal(observedFallbackCalls[0].opts?.singleAttempt, true)
+        assert.equal(observedFallbackCalls[0].ref, 'https://linux.do/t/topic/88')
+        assert.equal(observedFallbackCalls[1].opts, undefined)
         TopicTimingsQueue.clearPendingTimings()
       } finally {
         Date.now = origNow
@@ -3478,7 +3589,7 @@ async function verifySessionStabilityAndCoreGovernance() {
       assert.equal(vpnSw.title.includes('429'), false)
       const burstSw = wbc.decideInPlaceNetworkSwitch(false, false, 429, 12, false, '请求较频繁', true, 'smart_auto', true, false)
       assert.equal(burstSw.show, true)
-      assert.equal(burstSw.recommendedMode, 'ech_force_direct')
+      assert.equal(burstSw.recommendedMode, 'system_default')
 
       // 2. LD-187: dual-egress expiry attribution
       const attr = wbc.classifySessionExpiryAttribution('ech_force_direct', true, false, 0, 0, 0)
@@ -3768,20 +3879,56 @@ async function verifySessionStabilityAndCoreGovernance() {
           await TopicTimingsQueue.drain()
           assert.equal(TopicTimingsQueue.hasPending(), false, 'HTTP 403 must drop timing batch without hoarding')
 
-          // Permanent drop statuses (400 / 401 / 404 / 410 or unauthenticated) DO drop cleanly
-          t += 60_000
+          // Non-challenge, non-transient business HTTP 403 drops ONLY that topic without blocking healthy topics
+          t += 20_000
           TopicTimingsQueue.consolidateBatch(778, 8000, new Map([[1, 4000]]), 0, 0)
+          let sentAfterBusiness403 = false
+          activeDiscourseClient.sendTopicTimingsWithResult = async () => {
+            sentAfterBusiness403 = true
+            return {
+              ok: false,
+              rateLimited: false,
+              challengeRequired: false,
+              retryAfterMs: 0,
+              transientError: false,
+              status: 404,
+              unauthenticated: false,
+            }
+          }
+          await TopicTimingsQueue.drain()
+          assert.equal(sentAfterBusiness403, true, 'Non-challenge business HTTP 403 must not block subsequent healthy topic')
+          assert.equal(TopicTimingsQueue.hasPending(), false, 'HTTP 404 must drop deleted topic timing batch')
+
+          // locallyDeferred must requeue briefly without dropping or escalating verification blocks
+          t += 20_000
+          TopicTimingsQueue.consolidateBatch(779, 5000, new Map([[1, 5000]]), 0, 0)
+          activeDiscourseClient.sendTopicTimingsWithResult = async () => ({
+            ok: false,
+            rateLimited: false,
+            challengeRequired: false,
+            locallyDeferred: true,
+            retryAfterMs: 5000,
+            transientError: false,
+            status: 0,
+            unauthenticated: false,
+          })
+          await TopicTimingsQueue.drain()
+          assert.equal(TopicTimingsQueue.hasPending(), true, 'locallyDeferred must requeue instead of dropping')
+          assert.equal(TopicTimingsQueue.getTimingBackoffRemainingMs(t), 0, 'locallyDeferred must not trigger 120s challenge backoff')
+
+          // Core-confirmed transient CSRF 422 retries boundedly instead of permanent drop
+          t += 20_000
           activeDiscourseClient.sendTopicTimingsWithResult = async () => ({
             ok: false,
             rateLimited: false,
             challengeRequired: false,
             retryAfterMs: 0,
-            transientError: false,
-            status: 404,
+            transientError: true,
+            status: 422,
             unauthenticated: false,
           })
           await TopicTimingsQueue.drain()
-          assert.equal(TopicTimingsQueue.hasPending(), false, 'HTTP 404 must drop deleted topic timing batch')
+          assert.equal(TopicTimingsQueue.hasPending(), true, 'Core-confirmed transient CSRF 422 must retry boundedly')
         } finally {
           Date.now = origNow
           activeDiscourseClient.sendTopicTimingsWithResult = origSend
@@ -5636,13 +5783,25 @@ async function verifySessionStabilityAndCoreGovernance() {
         TopicTimingsQueue.syncOwner(true, 'tl3_tester')
         assert.ok(clearedOwners.includes('tl3_tester'), 'syncOwner must purge any legacy persisted pending timings key')
 
-        // Challenge drops batch immediately without hoarding
+        // Challenge drops batch immediately without hoarding, and arms local cooldown
         TopicTimingsQueue.consolidateBatch(3390001, 4500, new Map([[1, 2000], [2, 2500]]), 0, 0)
         activeDiscourseClient.sendTopicTimingsWithResult = async () => ({
           ok: false, rateLimited: false, challengeRequired: true, retryAfterMs: 0, transientError: false, status: 403, unauthenticated: false
         })
         await TopicTimingsQueue.drain()
         assert.equal(TopicTimingsQueue.hasPending(), false, 'TopicTimingsQueue must drop batch cleanly on CF challenge')
+
+        // Post-verify / route-change resumeAfterVerify() MUST clear the active challenge cooldown immediately
+        fakeNow += 20_000
+        TopicTimingsQueue.resumeAfterVerify()
+        TopicTimingsQueue.consolidateBatch(3390004, 3000, new Map([[1, 3000]]), 0, 0)
+        let resumedPostVerifyTopic = 0
+        activeDiscourseClient.sendTopicTimingsWithResult = async (topicId) => {
+          resumedPostVerifyTopic = topicId
+          return { ok: true, rateLimited: false, challengeRequired: false, retryAfterMs: 0, transientError: false, status: 200, unauthenticated: false }
+        }
+        await TopicTimingsQueue.drain()
+        assert.equal(resumedPostVerifyTopic, 3390004, 'resumeAfterVerify must clear stale CF challenge cooldown immediately')
 
         // HTTP 429 drops batch immediately without hoarding
         fakeNow += 400_000
@@ -5664,11 +5823,109 @@ async function verifySessionStabilityAndCoreGovernance() {
         await TopicTimingsQueue.drain()
         assert.deepEqual(drainedPayload, { topicId: 3390003, topicTimeMs: 4500, post1: 2000, post2: 2500 })
         assert.equal(TopicTimingsQueue.hasPending(), false)
+
+        // Route change drops stale pre-switch batches cleanly without arming a send block
+        TopicTimingsQueue.consolidateBatch(3390099, 6000, new Map([[1, 6000]]), 0, 0)
+        assert.equal(TopicTimingsQueue.hasPending(), true)
+        TopicTimingsQueue.dropPendingBatchesForRouteChange()
+        assert.equal(TopicTimingsQueue.hasPending(), false, 'dropPendingBatchesForRouteChange must drop stale batches')
+        fakeNow += 10_000
+        TopicTimingsQueue.consolidateBatch(3390100, 3000, new Map([[1, 3000]]), 0, 0)
+        let postRouteTopic = 0
+        activeDiscourseClient.sendTopicTimingsWithResult = async (topicId) => {
+          postRouteTopic = topicId
+          return { ok: true, rateLimited: false, challengeRequired: false, retryAfterMs: 0, transientError: false, status: 200, unauthenticated: false }
+        }
+        await TopicTimingsQueue.drain()
+        assert.equal(postRouteTopic, 3390100, 'dropPendingBatchesForRouteChange must allow new post-switch topics immediately')
       } finally {
         Date.now = origNow
         activeDiscourseClient.sendTopicTimingsWithResult = origSend
         TopicTimingsQueue.clearPendingTimings()
         lib.SessionStore.clearLegacyPendingTimings = origClearLegacy
+      }
+    }
+
+    // HarmonyLindoWebViewHost pre-start onHttpErrorReceive -> onPageBegin carry-over + PreferencesStore v4 override parity
+    {
+      const { HarmonyLindoWebViewHost } = load('core/network/HarmonyLindoWebViewHost')
+      const host = new HarmonyLindoWebViewHost()
+      host.noteMainFrameNavigation('https://linux.do/challenge', 403, true, 1000)
+      assert.equal(host.notePageBegin('https://linux.do/challenge', 1105), true)
+      assert.equal(host.isMainFrameChallengeActive(), true)
+      host.noteModalChallengeDetected(false)
+      assert.equal(host.mainFrameChallengeCount, 1, 'Pass #1 pre-start 403 + DOM probe must not double-count')
+
+      host.noteMainFrameNavigation('https://linux.do/challenge', 404, false, 5000)
+      assert.equal(host.notePageBegin('https://linux.do/challenge', 5100), true)
+      assert.equal(host.origin404, true, 'Trailing onPageBegin must preserve /challenge origin404')
+      assert.equal(host.mainFrameStatus, 404)
+      assert.equal(host.isMainFrameChallengeActive(), false)
+
+      host.noteModalVerifyPassed()
+      assert.equal(host.notePageBegin('https://linux.do/t/123', 10000), false)
+      host.noteMainFrameNavigation('https://linux.do/t/123', 403, true, 10200)
+      assert.equal(host.notePageBegin('https://linux.do/t/123', 10600), false, 'Normal-order 403 must not bleed into next 200 nav')
+      assert.equal(host.mainFrameStatus, 0)
+
+      // PreferencesStore v4 overrides legacy v3 ech_force_direct -> smart_auto once, then preserves manual v4 choice
+      const { PreferencesStore } = load('core/storage/PreferencesStore')
+      const { PreferenceBackend } = load('core/storage/PreferenceBackend')
+      const prevPref = PreferenceBackend.pref
+      try {
+        const prefMap = new Map([['ech_routing_mode_v3', 'ech_force_direct']])
+        PreferenceBackend.pref = {
+          getSync: (k, d) => (prefMap.has(k) ? prefMap.get(k) : d),
+          putSync: (k, v) => { prefMap.set(k, v) },
+          deleteSync: (k) => { prefMap.delete(k) },
+          flush: async () => {},
+          flushSync: () => {},
+        }
+        assert.equal(PreferencesStore.loadEchRoutingMode(), 'smart_auto', 'Legacy v3 ech_force_direct must be overridden to smart_auto')
+        assert.equal(prefMap.get('ech_routing_mode_v4'), 'smart_auto')
+        PreferencesStore.saveEchRoutingMode('ech_force_direct')
+        assert.equal(PreferencesStore.loadEchRoutingMode(), 'ech_force_direct', 'Manual v4 choice after override must persist')
+
+        // PreferencesStore 32-item dismissed announcement LRU + AppUpdateManager cache eviction parity
+        const { AppUpdateManager } = load('core/update/AppUpdateManager')
+        for (let idx = 1; idx <= 36; idx++) {
+          PreferencesStore.recordDismissedAnnouncementId('ann-' + idx)
+        }
+        const savedIds = PreferencesStore.loadDismissedAnnouncementIds()
+        assert.equal(savedIds.length, 32, 'Dismissed announcement IDs must cap at 32 LRU items')
+        assert.equal(savedIds[0], 'ann-5')
+        assert.equal(savedIds[31], 'ann-36')
+
+        AppUpdateManager.resetAnnouncementStateForTest()
+        const sampleRaw = JSON.stringify({
+          schemaVersion: 1,
+          enabled: true,
+          id: '2026-12-31-harmony-parity',
+          display: 'modal',
+          level: 'warning',
+          title: '默认代理优先',
+          body: '固定节点稳定同步。',
+          topicId: 3328943,
+          actionText: '查看说明',
+        })
+        const evalOk = AppUpdateManager.evaluateAnnouncementRaw(sampleRaw, [])
+        assert.equal(evalOk.active, true)
+        assert.equal(evalOk.display, 'modal')
+        AppUpdateManager.activeAnnouncementCache = evalOk
+        AppUpdateManager.dismissAnnouncement('2026-12-31-harmony-parity')
+        assert.equal(AppUpdateManager.activeAnnouncementCache, null, 'dismissAnnouncement must evict in-memory cache immediately')
+        assert.equal(AppUpdateManager.filterUndismissedAnnouncement(evalOk), null, 'Dismissed announcement must never resurrect on resume/offline')
+
+        assert.equal(
+          decideLoginChallengePivot('https://linux.do/login', 'https://linux.do/session', false, 403, true, false),
+          'pivot_to_tier2_challenge'
+        )
+        assert.equal(
+          decideLoginChallengePivot('https://linux.do/session/otp/tok', 'https://linux.do/optimize-dict/site-v5-123.dict', false, 403, true, false),
+          'none'
+        )
+      } finally {
+        PreferenceBackend.pref = prevPref
       }
     }
 

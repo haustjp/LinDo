@@ -7,7 +7,6 @@ pub const FIRST_SOFT_CHALLENGE429_CROSS_OP_GUARD_MS: i64 = 6_000;
 
 pub const CF_COLD_SEED_MAX_AGE_MS: i64 = 12 * 3_600 * 1_000;
 pub const CF_NATURAL_ROTATION_AGE_MS: i64 = 11 * 3_600 * 1_000;
-pub const CF_NEAR_EXPIRY_SILENT_REFRESH_SECS: i64 = 10 * 3_600 + 1_800;
 
 pub const VERIFY_MAX_FAILURES_BEFORE_COOLDOWN: i32 = 3;
 pub const VERIFY_FAILURE_COOLDOWN_MS: i64 = 30_000;
@@ -300,8 +299,9 @@ mod tests {
     }
 
     #[test]
-    fn ech_routing_force_direct_migration_and_chromium_major() {
-        assert_eq!(parse_ech_routing_mode(""), "ech_force_direct");
+    fn ech_routing_proxy_first_migration_and_chromium_major() {
+        assert_eq!(parse_ech_routing_mode(""), "smart_auto");
+        assert_eq!(parse_ech_routing_mode("unknown"), "smart_auto");
         assert_eq!(parse_ech_routing_mode("force_direct"), "ech_force_direct");
         assert_eq!(parse_ech_routing_mode("ech_force_direct"), "ech_force_direct");
         assert_eq!(parse_ech_routing_mode("smart_auto"), "smart_auto");
@@ -309,12 +309,12 @@ mod tests {
         assert_eq!(parse_ech_routing_mode("system_default"), "system_default");
 
         let mig = migrate_ech_routing_mode_v71(None);
-        assert_eq!(mig["mode"], "ech_force_direct");
+        assert_eq!(mig["mode"], "smart_auto");
         assert_eq!(mig["migrated"], true);
         assert_eq!(mig["persist"], true);
 
-        let kept = migrate_ech_routing_mode_v71(Some("smart_auto"));
-        assert_eq!(kept["mode"], "smart_auto");
+        let kept = migrate_ech_routing_mode_v71(Some("ech_force_direct"));
+        assert_eq!(kept["mode"], "ech_force_direct");
         assert_eq!(kept["migrated"], false);
         assert_eq!(kept["persist"], false);
 
@@ -337,11 +337,16 @@ mod tests {
         assert_eq!(vpn_lock["yielded"], true);
         assert_eq!(vpn_lock["wantTlsBridge"], true);
 
-        // SMART_AUTO yields on VPN/proxy/FakeIP
+        // SMART_AUTO never auto-falls back to ECH direct, while enabling OkHttp SystemTlsBridge only when proxy/VPN/FakeIP is active
         let smart_yield = decide_ech_gateway_route_full("smart_auto", false, true, true, false, true, true);
         assert_eq!(smart_yield["shouldRun"], false);
         assert_eq!(smart_yield["wantTlsBridge"], true);
         assert_eq!(smart_yield["yielded"], false);
+
+        let smart_unproxied = decide_ech_gateway_route_full("smart_auto", false, false, true, false, true, true);
+        assert_eq!(smart_unproxied["shouldRun"], false);
+        assert_eq!(smart_unproxied["wantTlsBridge"], false);
+        assert_eq!(smart_unproxied["yielded"], false);
 
         // SYSTEM_DEFAULT always off
         let sys = decide_ech_gateway_route_full("system_default", false, false, true, false, true, true);
@@ -356,7 +361,8 @@ mod tests {
         assert_eq!(parse_chromium_major_version("116-beta.0.1"), 116);
         assert_eq!(parse_chromium_major_version("0.1.0"), 0);
 
-        assert!(can_offer_force_direct_recovery("smart_auto", true, false, false, true, ""));
+        assert!(!can_offer_force_direct_recovery("smart_auto", true, false, false, true, ""));
+        assert!(!can_offer_force_direct_recovery("system_default", true, false, false, true, ""));
         assert!(!can_offer_force_direct_recovery("force_direct", true, false, false, true, ""));
         assert!(!can_offer_force_direct_recovery("smart_auto", true, false, true, true, ""));
         assert!(!can_offer_force_direct_recovery("smart_auto", true, false, false, true, "native library missing"));
@@ -394,8 +400,8 @@ mod tests {
         let mut net = UnifiedNetEngineState::default();
         assert!(!net.note_timings_hard_challenge(Some("cf_a"), "wifi_a", 1_000));
         assert!(!net.note_timings_hard_challenge(Some("cf_a"), "wifi_a", 1_000));
-        assert!(!net.note_timings_hard_challenge(Some("cf_a"), "wifi_a", 1_000));
-        assert_eq!(net.reading_sync_status()["readingSyncVerifyNeeded"], false);
+        assert!(net.note_timings_hard_challenge(Some("cf_a"), "wifi_a", 1_000));
+        assert_eq!(net.reading_sync_status()["readingSyncVerifyNeeded"], true);
         assert_eq!(net.reading_sync_status()["hasUnresolved"], true);
 
         net.dismiss_reading_sync_verify_hint(Some("cf_a"), "wifi_a", 1_000);
@@ -403,9 +409,10 @@ mod tests {
         assert!(net.reading_sync_status()["snoozedUntilMs"].as_i64().unwrap_or(0) > 1_000);
         assert!(!net.note_timings_hard_challenge(Some("cf_a"), "wifi_a", 2_000));
         assert!(!net.note_timings_hard_challenge(None, "wifi_a", 2_000));
+        // A genuinely rotated non-empty ticket (`cf_b != cf_a`) after manual dismiss starts a fresh 3-hit count
         assert!(!net.note_timings_hard_challenge(Some("cf_b"), "wifi_a", 3_000));
         assert!(!net.note_timings_hard_challenge(Some("cf_b"), "wifi_a", 3_000));
-        assert!(!net.note_timings_hard_challenge(Some("cf_b"), "wifi_a", 3_000));
+        assert!(net.note_timings_hard_challenge(Some("cf_b"), "wifi_a", 3_000));
 
         net.arm_reading_sync_force_verify();
         assert!(net.consume_force_refresh_clearance_on_next_manual_verify());
@@ -413,8 +420,12 @@ mod tests {
         net.on_verification_finished_without_pass("wifi_a", 10_000);
         assert!(!net.note_timings_hard_challenge(None, "wifi_a", 20_000));
         let after_16m = 10_000 + 16 * 60_000;
+        // First hit after 15m snooze expires clears snooze and resets streak to 1 (needs 3 fresh hits)
         assert!(!net.note_timings_hard_challenge(None, "wifi_a", after_16m));
         assert_eq!(net.reading_sync_status()["readingSyncVerifyNeeded"], false);
+        assert!(!net.note_timings_hard_challenge(None, "wifi_a", after_16m + 1_000));
+        assert!(net.note_timings_hard_challenge(None, "wifi_a", after_16m + 2_000));
+        assert_eq!(net.reading_sync_status()["readingSyncVerifyNeeded"], true);
 
         // ReadingTimingBackoff 120s -> 240s -> 300s + <4s dedupe + idle reset
         assert_eq!(net.screentrack.lock().unwrap().timing_backoff.record(1, 10_000), 120_000);

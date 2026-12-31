@@ -9,6 +9,7 @@
  */
 
 export const PAUSE_UNLESS_SCROLLED_MS = 3 * 60 * 1000;
+export const USER_PRESENCE_WINDOW_MS = 60_000;
 export const MAX_TRACKING_TIME_PER_POST_MS = 6 * 60 * 1000;
 export const FLUSH_INTERVAL_MS = 60_000;
 export const UNREAD_RUSH_MIN_MS = 1_000;
@@ -399,13 +400,31 @@ export class ScreenTrackController {
     this.queue = [];
   }
 
-  resumeAfterVerify(nowMs = this.nowFn()): void {
+  resumeAfterVerify(
+    nowMs = this.nowFn(),
+    options?: { clearCooldown?: boolean }
+  ): void {
+    const clearCooldown = options?.clearCooldown !== false;
     this.pausedForVerify = false;
     this.lastTickMs = nowMs;
     this.lastActivityMs = nowMs;
-    if (this.postVerifyQuietMs > 0) {
-      this.blockSendingUntilMs = Math.max(this.blockSendingUntilMs, nowMs + this.postVerifyQuietMs);
+    if (clearCooldown) {
+      this.consecutiveFailures = 0;
+      this.blockSendingUntilMs =
+        this.postVerifyQuietMs > 0 ? nowMs + this.postVerifyQuietMs : 0;
+    } else if (this.postVerifyQuietMs > 0) {
+      this.blockSendingUntilMs = Math.max(
+        this.blockSendingUntilMs,
+        nowMs + this.postVerifyQuietMs
+      );
     }
+    this.scheduleAutoDrain();
+  }
+
+  clearSendBlock(nowMs = this.nowFn()): void {
+    this.consecutiveFailures = 0;
+    this.blockSendingUntilMs = 0;
+    this.lastTickMs = nowMs;
     this.scheduleAutoDrain();
   }
 
@@ -560,7 +579,7 @@ export class ScreenTrackController {
 
         const isPresent =
           this.documentVisible &&
-          curNow - this.lastActivityMs <= PAUSE_UNLESS_SCROLLED_MS;
+          curNow - this.lastActivityMs <= USER_PRESENCE_WINDOW_MS;
 
         const generation = this.queueGeneration;
         let outcome: TimingSendOutcome;

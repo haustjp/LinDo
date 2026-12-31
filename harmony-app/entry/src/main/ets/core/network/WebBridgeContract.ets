@@ -139,12 +139,32 @@ export function describeChallengeWidgetSubresourceBlocked(
   canEnableSmartEch: boolean
 ): string {
   if (vpnOrProxyActive) {
-    return '安全验证组件（challenges.cloudflare.com）连接被中断。请确认代理规则中该域名与 linux.do 走同一节点（勿分流直连），或关闭 VPN 后开启「智能推荐」直连。';
+    return '安全验证组件（challenges.cloudflare.com）连接被中断，请确认代理规则中该域名与 linux.do 走同一固定节点（勿分流直连或自动切换 IP）。';
   }
   if (canEnableSmartEch) {
-    return '安全验证组件（challenges.cloudflare.com）连接被中断。当前内置智能直连已关闭，可一键开启「智能推荐」后重试。';
+    return '安全验证组件（challenges.cloudflare.com）连接被中断，可一键切换「代理优先」后重试。';
   }
   return '安全验证组件（challenges.cloudflare.com）连接中断，请检查网络或点击重新加载。';
+}
+
+export function decideLoginChallengePivot(
+  currentUrl: string,
+  requestUrl: string,
+  isMainFrame: boolean,
+  statusCode: number,
+  isCfChallenge: boolean,
+  alreadyPivotedToChallenge: boolean
+): string {
+  return HarmonyRustSync.callStr(
+    'ug_decide_login_challenge_pivot',
+    '{"currentUrl":' + HarmonyRustSync.encodeStr(currentUrl) +
+      ',"requestUrl":' + HarmonyRustSync.encodeStr(requestUrl) +
+      ',"isMainFrame":' + (isMainFrame ? 'true' : 'false') +
+      ',"statusCode":' + HarmonyRustSync.encodeInt(statusCode) +
+      ',"isCfChallenge":' + (isCfChallenge ? 'true' : 'false') +
+      ',"alreadyPivotedToChallenge":' + (alreadyPivotedToChallenge ? 'true' : 'false') + '}',
+    'none'
+  );
 }
 
 export class ColdStartSessionRescueDecision {

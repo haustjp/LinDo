@@ -99,6 +99,7 @@ internal suspend fun MainActivity.handleNetworkRestoreRecycle() {
         put("routeFlipped", kotlinx.serialization.json.JsonPrimitive(routeFlipped))
     }.toString()
     do_.linux.lindo.core.NativeLindoCoreBridge.notifyNetworkChanged(netSnapJson)
+    do_.linux.lindo.core.connect.ScreenTrackEngine.dropPendingBatchesForRouteChange()
     // Flush stale OkHttp connection pools & DoH cache on real network/VPN flips.
     LinuxDoRepository.evictHttpConnectionPools()
     do_.linux.lindo.core.network.SmartDohDns.clearCache()

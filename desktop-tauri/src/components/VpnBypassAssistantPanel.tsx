@@ -191,7 +191,7 @@ export function VpnBypassAssistantPanel({
       : routeState === "BLOCKED"
         ? "直连被拦截，按步骤放行后点「重新检测」"
         : routeState === "PROXY_MODE"
-          ? "当前走代理模式，切回「内部默认」可直连"
+          ? "当前走代理优先（推荐） · 如需物理直连可手动切至「内置直连」"
           : `未开启 TUN · 进程 ${report?.processName ?? "lindo-desktop"}`;
 
   const statusColor =

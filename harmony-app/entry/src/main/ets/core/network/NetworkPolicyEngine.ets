@@ -595,15 +595,14 @@ export class NetworkPolicyEngine {
 
   static noteTimingsHardChallenge(cfKey: string = '', nowMs: number = Date.now(), netSig: string = ''): boolean {
     const effectiveSig: string = netSig.length > 0 ? netSig : ('net_' + NetworkPolicyEngine.getNetworkChangeEpoch().toString());
-    HarmonyRustSync.callObj(
+    const res: Record<string, Object> | null = HarmonyRustSync.callObj(
       'ug_net_note_reading_sync_challenge',
       HarmonyRustSync.scopedPrefix() +
         ',"carriedCf":' + HarmonyRustSync.encodeStr(cfKey) +
         ',"netSig":' + HarmonyRustSync.encodeStr(effectiveSig) +
         ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) + '}'
     );
-    // Product decision: user-facing `readingSyncVerifyNeeded` nagging state is retired across all platforms.
-    return false;
+    return res !== null && res['verifyNeeded'] === true;
   }
 
   static noteTimingsHealthy(): void {
@@ -614,11 +613,34 @@ export class NetworkPolicyEngine {
   }
 
   static isReadingSyncVerifyNeeded(): boolean {
-    HarmonyRustSync.callObj(
+    const res: Record<string, Object> | null = HarmonyRustSync.callObj(
       'ug_net_reading_sync_status',
       HarmonyRustSync.scopedPrefix() + '}'
     );
-    return false;
+    return res !== null && res['verifyNeeded'] === true;
+  }
+
+  static getTimingsSyncDiagLine(nowMs: number = Date.now()): string {
+    const res: Record<string, Object> | null = HarmonyRustSync.callObj(
+      'ug_net_reading_sync_status',
+      HarmonyRustSync.scopedPrefix() +
+        ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) + '}'
+    );
+    if (res !== null && typeof res['timingsSyncDiag'] === 'string') {
+      return (res['timingsSyncDiag'] as string).trim();
+    }
+    return '';
+  }
+
+  static recordTimingsOutcome(kind: string, status: number = 0, code: string = '', nowMs: number = Date.now()): void {
+    HarmonyRustSync.callObj(
+      'ug_net_record_timings_outcome',
+      HarmonyRustSync.scopedPrefix() +
+        ',"kind":' + HarmonyRustSync.encodeStr(kind) +
+        ',"status":' + HarmonyRustSync.encodeInt(status) +
+        ',"code":' + HarmonyRustSync.encodeStr(code) +
+        ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) + '}'
+    );
   }
 
   static getReadingSyncStatus(): Record<string, Object> | null {

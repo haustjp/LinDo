@@ -434,4 +434,272 @@ class AndroidVerifyHostAndBindRecoveryTest {
             ScreenTrackEngine.resetForTest()
         }
     }
+
+    @Test
+    fun sdk37PreStartHttpErrorCarryOverPreventsDoubleChallengeCountAndPreservesOrigin404() {
+        val host = newTestWebViewHost()
+
+        // 1. Android SDK 37 order: onReceivedHttpError(403 CF) fires ~107ms BEFORE onPageStarted.
+        //    Pass #1 must stay mainFrameChallengeCount == 1 even after DOM probe runs.
+        host.noteMainFrameNavigation("https://linux.do/challenge", httpStatus = 403, isCfChallenge = true, nowElapsedMs = 1_000L)
+        assertEquals(1, host.mainFrameChallengeCount)
+        assertTrue(host.notePageStarted("https://linux.do/challenge", nowElapsedMs = 1_107L))
+        assertEquals(403, host.mainFrameStatus)
+        assertTrue(host.mainFrameChallenge)
+        assertFalse(host.origin404)
+        assertFalse(host.originCommitted)
+        host.noteModalChallengeDetected(interactive = false)
+        assertEquals(1, host.mainFrameChallengeCount, "DOM probe on same document must not double-count pass #1 to 2")
+
+        // 2. Genuine 2nd challenge reload on SDK 37 (while pass #1 already had HTTP error):
+        //    counts once (1 -> 2) and survives its trailing onPageStarted.
+        host.noteMainFrameNavigation("https://linux.do/challenge", httpStatus = 403, isCfChallenge = true, nowElapsedMs = 16_000L)
+        assertEquals(2, host.mainFrameChallengeCount)
+        assertTrue(host.notePageStarted("https://linux.do/challenge", nowElapsedMs = 16_104L))
+        assertEquals(403, host.mainFrameStatus)
+        assertTrue(host.mainFrameChallenge)
+        host.noteModalChallengeDetected(interactive = false)
+        assertEquals(2, host.mainFrameChallengeCount, "Pass #2 DOM probe must keep count at 2")
+
+        // 3. Post-Turnstile redirect to /challenge origin 404 on SDK 37:
+        //    onReceivedHttpError(404) followed 100ms later by onPageStarted MUST preserve origin404=true!
+        host.noteMainFrameNavigation("https://linux.do/challenge", httpStatus = 404, isCfChallenge = false, nowElapsedMs = 20_000L)
+        assertTrue(host.origin404)
+        assertTrue(host.notePageStarted("https://linux.do/challenge", nowElapsedMs = 20_100L))
+        assertEquals(404, host.mainFrameStatus)
+        assertTrue(host.origin404, "Trailing onPageStarted must not wipe /challenge origin404")
+        assertFalse(host.mainFrameChallenge)
+
+        // 4. Normal SDK 29-36 order (onPageStarted BEFORE onReceivedHttpError):
+        //    a subsequent HTTP 200 reload's onPageStarted MUST cleanly reset status to 0 with no stale carry-over.
+        host.noteModalVerifyPassed()
+        assertFalse(host.notePageStarted("https://linux.do/t/3456181", nowElapsedMs = 30_000L))
+        host.noteMainFrameNavigation("https://linux.do/t/3456181", httpStatus = 403, isCfChallenge = true, nowElapsedMs = 30_250L)
+        assertEquals(1, host.mainFrameChallengeCount)
+        assertFalse(
+            host.notePageStarted("https://linux.do/t/3456181", nowElapsedMs = 30_600L),
+            "Post-start 403 on older WebView must never carry over into the next HTTP 200 navigation"
+        )
+        assertEquals(0, host.mainFrameStatus)
+        assertFalse(host.mainFrameChallenge)
+    }
+
+    @Test
+    fun routeChangeDropsStaleQueuedTimingsWithoutBlockingNewTopics() {
+        ScreenTrackEngine.resetForTest()
+        try {
+            val epochBefore = ScreenTrackEngine.currentQueueEpoch()
+            ScreenTrackEngine.consolidateBatch(3456181, 4500, mapOf(1 to 4500))
+            assertTrue(ScreenTrackEngine.pendingBatchesCount > 0)
+
+            ScreenTrackEngine.dropPendingBatchesForRouteChange()
+            assertEquals(0, ScreenTrackEngine.pendingBatchesCount)
+            assertTrue(ScreenTrackEngine.currentQueueEpoch() > epochBefore)
+            assertEquals(null, ScreenTrackEngine.popNextSendableBatch(nowMs = 50_000L))
+
+            // New topic read after route switch must flush immediately (not blocked for 90s).
+            ScreenTrackEngine.consolidateBatch(3456999, 2500, mapOf(1 to 2500))
+            val freshBatch = ScreenTrackEngine.popNextSendableBatch(nowMs = 50_100L)
+            assertTrue(freshBatch != null && freshBatch.topicId == 3456999)
+        } finally {
+            ScreenTrackEngine.resetForTest()
+        }
+    }
+
+    @Test
+    fun visibleVerificationModalMasksSettledDiscourseSplashAndClearsImmediatelyOnChallenge() {
+        val host = newTestWebViewHost()
+        assertTrue(MainActivity.isChallengeOrAuthDocumentUrl("https://linux.do/challenge"))
+
+        // Simulate visible verification modal (`modalVisible == true`, `bridgeModalLoginMode == false`)
+        host.modalVisible = true
+
+        // 1. When root `https://linux.do/` passes Turnstile and settles on Discourse forum shell (`#d-splash`),
+        //    `noteOriginProbeClean` masks the viewport with "正在确认验证结果…" while Rust reprobes the blocked path.
+        host.notePageStarted("https://linux.do/")
+        host.noteOriginProbeClean("https://linux.do/")
+        assertTrue(host.bridgeMaskVisible)
+        assertEquals("正在确认验证结果…", host.bridgeMaskMessage)
+
+        // 2. When Rust escalates to `https://linux.do/challenge` and receives HTTP 403 Cloudflare challenge,
+        //    the mask MUST clear immediately so Turnstile is never covered.
+        host.noteMainFrameNavigation("https://linux.do/challenge", httpStatus = 403, isCfChallenge = true)
+        assertFalse(host.bridgeMaskVisible)
+        host.noteModalChallengeDetected(interactive = true)
+        assertTrue(host.interactiveRequired)
+        assertFalse(host.bridgeMaskVisible)
+
+        // 3. Once Turnstile on `/challenge` passes to Discourse origin 404 (`!isCfChallenge`),
+        //    the mask activates immediately to conceal Discourse's 404 `#d-splash` HTML during settle.
+        host.noteMainFrameNavigation("https://linux.do/challenge", httpStatus = 404, isCfChallenge = false)
+        assertTrue(host.origin404)
+        assertFalse(host.interactiveRequired)
+        assertTrue(host.bridgeMaskVisible)
+    }
+
+    @Test
+    fun announcementSingleTrackEvaluatorSupportsModalBannerDismissAndLiveDisable() {
+        val enabledBanner = """
+            {
+              "schemaVersion": 1,
+              "enabled": true,
+              "id": "2026-12-31-proxy-first",
+              "display": "banner",
+              "level": "info",
+              "title": "默认网络策略更新",
+              "body": "当前版本默认采用代理优先模式。",
+              "topicId": 3328943,
+              "actionText": "查看详情"
+            }
+        """.trimIndent()
+        val active = do_.linux.lindo.core.update.AppUpdateManager.evaluateAnnouncementRaw(
+            rawJson = enabledBanner,
+            platform = "android",
+            appVersion = "1.2.6-beta.3",
+            dismissedIds = emptyList()
+        )
+        assertTrue(active.active)
+        assertEquals("banner", active.display)
+        assertEquals(3328943, active.topicId)
+
+        val dismissed = do_.linux.lindo.core.update.AppUpdateManager.evaluateAnnouncementRaw(
+            rawJson = enabledBanner,
+            platform = "android",
+            appVersion = "1.2.6-beta.3",
+            dismissedIds = listOf("2026-12-31-proxy-first")
+        )
+        assertFalse(dismissed.active)
+        assertEquals("dismissed", dismissed.reason)
+
+        val disabled = do_.linux.lindo.core.update.AppUpdateManager.evaluateAnnouncementRaw(
+            rawJson = """{"schemaVersion":1,"enabled":false,"id":"2026-12-31-proxy-first"}""",
+            platform = "android",
+            appVersion = "1.2.6-beta.3",
+            dismissedIds = emptyList()
+        )
+        assertFalse(disabled.active)
+        assertEquals("disabled", disabled.reason)
+    }
+
+    @Test
+    fun loginChallengePivotMintsTier2ViaChallengeAndNeverOffersForceDirect() {
+        val policy = do_.linux.lindo.core.cf.AndroidVerificationEnginePolicy
+        assertFalse(
+            policy.canOfferForceDirectRecovery(
+                do_.linux.lindo.core.network.EchRuntimeSnapshot(
+                    supported = true,
+                    active = false,
+                    mode = do_.linux.lindo.core.network.EchRoutingMode.SMART_AUTO,
+                    vpnActive = true,
+                    hasIpv4Route = true
+                ),
+                do_.linux.lindo.core.network.EchRoutingMode.SMART_AUTO
+            )
+        )
+        assertEquals(
+            "pivot_to_tier2_challenge",
+            policy.decideLoginChallengePivot(
+                currentUrl = "https://linux.do/session/otp/tok",
+                requestUrl = "https://linux.do/session/otp/tok",
+                isMainFrame = true,
+                statusCode = 403,
+                isCfChallenge = true,
+                alreadyPivotedToChallenge = false
+            )
+        )
+        assertEquals(
+            "pivot_to_tier2_challenge",
+            policy.decideLoginChallengePivot(
+                currentUrl = "https://linux.do/session/otp/tok",
+                requestUrl = "https://linux.do/srv/pv",
+                isMainFrame = false,
+                statusCode = 403,
+                isCfChallenge = true,
+                alreadyPivotedToChallenge = false
+            )
+        )
+        assertEquals(
+            "return_from_tier2_challenge_to_login",
+            policy.decideLoginChallengePivot(
+                currentUrl = "https://linux.do/challenge",
+                requestUrl = "https://linux.do/challenge",
+                isMainFrame = true,
+                statusCode = 404,
+                isCfChallenge = false,
+                alreadyPivotedToChallenge = true
+            )
+        )
+        assertEquals(
+            "none",
+            policy.decideLoginChallengePivot(
+                currentUrl = "https://linux.do/session/otp/tok",
+                requestUrl = "https://linux.do/session/otp/tok",
+                isMainFrame = true,
+                statusCode = 403,
+                isCfChallenge = true,
+                alreadyPivotedToChallenge = true
+            )
+        )
+
+        // SDK 37 regression: onReceivedHttpError(403, /challenge) fires ~10ms BEFORE onPageStarted(/challenge).
+        // When /challenge's 403 Turnstile HTML finishes loading (`onPageFinished`), it MUST NEVER auto-complete
+        // back to `startUrl` while DOM is `'cf'`, `'loading'`, `'other'`, or `'err'`; only an explicit settled
+        // Discourse origin DOM (`'origin'`) or `onReceivedHttpError(404, !isCfChallenge)` may complete.
+        assertEquals(
+            "none",
+            policy.decideLoginChallengePivot(
+                currentUrl = "https://linux.do/challenge",
+                requestUrl = "https://linux.do/challenge",
+                isMainFrame = true,
+                statusCode = 403,
+                isCfChallenge = true,
+                alreadyPivotedToChallenge = true
+            )
+        )
+        assertFalse(policy.shouldCompleteTier2ChallengeOnSettledDom(true, false, "cf"))
+        assertFalse(policy.shouldCompleteTier2ChallengeOnSettledDom(true, false, "loading"))
+        assertFalse(policy.shouldCompleteTier2ChallengeOnSettledDom(true, false, "other"))
+        assertFalse(policy.shouldCompleteTier2ChallengeOnSettledDom(true, false, null))
+        assertFalse(policy.shouldCompleteTier2ChallengeOnSettledDom(true, true, "origin"))
+        assertFalse(policy.shouldCompleteTier2ChallengeOnSettledDom(false, false, "origin"))
+        assertTrue(policy.shouldCompleteTier2ChallengeOnSettledDom(true, false, "origin"))
+
+        // Back-press hygiene: inside `login == true`, Back on `linux.do` dismisses the modal rather than
+        // stepping backward into cached `/challenge` history, while external OAuth hosts still navigate back.
+        assertFalse(
+            policy.shouldNavigateBackInsideModal(
+                login = true,
+                canGoBack = true,
+                currentUrl = "https://linux.do/session/otp/tok"
+            )
+        )
+        assertFalse(
+            policy.shouldNavigateBackInsideModal(
+                login = true,
+                canGoBack = true,
+                currentUrl = "https://linux.do/challenge"
+            )
+        )
+        assertTrue(
+            policy.shouldNavigateBackInsideModal(
+                login = true,
+                canGoBack = true,
+                currentUrl = "https://accounts.google.com/o/oauth2/v2/auth"
+            )
+        )
+        assertTrue(
+            policy.shouldNavigateBackInsideModal(
+                login = false,
+                canGoBack = true,
+                currentUrl = "https://linux.do/t/topic/123"
+            )
+        )
+        assertFalse(
+            policy.shouldNavigateBackInsideModal(
+                login = false,
+                canGoBack = false,
+                currentUrl = "https://linux.do/t/topic/123"
+            )
+        )
+    }
 }

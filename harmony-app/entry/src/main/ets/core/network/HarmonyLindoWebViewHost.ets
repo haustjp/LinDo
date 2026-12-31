@@ -36,6 +36,14 @@ interface CookieEntryPayload {
   hostOnly: boolean;
 }
 
+interface PreStartMainFrameHttpError {
+  url: string;
+  status: number;
+  isCfChallenge: boolean;
+  origin404: boolean;
+  atMs: number;
+}
+
 export interface CoreVerifiedEventMeta {
   refreshBlocked: boolean;
   silent: boolean;
@@ -93,6 +101,9 @@ export class HarmonyLindoWebViewHost {
   private mainFrameChallengeSinceMs: number = 0;
   private mainFrameChallengeCount: number = 0;
   private docChallengeCounted: boolean = false;
+  private awaitingInitialPageBegin: boolean = false;
+  private currentPageHasHttpError: boolean = false;
+  private pendingPreStartHttpError: PreStartMainFrameHttpError | null = null;
   private observedMainFrameChallenge: boolean = false;
   private originCommitted: boolean = false;
   private maskVisible: boolean = false;
@@ -100,6 +111,7 @@ export class HarmonyLindoWebViewHost {
   private maskDark: boolean = true;
   private rescueBtnVisible: boolean = false;
   private rescueVpnYielded: boolean = false;
+  private rescueTextGuidance: boolean = false;
   private modalVisible: boolean = false;
   private modalLoginMode: boolean = false;
   private modalUrl: string = '';
@@ -610,8 +622,17 @@ export class HarmonyLindoWebViewHost {
     }
   }
 
-  notePageBegin(url: string): void {
+  private static readonly PRE_START_HTTP_ERROR_TTL_MS: number = 1500;
+
+  private static sameNavigationUrl(a: string, b: string): boolean {
+    const normA: string = a.trim().split('#')[0].replace(/\/+$/, '');
+    const normB: string = b.trim().split('#')[0].replace(/\/+$/, '');
+    return normA.length > 0 && normA === normB;
+  }
+
+  notePageBegin(url: string, nowMs: number = Date.now()): boolean {
     const clean: string = url.trim();
+    this.awaitingInitialPageBegin = false;
     if (clean.length > 0) {
       this.currentUrl = clean;
       if (this.modalVisible) {
@@ -620,15 +641,35 @@ export class HarmonyLindoWebViewHost {
       this.setStorageStr(APP_STORAGE_BRIDGE_MODAL_URL, clean);
     }
     this.loading = true;
-    this.origin404 = false;
-    this.mainFrameStatus = 0;
-    this.mainFrameChallenge = false;
-    this.docChallengeCounted = false;
     this.lastError = '';
+    const pending: PreStartMainFrameHttpError | null = this.pendingPreStartHttpError;
+    this.pendingPreStartHttpError = null;
+    const ageMs: number = pending !== null ? nowMs - pending.atMs : -1;
+    const preservedPreStartError: boolean = pending !== null &&
+      ageMs >= 0 &&
+      ageMs <= HarmonyLindoWebViewHost.PRE_START_HTTP_ERROR_TTL_MS &&
+      HarmonyLindoWebViewHost.sameNavigationUrl(clean, pending.url);
+    if (preservedPreStartError && pending !== null) {
+      this.currentPageHasHttpError = true;
+      this.mainFrameStatus = pending.status;
+      this.mainFrameChallenge = pending.isCfChallenge;
+      this.mainFrameChallengeSinceMs = pending.isCfChallenge ? nowMs : 0;
+      this.origin404 = pending.origin404;
+      this.docChallengeCounted = pending.isCfChallenge;
+      this.originCommitted = false;
+    } else {
+      this.currentPageHasHttpError = false;
+      this.origin404 = false;
+      this.mainFrameStatus = 0;
+      this.mainFrameChallenge = false;
+      this.mainFrameChallengeSinceMs = 0;
+      this.docChallengeCounted = false;
+    }
     this.setStorageBool(APP_STORAGE_BRIDGE_MODAL_LOADING, true);
     // Fail any in-flight `evaluate` commands from the previous V8 document immediately so
     // BridgeEngine never stalls 27 seconds waiting on a destroyed context.
     this.failAllPendingEvals('ArkWeb navigated');
+    return preservedPreStartError;
   }
 
   notePageEnd(url: string, isValidOrigin: boolean): void {
@@ -705,10 +746,10 @@ export class HarmonyLindoWebViewHost {
     }
     if (interactive) {
       this.interactiveRequired = true;
-      // C1: Never keep the full-screen settle mask covering an interactive 2nd-stage Turnstile checkbox.
-      this.maskVisible = false;
-      this.setStorageBool(APP_STORAGE_BRIDGE_MASK_VISIBLE, false);
     }
+    // C1: Never keep the full-screen settle mask covering a live Cloudflare challenge or Turnstile checkbox.
+    this.maskVisible = false;
+    this.setStorageBool(APP_STORAGE_BRIDGE_MASK_VISIBLE, false);
     this.notifyExclusiveStateChanged();
   }
 
@@ -739,6 +780,12 @@ export class HarmonyLindoWebViewHost {
     this.originCommitted = true;
     this.loading = false;
     this.setStorageBool(APP_STORAGE_BRIDGE_MODAL_LOADING, false);
+    if (this.modalVisible && !this.modalLoginMode) {
+      this.maskVisible = true;
+      this.maskMessage = '正在确认验证结果…';
+      this.setStorageStr(APP_STORAGE_BRIDGE_MASK_MESSAGE, this.maskMessage);
+      this.setStorageBool(APP_STORAGE_BRIDGE_MASK_VISIBLE, true);
+    }
     // C2 / C4: Release exclusive navigation lease when clean non-challenge origin settles outside modal
     // and mark ArkWebApiBridge origin committed immediately (eliminates 6-9s post-verify image stall).
     if (!this.modalVisible && !HarmonyLindoWebViewHost.isChallengeOrAuthPathUrl(cleanUrl)) {
@@ -755,6 +802,7 @@ export class HarmonyLindoWebViewHost {
   dismissRescueBanner(): void {
     this.rescueBtnVisible = false;
     this.rescueVpnYielded = false;
+    this.rescueTextGuidance = false;
     this.setStorageBool(APP_STORAGE_BRIDGE_RESCUE_VISIBLE, false);
     this.setStorageStr(APP_STORAGE_BRIDGE_RESCUE_MODE, '');
     this.setStorageBool(APP_STORAGE_BRIDGE_RESCUE_VPN_YIELDED, false);
@@ -777,6 +825,9 @@ export class HarmonyLindoWebViewHost {
     this.observedMainFrameChallenge = false;
     this.mainFrameChallengeCount = 0;
     this.docChallengeCounted = false;
+    this.awaitingInitialPageBegin = false;
+    this.currentPageHasHttpError = false;
+    this.pendingPreStartHttpError = null;
     this.setStorageBool(APP_STORAGE_BRIDGE_MODAL_VISIBLE, false);
     this.setStorageBool(APP_STORAGE_BRIDGE_MODAL_LOGIN, false);
     this.setStorageBool(APP_STORAGE_BRIDGE_MASK_VISIBLE, false);
@@ -804,6 +855,9 @@ export class HarmonyLindoWebViewHost {
     this.observedMainFrameChallenge = false;
     this.mainFrameChallengeCount = 0;
     this.docChallengeCounted = false;
+    this.awaitingInitialPageBegin = false;
+    this.currentPageHasHttpError = false;
+    this.pendingPreStartHttpError = null;
     this.origin404 = false;
     this.coreExclusiveNavActive = false;
     this.notifyExclusiveStateChanged();
@@ -816,8 +870,20 @@ export class HarmonyLindoWebViewHost {
     this.setStorageStr(APP_STORAGE_BRIDGE_RESCUE_LABEL, '');
   }
 
-  noteMainFrameNavigation(url: string, httpStatus: number, isCfChallenge: boolean): void {
+  noteMainFrameNavigation(
+    url: string,
+    httpStatus: number,
+    isCfChallenge: boolean,
+    nowMs: number = Date.now()
+  ): void {
     const cleanUrl: string = url.trim();
+    const isPreStart: boolean = httpStatus >= 400 && (
+      this.awaitingInitialPageBegin ||
+      !this.loading ||
+      this.currentPageHasHttpError ||
+      (cleanUrl.length > 0 && this.currentUrl.length > 0 &&
+        !HarmonyLindoWebViewHost.sameNavigationUrl(cleanUrl, this.currentUrl))
+    );
     if (cleanUrl.length > 0) {
       this.currentUrl = cleanUrl;
       if (this.modalVisible && HarmonyLindoWebViewHost.isLiveReloadableLinuxDoUrl(cleanUrl)) {
@@ -829,15 +895,17 @@ export class HarmonyLindoWebViewHost {
     }
     this.mainFrameStatus = httpStatus;
     this.mainFrameChallenge = isCfChallenge;
-    this.mainFrameChallengeSinceMs = isCfChallenge ? Date.now() : 0;
+    this.mainFrameChallengeSinceMs = isCfChallenge ? nowMs : 0;
     if (isCfChallenge) {
       this.observedMainFrameChallenge = true;
-      if (!this.docChallengeCounted) {
+      if (isPreStart || !this.docChallengeCounted) {
         this.docChallengeCounted = true;
         this.mainFrameChallengeCount += 1;
       }
       this.origin404 = false;
       this.originCommitted = false;
+      this.maskVisible = false;
+      this.setStorageBool(APP_STORAGE_BRIDGE_MASK_VISIBLE, false);
     } else {
       const cleanBase: string = this.currentUrl.toLowerCase().split('#')[0].split('?')[0];
       const isChallengeRoute: boolean =
@@ -846,11 +914,39 @@ export class HarmonyLindoWebViewHost {
       if (this.origin404) {
         this.interactiveRequired = false;
         this.originCommitted = true;
+        if (this.modalVisible && !this.modalLoginMode) {
+          this.maskVisible = true;
+          this.maskMessage = '正在确认验证结果…';
+          this.setStorageStr(APP_STORAGE_BRIDGE_MASK_MESSAGE, this.maskMessage);
+          this.setStorageBool(APP_STORAGE_BRIDGE_MASK_VISIBLE, true);
+        }
       }
       if (httpStatus >= 200 && httpStatus < 400) {
         this.originCommitted = true;
       }
     }
+    if (httpStatus >= 400) {
+      if (isPreStart) {
+        this.pendingPreStartHttpError = {
+          url: cleanUrl,
+          status: httpStatus,
+          isCfChallenge,
+          origin404: this.origin404,
+          atMs: nowMs
+        };
+        this.currentPageHasHttpError = false;
+      } else {
+        this.pendingPreStartHttpError = null;
+        this.currentPageHasHttpError = true;
+      }
+    } else {
+      this.pendingPreStartHttpError = null;
+      this.currentPageHasHttpError = false;
+    }
+  }
+
+  isMainFrameChallengeActive(): boolean {
+    return this.mainFrameChallenge;
   }
 
   private handleCorePushEvent(eventName: string, payloadJson: string): void {
@@ -929,9 +1025,10 @@ export class HarmonyLindoWebViewHost {
         : (recMode === 'smart_auto'
           ? '切代理优先'
           : (recMode === 'system_default' ? '跟随系统' : ''));
-      const showBanner: boolean = visible && (recMode.length > 0 || vpnYielded);
+      const showBanner: boolean = visible;
       this.rescueBtnVisible = visible && recMode.length > 0;
       this.rescueVpnYielded = visible && vpnYielded;
+      this.rescueTextGuidance = visible && recMode.length === 0;
       this.setStorageBool(APP_STORAGE_BRIDGE_RESCUE_VISIBLE, showBanner);
       if (showBanner) {
         this.setStorageStr(APP_STORAGE_BRIDGE_RESCUE_MODE, recMode);
@@ -1189,6 +1286,49 @@ export class HarmonyLindoWebViewHost {
     });
   }
 
+  public async purgeAllForumClearanceCookies(): Promise<void> {
+    const origins: string[] = ['https://linux.do', 'https://www.linux.do'];
+    const expirySuffix: string = '; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT';
+    const specs: string[] = [
+      'cf_clearance=; Path=/' + expirySuffix,
+      'cf_clearance=; Path=/; Secure; HttpOnly' + expirySuffix,
+      'cf_clearance=; Path=/; Secure' + expirySuffix,
+      'cf_clearance=; Path=/; Secure; HttpOnly; SameSite=None' + expirySuffix,
+      'cf_clearance=; Path=/; Secure; SameSite=None' + expirySuffix,
+      'cf_clearance=; Path=/; Secure; HttpOnly; SameSite=None; Partitioned' + expirySuffix,
+      'cf_clearance=; Path=/; Secure; SameSite=None; Partitioned' + expirySuffix,
+      'cf_clearance=; Domain=.linux.do; Path=/; Secure; HttpOnly' + expirySuffix,
+      'cf_clearance=; Domain=.linux.do; Path=/; Secure' + expirySuffix,
+      'cf_clearance=; Domain=.linux.do; Path=/; Secure; HttpOnly; SameSite=None' + expirySuffix,
+      'cf_clearance=; Domain=.linux.do; Path=/; Secure; SameSite=None' + expirySuffix,
+      'cf_clearance=; Domain=.linux.do; Path=/; Secure; HttpOnly; SameSite=None; Partitioned' + expirySuffix,
+      'cf_clearance=; Domain=.linux.do; Path=/; Secure; SameSite=None; Partitioned' + expirySuffix,
+      'cf_clearance=; Domain=linux.do; Path=/; Secure; HttpOnly' + expirySuffix,
+      'cf_clearance=; Domain=linux.do; Path=/; Secure; HttpOnly; SameSite=None' + expirySuffix,
+      'cf_clearance=; Domain=linux.do; Path=/; Secure; HttpOnly; SameSite=None; Partitioned' + expirySuffix,
+    ];
+    let prevCf: string = '';
+    for (let round = 0; round < 3; round++) {
+      for (let oi = 0; oi < origins.length; oi++) {
+        for (let si = 0; si < specs.length; si++) {
+          HarmonyLindoWebViewHost.safeConfigCookieSync(origins[oi], specs[si], false, true);
+        }
+      }
+      await this.saveCookieAsyncBounded();
+      let afterCf: string = '';
+      try {
+        const afterHeader: string = webview.WebCookieManager.fetchCookieSync('https://linux.do') ?? '';
+        afterCf = HarmonyLindoWebViewHost.extractCookieValue(afterHeader, 'cf_clearance');
+      } catch (_err) {
+        afterCf = '';
+      }
+      if (afterCf.length === 0 || (round > 0 && afterCf === prevCf)) {
+        break;
+      }
+      prevCf = afterCf;
+    }
+  }
+
   private async dispatchCommandAsync(
     reqId: number,
     method: string,
@@ -1262,6 +1402,9 @@ export class HarmonyLindoWebViewHost {
       this.mainFrameChallengeSinceMs = 0;
       this.mainFrameChallengeCount = 0;
       this.docChallengeCounted = false;
+      this.awaitingInitialPageBegin = true;
+      this.currentPageHasHttpError = false;
+      this.pendingPreStartHttpError = null;
       this.observedMainFrameChallenge = false;
       this.originCommitted = false;
       this.lastError = '';
@@ -1279,8 +1422,18 @@ export class HarmonyLindoWebViewHost {
       if (this.modalVisible) {
         this.modalUrl = targetUrl;
       }
+      this.maskVisible = false;
+      this.setStorageBool(APP_STORAGE_BRIDGE_MASK_VISIBLE, false);
       this.setStorageStr(APP_STORAGE_BRIDGE_MODAL_URL, targetUrl);
       this.setStorageBool(APP_STORAGE_BRIDGE_MODAL_LOADING, true);
+      if (this.modalVisible && !this.modalLoginMode) {
+        try {
+          this.controller.runJavaScript(
+            'try{var s=document.getElementById("d-splash");if(s)s.remove();if(document.querySelector("#data-preloaded,header.d-header")&&document.body){document.body.innerHTML="";}}catch(_){}'
+          );
+        } catch (_ignore) {
+        }
+      }
       try {
         this.controller.loadUrl(targetUrl);
       } catch (loadErr) {
@@ -1467,6 +1620,9 @@ export class HarmonyLindoWebViewHost {
       this.observedMainFrameChallenge = false;
       this.mainFrameChallengeCount = 0;
       this.docChallengeCounted = false;
+      this.awaitingInitialPageBegin = false;
+      this.currentPageHasHttpError = false;
+      this.pendingPreStartHttpError = null;
       this.interactiveRequired = false;
       this.notifyExclusiveStateChanged();
       if (this.originCommitted &&
@@ -1544,14 +1700,15 @@ export class HarmonyLindoWebViewHost {
           : (targetMode === 'system_default' ? '跟随系统' : ''));
       this.rescueBtnVisible = vis && targetMode.length > 0;
       if (vis && targetMode.length > 0) {
+        this.rescueTextGuidance = false;
         this.setStorageBool(APP_STORAGE_BRIDGE_RESCUE_VISIBLE, true);
         this.setStorageStr(APP_STORAGE_BRIDGE_RESCUE_MODE, targetMode);
         this.setStorageStr(APP_STORAGE_BRIDGE_RESCUE_LABEL, label);
         if (reason.length > 0) {
           this.setStorageStr(APP_STORAGE_BRIDGE_RESCUE_REASON, reason);
         }
-      } else if (!vis && !this.rescueVpnYielded) {
-        // Keep text-only VPN-yielded guidance from `lindo://site-window-rescue` intact.
+      } else if (!vis && !this.rescueVpnYielded && !this.rescueTextGuidance) {
+        // Keep text-only guidance from `lindo://site-window-rescue` intact.
         this.setStorageBool(APP_STORAGE_BRIDGE_RESCUE_VISIBLE, false);
         this.setStorageStr(APP_STORAGE_BRIDGE_RESCUE_MODE, '');
         this.setStorageStr(APP_STORAGE_BRIDGE_RESCUE_LABEL, '');
@@ -1681,26 +1838,7 @@ export class HarmonyLindoWebViewHost {
         LindoCoreBridge.completeCoreWebViewCommand(reqId, true, '{}');
         return;
       }
-      let prevCf: string = '';
-      for (let round = 0; round < 3; round++) {
-        for (let oi = 0; oi < origins.length; oi++) {
-          for (let si = 0; si < specs.length; si++) {
-            HarmonyLindoWebViewHost.safeConfigCookieSync(origins[oi], specs[si], false, true);
-          }
-        }
-        await this.saveCookieAsyncBounded();
-        let afterCf: string = '';
-        try {
-          const afterHeader: string = webview.WebCookieManager.fetchCookieSync('https://linux.do') ?? '';
-          afterCf = HarmonyLindoWebViewHost.extractCookieValue(afterHeader, 'cf_clearance');
-        } catch (_err) {
-          afterCf = '';
-        }
-        if (afterCf.length === 0 || (round > 0 && afterCf === prevCf)) {
-          break;
-        }
-        prevCf = afterCf;
-      }
+      await this.purgeAllForumClearanceCookies();
       LindoCoreBridge.completeCoreWebViewCommand(reqId, true, '{}');
       return;
     }

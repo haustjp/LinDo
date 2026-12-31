@@ -97,7 +97,8 @@ import {
   LinDoPalette,
   withHexAlpha
 } from '../core/theme/LinDoPalette';
-import { AppUpdateManager, UpdateCheckInfo } from '../core/update/AppUpdateManager';
+import { AppAnnouncementInfo, AppUpdateManager, UpdateCheckInfo } from '../core/update/AppUpdateManager';
+import { AppAnnouncementModalDialog } from '../ui/AppAnnouncementControls';
 import { CustomTopRangeConfig } from '../ui/CustomTopRangeBar';
 import { HarmonyLocalNotificationBridge, HarmonyMessagesRouteTab } from '../core/notify/HarmonyLocalNotificationBridge';
 import { HarmonyMessageBusClient, HarmonyPushedNotificationMeta } from '../core/network/HarmonyMessageBusClient';
@@ -160,6 +161,7 @@ import { PinnedTopicsSheet } from '../ui/PinnedTopicsDrawer';
 import { QrLoginSheet, QrOverlayMode } from '../ui/QrLoginSheet';
 import {
   LinDoBottomToastPill,
+  ReadingSyncVerifyFloatingPill,
   SessionExpiredBannerPill,
   VerifyAttentionFloatingPill
 } from '../ui/SessionNoticeOverlays';
@@ -206,6 +208,7 @@ struct Index {
   // 外观与交互偏好
   @State private appearanceMode: AppearanceMode = 'system';
   @State private verifyAttentionNeeded: boolean = false;
+  @State private readingSyncVerifyNeeded: boolean = false;
   @State private sessionExpiredBannerUser: string = '';
   @State private qrDeepLinkMasked: boolean = false;
   @State private themeKey: BrandThemeKey = 'WARM_ORANGE';
@@ -263,7 +266,7 @@ struct Index {
   @State private parsedDiscoverSectionOrder: DiscoverSectionKey[] = parseDiscoverSectionOrder('HOT_TOPICS,CATEGORIES,TAGS,ECOSYSTEM');
   @State private appIconArtwork: AppIconArtworkKey = 'emblem_auto';
   @State private appIconBg: AppIconBgKey = 'system';
-  @State private echRoutingMode: string = 'ech_force_direct';
+  @State private echRoutingMode: string = 'smart_auto';
   @State private echActiveRouteLabel: string = '';
   @State private networkTestRunning: boolean = false;
   @State private networkTestResult: string = '';
@@ -441,6 +444,7 @@ struct Index {
   @State private updateDialogIsBeta: boolean = false;
   @State private showUpdateDialog: boolean = false;
   @State private showUpdateNotice: boolean = false;
+  @State private activeAnnouncement: AppAnnouncementInfo | null = null;
   private updateNoticeTimerId: number = -1;
   private updateOpenSeq: number = 0;
   private deferredPreviewNotice: boolean = false;
@@ -541,8 +545,8 @@ struct Index {
         NetworkPolicyEngine.setVerifyAttentionNeeded(needed);
         this.verifyAttentionNeeded = needed;
       },
-      onReadingSyncVerifyChanged: (_needed: boolean) => {
-        // Retired non-blocking UI hint.
+      onReadingSyncVerifyChanged: (needed: boolean) => {
+        this.readingSyncVerifyNeeded = needed;
       },
       onMessageBusRecovered: () => {
         HarmonyMessageBusClient.shared().onVerifiedOrRecovered();
@@ -632,6 +636,24 @@ struct Index {
       this.readerCollapsed = true;
     }
     this.startBootstrap();
+    setTimeout(() => {
+      this.refreshAppAnnouncement(true);
+    }, 1400);
+  }
+
+  private async refreshAppAnnouncement(force: boolean): Promise<void> {
+    const next: AppAnnouncementInfo | null = await AppUpdateManager.checkAnnouncement(force);
+    this.activeAnnouncement = AppUpdateManager.filterUndismissedAnnouncement(next);
+  }
+
+  private dismissAppAnnouncement(id: string): void {
+    const clean: string = id.trim();
+    if (clean.length > 0) {
+      AppUpdateManager.dismissAnnouncement(clean);
+    }
+    if (this.activeAnnouncement !== null && this.activeAnnouncement.id === clean) {
+      this.activeAnnouncement = null;
+    }
   }
 
   private startBootstrap(): void {
@@ -1232,6 +1254,7 @@ struct Index {
     if (!HarmonyLindoWebViewHost.shared().isAsyncBridgeReady()) {
       ArkWebApiBridge.shared().recycleHiddenBridge(reason);
     }
+    TopicTimingsQueue.dropPendingBatchesForRouteChange();
     this.refreshEchStatusState();
     this.bumpMediaRecoveryEpoch();
     if (this.showWelcome || !this.appInForeground || this.lastHiddenAtMs > 0 || this.isAnyWebModalActive()) {
@@ -1277,6 +1300,7 @@ struct Index {
     const pausedMs: number = this.lastHiddenAtMs > 0 ? Math.max(0, nowMs - this.lastHiddenAtMs) : 0;
     this.lastHiddenAtMs = 0;
     this.startForegroundPollTimers();
+    this.refreshAppAnnouncement(false);
     if (pausedMs > 0 && this.homeReadyForSession && !this.showWelcome && !this.showUpdateDialog &&
       AppUpdateManager.usesPreviewChannel()) {
       this.triggerUpdateCheck(false);
@@ -4934,10 +4958,12 @@ struct Index {
       this.lastCoreVerifyHandledAtMs = now;
     }
     this.verifyAttentionNeeded = false;
+    this.readingSyncVerifyNeeded = false;
     NetworkPolicyEngine.setVerifyAttentionNeeded(false);
     // Major 1: Synchronously clear verifying & background challenge cooldown BEFORE
     // `bumpMediaRecoveryEpoch()` so `PostRichContent.canResumePostImage()` is already true.
     ArkWebApiBridge.shared().clearPostVerifyCooldowns();
+    TopicTimingsQueue.resumeAfterVerify();
     ArkWebApiBridge.shared().noteVerifyPassed(!isSilent).catch(() => {});
     this.bumpMediaRecoveryEpoch();
     const wakeVerifySessionSeq: number = this.accountSessionSeq;
@@ -5036,6 +5062,7 @@ struct Index {
           verifyArgs['url'] = effectiveUrl;
         }
         HarmonyLindoWebViewHost.shared().beginCoreExclusiveFlow();
+        pauseAndDropPendingTopicTimingsForColdVerify();
         let flowReleased: boolean = false;
         const releaseFlow = (): void => {
           if (!flowReleased) {
@@ -5056,12 +5083,14 @@ struct Index {
             QrAndOAuthFlowCoordinator.clearPendingBrowserOAuth();
             this.pendingBrowserOAuthUriAfterVerify = '';
             this.pendingQrRawAfterVerify = '';
+            this.readingSyncVerifyNeeded = NetworkPolicyEngine.isReadingSyncVerifyNeeded();
           }
         } catch (_err) {
           releaseFlow();
           QrAndOAuthFlowCoordinator.clearPendingBrowserOAuth();
           this.pendingBrowserOAuthUriAfterVerify = '';
           this.pendingQrRawAfterVerify = '';
+          this.readingSyncVerifyNeeded = NetworkPolicyEngine.isReadingSyncVerifyNeeded();
         } finally {
           releaseFlow();
         }
@@ -6243,6 +6272,15 @@ struct Index {
         networkTestRunning: this.networkTestRunning,
         networkTestResult: this.networkTestResult,
         pinnedTopicCount: this.pinnedTopics.length,
+        activeAnnouncement: this.activeAnnouncement,
+        onOpenAnnouncementTopic: (tid: number) => {
+          if (tid > 0) {
+            this.openTopic(tid, 0);
+          }
+        },
+        onDismissAnnouncement: (id: string) => {
+          this.dismissAppAnnouncement(id);
+        },
         onOpenPinnedTopics: () => {
           this.closeBrowseTags();
           this.showPinnedTopicsSheet = true;
@@ -8287,6 +8325,35 @@ struct Index {
         .transition(this.opacityFadeTransition())
       }
 
+      if (this.activeAnnouncement !== null &&
+        this.activeAnnouncement.active &&
+        this.activeAnnouncement.display === 'modal' &&
+        !this.showWelcome &&
+        !this.showUpdateDialog &&
+        !this.isAnyWebModalActive()) {
+        Stack() {
+          AppAnnouncementModalDialog({
+            palette: this.palette,
+            info: this.activeAnnouncement,
+            onOpenTopic: (tid: number) => {
+              if (this.activeAnnouncement !== null) {
+                this.dismissAppAnnouncement(this.activeAnnouncement.id);
+              }
+              if (tid > 0) {
+                this.openTopic(tid, 0);
+              }
+            },
+            onDismiss: (id: string) => {
+              this.dismissAppAnnouncement(id);
+            }
+          })
+        }
+        .width('100%')
+        .height('100%')
+        .zIndex(960)
+        .transition(this.opacityFadeTransition())
+      }
+
       // 应用版本检查弹窗（正式版 + Beta 通道共用）
       if (this.showUpdateDialog) {
         Stack() {
@@ -8425,7 +8492,7 @@ struct Index {
         .transition(this.opacityFadeTransition())
       }
 
-      // 常驻非侵入「需安全确认」悬浮胶囊（已按产品决策移除「阅读计数受阻」打扰胶囊）
+      // 常驻非侵入「需安全确认」悬浮胶囊 / 连续 3 次 CF 403 阅读同步手动验证胶囊
       if (this.verifyAttentionNeeded &&
         !this.showWelcome && !this.bridgeModalVisible && this.webModalMode === 'none') {
         Stack({
@@ -8459,6 +8526,40 @@ struct Index {
               if (this.isWideSplitLayout() || !this.mobileShowingDetail) {
                 this.loadFeed(true, true);
               }
+            }
+          })
+        }
+        .width('100%')
+        .height('100%')
+        .hitTestBehavior(HitTestMode.Transparent)
+        .zIndex(950)
+      } else if (this.readingSyncVerifyNeeded && this.currentUser !== null &&
+        !this.showWelcome && !this.bridgeModalVisible && this.webModalMode === 'none') {
+        Stack({
+          alignContent: (this.isWideSplitLayout() || this.mobileShowingDetail)
+            ? Alignment.BottomStart
+            : Alignment.BottomEnd
+        }) {
+          ReadingSyncVerifyFloatingPill({
+            palette: this.palette,
+            alignStart: this.isWideSplitLayout() || this.mobileShowingDetail,
+            bottomOffsetVp: this.keyboardHeightVp > 0
+              ? 14
+              : (this.mobileShowingDetail && !this.isWideSplitLayout()
+                ? this.bottomAvoidVp + 68
+                : floatingDockClearanceVp(this.bottomAvoidVp, this.palette.isLightweight) + 8),
+            onVerify: () => {
+              NetworkPolicyEngine.armReadingSyncForceVerify();
+              DiscourseClient.prepareForManualRecovery(false);
+              this.openWebModal('verify', '站点安全验证', 'https://linux.do/challenge', false, true);
+            },
+            onDismiss: () => {
+              const latestCf: string = ArkWebApiBridge.extractCookieValue(
+                ArkWebApiBridge.shared().readCookies(),
+                'cf_clearance'
+              ).trim();
+              this.readingSyncVerifyNeeded = false;
+              NetworkPolicyEngine.dismissReadingSyncVerifyNotice(latestCf);
             }
           })
         }
@@ -8512,11 +8613,13 @@ struct Index {
     .onTouch((ev: TouchEvent) => {
       if (ev.type === TouchType.Down || ev.type === TouchType.Up) {
         ArkWebApiBridge.shared().markUserActivity();
+        HarmonyMessageBusClient.shared().markUserActivity();
       }
     })
     .onKeyEvent((ev: KeyEvent): boolean => {
       if (ev.type === KeyType.Down) {
         ArkWebApiBridge.shared().markUserActivity();
+        HarmonyMessageBusClient.shared().markUserActivity();
       }
       return false;
     })

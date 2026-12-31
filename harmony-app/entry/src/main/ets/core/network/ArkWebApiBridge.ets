@@ -85,6 +85,10 @@ export class LinDoJsBridgeProxy {
   onCoreEvalReject(reqIdStr: string, errorMsg: string): void {
     HarmonyLindoWebViewHost.shared().rejectCoreEval(reqIdStr, errorMsg);
   }
+
+  onCfInteractive(): void {
+    HarmonyLindoWebViewHost.shared().noteModalChallengeDetected(true);
+  }
 }
 
 /**
@@ -108,6 +112,7 @@ export class ArkWebApiBridge {
     'onBinaryResult',
     'onCoreEvalResolve',
     'onCoreEvalReject',
+    'onCfInteractive',
   ];
 
   private static readonly COOKIE_MAX_AGE_ATTR: string = '; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=5184000';
@@ -207,6 +212,9 @@ export class ArkWebApiBridge {
         NetworkPolicyEngine.getCf429SessionHits().toString() + ', ' +
         'verifyAttention=' + (NetworkPolicyEngine.isVerifyAttentionNeeded() ? 'true' : 'false') + ', ' +
         'proxyOverride=' + EchGatewayBridge.proxyOverrideDiagnosticTag();
+    });
+    DiagnosticLogger.setTimingsSyncSnapshotProvider((nowMs: number): string => {
+      return NetworkPolicyEngine.getTimingsSyncDiagLine(nowMs);
     });
   }
 
@@ -346,6 +354,14 @@ export class ArkWebApiBridge {
     if (Math.abs(now - this.lastActivityMs) >= 1000 && this.isAppInForeground()) {
       this.lastActivityMs = now;
     }
+  }
+
+  isUserPresent(nowMs: number = Date.now()): boolean {
+    if (!this.isAppInForeground() || this.lastActivityMs <= 0) {
+      return false;
+    }
+    const elapsed: number = nowMs - this.lastActivityMs;
+    return elapsed >= 0 && elapsed < 60_000;
   }
 
   setBridgePaused(paused: boolean): void {
@@ -510,6 +526,24 @@ export class ArkWebApiBridge {
         ',"cookieValues":' + HarmonyRustSync.encodeStrArr(vals) +
         ',"soft429":' + (soft429 ? 'true' : 'false') + '}'
     );
+  }
+
+  noteVerifyRotatedFromCookieJar(): string {
+    const vals: string[] = parseAllCookieValues(this.readCookies(), 'cf_clearance');
+    const latestCf: string = vals.length > 0 ? vals[vals.length - 1].trim() : '';
+    if (latestCf.length === 0 || this.isClearanceChallenged(latestCf)) {
+      return '';
+    }
+    const nowMs: number = Date.now();
+    HarmonyRustSync.callBool(
+      'ug_cf_note_verify_rotated',
+      HarmonyRustSync.scopedPrefix() +
+        ',"value":' + HarmonyRustSync.encodeStr(latestCf) +
+        ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) +
+        ',"issueUpdatedAtMs":' + HarmonyRustSync.encodeInt(nowMs) + '}'
+    );
+    NetworkPolicyEngine.setVerifyAttentionNeeded(false);
+    return latestCf;
   }
 
   rehabilitateSoft429IfConfirmed(healthyCf?: string): boolean {

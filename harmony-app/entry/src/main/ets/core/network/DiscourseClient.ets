@@ -1384,23 +1384,33 @@ export class DiscourseClient {
     const headers: Map<string, string> = new Map<string, string>();
     const hKeys: string[] = Object.keys(spec.headers);
     let referer: string = '';
+    let singleAttempt: boolean = false;
+    let hasBgHeader: boolean = false;
+    let hasContentType: boolean = false;
     for (let i = 0; i < hKeys.length; i++) {
       const k: string = hKeys[i];
       const v: string = spec.headers[k] ?? '';
       const lowK: string = k.toLowerCase();
       if (lowK === 'x-lindo-referer' || lowK === 'referer') {
         referer = v;
-      } else {
+      } else if (lowK === 'x-lindo-single-attempt') {
+        singleAttempt = v.trim() === '1';
+      } else if (!lowK.startsWith('x-lindo-')) {
+        if (lowK === 'discourse-background') {
+          hasBgHeader = true;
+        } else if (lowK === 'content-type') {
+          hasContentType = true;
+        }
         headers.set(k, v);
       }
     }
-    if (spec.isBackground && !headers.has('Discourse-Background')) {
+    if (spec.isBackground && !hasBgHeader) {
       headers.set('Discourse-Background', 'true');
     }
     let bodyStr: string = '';
     if (spec.jsonBody !== null && spec.jsonBody.length > 0) {
       bodyStr = spec.jsonBody;
-      if (!headers.has('Content-Type')) {
+      if (!hasContentType) {
         headers.set('Content-Type', 'application/json; charset=UTF-8');
       }
     } else if (spec.formEntries.length > 0) {
@@ -1409,13 +1419,9 @@ export class DiscourseClient {
         parts.push(encodeURIComponent(spec.formEntries[i].key) + '=' + encodeURIComponent(spec.formEntries[i].value));
       }
       bodyStr = parts.join('&');
-      if (!headers.has('Content-Type')) {
+      if (!hasContentType) {
         headers.set('Content-Type', 'application/x-www-form-urlencoded; charset=UTF-8');
       }
-    }
-    const singleAttempt: boolean = headers.get('X-LinDo-Single-Attempt') === '1';
-    if (singleAttempt) {
-      headers.delete('X-LinDo-Single-Attempt');
     }
     const resp: BridgeHttpResponse = spec.method.toUpperCase() === 'GET'
       ? await DiscourseClient.executeReadHttp(
@@ -2123,10 +2129,24 @@ export class DiscourseClient {
     timingParams['topicId'] = topicId;
     timingParams['topicTimeMs'] = Math.round(topicTimeMs);
     timingParams['timings'] = timingsObj;
-    timingParams['includePresentHeader'] = false;
+    timingParams['isPresent'] = ArkWebApiBridge.shared().isUserPresent();
+    timingParams['includePresentHeader'] = true;
     timingParams['background'] = true;
     const timingCall: DiscourseCallResult = await DiscourseClient.callDiscourse('send_topic_timings', timingParams);
     if (!timingCall.ok) {
+      if (timingCall.localCooldown === true ||
+        timingCall.errorCode === 'local_cooldown' ||
+        timingCall.errorCode === 'app_paused') {
+        return {
+          ok: false,
+          rateLimited: false,
+          challengeRequired: false,
+          locallyDeferred: true,
+          retryAfterMs: timingCall.rateLimitedMs !== undefined ? timingCall.rateLimitedMs : 5000,
+          transientError: false,
+          status: timingCall.status
+        };
+      }
       if (timingCall.isChallenge) {
         DiagnosticLogger.warn('NETWORK', 'Timings', 'Deferred POST /topics/timings status=' + timingCall.status.toString());
         return {
@@ -2154,8 +2174,8 @@ export class DiscourseClient {
         timingCall.errorCode !== 'stale_session' &&
         timingCall.errorCode !== 'signing_in' &&
         timingCall.errorCode !== 'aborted' &&
-        (timingCall.status === 0 || timingCall.status === 403 || timingCall.status === 408 ||
-          timingCall.status === 422 || (timingCall.status >= 500 && timingCall.status <= 599));
+        (timingCall.status === 0 || timingCall.status === 408 ||
+          (timingCall.status >= 500 && timingCall.status <= 599));
       return {
         ok: false,
         rateLimited: false,
@@ -2168,15 +2188,38 @@ export class DiscourseClient {
     }
     const outcomeRec: Record<string, Object> | null = asRecord(timingCall.data);
     const outStatus: number = readNum(outcomeRec, 'status', 0);
+    const outLocalDeferred: boolean =
+      readBool(outcomeRec, 'locallyDeferred', false) || readBool(outcomeRec, 'localCooldown', false);
     const outChallenge: boolean = readBool(outcomeRec, 'isChallenge', false);
     const outRateLimited: boolean = readBool(outcomeRec, 'isRateLimited', false) || outStatus === 429;
     const outUnauthenticated: boolean = readBool(outcomeRec, 'isUnauthenticated', false);
     const outRetryMs: number = readNum(outcomeRec, 'retryAfterMs', 0);
     const outOk: boolean = readBool(outcomeRec, 'ok', false);
-    const outTransient: boolean = readBool(outcomeRec, 'transientError', false) ||
-      (!outUnauthenticated && (outStatus === 403 || outStatus === 422));
+    const outTransient: boolean = !outUnauthenticated && readBool(outcomeRec, 'transientError', false);
+    const outCfRay: string = readStr(outcomeRec, 'cfRay', '');
+    const outCfMitigated: string = readStr(outcomeRec, 'cfMitigated', '');
+    const outContentType: string = readStr(outcomeRec, 'contentType', '');
+    if (outLocalDeferred && !outUnauthenticated) {
+      return {
+        ok: false,
+        rateLimited: false,
+        challengeRequired: false,
+        locallyDeferred: true,
+        retryAfterMs: outRetryMs,
+        transientError: false,
+        status: outStatus
+      };
+    }
+    const diagExtra: string =
+      (outCfRay.length > 0 ? ' cfRay=' + outCfRay : '') +
+      (outCfMitigated.length > 0 ? ' cfMit=' + outCfMitigated : '') +
+      (outContentType.length > 0 ? ' ct=' + outContentType : '');
     if (outStatus === 429 || outChallenge) {
-      DiagnosticLogger.warn('NETWORK', 'Timings', 'Deferred POST /topics/timings status=' + outStatus.toString());
+      DiagnosticLogger.warn(
+        'NETWORK',
+        'Timings',
+        'Deferred POST /topics/timings status=' + outStatus.toString() + diagExtra
+      );
     }
     if (outChallenge) {
       return {
@@ -2185,7 +2228,10 @@ export class DiscourseClient {
         challengeRequired: true,
         retryAfterMs: 0,
         transientError: false,
-        status: outStatus
+        status: outStatus,
+        cfRay: outCfRay.length > 0 ? outCfRay : undefined,
+        cfMitigated: outCfMitigated.length > 0 ? outCfMitigated : undefined,
+        contentType: outContentType.length > 0 ? outContentType : undefined
       };
     }
     if (outRateLimited) {
@@ -2195,13 +2241,16 @@ export class DiscourseClient {
         challengeRequired: false,
         retryAfterMs: outRetryMs,
         transientError: false,
-        status: outStatus
+        status: outStatus,
+        cfRay: outCfRay.length > 0 ? outCfRay : undefined,
+        cfMitigated: outCfMitigated.length > 0 ? outCfMitigated : undefined,
+        contentType: outContentType.length > 0 ? outContentType : undefined
       };
     }
     // A successful CSRF preflight, HTML sign-in page or a late reply from another owner is not a timings receipt.
     const confirmed: boolean = ownerGeneration === ArkWebApiBridge.shared().getSessionGen() && outOk;
     const summary: string = 'POST /topics/timings status=' + outStatus.toString() +
-      ' floors=' + validCount.toString() + ' activeMs=' + Math.round(topicTimeMs).toString();
+      ' floors=' + validCount.toString() + ' activeMs=' + Math.round(topicTimeMs).toString() + diagExtra;
     if (confirmed) {
       DiagnosticLogger.info('NETWORK', 'Timings', summary);
       if (maxReportedFloor > 0 && DiscourseClient.topicReadFloorListener !== null) {

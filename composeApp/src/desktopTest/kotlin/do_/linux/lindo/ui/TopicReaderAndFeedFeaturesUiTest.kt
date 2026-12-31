@@ -1663,18 +1663,26 @@ class TopicReaderAndFeedFeaturesUiTest {
                     }
                 }
 
-                // 1. Even after 3+ timings hard challenges, user-facing "阅读计数受阻" pill NEVER renders
+                // 1. After 3 confirmed CF 403 timings challenges, restrained manual verify pill renders and dismisses cleanly
                 waitForText("上传与发帖验证测试帖")
-                repeat(4) { NetworkPolicyEngine.noteTimingsHardChallenge("cf_timings_stale") }
+                repeat(3) { NetworkPolicyEngine.noteTimingsHardChallenge("cf_timings_stale") }
+                waitForIdle()
+                edt {
+                    assertTrue(
+                        onAllNodesWithTag("reading_sync_verify_pill").fetchSemanticsNodes().isNotEmpty(),
+                        "Restrained reading_sync_verify_pill must render after 3 confirmed CF 403 hits"
+                    )
+                    assertTrue(
+                        onAllNodesWithText("阅读进度同步需验证 · 去验证").fetchSemanticsNodes().isNotEmpty(),
+                        "Expected neutral '阅读进度同步需验证 · 去验证' copy"
+                    )
+                    onNodeWithTag("reading_sync_verify_dismiss").performClick()
+                }
                 waitForIdle()
                 edt {
                     assertTrue(
                         onAllNodesWithTag("reading_sync_verify_pill").fetchSemanticsNodes().isEmpty(),
-                        "Retired reading_sync_verify_pill must never render"
-                    )
-                    assertTrue(
-                        onAllNodesWithText("阅读计数受阻 · 去验证").fetchSemanticsNodes().isEmpty(),
-                        "Retired '阅读计数受阻 · 去验证' banner must never render"
+                        "Dismissing reading_sync_verify_pill must hide it immediately"
                     )
                 }
 

@@ -14,6 +14,7 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
     let reg = registry();
     let val = match cmd {
         // --- Pure Classifiers & Light-DDD Domain State Machines ---
+        "ug_evaluate_announcement" => crate::announcement::evaluate_announcement_command(args),
         "ug_looks_like_cf_challenge" => {
             json!(looks_like_cloudflare_challenge(arg_str(args, "rawBody").unwrap_or("")))
         }
@@ -259,6 +260,17 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             arg_bool(args, "hasIpv4Route", true),
             arg_str(args, "lastError").unwrap_or("")
         )),
+        "ug_decide_login_challenge_pivot" => serde_json::to_value(
+            crate::domains::verify_routing::decide_login_challenge_pivot(
+                arg_str(args, "currentUrl").unwrap_or(""),
+                arg_str(args, "requestUrl").unwrap_or(""),
+                arg_bool(args, "isMainFrame", true),
+                arg_i32(args, "statusCode", 0).clamp(0, 999) as u16,
+                arg_bool(args, "isCfChallenge", false),
+                arg_bool(args, "alreadyPivotedToChallenge", false),
+            ),
+        )
+        .unwrap_or(Value::Null),
 
         // --- Retry-After & Challenge 429 Helpers ---
         "ug_server_retry_after_ms" => json!(server_retry_after_ms(
@@ -317,8 +329,11 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 .or_else(|| arg_str(args, "mode"))
                 .unwrap_or("")
         )),
+        "ug_ech_migrate_v126" => crate::net::ech_routing::migrate_ech_routing_mode_v126(
+            arg_str(args, "storedV4Pref").or_else(|| arg_str(args, "storedPref")),
+        ),
         "ug_ech_migrate_v71" => migrate_ech_routing_mode_v71(
-            arg_str(args, "storedV3Pref").or_else(|| arg_str(args, "storedPref")),
+            arg_str(args, "storedV4Pref").or_else(|| arg_str(args, "storedPref")),
         ),
         "ug_parse_chromium_major_version" => json!(parse_chromium_major_version(
             arg_str(args, "versionName")
@@ -327,7 +342,7 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 .unwrap_or("")
         )),
         "ug_decide_ech_gateway_route" => decide_ech_gateway_route_full(
-            arg_str(args, "mode").unwrap_or("ech_force_direct"),
+            arg_str(args, "mode").unwrap_or("smart_auto"),
             arg_bool(args, "vpnNow", false),
             arg_bool(args, "hasSysProxy", false),
             arg_bool(args, "sysProxySupportedForBridge", true),
@@ -2247,8 +2262,19 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
         }
         "ug_net_reading_sync_status" => {
             let scope = reg.scope(args);
-            let out = scope.net.lock().unwrap().reading_sync_status();
+            let now = now_arg(args);
+            let out = scope.net.lock().unwrap().reading_sync_status_at(now);
             out
+        }
+        "ug_net_record_timings_outcome" => {
+            let scope = reg.scope(args);
+            let kind = arg_str(args, "kind").unwrap_or("other");
+            let status = arg_i64(args, "status", 0).clamp(0, u16::MAX as i64) as u16;
+            let code = arg_str(args, "code").unwrap_or("");
+            let now = now_arg(args);
+            let mut net = scope.net.lock().unwrap();
+            net.record_timings_outcome(kind, status, code, now);
+            net.reading_sync_status_at(now)
         }
         "ug_net_defer_reading_timings" => {
             let scope = reg.scope(args);
@@ -2464,7 +2490,7 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             net.csrf_cooldown_until_ms = 0;
             net.media_cooldown_until_ms = 0;
             if reset_reading_sync {
-                net.reset_reading_sync_challenge_state(true);
+                net.on_reading_sync_network_changed();
             }
             json!({ "networkChangeEpoch": net.network_change_epoch })
         }

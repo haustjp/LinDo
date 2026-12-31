@@ -106,6 +106,7 @@ interface HomeFeedPaneProps {
   onToggleSidebar?: () => void;
   topHeaderCollapsed?: boolean;
   onToggleTopHeader?: () => void;
+  topAnnouncementBanner?: React.ReactNode;
 }
 
 const POPULAR_BROWSE_TAGS: readonly string[] = [
@@ -482,6 +483,7 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
   onToggleSidebar,
   topHeaderCollapsed = false,
   onToggleTopHeader,
+  topAnnouncementBanner,
 }) => {
   const [localCustomTopMode, setLocalCustomTopMode] = useState(false);
   const effectiveCustomTopMode = customTopMode ?? localCustomTopMode;
@@ -1988,6 +1990,9 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
                 )}
                 </div>
               )}
+
+              {/* 远程静态公告横幅（仅在 announcement.json enabled=true 且 display="banner" 时展示） */}
+              {topAnnouncementBanner}
 
               {/* 置顶单行静默收纳条（低对比中性细描边，避免高亮金底抢占视觉焦点） */}
               {pinnedTopics.length > 0 && (

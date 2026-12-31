@@ -61,8 +61,8 @@ if ! command -v cmake >/dev/null 2>&1; then
   done
 fi
 
-# 1. Verify all 5 canonical Core BDD suites are intact (cannot be silently deleted/emptied)
-for bdd_name in auth_bdd verify_bdd routing_bdd screentrack_bdd core_auth_verify_protection_bdd; do
+# 1. Verify all canonical Core BDD suites are intact (cannot be silently deleted/emptied)
+for bdd_name in auth_bdd verify_bdd routing_bdd screentrack_bdd message_bus_bdd compliance_wire_bdd core_auth_verify_protection_bdd; do
   bdd_file="$ROOT_DIR/crates/lindo-core/tests/${bdd_name}.rs"
   if [[ ! -s "$bdd_file" ]]; then
     echo "[CORE-GUARD] FATAL: $bdd_file is missing or empty!" >&2
@@ -86,13 +86,15 @@ import subprocess, sys
 root, base_ref = sys.argv[1], sys.argv[2]
 
 TIER0_EXACT = {
-    # Guard script & 5 canonical Core Golden Invariant BDD suites
+    # Guard scripts & canonical Core Golden Invariant BDD suites
     "scripts/verify-core-boundary-guard.sh",
+    "scripts/verify_compliance_and_wire.py",
     "crates/lindo-core/tests/auth_bdd.rs",
     "crates/lindo-core/tests/verify_bdd.rs",
     "crates/lindo-core/tests/routing_bdd.rs",
     "crates/lindo-core/tests/screentrack_bdd.rs",
     "crates/lindo-core/tests/message_bus_bdd.rs",
+    "crates/lindo-core/tests/compliance_wire_bdd.rs",
     "crates/lindo-core/tests/core_auth_verify_protection_bdd.rs",
     # Rust Core domains, bridges, probe scripts & ECH routing
     "crates/lindo-core/src/domains/session_auth.rs",
@@ -199,6 +201,7 @@ cargo test \
   --test routing_bdd \
   --test screentrack_bdd \
   --test message_bus_bdd \
+  --test compliance_wire_bdd \
   --test core_auth_verify_protection_bdd
 
 cargo test \

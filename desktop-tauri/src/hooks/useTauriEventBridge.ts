@@ -12,6 +12,7 @@ import { currentRecoveryEpoch, updateDesktopSessionContext } from "../lib/sessio
 import { getEchStatus } from "../lib/bootstrap";
 import { discourseMessageBus } from "../lib/messageBus";
 import {
+  clearTimingsCooldownOnRouteChange,
   resumeTimingsAfterVerify,
 } from "../lib/timings/api";
 import { diagLog, observeRuntimePerf } from "../lib/diagnostics";
@@ -89,12 +90,19 @@ export function useTauriEventBridge(deps: UseTauriEventBridgeDeps, composerReq: 
 
     let cancelled = false;
     let postVerifyAuxTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastKnownEchMode: string | null = null;
     const unsubs: Array<() => void> = [];
 
     (async () => {
       try {
         // Refresh native routing at startup even when the profile page is never opened.
-        void getEchStatus().catch(() => {});
+        void getEchStatus()
+          .then((snap) => {
+            if (!cancelled && lastKnownEchMode === null && snap?.mode) {
+              lastKnownEchMode = snap.mode;
+            }
+          })
+          .catch(() => {});
         const settled = await Promise.allSettled([
           listen<{ username: string; needed: boolean }>("lindo://session-login-hint", ({ payload }) => {
             const d = depsRef.current;
@@ -320,6 +328,11 @@ export function useTauriEventBridge(deps: UseTauriEventBridgeDeps, composerReq: 
               nextMode === "smart_auto" ||
               nextMode === "system_default"
             ) {
+              const modeChanged = lastKnownEchMode !== null && lastKnownEchMode !== nextMode;
+              lastKnownEchMode = nextMode;
+              if (modeChanged) {
+                clearTimingsCooldownOnRouteChange();
+              }
               depsRef.current.setPreferences((prev) =>
                 prev.echRoutingMode === nextMode ? prev : { ...prev, echRoutingMode: nextMode }
               );

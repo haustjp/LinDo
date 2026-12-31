@@ -413,11 +413,13 @@ it("shows the existing re-login action when a security window confirms an expire
   }
 });
 
-it("never renders nagging SideRail shield or floating pill on reading-sync-verify-needed", async () => {
+it("renders restrained dismissible reading-sync verify pill on reading-sync-verify-needed without SideRail shield", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
   Object.defineProperty(window, "innerWidth", { value: 1280, configurable: true, writable: true });
-  invoke.mockReset().mockImplementation(async (cmd: string) => {
+  const calledCmds: Array<{ cmd: string; args?: any }> = [];
+  invoke.mockReset().mockImplementation(async (cmd: string, args?: any) => {
+    calledCmds.push({ cmd, args });
     if (cmd === "bootstrap_state") {
       return {
         platform: "macos",
@@ -436,9 +438,14 @@ it("never renders nagging SideRail shield or floating pill on reading-sync-verif
     expect(host.querySelector('[data-testid="siderail-shield-verify"]')).toBeNull();
     await act(async () => listeners.get("lindo://reading-sync-verify-needed")!({ payload: true }));
     expect(host.querySelector('[data-testid="siderail-shield-verify"]')).toBeNull();
+    const pill = host.querySelector('[data-testid="reading-sync-verify-pill"]');
+    expect(pill).not.toBeNull();
+    expect(pill?.textContent).toContain("阅读进度同步需验证 · 去验证");
+    const dismissBtn = host.querySelector<HTMLButtonElement>('[data-testid="reading-sync-verify-dismiss"]');
+    expect(dismissBtn).not.toBeNull();
+    await act(async () => dismissBtn!.click());
     expect(host.querySelector('[data-testid="reading-sync-verify-pill"]')).toBeNull();
-    expect(host.textContent).not.toContain("阅读计数受阻");
-    expect(host.textContent).not.toContain("阅读计数同步受阻");
+    expect(calledCmds.some((c) => c.cmd === "dismiss_reading_sync_verify_hint")).toBe(true);
   } finally {
     await act(async () => root.unmount());
     host.remove();
@@ -1571,7 +1578,8 @@ it("site-window-rescue bar renders compact copy without embedded FAQ and invokes
         payload: {
           visible: true,
           mode: "browser_callback",
-          canForceDirect: true,
+          canForceDirect: false,
+          recommendedMode: "smart_auto",
           vpnYielded: false,
           proxyOrVpnActive: true,
           tunActive: true,
@@ -1580,17 +1588,18 @@ it("site-window-rescue bar renders compact copy without embedded FAQ and invokes
     );
     const card = document.body.querySelector('[data-testid="site-window-rescue-card"]');
     expect(card).toBeTruthy();
-    expect(card?.textContent).toContain("验证码加载受阻");
+    expect(card?.textContent).toContain("直连验证码受阻，可切换代理优先重试");
     expect(card?.querySelector('[data-testid="verification-faq-toggle"]')).toBeNull();
 
     const rescueBtn = card?.querySelector<HTMLButtonElement>('[data-testid="site-window-rescue-force-direct-btn"]');
     expect(rescueBtn).toBeTruthy();
-    expect(rescueBtn?.textContent).toBe("切换内置直连");
+    expect(rescueBtn?.textContent).toBe("切换代理优先");
     await act(async () => rescueBtn!.click());
-    expect(commands).toContain("switch_to_force_direct_and_retry_site_window");
+    expect(commands).toContain("switch_network_mode_and_retry_site_window");
     expect(document.body.querySelector('[data-testid="site-window-rescue-card"]')).toBeNull();
 
-    // Challenge-loop rescue copy for force-direct, VPN lockdown yield, and already-direct states
+    // Proxy-First policy: even if a legacy payload sets `canForceDirect: true`, rescue UI never
+    // offers switching to `ech_force_direct` and shows proxy guidance instead.
     await act(async () =>
       rescueListener!({
         payload: {
@@ -1605,8 +1614,8 @@ it("site-window-rescue bar renders compact copy without embedded FAQ and invokes
       })
     );
     const loopCard = document.body.querySelector('[data-testid="site-window-rescue-card"]');
-    expect(loopCard?.textContent).toContain("验证反复跳转，可切换内置直连重试");
-    expect(loopCard?.querySelector('[data-testid="site-window-rescue-force-direct-btn"]')?.textContent).toBe("切换内置直连");
+    expect(loopCard?.textContent).toContain("验证反复跳转或触发限流，请固定代理单节点并稍候重试");
+    expect(loopCard?.querySelector('[data-testid="site-window-rescue-force-direct-btn"]')).toBeNull();
 
     await act(async () =>
       rescueListener!({
@@ -1640,7 +1649,7 @@ it("site-window-rescue bar renders compact copy without embedded FAQ and invokes
       })
     );
     expect(document.body.querySelector('[data-testid="site-window-rescue-card"]')?.textContent?.trim()).toBe(
-      "验证反复跳转"
+      "验证反复跳转或触发限流，请固定代理单节点并稍候重试"
     );
 
     // Reverse rescue on macOS verify window is hosted in native sheet; browser_callback and Windows/Linux render clickable card
@@ -1717,10 +1726,15 @@ it("supports reverse rescue switching to smart_auto on non-macOS while keeping r
       args: { targetMode: "smart_auto" },
     });
 
-    // Narrow window never shows retired floating reading-sync nagging pill
+    // Narrow window surfaces restrained dismissible reading-sync verify pill after 3 confirmed CF 403 hits
     await act(async () => listeners.get("lindo://reading-sync-verify-needed")!({ payload: true }));
+    const pill = node.querySelector('[data-testid="reading-sync-verify-pill"]');
+    expect(pill).not.toBeNull();
+    expect(pill?.textContent).toContain("阅读进度同步需验证 · 去验证");
+    const dismissBtn = node.querySelector<HTMLButtonElement>('[data-testid="reading-sync-verify-dismiss"]');
+    expect(dismissBtn).not.toBeNull();
+    await act(async () => dismissBtn!.click());
     expect(node.querySelector('[data-testid="reading-sync-verify-pill"]')).toBeNull();
-    expect(node.querySelector('[data-testid="reading-sync-verify-dismiss"]')).toBeNull();
   } finally {
     await act(async () => root.unmount());
     node.remove();

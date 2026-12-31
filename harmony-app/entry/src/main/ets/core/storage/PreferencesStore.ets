@@ -61,6 +61,7 @@ export class PreferencesStore {
   private static readonly KEY_NAV_ORDER: string = 'nav_order_v1';
   private static readonly KEY_DISCOVER_SECTION_ORDER: string = 'discover_section_order_v1';
   private static readonly KEY_ENABLED_REACTIONS: string = 'enabled_reactions_v1';
+  private static readonly KEY_ECH_ROUTING_MODE_V4: string = 'ech_routing_mode_v4';
   private static readonly KEY_ECH_ROUTING_MODE_V3: string = 'ech_routing_mode_v3';
   private static readonly KEY_ECH_ROUTING_MODE: string = 'ech_routing_mode_v2';
   private static readonly KEY_APP_ICON_ARTWORK: string = 'app_icon_artwork_v1';
@@ -70,6 +71,7 @@ export class PreferencesStore {
   private static readonly KEY_APP_ICON_V5_FULL_RESET_MIGRATED: string = 'app_icon_v5_full_reset_v1';
   private static readonly KEY_APP_ICON_V5_PENDING_DESKTOP_RESET: string = 'app_icon_v5_pending_desktop_reset_v1';
   private static readonly KEY_LAST_PROMPTED_RELEASE: string = 'last_prompted_release_v1';
+  private static readonly KEY_DISMISSED_ANNOUNCEMENTS: string = 'dismissed_announcements_v1';
   private static readonly KEY_CHALLENGE_LOOP_DISMISS: string = 'challenge_loop_dismiss_v1';
   private static readonly KEY_CACHED_CATEGORIES: string = 'cached_categories_v1';
 
@@ -543,25 +545,28 @@ export class PreferencesStore {
     if (clean === 'smart_auto' || clean === 'ech_priority' || clean === 'direct_only' || clean === 'smart_bypass') {
       return 'smart_auto';
     }
-    return 'ech_force_direct';
+    return 'smart_auto';
   }
 
   static loadEchRoutingMode(): string {
     const p: preferences.Preferences | null = PreferenceBackend.pref;
     if (p === null) {
-      return 'ech_force_direct';
+      return 'smart_auto';
     }
-    const v3: string = PreferenceBackend.readPart<string>('echRoutingModeV3', () => p.getSync(PreferencesStore.KEY_ECH_ROUTING_MODE_V3, '') as string, '');
-    if (v3.trim().length > 0) {
-      return PreferencesStore.normalizeStoredEchMode(v3);
+    const v4: string = PreferenceBackend.readPart<string>('echRoutingModeV4', () => p.getSync(PreferencesStore.KEY_ECH_ROUTING_MODE_V4, '') as string, '');
+    if (v4.trim().length > 0) {
+      return PreferencesStore.normalizeStoredEchMode(v4);
     }
-    // v1.1.71 一次性自动迁移至默认内置直连（ech_force_direct），后续尊重用户在 v3 键中的显式选择
-    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_ECH_ROUTING_MODE_V3, 'ech_force_direct');
-    return 'ech_force_direct';
+    // v1.2.6 一次性覆盖历史选择并统一迁移至默认「代理优先」（smart_auto），后续尊重用户在 v4 键中的显式选择
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_ECH_ROUTING_MODE_V4, 'smart_auto');
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_ECH_ROUTING_MODE_V3, 'smart_auto');
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_ECH_ROUTING_MODE, 'smart_auto');
+    return 'smart_auto';
   }
 
   static saveEchRoutingMode(mode: string): void {
     const normalized: string = PreferencesStore.normalizeStoredEchMode(mode);
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_ECH_ROUTING_MODE_V4, normalized);
     PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_ECH_ROUTING_MODE_V3, normalized);
     PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_ECH_ROUTING_MODE, normalized);
   }
@@ -633,6 +638,48 @@ export class PreferencesStore {
 
   static saveLastPromptedRelease(tag: string): void {
     PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_LAST_PROMPTED_RELEASE, tag.trim());
+  }
+
+  static loadDismissedAnnouncementIds(): string[] {
+    const p: preferences.Preferences | null = PreferenceBackend.pref;
+    if (p === null) {
+      return [];
+    }
+    try {
+      const raw: string = (p.getSync(PreferencesStore.KEY_DISMISSED_ANNOUNCEMENTS, '') as string).trim();
+      if (raw.length === 0) {
+        return [];
+      }
+      const parts: string[] = raw.split(',');
+      const out: string[] = [];
+      for (let i = 0; i < parts.length; i++) {
+        const clean: string = parts[i].trim();
+        if (clean.length > 0 && !out.includes(clean)) {
+          out.push(clean);
+        }
+      }
+      return out.length > 32 ? out.slice(out.length - 32) : out;
+    } catch (_err) {
+      return [];
+    }
+  }
+
+  static recordDismissedAnnouncementId(id: string): string[] {
+    const clean: string = id.trim();
+    const existing: string[] = PreferencesStore.loadDismissedAnnouncementIds();
+    if (clean.length === 0) {
+      return existing;
+    }
+    const next: string[] = [];
+    for (let i = 0; i < existing.length; i++) {
+      if (existing[i] !== clean) {
+        next.push(existing[i]);
+      }
+    }
+    next.push(clean);
+    const bounded: string[] = next.length > 32 ? next.slice(next.length - 32) : next;
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_DISMISSED_ANNOUNCEMENTS, bounded.join(','));
+    return bounded;
   }
 
   static loadChallengeLoopDismissMap(): Record<string, number> {

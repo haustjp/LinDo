@@ -33,6 +33,10 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -386,6 +390,17 @@ private fun AndroidBridgeRescueStrip(
 ) {
     val switching = host.bridgeSwitchingDirect
     val targetMode = host.bridgeRescueTargetMode
+    var confirmForceDirect by remember { mutableStateOf(false) }
+    if (confirmForceDirect && targetMode != null) {
+        do_.linux.lindo.ui.ForceDirectConfirmDialog(
+            currentMode = do_.linux.lindo.core.network.EchRoutingPolicy.mode,
+            onDismiss = { confirmForceDirect = false },
+            onConfirm = {
+                confirmForceDirect = false
+                host.switchNetworkMode(targetMode, onReloadWebView)
+            }
+        )
+    }
     val rescueLabel = host.bridgeRescueLabel.ifBlank {
         when (targetMode) {
             "ech_force_direct" -> "切内置直连"
@@ -397,6 +412,10 @@ private fun AndroidBridgeRescueStrip(
     val hintText = when {
         targetMode == null && host.bridgeRescueVpnYielded ->
             "当前 VPN 拦截了直连，请切为全局代理模式后重试"
+        targetMode == null && host.bridgeRescueReason == "challenge_loop" ->
+            "验证反复跳转或触发限流，请在代理软件固定单节点并稍候重试"
+        targetMode == null ->
+            "验证码加载较慢，请检查代理节点后点右上角刷新"
         host.bridgeRescueReason == "challenge_loop" ->
             "验证反复跳转，可切换线路重试"
         else ->
@@ -440,7 +459,11 @@ private fun AndroidBridgeRescueStrip(
                         contentDescription = if (switching) "正在切换网络模式" else rescueLabel
                     }
                     .clickable(enabled = !switching) {
-                        host.switchNetworkMode(targetMode, onReloadWebView)
+                        if (targetMode == "ech_force_direct") {
+                            confirmForceDirect = true
+                        } else {
+                            host.switchNetworkMode(targetMode, onReloadWebView)
+                        }
                     }
                     .padding(horizontal = 11.dp, vertical = 5.dp),
                 contentAlignment = Alignment.Center

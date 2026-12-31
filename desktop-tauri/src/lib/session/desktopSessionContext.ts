@@ -194,6 +194,9 @@ LindoDiscourseClient.setObserver({
     isUnauthenticated,
     localCooldown,
     rateLimitedMs,
+    cfRay,
+    cfMitigated,
+    contentType,
     errorMessage,
   }) => {
     if (localCooldown) {
@@ -224,12 +227,19 @@ LindoDiscourseClient.setObserver({
     }
     if (status === 429 || status === 403 || status === 401 || isChallenge || status >= 500 || status === 0) {
       const level = status === 429 || status === 403 || status === 401 || isChallenge ? "WARN" : "ERROR";
+      const extraMeta = [
+        cfRay ? `cfRay=${cfRay}` : "",
+        cfMitigated ? `cfMit=${cfMitigated}` : "",
+        contentType ? `ct=${contentType}` : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
       diagLog(
         level,
         "NETWORK",
         "DiscourseCall",
         `${op} HTTP ${status}${isChallenge429 ? " (CF 429)" : isChallenge ? " (CF)" : ""}`,
-        `lane=${background ? "bg" : "fg"} ms=${durationMs} waitMs=${rateLimitedMs ?? 0} unauth=${isUnauthenticated ? 1 : 0} err=${errorMessage ?? ""}`
+        `lane=${background ? "bg" : "fg"} ms=${durationMs} waitMs=${rateLimitedMs ?? 0} unauth=${isUnauthenticated ? 1 : 0}${extraMeta ? ` ${extraMeta}` : ""} err=${errorMessage ?? ""}`
       );
     }
   },

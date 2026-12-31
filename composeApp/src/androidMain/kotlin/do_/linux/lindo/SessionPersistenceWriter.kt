@@ -25,7 +25,6 @@ import do_.linux.lindo.core.network.NetworkRecoveryPolicy
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.network.accountCookieSnapshotOrNull
-import do_.linux.lindo.core.network.sanitizeAndroidWebViewUserAgent
 import do_.linux.lindo.ui.AppAppearance
 import do_.linux.lindo.core.connect.ScreenTrackEngine
 import do_.linux.lindo.core.diagnostics.DiagnosticCategory
@@ -123,10 +122,10 @@ internal fun MainActivity.restoredProfile(username: String): AuthenticatedUserPr
 
 internal fun MainActivity.restoreSessionFromDisk() {
     val userAgent = restorePart("WebView user agent") {
-        val sanitizedUa = sanitizeAndroidWebViewUserAgent(WebSettings.getDefaultUserAgent(this))
-        UserApiKeyAuthManager.customUserAgent = sanitizedUa
-        UserApiKeyAuthManager.androidWebViewClientHintsBrand = "Android WebView"
-        sanitizedUa
+        val nativeUa = WebSettings.getDefaultUserAgent(this).trim()
+        UserApiKeyAuthManager.customUserAgent = nativeUa
+        UserApiKeyAuthManager.androidWebViewClientHintsBrand = null
+        nativeUa
     }
     restorePart("client IDs") {
         val savedClientId = prefs.getString("client_id", null)
@@ -503,8 +502,8 @@ internal fun MainActivity.persistSessionToDisk() {
         }
 
         val editor = prefs.edit()
-        // Major 3: Persist (cf_clearance_hash, cf_clearance_updated_at_ms) so 10.5h near-expiry
-        // silent refresh retains accurate ticket age across cold starts.
+        // Persist (cf_clearance_hash, cf_clearance_updated_at_ms) so diagnostics retain
+        // accurate ticket age across cold starts.
         val liveCfRec = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]
         val liveCfVal = liveCfRec?.value?.takeIf { it.isNotBlank() }
         if (liveCfVal != null) {

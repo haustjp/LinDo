@@ -796,13 +796,10 @@ class SessionFeedAndDraftBehaviorTest {
         ScreenTrackEngine.onBatchSendResult(secondPop, statusCode = 422, nowMs = afterBackoff)
         assertEquals(1, ScreenTrackEngine.pendingBatchesCount)
 
-        // Topic 101 already failed once; after 2 more transient failures (total 3 = MAX_TOPIC_RETRIES), it is dropped
+        // Topic 101 already failed once; after 1 more transient failure (total 2 = MAX_TOPIC_RETRIES), it is dropped
         val retry2 = assertNotNull(ScreenTrackEngine.popNextSendableBatch(afterBackoff + 20_000))
         assertEquals(101, retry2.topicId)
         ScreenTrackEngine.onBatchSendResult(retry2, statusCode = 503, nowMs = afterBackoff + 20_000)
-        val retry3 = assertNotNull(ScreenTrackEngine.popNextSendableBatch(afterBackoff + 50_000))
-        assertEquals(101, retry3.topicId)
-        ScreenTrackEngine.onBatchSendResult(retry3, statusCode = 503, nowMs = afterBackoff + 50_000)
         assertEquals(0, ScreenTrackEngine.pendingBatchesCount, "Poison batch must drop after reaching MAX_TOPIC_RETRIES")
 
         // Session reset clears everything
@@ -1152,22 +1149,40 @@ class SessionFeedAndDraftBehaviorTest {
         assertNotNull(firstBatch)
         assertEquals(setOf(1, 2, 3), firstBatch.timingsMs.keys)
 
-        // Even across > MAX_TOPIC_RETRIES (5 consecutive 403s, e.g. CSRF / WAF gate), Connect reading
-        // batches must NEVER drop or lose unread floor tracking!
-        var clockMs = 2_300L
-        var currentBatch = firstBatch!!
-        repeat(5) { hitIndex ->
-            ScreenTrackEngine.onBatchSendResult(currentBatch, statusCode = 403, nowMs = clockMs)
-            assertTrue(ScreenTrackEngine.hasPendingWork(), "403 hit #${hitIndex + 1} on timings must retry after backoff rather than dropping unread floors")
-            assertFalse(ScreenTrackEngine.isPostConfirmedReadByServer(555, 2))
-            clockMs += 45_000L
-            currentBatch = assertNotNull(ScreenTrackEngine.popNextSendableBatch(nowMs = clockMs))
-        }
-
-        ScreenTrackEngine.onBatchSendResult(currentBatch, statusCode = 200, nowMs = clockMs + 100L)
+        // 1) Core-confirmed transient CSRF failure (`STATUS_TRANSIENT_RETRY`) retries boundedly without dropping unread floors
+        val t1 = 2_300L
+        ScreenTrackEngine.onBatchSendResult(firstBatch!!, statusCode = ScreenTrackEngine.STATUS_TRANSIENT_RETRY, nowMs = t1)
+        assertTrue(ScreenTrackEngine.hasPendingWork(), "Core-confirmed transient CSRF failure should requeue for bounded retry")
+        assertFalse(ScreenTrackEngine.isPostConfirmedReadByServer(555, 2))
+        val retriedBatch = assertNotNull(ScreenTrackEngine.popNextSendableBatch(nowMs = t1 + 10_000L))
+        ScreenTrackEngine.onBatchSendResult(retriedBatch, statusCode = 200, nowMs = t1 + 10_100L)
         assertTrue(ScreenTrackEngine.isPostConfirmedReadByServer(555, 2))
         assertTrue(ScreenTrackEngine.isPostConfirmedReadByServer(555, 3))
         assertTrue(ScreenTrackEngine.serverConfirmedReadVersion > v0)
+
+        // 2) Non-challenge, non-transient business HTTP 403 drops ONLY that topic without blocking healthy topics
+        ScreenTrackEngine.consolidateBatch(556, 2_000, mapOf(1 to 2_000))
+        val batch403 = assertNotNull(ScreenTrackEngine.popNextSendableBatch(nowMs = t1 + 20_000L))
+        ScreenTrackEngine.onBatchSendResult(batch403, statusCode = 403, nowMs = t1 + 20_000L)
+        assertFalse(ScreenTrackEngine.hasPendingWork(), "Business HTTP 403 must drop timing batch cleanly without hoarding")
+        ScreenTrackEngine.consolidateBatch(557, 2_000, mapOf(1 to 2_000))
+        val batchHealthy = assertNotNull(ScreenTrackEngine.popNextSendableBatch(nowMs = t1 + 40_000L))
+
+        // 3) HTTP 429 drops cleanly with progressive 120s -> 240s cooldown and resets back to 120s after >10 min idle
+        ScreenTrackEngine.onBatchSendResult(batchHealthy, statusCode = 429, nowMs = t1 + 40_000L)
+        ScreenTrackEngine.consolidateBatch(558, 2_000, mapOf(1 to 2_000))
+        assertNull(ScreenTrackEngine.popNextSendableBatch(nowMs = t1 + 100_000L), "First 429 must pause next send for 120s")
+        val batchAfter120 = assertNotNull(ScreenTrackEngine.popNextSendableBatch(nowMs = t1 + 165_000L))
+        ScreenTrackEngine.onBatchSendResult(batchAfter120, statusCode = 429, nowMs = t1 + 165_000L)
+        ScreenTrackEngine.consolidateBatch(559, 2_000, mapOf(1 to 2_000))
+        assertNull(ScreenTrackEngine.popNextSendableBatch(nowMs = t1 + 350_000L), "Second 429 must escalate to 240s")
+        // After > 10 min idle, cooldown streak resets back to 120s (not 300s)
+        val afterIdle = t1 + 165_000L + 650_000L
+        val batchAfterIdle = assertNotNull(ScreenTrackEngine.popNextSendableBatch(nowMs = afterIdle))
+        ScreenTrackEngine.onBatchSendResult(batchAfterIdle, statusCode = 429, nowMs = afterIdle)
+        ScreenTrackEngine.consolidateBatch(560, 2_000, mapOf(1 to 2_000))
+        assertNull(ScreenTrackEngine.popNextSendableBatch(nowMs = afterIdle + 100_000L))
+        assertNotNull(ScreenTrackEngine.popNextSendableBatch(nowMs = afterIdle + 125_000L))
     }
 
     // -------------------------------------------------------------------------

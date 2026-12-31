@@ -1073,7 +1073,10 @@ fn bdd_network_matrix_no_false_vpn_nag_under_physical_bypass_and_0ms_multi_exit_
         Some(2),
     ));
 
-    for mode in ["smart_auto", "system_default"] {
+    for (mode, expected_rec) in [
+        ("smart_auto", "system_default"),
+        ("system_default", "smart_auto"),
+    ] {
         let switch_card = decide_in_place_network_switch(
             false,                   // is_background
             false,                   // is_offline
@@ -1088,8 +1091,8 @@ fn bdd_network_matrix_no_false_vpn_nag_under_physical_bypass_and_0ms_multi_exit_
         );
         assert!(switch_card.show);
         assert_eq!(
-            switch_card.recommended_mode, "ech_force_direct",
-            "mode={mode} under proxy_multi_exit must recommend ech_force_direct"
+            switch_card.recommended_mode, expected_rec,
+            "mode={mode} under proxy_multi_exit must never auto-recommend ech_force_direct"
         );
         assert_eq!(
             switch_card.reason, "proxy_multi_exit",
@@ -1161,14 +1164,15 @@ fn bdd_write_challenge_and_post_pass_rechallenge_route_directly_to_challenge_and
         LiveClearanceProbeFailureDisposition,
     };
 
-    // 1) Routine first-time GET read challenge (`effective_force_refresh=false`, no write challenge,
-    //    no recent pass within 45s) keeps preferred forum URL so unchallenged HTML+API recovers fast.
-    assert!(!should_route_verification_directly_to_challenge(
+    // 1) All `SiteWindow::Verification` entries (including first-time GET JSON API challenges)
+    //    MUST route directly to `https://linux.do/challenge` in 1 hop so users never solve Turnstile
+    //    twice (`/` -> wipe fresh `cf_clearance` -> `/challenge` -> CF HTTP 429 challenge loop).
+    assert!(should_route_verification_directly_to_challenge(
         false,
         false,
         None
     ));
-    assert!(!should_route_verification_directly_to_challenge(
+    assert!(should_route_verification_directly_to_challenge(
         false,
         false,
         Some(90),
@@ -1282,7 +1286,7 @@ fn bdd_ffi_in_place_switch_loop_detection_fg_write_challenge_and_harmony_canonic
     .unwrap();
     assert_eq!(looped["show"], json!(true));
     assert_eq!(looped["reason"], json!("proxy_multi_exit"));
-    assert_eq!(looped["recommendedMode"], json!("ech_force_direct"));
+    assert_eq!(looped["recommendedMode"], json!("system_default"));
 
     // 3) `ug_net_note_fg_write_challenge` / `ug_net_set_fg_write_challenge` also marks `verify_coord.note_write_challenge()`
     let _ = dispatch_sync_command(
@@ -1314,4 +1318,220 @@ fn bdd_ffi_in_place_switch_loop_detection_fg_write_challenge_and_harmony_canonic
     .unwrap();
     assert_eq!(android_has_writes, json!(true));
     let _ = dispatch_sync_command("ug_bg_tracker_reset", &json!({ "scope": "harmony" }));
+}
+
+#[test]
+fn bdd_challenge_pre_purge_and_first_pass_live_breakout_grace() {
+    use lindo_core::domains::verify_routing::{
+        should_allow_live_clearance_breakout, should_pre_purge_clearance_before_challenge,
+        LIVE_CLEARANCE_FIRST_PASS_GRACE_MS,
+    };
+
+    // Given: ReadingSync pill click (`effective_force_refresh = true`) or unresolved write challenge
+    // even when ordinary GETs still treat the incumbent `cf_clearance` as healthy / recently passed.
+    // Then: MUST pre-purge before navigating to `/challenge` so Cloudflare mints a fresh ticket.
+    assert!(should_pre_purge_clearance_before_challenge(
+        true, false, true, true, false
+    ));
+    assert!(should_pre_purge_clearance_before_challenge(
+        false, true, true, true, false
+    ));
+    // Non-force passive entry still protects a healthy or recent incumbent unless sticky IP rotated.
+    assert!(!should_pre_purge_clearance_before_challenge(
+        false, false, true, false, false
+    ));
+    assert!(!should_pre_purge_clearance_before_challenge(
+        false, false, false, true, false
+    ));
+    assert!(should_pre_purge_clearance_before_challenge(
+        false, false, true, true, true
+    ));
+    assert!(should_pre_purge_clearance_before_challenge(
+        false, false, false, false, false
+    ));
+
+    // Given: First `/challenge` Turnstile pass (`challenge_responses == 1`) where an in-process
+    // CookieManager (Android) exposes fresh `cf_clearance` before Turnstile finishes reloading.
+    // Then: NEVER interrupt while loading/pending or before `LIVE_CLEARANCE_FIRST_PASS_GRACE_MS`.
+    assert!(!should_allow_live_clearance_breakout(
+        true,
+        true,
+        false,
+        true,
+        true,
+        2,
+        Some(10_000),
+    ));
+    assert!(!should_allow_live_clearance_breakout(
+        true,
+        false,
+        true,
+        true,
+        true,
+        2,
+        Some(10_000),
+    ));
+    assert!(!should_allow_live_clearance_breakout(
+        true,
+        false,
+        false,
+        true,
+        true,
+        1,
+        Some(0),
+    ));
+    assert!(!should_allow_live_clearance_breakout(
+        true,
+        false,
+        false,
+        true,
+        true,
+        1,
+        Some(LIVE_CLEARANCE_FIRST_PASS_GRACE_MS - 1),
+    ));
+    // Once settled idle past the grace window without navigating, fallback breakout activates.
+    assert!(should_allow_live_clearance_breakout(
+        true,
+        false,
+        false,
+        false,
+        false,
+        1,
+        Some(LIVE_CLEARANCE_FIRST_PASS_GRACE_MS),
+    ));
+    // Once Cloudflare genuinely loops (`challenge_responses >= 2`) and settles, break out immediately.
+    assert!(should_allow_live_clearance_breakout(
+        true,
+        false,
+        false,
+        true,
+        true,
+        2,
+        Some(0),
+    ));
+}
+
+#[test]
+fn bdd_login_and_otp_challenge_pivot_mints_tier2_without_ping_pong() {
+    use lindo_core::domains::verify_routing::{
+        decide_login_challenge_pivot, LoginChallengePivotAction,
+    };
+    use lindo_core::net::dispatch_sync_command;
+    use serde_json::json;
+
+    // 1. Fresh install BrowserAuth OTP GET hit 403 challenge -> pivot once to `/challenge`.
+    assert_eq!(
+        decide_login_challenge_pivot(
+            "https://linux.do/session/otp/tok123",
+            "https://linux.do/session/otp/tok123",
+            true,
+            403,
+            true,
+            false,
+        ),
+        LoginChallengePivotAction::PivotToTier2Challenge
+    );
+
+    // 2. Tier-1 clearance passed GET `/session/otp/tok123` or GET `/login`, then Discourse
+    // subresource `POST /srv/pv` or XHR `POST /session` hit 403 challenge -> pivot to `/challenge`;
+    // anonymous Chromium compression dictionary (`/optimize-dict/*.dict`) 403 MUST be ignored.
+    assert_eq!(
+        decide_login_challenge_pivot(
+            "https://linux.do/session/otp/tok123",
+            "https://linux.do/srv/pv",
+            false,
+            403,
+            true,
+            false,
+        ),
+        LoginChallengePivotAction::PivotToTier2Challenge
+    );
+    assert_eq!(
+        decide_login_challenge_pivot(
+            "https://linux.do/login",
+            "https://linux.do/session",
+            false,
+            403,
+            true,
+            false,
+        ),
+        LoginChallengePivotAction::PivotToTier2Challenge
+    );
+    assert_eq!(
+        decide_login_challenge_pivot(
+            "https://linux.do/session/otp/tok123",
+            "https://linux.do/optimize-dict/site-v5-38757dbda8d5d0e0.dict",
+            false,
+            403,
+            true,
+            false,
+        ),
+        LoginChallengePivotAction::None
+    );
+
+    // 3. While on `/challenge`, 403 challenge stays on `/challenge` so user can solve Turnstile.
+    assert_eq!(
+        decide_login_challenge_pivot(
+            "https://linux.do/challenge",
+            "https://linux.do/challenge",
+            true,
+            403,
+            true,
+            true,
+        ),
+        LoginChallengePivotAction::None
+    );
+
+    // 4. Once `/challenge` reaches Discourse origin 404 (non-challenge), return to login/OTP page.
+    assert_eq!(
+        decide_login_challenge_pivot(
+            "https://linux.do/challenge",
+            "https://linux.do/challenge",
+            true,
+            404,
+            false,
+            true,
+        ),
+        LoginChallengePivotAction::ReturnFromTier2ChallengeToLogin
+    );
+
+    // 5. Anti-ping-pong: if proxy multi-exit still challenges after returning (`already_pivoted = true`),
+    // never bounce back to `/challenge` in an infinite loop.
+    assert_eq!(
+        decide_login_challenge_pivot(
+            "https://linux.do/session/otp/tok123",
+            "https://linux.do/session/otp/tok123",
+            true,
+            403,
+            true,
+            true,
+        ),
+        LoginChallengePivotAction::None
+    );
+
+    // 6. External OAuth hosts (`accounts.google.com`) and sync FFI wire match single-track enum.
+    assert_eq!(
+        decide_login_challenge_pivot(
+            "https://accounts.google.com/signin",
+            "https://accounts.google.com/signin",
+            true,
+            403,
+            true,
+            false,
+        ),
+        LoginChallengePivotAction::None
+    );
+    let ffi = dispatch_sync_command(
+        "ug_decide_login_challenge_pivot",
+        &json!({
+            "currentUrl": "https://linux.do/login",
+            "requestUrl": "https://linux.do/login",
+            "isMainFrame": true,
+            "statusCode": 403,
+            "isCfChallenge": true,
+            "alreadyPivotedToChallenge": false
+        }),
+    )
+    .unwrap();
+    assert_eq!(ffi, json!("pivot_to_tier2_challenge"));
 }

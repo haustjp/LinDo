@@ -1,3 +1,4 @@
+pub mod announcement;
 pub mod bridge;
 pub mod crypto_rsa;
 pub mod coordinators;

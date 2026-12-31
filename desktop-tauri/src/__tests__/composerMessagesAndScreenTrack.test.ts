@@ -637,8 +637,13 @@ describe("P1-2: Real dwell-time ScreenTrack engine & official Discourse headers"
     });
   });
 
-  it("drops timings cleanly on Cloudflare challenge, 429, 403, and 401 while deferring local cooldowns", async () => {
+  it("drops timings cleanly with progressive cooldown on Cloudflare challenge, 429, and 403 while retrying transient CSRF and deferring local cooldowns", async () => {
     const batch = { topicId: 1, topicTimeMs: 1000, timings: { 1: 1000 }, isPresent: true };
+    invokeMock.mockResolvedValueOnce({
+      ok: true, status: 200, isChallenge: false, isRateLimited: false, isUnauthenticated: false,
+      localCooldown: false,
+    });
+    expect(await sendTopicTimingsBatch(batch)).toBe("ok");
     invokeMock.mockResolvedValueOnce({
       ok: false, status: 429, isChallenge: false, isRateLimited: true, isUnauthenticated: false,
       localCooldown: true, retryAfterMs: 80_000,
@@ -648,17 +653,34 @@ describe("P1-2: Real dwell-time ScreenTrack engine & official Discourse headers"
       ok: false, status: 429, isChallenge: true, isRateLimited: true, isUnauthenticated: false,
       localCooldown: false, retryAfterMs: 8000,
     });
-    expect(await sendTopicTimingsBatch(batch)).toBe("drop");
+    expect(await sendTopicTimingsBatch(batch)).toEqual({ deferMs: 120_000, local: false });
     invokeMock.mockResolvedValueOnce({
       ok: false, status: 403, isChallenge: true, isRateLimited: false, isUnauthenticated: false,
       localCooldown: false,
     });
-    expect(await sendTopicTimingsBatch(batch)).toBe("drop");
+    expect(await sendTopicTimingsBatch(batch)).toEqual({ deferMs: 240_000, local: false });
+    // Non-challenge, non-transient business 403 drops ONLY this topic without advancing global cooldown streak
     invokeMock.mockResolvedValueOnce({
       ok: false, status: 403, isChallenge: false, isRateLimited: false, isUnauthenticated: false,
-      localCooldown: false,
+      localCooldown: false, transientError: false,
     });
     expect(await sendTopicTimingsBatch(batch)).toBe("drop");
+    // 3rd real CF/429 advances to 300_000ms (and oversized retryAfterMs is clamped to 600_000ms)
+    invokeMock.mockResolvedValueOnce({
+      ok: false, status: 429, isChallenge: false, isRateLimited: true, isUnauthenticated: false,
+      localCooldown: false, retryAfterMs: 0,
+    });
+    expect(await sendTopicTimingsBatch(batch)).toEqual({ deferMs: 300_000, local: false });
+    invokeMock.mockResolvedValueOnce({
+      ok: false, status: 429, isChallenge: false, isRateLimited: true, isUnauthenticated: false,
+      localCooldown: false, retryAfterMs: 9_999_999,
+    });
+    expect(await sendTopicTimingsBatch(batch)).toEqual({ deferMs: 600_000, local: false });
+    invokeMock.mockResolvedValueOnce({
+      ok: false, status: 422, isChallenge: false, isRateLimited: false, isUnauthenticated: false,
+      localCooldown: false, transientError: true,
+    });
+    expect(await sendTopicTimingsBatch(batch)).toBe("retryable");
     invokeMock.mockResolvedValueOnce({
       ok: false, status: 403, isChallenge: false, isRateLimited: false, isUnauthenticated: true,
       localCooldown: false,
@@ -669,6 +691,24 @@ describe("P1-2: Real dwell-time ScreenTrack engine & official Discourse headers"
       localCooldown: false,
     });
     expect(await sendTopicTimingsBatch(batch)).toBe("drop");
+
+    // Verify 60s user-presence window on ScreenTrackController: isPresent drops to false after 60s idle
+    let now = 500_000;
+    const observed: TimingBatchPayload[] = [];
+    const presenceTracker = new ScreenTrackController({
+      now: () => now,
+      sendBatch: async (b) => {
+        observed.push(b);
+        return "ok";
+      },
+    });
+    presenceTracker.onTopicEntered(999, [1], 0, now);
+    presenceTracker.markUserActivity(now);
+    now += 65_000;
+    presenceTracker.recordManualTimings(999, [2], 1_000, now);
+    await flushPromises(2);
+    expect(observed).toHaveLength(1);
+    expect(observed[0].isPresent).toBe(false);
   });
 
   it("keeps rejected timings queued until the server deadline and ignores old-account results", async () => {

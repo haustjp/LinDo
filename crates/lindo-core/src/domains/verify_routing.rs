@@ -166,32 +166,39 @@ pub fn decide_rescue_banner_with_tried_modes(
 ) -> RescueBannerDecision {
     let is_force_direct = ech_mode.eq_ignore_ascii_case("ech_force_direct")
         || ech_mode.eq_ignore_ascii_case("FORCE_DIRECT");
-    let can_force_direct =
-        ech_supported && !ech_active && !vpn_yielded && !is_force_direct;
     let mode_already_tried = |candidate: &str| {
         tried_modes
             .iter()
             .any(|m| normalize_routing_mode_key(m) == candidate)
     };
+    let current_norm = normalize_routing_mode_key(ech_mode);
+    let came_from_force_direct = mode_already_tried("ech_force_direct");
+
+    // v1.2.6 Proxy-First policy: NEVER auto-recommend `ech_force_direct` ("内置直连").
+    // - When currently in `ech_force_direct` (or `ech_active` / `vpn_yielded`), recommend
+    //   reverting to `"smart_auto"` (if proxy/VPN active) or `"system_default"`.
+    // - When the user already switched out of `ech_force_direct` into `smart_auto` inside this
+    //   window and still hits an issue, degrade once to `"system_default"`.
+    // - When the user started in `"smart_auto"` or `"system_default"` directly, emit text-only
+    //   proxy node / rate-limit guidance (`recommended_mode: None, can_force_direct: false`).
     let primary_candidate = if !ech_supported {
         None
-    } else if can_force_direct {
-        Some("ech_force_direct")
-    } else if vpn_yielded || proxy_or_vpn_active {
-        Some("smart_auto")
-    } else if is_force_direct || ech_active {
+    } else if is_force_direct || ech_active || vpn_yielded {
+        if vpn_yielded || proxy_or_vpn_active {
+            Some("smart_auto")
+        } else {
+            Some("system_default")
+        }
+    } else if came_from_force_direct {
         Some("system_default")
     } else {
         None
     };
-    let current_norm = normalize_routing_mode_key(ech_mode);
+
     let recommended_mode = primary_candidate.and_then(|cand| {
         if cand != current_norm && !mode_already_tried(cand) {
             return Some(cand);
         }
-        // If the primary recommendation matches the active mode or was already tried in this
-        // verification window, only fall back to an untried distinct mode (e.g. `system_default`),
-        // never ping-pong or recommend a no-op switch to the current mode.
         if cand != "system_default"
             && current_norm != "system_default"
             && !mode_already_tried("system_default")
@@ -201,12 +208,17 @@ pub fn decide_rescue_banner_with_tried_modes(
             None
         }
     });
-    if recommended_mode.is_none() && !tried_modes.is_empty() && !vpn_yielded {
+    // Suppress only after an actual multi-mode switch cycle (`tried_modes.len() >= 2` or
+    // `came_from_force_direct`) exhausted all alternatives without `vpn_yielded`.
+    if recommended_mode.is_none()
+        && !vpn_yielded
+        && (came_from_force_direct || tried_modes.len() >= 2)
+    {
         return RescueBannerDecision::SuppressEmptyBanner;
     }
     RescueBannerDecision::Emit {
         reason,
-        can_force_direct: can_force_direct && recommended_mode == Some("ech_force_direct"),
+        can_force_direct: false,
         recommended_mode,
         show_native_button: recommended_mode.is_some(),
         vpn_yielded,
@@ -238,12 +250,12 @@ pub struct InPlaceNetworkSwitchDecision {
 }
 
 fn normalize_routing_mode_key(raw: &str) -> &'static str {
-    if raw.eq_ignore_ascii_case("smart_auto") {
-        "smart_auto"
+    if raw.eq_ignore_ascii_case("ech_force_direct") || raw.eq_ignore_ascii_case("force_direct") {
+        "ech_force_direct"
     } else if raw.eq_ignore_ascii_case("system_default") {
         "system_default"
     } else {
-        "ech_force_direct"
+        "smart_auto"
     }
 }
 
@@ -370,8 +382,8 @@ pub fn decide_in_place_network_switch_with_loop_state(
     let current_mode = normalize_routing_mode_key(ech_mode).to_string();
     let available_modes: Vec<String> = if ech_supported {
         vec![
-            "ech_force_direct".to_string(),
             "smart_auto".to_string(),
+            "ech_force_direct".to_string(),
             "system_default".to_string(),
         ]
     } else {
@@ -438,7 +450,11 @@ pub fn decide_in_place_network_switch_with_loop_state(
     }
 
     let recommended_mode = if is_proxy_multi_exit_challenge {
-        "ech_force_direct"
+        if current_mode == "smart_auto" {
+            "system_default"
+        } else {
+            "smart_auto"
+        }
     } else {
         match current_mode.as_str() {
             "ech_force_direct" => {
@@ -448,24 +464,8 @@ pub fn decide_in_place_network_switch_with_loop_state(
                     "system_default"
                 }
             }
-            "smart_auto" => {
-                if ech_supported && !vpn_yielded {
-                    "ech_force_direct"
-                } else {
-                    "system_default"
-                }
-            }
-            _ => {
-                if ech_supported && !vpn_yielded && !proxy_or_vpn_active {
-                    "ech_force_direct"
-                } else if proxy_or_vpn_active || vpn_yielded {
-                    "smart_auto"
-                } else if ech_supported {
-                    "ech_force_direct"
-                } else {
-                    "smart_auto"
-                }
-            }
+            "smart_auto" => "system_default",
+            _ => "smart_auto",
         }
     };
 
@@ -479,7 +479,7 @@ pub fn decide_in_place_network_switch_with_loop_state(
         (
             "proxy_multi_exit",
             "当前代理线路出口变化导致验证失效",
-            "切换到内置直连固定同一出口后即可稳定访问",
+            "请在代理软件将站点与验证域名固定同一节点后重试",
         )
     } else if current_mode == "ech_force_direct" && vpn_yielded {
         (
@@ -969,19 +969,77 @@ pub fn should_offer_immediate_proxy_exit_lock_rescue(
 
 /// Pure single-track rule deciding when `SiteWindow::Verification` MUST navigate directly to
 /// `https://linux.do/challenge` instead of a `GET` forum HTML URL (`/` or `/t/:id`):
-/// 1. Explicit manual/ReadingSync `effective_force_refresh`.
-/// 2. Active unresolved `POST`/`PUT`/`DELETE` write challenge (`POST /posts.json`, `/drafts.json`, etc.):
-///    `GET /t/:id` and `GET /session/csrf.json` often return HTTP 200 without Turnstile while
-///    Cloudflare's write WAF rule still blocks `POST` (and `POST` cannot be replayed by `reprobe_challenged_path`).
-/// 3. Re-entering verification within `45s` of an already-completed verification pass.
+///
+/// Under Linux.do's current Cloudflare WAF tiering, solving Turnstile on `GET /` only clears
+/// HTML + `/session/csrf.json` while leaving `/latest.json`, `/t/:id.json`, and `POST` endpoints
+/// at `HTTP 403 cf-mitigated: challenge` — which previously forced `EscalateToChallengeRoute`
+/// to wipe the freshly solved `cf_clearance` and make the user solve Turnstile a second time on
+/// `/challenge` (frequently tripping Cloudflare `HTTP 429` challenge loops). Routing directly to
+/// `https://linux.do/challenge` mints a full API+write clearance in 1 hop while
+/// `should_pre_purge_clearance_before_challenge` still protects healthy incumbent tickets.
 pub fn should_route_verification_directly_to_challenge(
+    _effective_force_refresh: bool,
+    _has_unresolved_write_challenge: bool,
+    _last_pass_age_secs: Option<u64>,
+) -> bool {
+    true
+}
+
+/// Pure single-track rule deciding whether `SiteWindow::Verification` must purge existing
+/// `cf_clearance` cookies BEFORE navigating to `https://linux.do/challenge`:
+/// - Always purge on explicit manual / ReadingSync force-refresh (`effective_force_refresh`),
+///   unresolved write challenges (`has_unresolved_write_challenge`), or unconfirmed sticky-IP
+///   rotation (`sticky_unconfirmed`), because the incumbent cookie is known ineffective for the
+///   blocked path even if ordinary GET reads still mark it healthy.
+/// - Otherwise protect a healthy or freshly-minted (`<= 25s`) incumbent clearance and defer
+///   Stage-2 purge strictly to when `/challenge` reaches origin 404 unrotated.
+pub fn should_pre_purge_clearance_before_challenge(
     effective_force_refresh: bool,
     has_unresolved_write_challenge: bool,
-    last_pass_age_secs: Option<u64>,
+    has_healthy_incumbent: bool,
+    recent_pass: bool,
+    sticky_unconfirmed: bool,
 ) -> bool {
     effective_force_refresh
         || has_unresolved_write_challenge
-        || last_pass_age_secs.is_some_and(|age| age <= 45)
+        || sticky_unconfirmed
+        || (!has_healthy_incumbent && !recent_pass)
+}
+
+/// Grace window (ms) to let Turnstile finish its own post-clearance navigation/reload on the
+/// first challenge pass before `live_clearance_breakout` interrupts the page.
+pub const LIVE_CLEARANCE_FIRST_PASS_GRACE_MS: u64 = 4_500;
+
+/// Pure single-track gate deciding whether `SiteWindow::Verification` may run the
+/// `evaluate_live_challenge_clearance` breakout while still on a challenge document.
+///
+/// Key invariant:
+/// - Never interrupt a loading/pending document (`loading || document_pending`).
+/// - On the FIRST challenge pass (`challenge_responses < 2`), do NOT abort Turnstile the moment
+///   a fresh `cf_clearance` appears in an in-process cookie store (e.g. Android `CookieManager`);
+///   give Turnstile `LIVE_CLEARANCE_FIRST_PASS_GRACE_MS` to complete its own submission/reload
+///   to Discourse origin (HTTP 200 or `/challenge` origin 404).
+/// - Once Cloudflare genuinely loops (`challenge_responses >= 2`) or the settled challenge
+///   stalls for `>= LIVE_CLEARANCE_FIRST_PASS_GRACE_MS` after minting a fresh `cf_clearance`,
+///   allow immediate live breakout.
+pub fn should_allow_live_clearance_breakout(
+    on_challenge_route: bool,
+    loading: bool,
+    document_pending: bool,
+    main_frame_challenge: bool,
+    challenge_active: bool,
+    challenge_responses: u64,
+    fresh_cf_observed_ms: Option<u64>,
+) -> bool {
+    if loading || document_pending {
+        return false;
+    }
+    if challenge_responses >= 2 {
+        return true;
+    }
+    let on_settled_challenge = on_challenge_route || main_frame_challenge || challenge_active;
+    on_settled_challenge
+        && fresh_cf_observed_ms.is_some_and(|ms| ms >= LIVE_CLEARANCE_FIRST_PASS_GRACE_MS)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1012,4 +1070,119 @@ pub fn classify_live_clearance_probe_failure(
     } else {
         LiveClearanceProbeFailureDisposition::TransientNavigationIgnore
     }
+}
+
+// ============================================================================
+// Single-Track Login / OTP Tier-2 `/challenge` Pivot Rule
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginChallengePivotAction {
+    /// Keep current document / normal login flow.
+    None,
+    /// Login or OTP document hit Cloudflare challenge (Tier-1 trap on `/login` or `/session/otp/*`,
+    /// or Tier-2 subresource `/srv/pv` challenge on `/session/otp/*` before OTP consumption):
+    /// stop current load, purge any stale/Tier-1 `cf_clearance`, and pivot once to
+    /// `https://linux.do/challenge` so Turnstile mints a full Tier-2 read+write `cf_clearance`.
+    PivotToTier2Challenge,
+    /// `https://linux.do/challenge` finished Turnstile and reached non-challenge Discourse origin
+    /// (`HTTP 404` or `200..399`): mask the 404 body with `"正在确认验证结果…"`, flush/commit the
+    /// verified Tier-2 `cf_clearance`, and immediately navigate back to the original login/OTP URL.
+    ReturnFromTier2ChallengeToLogin,
+}
+
+fn linux_do_https_path(raw_url: &str) -> Option<&str> {
+    let trimmed = raw_url.trim();
+    let without_frag = trimmed.split('#').next().unwrap_or("");
+    let without_query = without_frag.split('?').next().unwrap_or("");
+    let rest = if without_query.len() >= 8 && without_query[..8].eq_ignore_ascii_case("https://") {
+        &without_query[8..]
+    } else {
+        return None;
+    };
+    let (host, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+    if host.eq_ignore_ascii_case("linux.do") {
+        Some(path)
+    } else {
+        None
+    }
+}
+
+fn is_linux_do_interactive_login_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower == "/session/otp"
+        || lower.starts_with("/session/otp/")
+        || lower == "/login"
+        || lower.starts_with("/login/")
+}
+
+/// Pure single-track rule deciding when an interactive Login (`/login`) or BrowserAuth/QR OTP
+/// (`/session/otp/*`) WebView must pivot in-place to `https://linux.do/challenge` to mint a
+/// Tier-2 (`POST`-capable) `cf_clearance`, and when `/challenge` origin 404 returns back to the
+/// original login/OTP URL.
+///
+/// Why this is required:
+/// - Under Linux.do's 2-tier Cloudflare WAF, solving Turnstile on `GET /session/otp/<token>` or
+///   `GET /login` only mints a Tier-1 `cf_clearance`. That Tier-1 cookie passes `GET` HTML, but
+///   is immediately rejected with `HTTP 403 cf-mitigated: challenge` on `POST /srv/pv`,
+///   `POST /session/otp/<token>`, and `POST /session` — trapping Turnstile in `"Stuck looping?"`
+///   because the browser keeps replaying the rejected Tier-1 `cf_clearance`.
+/// - Pivoting once (`!already_pivoted_to_challenge`) to `https://linux.do/challenge` after purging
+///   any stale/Tier-1 `cf_clearance` mints a Tier-2 `cf_clearance` in 1 click, masks `/challenge`'s
+///   Discourse `404`, and returns cleanly to the unconsumed OTP or login page.
+pub fn decide_login_challenge_pivot(
+    current_url: &str,
+    request_url: &str,
+    is_main_frame: bool,
+    status_code: u16,
+    is_cf_challenge: bool,
+    already_pivoted_to_challenge: bool,
+) -> LoginChallengePivotAction {
+    let Some(req_path) = linux_do_https_path(request_url) else {
+        return LoginChallengePivotAction::None;
+    };
+    if is_challenge_route_url(request_url) {
+        if is_main_frame
+            && !is_cf_challenge
+            && (status_code == 404 || (200..400).contains(&status_code))
+            && already_pivoted_to_challenge
+        {
+            return LoginChallengePivotAction::ReturnFromTier2ChallengeToLogin;
+        }
+        return LoginChallengePivotAction::None;
+    }
+    if !is_cf_challenge
+        || !matches!(status_code, 403 | 429 | 503)
+        || already_pivoted_to_challenge
+    {
+        return LoginChallengePivotAction::None;
+    }
+    if is_main_frame {
+        if !is_challenge_route_url(current_url) {
+            return LoginChallengePivotAction::PivotToTier2Challenge;
+        }
+        return LoginChallengePivotAction::None;
+    }
+    // Subresource challenge on `https://linux.do/*` (e.g. Discourse `POST /srv/pv` firing right
+    // after `GET /session/otp/<token>` or `GET /login` loaded under a Tier-1 `cf_clearance`, or
+    // `POST /session` / `POST /u/email-login` XHR login submission): pivot immediately so login
+    // writes succeed. Note: anonymous credential-less subresources like Chromium's Compression
+    // Dictionary (`/optimize-dict/*.dict`) are intentionally excluded because browsers omit
+    // `cf_clearance` on them even after Tier-2 verification succeeds.
+    if let Some(cur_path) = linux_do_https_path(current_url) {
+        let req_lower = req_path.to_ascii_lowercase();
+        if is_linux_do_interactive_login_path(cur_path)
+            && (req_lower == "/srv/pv"
+                || req_lower == "/session"
+                || req_lower.starts_with("/session/")
+                || req_lower == "/u/email-login")
+        {
+            return LoginChallengePivotAction::PivotToTier2Challenge;
+        }
+    }
+    LoginChallengePivotAction::None
 }

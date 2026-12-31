@@ -72,6 +72,66 @@ export struct VerifyAttentionFloatingPill {
 }
 
 /**
+ * 1:1 对齐 Android/Desktop `ReadingSyncVerifyPill`：阅读进度同步连续 3 次收到真实 CF 403 质询后展示的
+ * 非侵入可关闭手动验证胶囊（金点 + 阅读进度同步需验证 · 去验证 › + × 忽略钮）。
+ */
+@Component
+export struct ReadingSyncVerifyFloatingPill {
+  @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
+  @Prop alignStart: boolean = false;
+  @Prop bottomOffsetVp: number = 96;
+  onVerify: () => void = () => {};
+  onDismiss: () => void = () => {};
+
+  build() {
+    Row({ space: 6 }) {
+      Row({ space: 7 }) {
+        Row()
+          .width(7)
+          .height(7)
+          .borderRadius(3.5)
+          .backgroundColor(this.palette.brandGold)
+        Text('阅读进度同步需验证 · 去验证')
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.inkPrimary)
+          .maxLines(1)
+        LinDoIcon({ name: 'ChevronRight', sizeVp: 13, color: this.palette.inkTertiary })
+      }
+      .padding({ left: 13, right: 13, top: 8, bottom: 8 })
+      .borderRadius(this.palette.isLightweight ? 0 : 999)
+      .backgroundColor(withHexAlpha(this.palette.cardSurface, 'F0'))
+      .border({ width: 0.5, color: this.palette.hairline })
+      .shadow({ radius: 10, color: this.palette.isDark ? '#59000000' : '#26000000', offsetX: 0, offsetY: 3 })
+      .alignItems(VerticalAlign.Center)
+      .onClick(() => {
+        this.onVerify();
+      })
+
+      Stack({ alignContent: Alignment.Center }) {
+        LinDoIcon({ name: 'Close', sizeVp: 14, color: this.palette.inkSecondary })
+      }
+      .width(34)
+      .height(34)
+      .borderRadius(this.palette.isLightweight ? 0 : 17)
+      .backgroundColor(withHexAlpha(this.palette.cardSurface, 'F0'))
+      .border({ width: 0.5, color: this.palette.hairline })
+      .shadow({ radius: 10, color: this.palette.isDark ? '#59000000' : '#26000000', offsetX: 0, offsetY: 3 })
+      .accessibilityText('忽略阅读进度同步验证提示')
+      .onClick(() => {
+        this.onDismiss();
+      })
+    }
+    .alignItems(VerticalAlign.Center)
+    .margin({
+      left: this.alignStart ? 14 : 0,
+      right: this.alignStart ? 0 : 16,
+      bottom: Math.max(14, this.bottomOffsetVp)
+    })
+  }
+}
+
+/**
  * 1:1 复刻 Android `LinDoSessionNoticesOverlay` 底部常驻「登录已过期 · 重新登录 | ×」胶囊。
  */
 @Component

@@ -173,8 +173,8 @@ class BreadcrumbEntry {
  * Turnstile/子资源噪音过滤、连续重复行折叠 `(×N)` 与崩溃上下文面包屑附带。
  */
 export class DiagnosticLogger {
-  static readonly DEFAULT_APP_VERSION_NAME: string = '1.2.5';
-  static readonly DEFAULT_APP_BUILD: number = 261;
+  static readonly DEFAULT_APP_VERSION_NAME: string = '1.2.6';
+  static readonly DEFAULT_APP_BUILD: number = 265;
   private static runtimeVersionName: string = DiagnosticLogger.DEFAULT_APP_VERSION_NAME;
   private static runtimeBuildNumber: number = DiagnosticLogger.DEFAULT_APP_BUILD;
   private static readonly DOMAIN: number = 0x1D00;
@@ -196,6 +196,7 @@ export class DiagnosticLogger {
   private static lastBreadcrumbAtMs: number = 0;
   private static uiStateSnapshotProvider: (() => string) | null = null;
   private static guardStateSnapshotProvider: ((nowMs: number) => string) | null = null;
+  private static timingsSyncSnapshotProvider: ((nowMs: number) => string) | null = null;
 
   static setUiStateSnapshotProvider(provider: (() => string) | null): void {
     DiagnosticLogger.uiStateSnapshotProvider = provider;
@@ -220,6 +221,10 @@ export class DiagnosticLogger {
 
   static setGuardStateSnapshotProvider(provider: ((nowMs: number) => string) | null): void {
     DiagnosticLogger.guardStateSnapshotProvider = provider;
+  }
+
+  static setTimingsSyncSnapshotProvider(provider: ((nowMs: number) => string) | null): void {
+    DiagnosticLogger.timingsSyncSnapshotProvider = provider;
   }
 
   static isNoisyWebViewConsoleError(sourceHost: string, message: string): boolean {
@@ -265,6 +270,12 @@ export class DiagnosticLogger {
     }
     if (statusCode === 404 &&
       (cleanPath.endsWith('/favicon.ico') || cleanPath === 'favicon.ico' || cleanPath.endsWith('.map'))) {
+      return true;
+    }
+    if (statusCode === 403 &&
+      (cleanHost === 'linux.do' || cleanHost.endsWith('.linux.do')) &&
+      cleanPath.includes('/optimize-dict/') &&
+      cleanPath.endsWith('.dict')) {
       return true;
     }
     return false;
@@ -780,6 +791,16 @@ export class DiagnosticLogger {
         const guardSnap: string = DiagnosticLogger.sanitize(DiagnosticLogger.guardStateSnapshotProvider(nowMs).trim());
         if (guardSnap.length > 0) {
           lines.push('Guard State  : ' + guardSnap);
+        }
+      } catch (_err) {
+        // ignore provider failure
+      }
+    }
+    if (DiagnosticLogger.timingsSyncSnapshotProvider !== null) {
+      try {
+        const timingsSnap: string = DiagnosticLogger.sanitize(DiagnosticLogger.timingsSyncSnapshotProvider(nowMs).trim());
+        if (timingsSnap.length > 0) {
+          lines.push('TimingsSync  : ' + timingsSnap);
         }
       } catch (_err) {
         // ignore provider failure

@@ -31,6 +31,7 @@ import { normalizeThemeStyle, useUiVisualMode } from "../lib/uiVisualMode";
 
 import { ExpandableSetting, hexLuminance } from "./profile/ProfileSettingPrimitives";
 import { VerificationFaqPanel } from "./VerificationFaqPanel";
+import { ForceDirectConfirmDialog, ForceDirectInlineNotice } from "../components/ForceDirectConfirmDialog";
 
 export function NetworkRoutingSetting({ mode, onSelect, initiallyOpen = false }: {
   initiallyOpen?: boolean;
@@ -47,12 +48,21 @@ export function NetworkRoutingSetting({ mode, onSelect, initiallyOpen = false }:
   const generation = useRef(0);
   const busy = useRef(false);
   const [pending, setPending] = useState(false);
+  const [confirmForceDirectOpen, setConfirmForceDirectOpen] = useState(false);
   const selected: EchRoutingModePref =
     mode === "system_default"
       ? "system_default"
-      : mode === "smart_auto"
-        ? "smart_auto"
-        : "ech_force_direct";
+      : mode === "ech_force_direct"
+        ? "ech_force_direct"
+        : "smart_auto";
+  const requestModeSelect = (nextMode: EchRoutingModePref) => {
+    if (nextMode === selected) return;
+    if (nextMode === "ech_force_direct") {
+      setConfirmForceDirectOpen(true);
+      return;
+    }
+    onSelect(nextMode);
+  };
   useLayoutEffect(() => {
     generation.current++;
     setAction("idle");
@@ -117,8 +127,8 @@ export function NetworkRoutingSetting({ mode, onSelect, initiallyOpen = false }:
     }
   }
   const options = [
-    { key: "ech_force_direct", label: "内部默认" },
     { key: "smart_auto", label: "代理优先" },
+    { key: "ech_force_direct", label: "内置直连" },
     { key: "system_default", label: "跟随系统网络" },
   ] as const satisfies ReadonlyArray<{ key: EchRoutingModePref; label: string }>;
   const labels = { idle:"测试连接", testing:"测试中", ok:"连接正常", verify:"需要验证", limited:"请求受限",
@@ -131,7 +141,17 @@ export function NetworkRoutingSetting({ mode, onSelect, initiallyOpen = false }:
     : failure || action === "verify" || action === "limited" ? LinDoIcons.AlertTriangle : LinDoIcons.WifiSpeed;
   const controls = (
       <div className="lindo-route-controls">
-        <SettingsSegmentedChoices options={[...options]} selected={selected} onSelect={key => { if (selected !== key) onSelect(key); }} />
+        <SettingsSegmentedChoices options={[...options]} selected={selected} onSelect={requestModeSelect} />
+        {selected === "ech_force_direct" && <ForceDirectInlineNotice />}
+        <ForceDirectConfirmDialog
+          open={confirmForceDirectOpen}
+          currentMode={selected}
+          onCancel={() => setConfirmForceDirectOpen(false)}
+          onConfirm={() => {
+            setConfirmForceDirectOpen(false);
+            onSelect("ech_force_direct");
+          }}
+        />
         <div className="mt-2 flex gap-2">
           <button type="button" onClick={() => confirm ? setAction("idle") : void runAction(false)}
             disabled={!confirm && (pending || status?.mode !== selected)}
@@ -203,7 +223,7 @@ export function NetworkRoutingSetting({ mode, onSelect, initiallyOpen = false }:
               <div className="mt-2">
                 <button
                   type="button"
-                  onClick={() => onSelect(advice.recommendedMode)}
+                  onClick={() => requestModeSelect(advice.recommendedMode)}
                   className="lindo-interactive inline-flex h-[30px] max-w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-[7px] px-3 text-[12px] font-medium cursor-pointer"
                   style={{ background: "var(--active-chip-bg)", color: "var(--active-chip-text)" }}
                 >

@@ -845,10 +845,14 @@ export interface EnhancedReadTracker {
   tick(nowMs?: number): void;
   /** 立即触发一次上报（同一时刻只允许一个请求在途）。 */
   flush(nowMs?: number): Promise<void>;
+  /** 验证通过或切换网络线路后立即解除本地冷却锁。 */
+  clearSendBlock(): void;
   /** 返回各楼层当前累计停留毫秒快照（测试/诊断用）。 */
   getDwellSnapshot(): Record<number, number>;
   /** 返回已成功上报过的楼层号列表（测试/诊断用）。 */
   getReportedFloors(): number[];
+  /** 返回因冷却窗口被跳过的 flush 次数（诊断/测试用）。 */
+  getSkippedByCooldownCount(): number;
 }
 
 /**
@@ -880,6 +884,7 @@ export function createEnhancedReadTracker(
   let lastActivityAtMs = lastTick;
   let consecutiveRetries = 0;
   let blockedUntilMs = 0;
+  let skippedByCooldownCount = 0;
   // 1 秒累计定时器、定时上报定时器、进行中的上报 Promise。
   let tickTimer: ReturnType<typeof setInterval> | null = null;
   let flushTimer: ReturnType<typeof setInterval> | null = null;
@@ -944,9 +949,12 @@ export function createEnhancedReadTracker(
 
   // 汇总达到阈值的楼层增量，发送 `/topics/timings`；按单挂钟 topicTimeMs 上报，
   // 失败最多重试 2 次后丢弃，被丢弃（drop）时不推进 onReported 回调。
-  const runFlush = async (nowMs: number, isTimerFlush = false) => {
+  const runFlush = async (nowMs: number, _isTimerFlush = false) => {
     tick(nowMs);
-    if (isTimerFlush && nowMs < blockedUntilMs) return;
+    if (nowMs < blockedUntilMs) {
+      skippedByCooldownCount += 1;
+      return;
+    }
     const timings: Record<number, number> = {};
     const pendingFloors: Array<{ postNumber: number; incrementMs: number }> = [];
     let maxIncrementMs = 0;
@@ -1078,6 +1086,10 @@ export function createEnhancedReadTracker(
     },
     tick,
     flush: (nowMs = now()) => flush(nowMs, false),
+    clearSendBlock() {
+      blockedUntilMs = 0;
+      consecutiveRetries = 0;
+    },
     // 导出当前累计停留时长快照（毫秒，四舍五入）。
     getDwellSnapshot() {
       const out: Record<number, number> = {};
@@ -1087,6 +1099,9 @@ export function createEnhancedReadTracker(
     // 导出已成功上报的楼层集合，按楼层号升序返回。
     getReportedFloors() {
       return Array.from(reported.keys()).sort((a, b) => a - b);
+    },
+    getSkippedByCooldownCount() {
+      return skippedByCooldownCount;
     },
   };
 }

@@ -133,7 +133,7 @@ class EchRoutingAndVerifyFixTest {
         assertEquals(EchRoutingMode.SYSTEM_DEFAULT, EchRoutingPolicy.mode)
         assertEquals(EchRoutingMode.SYSTEM_DEFAULT, captured)
 
-        assertEquals(EchRoutingMode.FORCE_DIRECT, EchRoutingMode.fromPref(null))
+        assertEquals(EchRoutingMode.SMART_AUTO, EchRoutingMode.fromPref(null))
         assertEquals(EchRoutingMode.SMART_AUTO, EchRoutingMode.fromPref("smart_bypass"))
         assertEquals(EchRoutingMode.SMART_AUTO, EchRoutingMode.fromPref("direct_only"))
         assertEquals(EchRoutingMode.FORCE_DIRECT, EchRoutingMode.fromPref("ech_force_direct"))
@@ -141,7 +141,7 @@ class EchRoutingAndVerifyFixTest {
 
         assertEquals("代理优先", EchRoutingMode.SMART_AUTO.labelZh)
         assertEquals(listOf("smart_auto", "ech_force_direct", "system_default"), EchRoutingMode.entries.map { it.prefValue })
-        assertEquals("内部默认", EchRoutingMode.FORCE_DIRECT.labelZh)
+        assertEquals("内置直连", EchRoutingMode.FORCE_DIRECT.labelZh)
         assertEquals("跟随系统网络", EchRoutingMode.SYSTEM_DEFAULT.labelZh)
 
         // FORCE_DIRECT routing matrix: bypasses system proxy directly, binds physical NIC under VPN only when permitted,
@@ -239,7 +239,7 @@ class EchRoutingAndVerifyFixTest {
             )
         )
         assertEquals(
-            "检测到代理/VPN · 已自动使用代理通道（关闭代理后自动启用直连）",
+            "检测到代理/VPN · 已优先走代理通道",
             EchRoutingPolicy.statusSubtitle()
         )
 
@@ -317,13 +317,12 @@ class EchRoutingAndVerifyFixTest {
     }
 
     @Test
-    fun smartAutoStrictlyUsesSystemVpnWhenVpnActiveAndEchWhenDirect() {
+    fun smartAutoNeverAutoFallsBackToEchDirectAndOnlyForceDirectRunsEch() {
         for (mode in listOf(EchRoutingMode.SMART_AUTO, EchRoutingMode.SYSTEM_DEFAULT)) {
             for (vpn in listOf(false, true)) for (proxy in listOf(false, true)) {
                 for (ipv4 in listOf(false, true)) {
-                    val expected = mode == EchRoutingMode.SMART_AUTO && !vpn && !proxy && ipv4
                     assertEquals(
-                        EchRouteDecision(shouldRun = expected, bypassVpn = false, yielded = false),
+                        EchRouteDecision(shouldRun = false, bypassVpn = false, yielded = false),
                         decideEchGatewayRoute(mode, vpn, proxy, hasIpv4Route = ipv4),
                         "mode=$mode vpn=$vpn proxy=$proxy ipv4=$ipv4"
                     )
@@ -358,8 +357,8 @@ class EchRoutingAndVerifyFixTest {
         for (pref in listOf("ech_priority", "direct_only", " ECH_PRIORITY ")) {
             val mode = EchRoutingMode.fromPref(pref)
             assertEquals(EchRoutingMode.SMART_AUTO, mode)
-            assertTrue(decideEchGatewayRoute(mode, false, false).shouldRun)
             for (decision in listOf(
+                decideEchGatewayRoute(mode, false, false),
                 decideEchGatewayRoute(mode, true, false),
                 decideEchGatewayRoute(mode, false, true),
                 decideEchGatewayRoute(mode, false, false, upstreamFakeIpDetected = true),
@@ -381,7 +380,7 @@ class EchRoutingAndVerifyFixTest {
         assertFalse(isFakeOrTunIpv4String("not-an-ip"))
 
         assertFalse(decideEchGatewayRoute(EchRoutingMode.SMART_AUTO, false, false, upstreamFakeIpDetected = true).shouldRun)
-        assertTrue(decideEchGatewayRoute(EchRoutingMode.SMART_AUTO, false, false, upstreamFakeIpDetected = false).shouldRun)
+        assertFalse(decideEchGatewayRoute(EchRoutingMode.SMART_AUTO, false, false, upstreamFakeIpDetected = false).shouldRun)
 
         // Status subtitle & diagnostic line accurately reflect upstream Fake-IP proxy yield
         EchRoutingPolicy.publishSnapshot(
@@ -395,7 +394,7 @@ class EchRoutingAndVerifyFixTest {
             )
         )
         assertEquals(
-            "检测到代理/VPN · 已自动使用代理通道（关闭代理后自动启用直连）",
+            "检测到代理/VPN · 已优先走代理通道",
             EchRoutingPolicy.statusSubtitle()
         )
         assertTrue(EchRoutingPolicy.toDiagnosticLine().contains("fakeIp=true"))
@@ -912,7 +911,7 @@ class EchRoutingAndVerifyFixTest {
             ),
             "Primary Turnstile entry asset failing with net::ERR_FAILED must trigger widget-blocked rescue"
         )
-        assertTrue(
+        assertFalse(
             policy.canOfferForceDirectRecovery(
                 EchRuntimeSnapshot(
                     supported = true,
@@ -922,7 +921,8 @@ class EchRoutingAndVerifyFixTest {
                     hasIpv4Route = true
                 ),
                 EchRoutingMode.SMART_AUTO
-            )
+            ),
+            "Proxy-First policy must never proactively recommend ech_force_direct in verification/login rescue banners"
         )
         assertFalse(
             policy.canOfferForceDirectRecovery(
@@ -961,7 +961,7 @@ class EchRoutingAndVerifyFixTest {
         assertTrue(policy.isChallengeLooping(challengeResponses = 3, elapsedSinceFirstChallengeMs = 14_557L))
         assertTrue(policy.isChallengeLooping(challengeResponses = 4, elapsedSinceFirstChallengeMs = 1_000L))
         assertEquals(
-            "验证反复跳转，可切换内置直连重试",
+            "验证反复跳转，请固定代理单节点（勿自动切换 IP）后重试",
             policy.describeChallengeLooping(canSwitchForceDirect = true, vpnLockdownYielded = false)
         )
         assertEquals(
@@ -969,7 +969,7 @@ class EchRoutingAndVerifyFixTest {
             policy.describeChallengeLooping(canSwitchForceDirect = false, vpnLockdownYielded = true)
         )
         assertEquals(
-            "验证反复跳转",
+            "验证反复跳转，请固定代理单节点（勿自动切换 IP）后重试",
             policy.describeChallengeLooping(canSwitchForceDirect = false, vpnLockdownYielded = false)
         )
     }
@@ -1007,31 +1007,31 @@ class Issue9RoutingPolicyTest {
         assertFalse(decideEchGatewayRoute(EchRoutingMode.SMART_AUTO, false, false, false, hasIpv4Route = false).shouldRun)
         assertEquals(EchRoutingMode.SYSTEM_DEFAULT, EchRoutingMode.fromPref("system_default"))
         assertEquals(EchRoutingMode.SMART_AUTO, EchRoutingMode.fromPref("direct_only"))
-        assertEquals(EchRoutingMode.FORCE_DIRECT, EchRoutingMode.fromPref(null))
+        assertEquals(EchRoutingMode.SMART_AUTO, EchRoutingMode.fromPref(null))
     }
 
     @Test
-    fun androidV3RoutingMigrationSwitchesUpgradedUsersOnceAndRemembersSubsequentChoice() {
+    fun androidV4RoutingMigrationOverridesUpgradedUsersOnceToSmartAutoAndRemembersSubsequentChoice() {
         val persistedWrites = mutableListOf<String>()
         val firstLaunchMode = do_.linux.lindo.core.network.resolveOrMigrateAndroidRoutingMode(
-            storedV3Pref = null,
-            persistV3Pref = { persistedWrites += it }
+            storedV4Pref = null,
+            persistV4Pref = { persistedWrites += it }
         )
-        assertEquals(EchRoutingMode.FORCE_DIRECT, firstLaunchMode)
-        assertEquals(listOf("ech_force_direct"), persistedWrites)
+        assertEquals(EchRoutingMode.SMART_AUTO, firstLaunchMode)
+        assertEquals(listOf("smart_auto"), persistedWrites)
 
         val secondWrites = mutableListOf<String>()
-        val manualSmart = do_.linux.lindo.core.network.resolveOrMigrateAndroidRoutingMode(
-            storedV3Pref = "smart_auto",
-            persistV3Pref = { secondWrites += it }
+        val manualDirect = do_.linux.lindo.core.network.resolveOrMigrateAndroidRoutingMode(
+            storedV4Pref = "ech_force_direct",
+            persistV4Pref = { secondWrites += it }
         )
-        assertEquals(EchRoutingMode.SMART_AUTO, manualSmart)
+        assertEquals(EchRoutingMode.FORCE_DIRECT, manualDirect)
         assertTrue(secondWrites.isEmpty())
 
         val thirdWrites = mutableListOf<String>()
         val manualSystem = do_.linux.lindo.core.network.resolveOrMigrateAndroidRoutingMode(
-            storedV3Pref = "system_default",
-            persistV3Pref = { thirdWrites += it }
+            storedV4Pref = "system_default",
+            persistV4Pref = { thirdWrites += it }
         )
         assertEquals(EchRoutingMode.SYSTEM_DEFAULT, manualSystem)
         assertTrue(thirdWrites.isEmpty())

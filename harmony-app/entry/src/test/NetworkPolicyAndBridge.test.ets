@@ -373,9 +373,9 @@ export default function networkPolicyAndBridgeTest(): void {
     });
 
     it('appUpdateManager_semverManifestAndSha256SumsSynthesis', 0, () => {
-      expect(AppUpdateManager.CURRENT_VERSION).assertEqual('1.2.4');
-      expect(AppUpdateManager.CURRENT_BUILD_NUMBER).assertEqual(260);
-      expect(AppUpdateManager.CURRENT_HARMONY_VERSION_CODE).assertEqual(1002260);
+      expect(AppUpdateManager.CURRENT_VERSION).assertEqual('1.2.6');
+      expect(AppUpdateManager.CURRENT_BUILD_NUMBER).assertEqual(265);
+      expect(AppUpdateManager.CURRENT_HARMONY_VERSION_CODE).assertEqual(1002265);
       AppUpdateManager.resetPreviewStateForTest();
       expect(AppUpdateManager.previewCheckDue(1_000_000)).assertTrue();
       expect(AppUpdateManager.hasAvailableUpdate()).assertFalse();
@@ -521,11 +521,11 @@ export default function networkPolicyAndBridgeTest(): void {
       expect(canOfferSmartAutoRecovery('smart_auto', true, true, false, true, '')).assertFalse();
 
       expect(describeChallengeWidgetSubresourceBlocked(true, false)).assertContain('challenges.cloudflare.com');
-      expect(describeChallengeWidgetSubresourceBlocked(false, true)).assertContain('智能推荐');
+      expect(describeChallengeWidgetSubresourceBlocked(false, true)).assertContain('代理优先');
     });
 
     it('echRoutingChromiumMajorLoopRescueAndReadingTimingBackoff', 0, () => {
-      expect(normalizeEchRoutingMode('')).assertEqual('ech_force_direct');
+      expect(normalizeEchRoutingMode('')).assertEqual('smart_auto');
       expect(normalizeEchRoutingMode('ech_force_direct')).assertEqual('ech_force_direct');
       expect(normalizeEchRoutingMode('force_direct')).assertEqual('ech_force_direct');
       expect(normalizeEchRoutingMode('smart_auto')).assertEqual('smart_auto');
@@ -556,15 +556,15 @@ export default function networkPolicyAndBridgeTest(): void {
       expect(proxyPriorityWithVpn.yielded).assertFalse();
 
       const proxyPriorityClean: RouteDecision = decideHarmonyEchRoute('smart_auto', false, false, false, false, true, false);
-      expect(proxyPriorityClean.wantEchDirect).assertTrue();
+      expect(proxyPriorityClean.wantEchDirect).assertFalse();
 
       expect(isVerificationChallengeLooping(2, 12_000)).assertFalse();
       expect(isVerificationChallengeLooping(3, 7_500)).assertFalse();
       expect(isVerificationChallengeLooping(3, 8_000)).assertTrue();
       expect(isVerificationChallengeLooping(4, 1_000)).assertTrue();
 
-      expect(canOfferForceDirectRecovery('smart_auto', true, false, false, true, '')).assertTrue();
-      expect(canOfferForceDirectRecovery('system_default', true, false, false, true, '')).assertTrue();
+      expect(canOfferForceDirectRecovery('smart_auto', true, false, false, true, '')).assertFalse();
+      expect(canOfferForceDirectRecovery('system_default', true, false, false, true, '')).assertFalse();
       expect(canOfferForceDirectRecovery('ech_force_direct', true, false, false, true, '')).assertFalse();
       expect(canOfferForceDirectRecovery('smart_auto', true, false, true, true, '')).assertFalse();
 
