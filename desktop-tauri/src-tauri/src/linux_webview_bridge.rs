@@ -778,21 +778,6 @@ fn is_connect_cookie_domain(domain: &str) -> bool {
         .eq_ignore_ascii_case("connect.linux.do")
 }
 
-fn is_ecosystem_subdomain_cookie(domain: &str) -> bool {
-    if is_connect_cookie_domain(domain) {
-        return true;
-    }
-    let clean = domain
-        .strip_prefix('.')
-        .unwrap_or(domain)
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    matches!(
-        clean.as_str(),
-        "credit.linux.do" | "cdk.linux.do" | "hub.linux.do" | "lottery.linux.do"
-    )
-}
-
 fn soup_to_linux_cookie(mut sc: soup::Cookie) -> LinuxForumCookie {
     let name = sc.name().map(|n| n.to_string()).unwrap_or_default();
     let value = sc.value().map(|v| v.to_string()).unwrap_or_default();
@@ -915,13 +900,11 @@ async fn read_forum_clearances(wv: &WebviewWindow) -> Result<Vec<LinuxForumCooki
 }
 
 pub(crate) async fn clear_connect_cookies_native(wv: &WebviewWindow) -> Result<(), String> {
-    // Query libsoup directly via `CookieManagerExt::cookies` (never `wry`'s `cookie::Cookie`,
-    // which strips leading dots and fails to delete `.connect.linux.do` domain cookies).
-    // Only delete cookies whose domain is `connect.linux.do` or `.connect.linux.do`,
-    // leaving `.linux.do` / `linux.do` cookies untouched.
-    let mut seen = std::collections::HashSet::new();
-    let mut to_delete = Vec::new();
-    for uri in [
+    // Discover all non-forum/non-CF cookie origins via `wry`'s full enumeration (matching
+    // `read_forum_clearances`), then re-read via libsoup `CookieManagerExt::cookies` so leading
+    // dots are preserved before deleting. Preserves root `linux.do`, `cf_clearance`, and
+    // `*.cloudflare.com`, while clearing `*.linux.do` subdomains and third-party OAuth sites.
+    let mut uris: std::collections::BTreeSet<String> = [
         "https://connect.linux.do/",
         "https://connect.linux.do/oauth2/authorize",
         "https://connect.linux.do/login",
@@ -931,10 +914,43 @@ pub(crate) async fn clear_connect_cookies_native(wv: &WebviewWindow) -> Result<(
         "https://cdk.linux.do/",
         "https://hub.linux.do/",
         "https://lottery.linux.do/",
-    ] {
-        let list = read_cookies_for_uri_async(wv, uri).await?;
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+
+    let window = wv.clone();
+    if let Ok(Ok(discovered)) = tokio::task::spawn_blocking(move || {
+        let cookies = window.cookies().map_err(|e| e.to_string())?;
+        let mut found = std::collections::BTreeSet::new();
+        for c in &cookies {
+            let domain = c.domain().unwrap_or_default();
+            if crate::platform_bridge::should_delete_cookie_on_account_reset(c.name(), domain) {
+                let clean = domain
+                    .trim()
+                    .trim_start_matches('.')
+                    .trim_end_matches('.')
+                    .to_ascii_lowercase();
+                let path = c.path().unwrap_or("/");
+                let normalized_path = if path.starts_with('/') { path } else { "/" };
+                if !clean.is_empty() {
+                    found.insert(format!("https://{clean}{normalized_path}"));
+                }
+            }
+        }
+        Ok::<_, String>(found)
+    })
+    .await
+    {
+        uris.extend(discovered);
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    let mut to_delete = Vec::new();
+    for uri in uris {
+        let list = read_cookies_for_uri_async(wv, &uri).await?;
         for c in list {
-            if is_ecosystem_subdomain_cookie(&c.domain)
+            if crate::platform_bridge::should_delete_cookie_on_account_reset(&c.name, &c.domain)
                 && seen.insert((c.name.clone(), c.domain.clone(), c.path.clone()))
             {
                 to_delete.push(c);
@@ -943,7 +959,7 @@ pub(crate) async fn clear_connect_cookies_native(wv: &WebviewWindow) -> Result<(
     }
     delete_forum_cookies_best_effort(wv, "clearConnectCookies", to_delete)
         .await
-        .map_err(|e| format!("清理 Connect 会话失败: {e}"))
+        .map_err(|e| format!("清理旧账号会话失败: {e}"))
 }
 
 async fn set_forum_cookie_async(wv: &WebviewWindow, ck: LinuxForumCookie) -> Result<(), String> {

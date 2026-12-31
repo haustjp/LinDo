@@ -399,17 +399,6 @@ fn is_forum_host(host: Option<&str>) -> bool {
     lower == "linux.do" || lower.ends_with(".linux.do")
 }
 
-fn is_ecosystem_subdomain(clean_domain: &str) -> bool {
-    matches!(
-        clean_domain.to_ascii_lowercase().as_str(),
-        "connect.linux.do"
-            | "credit.linux.do"
-            | "cdk.linux.do"
-            | "hub.linux.do"
-            | "lottery.linux.do"
-    )
-}
-
 fn register_windows_url_protocols_once() {
     BRIDGE_RUNTIME_STATE.protocol_registered.get_or_init(|| {
         let Ok(exe_path) = std::env::current_exe() else {
@@ -1136,13 +1125,14 @@ async fn read_forum_cookies_native(wv: &WebviewWindow, check_clearance: bool) ->
 
 pub(crate) async fn clear_connect_cookies_native(wv: &WebviewWindow) -> Result<(), String> {
     // Pass `None` (`PCWSTR::null()`) so WebView2 returns ALL profile cookies, including both
-    // `connect.linux.do` host-only cookies AND dot-prefixed `.connect.linux.do` domain cookies.
+    // `*.linux.do` ecosystem subdomains and third-party OAuth sites (e.g. `hb.unsnow.org`).
+    // Root `linux.do` cookies, `cf_clearance`, and `*.cloudflare.com` are preserved.
     with_cookie_manager_cookies(wv, None, |cm, items| {
         for (meta, raw) in items {
-            if is_ecosystem_subdomain(meta.clean_domain()) {
+            if crate::platform_bridge::should_delete_cookie_on_account_reset(&meta.name, &meta.domain) {
                 unsafe {
                     cm.DeleteCookie(&raw)
-                        .map_err(|e| format!("清理子域会话失败: {e}"))?;
+                        .map_err(|e| format!("清理旧账号会话失败: {e}"))?;
                 }
             }
         }

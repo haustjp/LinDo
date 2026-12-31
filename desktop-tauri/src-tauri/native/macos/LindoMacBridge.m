@@ -791,9 +791,25 @@ static void clearForumClearanceKeeping(WKWebsiteDataStore *data, NSString *keepV
     });
 }
 
+static BOOL shouldDeleteCookieOnAccountReset(NSHTTPCookie *cookie) {
+    NSString *name = (cookie.name ?: @"").lowercaseString;
+    NSString *clean = [(cookie.domain ?: @"") stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].lowercaseString;
+    while ([clean hasPrefix:@"."]) {
+        clean = [clean substringFromIndex:1];
+    }
+    while ([clean hasSuffix:@"."]) {
+        clean = [clean substringToIndex:clean.length - 1];
+    }
+    if (clean.length == 0) return NO;
+    if ([name isEqualToString:@"cf_clearance"]) return NO;
+    if ([clean isEqualToString:@"linux.do"]) return NO;
+    if ([clean isEqualToString:@"cloudflare.com"] || [clean hasSuffix:@".cloudflare.com"]) return NO;
+    return YES;
+}
+
 static void clearAccountSubdomains(WKWebsiteDataStore *data, dispatch_block_t done) {
     deleteBridgeCookies(data, ^BOOL(NSHTTPCookie *cookie) {
-        return isEcosystemSubdomain(cookie.domain);
+        return shouldDeleteCookieOnAccountReset(cookie);
     }, done);
 }
 

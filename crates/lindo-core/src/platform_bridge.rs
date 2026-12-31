@@ -64,6 +64,32 @@ pub fn is_forum_clearance(name: &str, domain: &str) -> bool {
     name == "cf_clearance" && domain.strip_prefix('.').unwrap_or(domain).eq_ignore_ascii_case("linux.do")
 }
 
+/// Whether a cookie should be deleted when switching accounts (`resetAccountBrowser`).
+/// Preserves root `linux.do` cookies (handled separately by account cookie replacement and
+/// carrying forum `cf_clearance`), any `cf_clearance` cookie, and Cloudflare challenge cookies.
+/// Deletes all ecosystem subdomains (`*.linux.do`) and all third-party external site cookies
+/// (e.g. OAuth apps like `hb.unsnow.org`) so the previous account never lingers after switching.
+pub fn should_delete_cookie_on_account_reset(name: &str, domain: &str) -> bool {
+    let clean = domain
+        .trim()
+        .trim_start_matches('.')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if clean.is_empty() {
+        return false;
+    }
+    if name.eq_ignore_ascii_case("cf_clearance") {
+        return false;
+    }
+    if clean == "linux.do" {
+        return false;
+    }
+    if clean == "cloudflare.com" || clean.ends_with(".cloudflare.com") {
+        return false;
+    }
+    true
+}
+
 #[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 pub fn forum_clearance_paths(cookies: &[cookie::Cookie<'_>]) -> std::collections::BTreeSet<String> {
     cookies.iter()
@@ -831,5 +857,26 @@ mod tests {
             format_browser_title_with_host("github.com", "github.com"),
             "github.com"
         );
+    }
+
+    #[test]
+    fn account_reset_clears_subdomains_and_third_party_cookies_but_preserves_forum_and_cf() {
+        // Preserved: root forum, cf_clearance everywhere, and Cloudflare challenge cookies
+        assert!(!should_delete_cookie_on_account_reset("_t", ".linux.do"));
+        assert!(!should_delete_cookie_on_account_reset("_forum_session", "linux.do"));
+        assert!(!should_delete_cookie_on_account_reset("cf_clearance", ".linux.do"));
+        assert!(!should_delete_cookie_on_account_reset("cf_clearance", "hb.unsnow.org"));
+        assert!(!should_delete_cookie_on_account_reset("__cf_bm", "challenges.cloudflare.com"));
+        assert!(!should_delete_cookie_on_account_reset("tok", ".cloudflare.com"));
+
+        // Deleted: ecosystem subdomains, other *.linux.do subdomains, and third-party OAuth sites
+        assert!(should_delete_cookie_on_account_reset("sid", "connect.linux.do"));
+        assert!(should_delete_cookie_on_account_reset("sid", ".credit.linux.do"));
+        assert!(should_delete_cookie_on_account_reset("sid", "cdk.linux.do"));
+        assert!(should_delete_cookie_on_account_reset("sid", "custom.linux.do"));
+        assert!(should_delete_cookie_on_account_reset("session", "hb.unsnow.org"));
+        assert!(should_delete_cookie_on_account_reset("session", ".hb.unsnow.org."));
+        assert!(should_delete_cookie_on_account_reset("auth", "example.com"));
+        assert!(!should_delete_cookie_on_account_reset("sid", ""));
     }
 }
