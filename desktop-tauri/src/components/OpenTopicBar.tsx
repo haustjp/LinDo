@@ -41,7 +41,7 @@ export function OpenTopicBar({
   const activeInBar = topics.some(topic => topic.id === activeId);
 
   useEffect(() => {
-    if ((blocked || topics.length <= 1) && tabMenu) {
+    if ((blocked || topics.length === 0) && tabMenu) {
       setTabMenu(null);
     }
   }, [blocked, topics.length, tabMenu]);
@@ -174,7 +174,7 @@ export function OpenTopicBar({
           const active = activeId === topic.id;
           return <div key={topic.id} ref={active ? selected : undefined} data-active={active}
             className="lindo-no-drag lindo-topic-tab lindo-glass-pill"
-            onContextMenu={topics.length > 1 && !blocked ? (e) => {
+            onContextMenu={!blocked ? (e) => {
               e.preventDefault();
               e.stopPropagation();
               setTabMenu({
@@ -257,7 +257,7 @@ export function OpenTopicBar({
           <span style={{ color: "var(--ink-secondary)" }}><LinDoIcons.Close size={15} /></span>
           关闭当前
         </button>
-        {onRemoveOthers && (
+        {onRemoveOthers && topics.length > 1 && (
           <button
             type="button"
             role="menuitem"
