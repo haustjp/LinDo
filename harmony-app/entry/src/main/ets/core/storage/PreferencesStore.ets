@@ -61,6 +61,7 @@ export class PreferencesStore {
   private static readonly KEY_NAV_ORDER: string = 'nav_order_v1';
   private static readonly KEY_DISCOVER_SECTION_ORDER: string = 'discover_section_order_v1';
   private static readonly KEY_ENABLED_REACTIONS: string = 'enabled_reactions_v1';
+  private static readonly KEY_ECH_ROUTING_MODE_V4: string = 'ech_routing_mode_v4';
   private static readonly KEY_ECH_ROUTING_MODE_V3: string = 'ech_routing_mode_v3';
   private static readonly KEY_ECH_ROUTING_MODE: string = 'ech_routing_mode_v2';
   private static readonly KEY_APP_ICON_ARTWORK: string = 'app_icon_artwork_v1';
@@ -543,25 +544,28 @@ export class PreferencesStore {
     if (clean === 'smart_auto' || clean === 'ech_priority' || clean === 'direct_only' || clean === 'smart_bypass') {
       return 'smart_auto';
     }
-    return 'ech_force_direct';
+    return 'smart_auto';
   }
 
   static loadEchRoutingMode(): string {
     const p: preferences.Preferences | null = PreferenceBackend.pref;
     if (p === null) {
-      return 'ech_force_direct';
+      return 'smart_auto';
     }
-    const v3: string = PreferenceBackend.readPart<string>('echRoutingModeV3', () => p.getSync(PreferencesStore.KEY_ECH_ROUTING_MODE_V3, '') as string, '');
-    if (v3.trim().length > 0) {
-      return PreferencesStore.normalizeStoredEchMode(v3);
+    const v4: string = PreferenceBackend.readPart<string>('echRoutingModeV4', () => p.getSync(PreferencesStore.KEY_ECH_ROUTING_MODE_V4, '') as string, '');
+    if (v4.trim().length > 0) {
+      return PreferencesStore.normalizeStoredEchMode(v4);
     }
-    // v1.1.71 一次性自动迁移至默认内置直连（ech_force_direct），后续尊重用户在 v3 键中的显式选择
-    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_ECH_ROUTING_MODE_V3, 'ech_force_direct');
-    return 'ech_force_direct';
+    // v1.2.6 一次性覆盖历史选择并统一迁移至默认「代理优先」（smart_auto），后续尊重用户在 v4 键中的显式选择
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_ECH_ROUTING_MODE_V4, 'smart_auto');
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_ECH_ROUTING_MODE_V3, 'smart_auto');
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_ECH_ROUTING_MODE, 'smart_auto');
+    return 'smart_auto';
   }
 
   static saveEchRoutingMode(mode: string): void {
     const normalized: string = PreferencesStore.normalizeStoredEchMode(mode);
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_ECH_ROUTING_MODE_V4, normalized);
     PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_ECH_ROUTING_MODE_V3, normalized);
     PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_ECH_ROUTING_MODE, normalized);
   }

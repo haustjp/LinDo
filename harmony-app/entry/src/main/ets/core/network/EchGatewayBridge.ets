@@ -36,7 +36,14 @@ export function normalizeEchRoutingMode(raw: string): EchRoutingMode {
   if (parsed === 'ech_force_direct' || parsed === 'smart_auto' || parsed === 'system_default') {
     return parsed;
   }
-  return 'ech_force_direct';
+  const clean: string = raw.trim().toLowerCase();
+  if (clean === 'ech_force_direct' || clean === 'force_direct') {
+    return 'ech_force_direct';
+  }
+  if (clean === 'system_default') {
+    return 'system_default';
+  }
+  return 'smart_auto';
 }
 
 export function parseChromiumMajorVersion(rawUaOrVersion: string): number {
@@ -52,7 +59,7 @@ export class EchStatusSnapshot {
   supported: boolean = false;
   active: boolean = false;
   tlsBridgeOnly: boolean = false;
-  mode: EchRoutingMode = 'ech_force_direct';
+  mode: EchRoutingMode = 'smart_auto';
   routeMode: string = 'stopped';
   listenPort: number = 0;
   bridgePort: number = 0;
@@ -386,14 +393,17 @@ export class EchGatewayBridge {
     if (s.mode === 'ech_force_direct' && s.vpnLockdownYielded && !s.active) {
       return '当前 VPN 禁止绕过 · 已回退代理通道（可将代理切为全局模式或对 Lindo 分应用放行）';
     }
-    if (s.mode === 'smart_auto' && (s.vpnActive || s.upstreamFakeIpDetected || s.vpnLockdownYielded) && !s.active) {
-      if (s.upstreamFakeIpDetected) {
-        return '检测到旁路由/Fake-IP · 已自动使用代理通道（关闭代理或切内部默认启用直连）';
-      }
-      return '检测到代理/VPN · 已自动使用代理通道（关闭代理或切内部默认启用直连）';
-    }
     if ((s.mode === 'smart_auto' || s.mode === 'ech_force_direct') && !s.hasIpv4Route && !s.active) {
       return '当前没有 IPv4 出站路由 · 跟随系统网络';
+    }
+    if (s.mode === 'smart_auto' && !s.active) {
+      if (s.vpnActive || s.upstreamFakeIpDetected || s.vpnLockdownYielded) {
+        if (s.upstreamFakeIpDetected) {
+          return '检测到旁路由/Fake-IP · 已优先走代理通道';
+        }
+        return '检测到代理/VPN · 已优先走代理通道';
+      }
+      return '代理优先 · 使用系统代理或默认网络（不自动启用内置直连）';
     }
     if (!s.active) {
       return '正在初始化 ECH 通道…';

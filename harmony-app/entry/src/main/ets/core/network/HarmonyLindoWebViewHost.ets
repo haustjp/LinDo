@@ -36,6 +36,14 @@ interface CookieEntryPayload {
   hostOnly: boolean;
 }
 
+interface PreStartMainFrameHttpError {
+  url: string;
+  status: number;
+  isCfChallenge: boolean;
+  origin404: boolean;
+  atMs: number;
+}
+
 export interface CoreVerifiedEventMeta {
   refreshBlocked: boolean;
   silent: boolean;
@@ -93,6 +101,9 @@ export class HarmonyLindoWebViewHost {
   private mainFrameChallengeSinceMs: number = 0;
   private mainFrameChallengeCount: number = 0;
   private docChallengeCounted: boolean = false;
+  private awaitingInitialPageBegin: boolean = false;
+  private currentPageHasHttpError: boolean = false;
+  private pendingPreStartHttpError: PreStartMainFrameHttpError | null = null;
   private observedMainFrameChallenge: boolean = false;
   private originCommitted: boolean = false;
   private maskVisible: boolean = false;
@@ -610,8 +621,17 @@ export class HarmonyLindoWebViewHost {
     }
   }
 
-  notePageBegin(url: string): void {
+  private static readonly PRE_START_HTTP_ERROR_TTL_MS: number = 1500;
+
+  private static sameNavigationUrl(a: string, b: string): boolean {
+    const normA: string = a.trim().split('#')[0].replace(/\/+$/, '');
+    const normB: string = b.trim().split('#')[0].replace(/\/+$/, '');
+    return normA.length > 0 && normA === normB;
+  }
+
+  notePageBegin(url: string, nowMs: number = Date.now()): boolean {
     const clean: string = url.trim();
+    this.awaitingInitialPageBegin = false;
     if (clean.length > 0) {
       this.currentUrl = clean;
       if (this.modalVisible) {
@@ -620,15 +640,35 @@ export class HarmonyLindoWebViewHost {
       this.setStorageStr(APP_STORAGE_BRIDGE_MODAL_URL, clean);
     }
     this.loading = true;
-    this.origin404 = false;
-    this.mainFrameStatus = 0;
-    this.mainFrameChallenge = false;
-    this.docChallengeCounted = false;
     this.lastError = '';
+    const pending: PreStartMainFrameHttpError | null = this.pendingPreStartHttpError;
+    this.pendingPreStartHttpError = null;
+    const ageMs: number = pending !== null ? nowMs - pending.atMs : -1;
+    const preservedPreStartError: boolean = pending !== null &&
+      ageMs >= 0 &&
+      ageMs <= HarmonyLindoWebViewHost.PRE_START_HTTP_ERROR_TTL_MS &&
+      HarmonyLindoWebViewHost.sameNavigationUrl(clean, pending.url);
+    if (preservedPreStartError && pending !== null) {
+      this.currentPageHasHttpError = true;
+      this.mainFrameStatus = pending.status;
+      this.mainFrameChallenge = pending.isCfChallenge;
+      this.mainFrameChallengeSinceMs = pending.isCfChallenge ? nowMs : 0;
+      this.origin404 = pending.origin404;
+      this.docChallengeCounted = pending.isCfChallenge;
+      this.originCommitted = false;
+    } else {
+      this.currentPageHasHttpError = false;
+      this.origin404 = false;
+      this.mainFrameStatus = 0;
+      this.mainFrameChallenge = false;
+      this.mainFrameChallengeSinceMs = 0;
+      this.docChallengeCounted = false;
+    }
     this.setStorageBool(APP_STORAGE_BRIDGE_MODAL_LOADING, true);
     // Fail any in-flight `evaluate` commands from the previous V8 document immediately so
     // BridgeEngine never stalls 27 seconds waiting on a destroyed context.
     this.failAllPendingEvals('ArkWeb navigated');
+    return preservedPreStartError;
   }
 
   notePageEnd(url: string, isValidOrigin: boolean): void {
@@ -777,6 +817,9 @@ export class HarmonyLindoWebViewHost {
     this.observedMainFrameChallenge = false;
     this.mainFrameChallengeCount = 0;
     this.docChallengeCounted = false;
+    this.awaitingInitialPageBegin = false;
+    this.currentPageHasHttpError = false;
+    this.pendingPreStartHttpError = null;
     this.setStorageBool(APP_STORAGE_BRIDGE_MODAL_VISIBLE, false);
     this.setStorageBool(APP_STORAGE_BRIDGE_MODAL_LOGIN, false);
     this.setStorageBool(APP_STORAGE_BRIDGE_MASK_VISIBLE, false);
@@ -804,6 +847,9 @@ export class HarmonyLindoWebViewHost {
     this.observedMainFrameChallenge = false;
     this.mainFrameChallengeCount = 0;
     this.docChallengeCounted = false;
+    this.awaitingInitialPageBegin = false;
+    this.currentPageHasHttpError = false;
+    this.pendingPreStartHttpError = null;
     this.origin404 = false;
     this.coreExclusiveNavActive = false;
     this.notifyExclusiveStateChanged();
@@ -816,8 +862,20 @@ export class HarmonyLindoWebViewHost {
     this.setStorageStr(APP_STORAGE_BRIDGE_RESCUE_LABEL, '');
   }
 
-  noteMainFrameNavigation(url: string, httpStatus: number, isCfChallenge: boolean): void {
+  noteMainFrameNavigation(
+    url: string,
+    httpStatus: number,
+    isCfChallenge: boolean,
+    nowMs: number = Date.now()
+  ): void {
     const cleanUrl: string = url.trim();
+    const isPreStart: boolean = httpStatus >= 400 && (
+      this.awaitingInitialPageBegin ||
+      !this.loading ||
+      this.currentPageHasHttpError ||
+      (cleanUrl.length > 0 && this.currentUrl.length > 0 &&
+        !HarmonyLindoWebViewHost.sameNavigationUrl(cleanUrl, this.currentUrl))
+    );
     if (cleanUrl.length > 0) {
       this.currentUrl = cleanUrl;
       if (this.modalVisible && HarmonyLindoWebViewHost.isLiveReloadableLinuxDoUrl(cleanUrl)) {
@@ -829,10 +887,10 @@ export class HarmonyLindoWebViewHost {
     }
     this.mainFrameStatus = httpStatus;
     this.mainFrameChallenge = isCfChallenge;
-    this.mainFrameChallengeSinceMs = isCfChallenge ? Date.now() : 0;
+    this.mainFrameChallengeSinceMs = isCfChallenge ? nowMs : 0;
     if (isCfChallenge) {
       this.observedMainFrameChallenge = true;
-      if (!this.docChallengeCounted) {
+      if (isPreStart || !this.docChallengeCounted) {
         this.docChallengeCounted = true;
         this.mainFrameChallengeCount += 1;
       }
@@ -851,6 +909,28 @@ export class HarmonyLindoWebViewHost {
         this.originCommitted = true;
       }
     }
+    if (httpStatus >= 400) {
+      if (isPreStart) {
+        this.pendingPreStartHttpError = {
+          url: cleanUrl,
+          status: httpStatus,
+          isCfChallenge,
+          origin404: this.origin404,
+          atMs: nowMs
+        };
+        this.currentPageHasHttpError = false;
+      } else {
+        this.pendingPreStartHttpError = null;
+        this.currentPageHasHttpError = true;
+      }
+    } else {
+      this.pendingPreStartHttpError = null;
+      this.currentPageHasHttpError = false;
+    }
+  }
+
+  isMainFrameChallengeActive(): boolean {
+    return this.mainFrameChallenge;
   }
 
   private handleCorePushEvent(eventName: string, payloadJson: string): void {
@@ -1262,6 +1342,9 @@ export class HarmonyLindoWebViewHost {
       this.mainFrameChallengeSinceMs = 0;
       this.mainFrameChallengeCount = 0;
       this.docChallengeCounted = false;
+      this.awaitingInitialPageBegin = true;
+      this.currentPageHasHttpError = false;
+      this.pendingPreStartHttpError = null;
       this.observedMainFrameChallenge = false;
       this.originCommitted = false;
       this.lastError = '';
@@ -1467,6 +1550,9 @@ export class HarmonyLindoWebViewHost {
       this.observedMainFrameChallenge = false;
       this.mainFrameChallengeCount = 0;
       this.docChallengeCounted = false;
+      this.awaitingInitialPageBegin = false;
+      this.currentPageHasHttpError = false;
+      this.pendingPreStartHttpError = null;
       this.interactiveRequired = false;
       this.notifyExclusiveStateChanged();
       if (this.originCommitted &&

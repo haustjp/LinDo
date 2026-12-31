@@ -211,7 +211,8 @@ describe("HTTP 429 Cloudflare challenge escape hatch and serialized inline reply
         return new Promise((_resolve, reject) => { rejectProbe = reject; });
       }
     });
-    const host = mount(React.createElement(NetworkRoutingSetting, { mode:"smart_auto", onSelect:vi.fn(), initiallyOpen:true }));
+    const onSelectMock = vi.fn();
+    const host = mount(React.createElement(NetworkRoutingSetting, { mode:"smart_auto", onSelect:onSelectMock, initiallyOpen:true }));
     await flushMicrotasks();
     expect(host.textContent).not.toContain("网络设置");
     expect(invokeMock.mock.calls.filter(([s, a]) => s === "discourse_call" && a?.op === "fetch_community_about")).toHaveLength(0);
@@ -219,13 +220,25 @@ describe("HTTP 429 Cloudflare challenge escape hatch and serialized inline reply
     expect(host.textContent).not.toContain("24 小时");
     const radios = Array.from(host.querySelectorAll<HTMLButtonElement>("[role=radio]"));
     expect(radios).toHaveLength(3);
-    expect(radios.map((el) => el.textContent?.trim())).toEqual(["内部默认", "代理优先", "跟随系统网络"]);
-    expect(host.textContent).toContain("内部默认");
+    expect(radios.map((el) => el.textContent?.trim())).toEqual(["代理优先", "内置直连", "跟随系统网络"]);
+    expect(host.textContent).toContain("内置直连");
+    // Clicking 内置直连 opens the compliance/timings confirmation dialog instead of switching silently
+    act(() => radios[1].click());
+    expect(onSelectMock).not.toHaveBeenCalled();
+    const confirmDialog = document.body.querySelector('[data-testid="force-direct-confirm-dialog"]');
+    expect(confirmDialog?.textContent).toContain("完全合规、不踩红线");
+    expect(confirmDialog?.textContent).toContain("阅读计数、阅读时长");
+    act(() => document.body.querySelector<HTMLButtonElement>('[data-testid="force-direct-confirm-cancel"]')!.click());
+    expect(onSelectMock).not.toHaveBeenCalled();
+    expect(document.body.querySelector('[data-testid="force-direct-confirm-dialog"]')).toBeNull();
+    act(() => radios[1].click());
+    act(() => document.body.querySelector<HTMLButtonElement>('[data-testid="force-direct-confirm-accept"]')!.click());
+    expect(onSelectMock).toHaveBeenCalledWith("ech_force_direct");
     const defaultHost = mount(React.createElement(NetworkRoutingSetting, { mode: undefined, onSelect: vi.fn(), initiallyOpen: true }));
     await flushMicrotasks();
     const defaultRadios = Array.from(defaultHost.querySelectorAll<HTMLButtonElement>("[role=radio]"));
     expect(defaultRadios[0].getAttribute("aria-checked")).toBe("true");
-    expect(defaultRadios[0].textContent?.trim()).toBe("内部默认");
+    expect(defaultRadios[0].textContent?.trim()).toBe("代理优先");
     const faqToggle = host.querySelector<HTMLButtonElement>('[data-testid="verification-faq-toggle"]')!;
     expect(faqToggle).toBeTruthy();
     expect(host.querySelector('[data-testid="verification-faq-content"]')).toBeNull();

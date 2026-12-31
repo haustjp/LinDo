@@ -338,8 +338,8 @@ class CoreDomainBddContractTest {
         assertFalse(isFakeOrTunIpv4String("1.1.1.1"))
 
         val persistedModes = mutableListOf<String>()
-        assertEquals(EchRoutingMode.FORCE_DIRECT, resolveOrMigrateAndroidRoutingMode(null) { persistedModes += it })
-        assertEquals(listOf("ech_force_direct"), persistedModes)
+        assertEquals(EchRoutingMode.SMART_AUTO, resolveOrMigrateAndroidRoutingMode(null) { persistedModes += it })
+        assertEquals(listOf("smart_auto"), persistedModes)
         assertEquals(
             EchRouteDecision(shouldRun = true, bypassVpn = true, yielded = false),
             decideEchGatewayRoute(EchRoutingMode.FORCE_DIRECT, vpnNow = true, hasSysProxy = false, canBindPhys = true)

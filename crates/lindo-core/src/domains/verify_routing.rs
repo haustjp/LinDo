@@ -238,12 +238,12 @@ pub struct InPlaceNetworkSwitchDecision {
 }
 
 fn normalize_routing_mode_key(raw: &str) -> &'static str {
-    if raw.eq_ignore_ascii_case("smart_auto") {
-        "smart_auto"
+    if raw.eq_ignore_ascii_case("ech_force_direct") || raw.eq_ignore_ascii_case("force_direct") {
+        "ech_force_direct"
     } else if raw.eq_ignore_ascii_case("system_default") {
         "system_default"
     } else {
-        "ech_force_direct"
+        "smart_auto"
     }
 }
 
@@ -370,8 +370,8 @@ pub fn decide_in_place_network_switch_with_loop_state(
     let current_mode = normalize_routing_mode_key(ech_mode).to_string();
     let available_modes: Vec<String> = if ech_supported {
         vec![
-            "ech_force_direct".to_string(),
             "smart_auto".to_string(),
+            "ech_force_direct".to_string(),
             "system_default".to_string(),
         ]
     } else {
@@ -982,6 +982,63 @@ pub fn should_route_verification_directly_to_challenge(
     effective_force_refresh
         || has_unresolved_write_challenge
         || last_pass_age_secs.is_some_and(|age| age <= 45)
+}
+
+/// Pure single-track rule deciding whether `SiteWindow::Verification` must purge existing
+/// `cf_clearance` cookies BEFORE navigating to `https://linux.do/challenge`:
+/// - Always purge on explicit manual / ReadingSync force-refresh (`effective_force_refresh`),
+///   unresolved write challenges (`has_unresolved_write_challenge`), or unconfirmed sticky-IP
+///   rotation (`sticky_unconfirmed`), because the incumbent cookie is known ineffective for the
+///   blocked path even if ordinary GET reads still mark it healthy.
+/// - Otherwise protect a healthy or freshly-minted (`<= 25s`) incumbent clearance and defer
+///   Stage-2 purge strictly to when `/challenge` reaches origin 404 unrotated.
+pub fn should_pre_purge_clearance_before_challenge(
+    effective_force_refresh: bool,
+    has_unresolved_write_challenge: bool,
+    has_healthy_incumbent: bool,
+    recent_pass: bool,
+    sticky_unconfirmed: bool,
+) -> bool {
+    effective_force_refresh
+        || has_unresolved_write_challenge
+        || sticky_unconfirmed
+        || (!has_healthy_incumbent && !recent_pass)
+}
+
+/// Grace window (ms) to let Turnstile finish its own post-clearance navigation/reload on the
+/// first challenge pass before `live_clearance_breakout` interrupts the page.
+pub const LIVE_CLEARANCE_FIRST_PASS_GRACE_MS: u64 = 4_500;
+
+/// Pure single-track gate deciding whether `SiteWindow::Verification` may run the
+/// `evaluate_live_challenge_clearance` breakout while still on a challenge document.
+///
+/// Key invariant:
+/// - Never interrupt a loading/pending document (`loading || document_pending`).
+/// - On the FIRST challenge pass (`challenge_responses < 2`), do NOT abort Turnstile the moment
+///   a fresh `cf_clearance` appears in an in-process cookie store (e.g. Android `CookieManager`);
+///   give Turnstile `LIVE_CLEARANCE_FIRST_PASS_GRACE_MS` to complete its own submission/reload
+///   to Discourse origin (HTTP 200 or `/challenge` origin 404).
+/// - Once Cloudflare genuinely loops (`challenge_responses >= 2`) or the settled challenge
+///   stalls for `>= LIVE_CLEARANCE_FIRST_PASS_GRACE_MS` after minting a fresh `cf_clearance`,
+///   allow immediate live breakout.
+pub fn should_allow_live_clearance_breakout(
+    on_challenge_route: bool,
+    loading: bool,
+    document_pending: bool,
+    main_frame_challenge: bool,
+    challenge_active: bool,
+    challenge_responses: u64,
+    fresh_cf_observed_ms: Option<u64>,
+) -> bool {
+    if loading || document_pending {
+        return false;
+    }
+    if challenge_responses >= 2 {
+        return true;
+    }
+    let on_settled_challenge = on_challenge_route || main_frame_challenge || challenge_active;
+    on_settled_challenge
+        && fresh_cf_observed_ms.is_some_and(|ms| ms >= LIVE_CLEARANCE_FIRST_PASS_GRACE_MS)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

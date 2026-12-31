@@ -742,12 +742,36 @@ object ScreenTrackEngine {
      */
     fun pauseAndDropForSiteVerification(nowMs: Long = System.currentTimeMillis()) {
         synchronized(lock) {
+            queueEpochCounter.incrementAndGet()
             currentTimingsMs.clear()
             currentTopicTimeMs = 0
             accumulatedSinceFlushMs = 0L
             consolidatedQueue.clear()
             retryCounts.clear()
             blockSendingUntilEpochMs = maxOf(blockSendingUntilEpochMs, nowMs + 90_000L)
+            runUiSafeStateWrite {
+                pendingBatchesCount = 0
+            }
+        }
+    }
+
+    /**
+     * 网络/代理出口切换时丢弃切网前积压在内存中的陈旧待发批次并推进 queueEpoch，
+     * 不施加发送退避锁，确保新出口下新打开的帖子可立即正常同步。
+     */
+    fun dropPendingBatchesForRouteChange() {
+        synchronized(lock) {
+            queueEpochCounter.incrementAndGet()
+            currentTimingsMs.clear()
+            currentTopicTimeMs = 0
+            accumulatedSinceFlushMs = 0L
+            consolidatedQueue.clear()
+            retryCounts.clear()
+            blockSendingUntilEpochMs = 0L
+            consecutiveFailures = 0
+            lastDropCooldownAtMs = 0L
+            consecutiveVerificationBlocks = 0
+            lastPacedDispatchMs = null
             runUiSafeStateWrite {
                 pendingBatchesCount = 0
             }

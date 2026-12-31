@@ -16,39 +16,40 @@ import kotlinx.serialization.json.put
 import java.net.InetAddress
 
 const val ECH_ROUTING_MODE_PREF_KEY_V3 = "ech_routing_mode_v3"
+const val ECH_ROUTING_MODE_PREF_KEY_V4 = "ech_routing_mode_v4"
 
-private fun parseEchPrefValueFallback(raw: String?): EchRoutingMode = when (raw?.trim()) {
+private fun parseEchPrefValueFallback(raw: String?): EchRoutingMode = when (raw?.trim()?.lowercase()) {
     "system_default" -> EchRoutingMode.SYSTEM_DEFAULT
-    "smart_auto" -> EchRoutingMode.SMART_AUTO
     "ech_force_direct", "force_direct" -> EchRoutingMode.FORCE_DIRECT
-    else -> EchRoutingMode.FORCE_DIRECT
+    "smart_auto", "ech_priority", "direct_only", "smart_bypass" -> EchRoutingMode.SMART_AUTO
+    else -> EchRoutingMode.SMART_AUTO
 }
 
 fun resolveOrMigrateAndroidRoutingMode(
-    storedV3Pref: String?,
-    persistV3Pref: (String) -> Unit
+    storedV4Pref: String?,
+    persistV4Pref: (String) -> Unit
 ): EchRoutingMode {
     val res = NativeLindoCoreBridge.callSyncObjectOrNull(
-        "ug_ech_migrate_v71",
-        buildJsonObject { put("storedV3Pref", storedV3Pref?.let(::JsonPrimitive) ?: JsonNull) }
+        "ug_ech_migrate_v126",
+        buildJsonObject { put("storedV4Pref", storedV4Pref?.let(::JsonPrimitive) ?: JsonNull) }
     )
     val prefValue = res?.get("prefValue")?.jsonPrimitive?.contentOrNull
         ?: res?.get("mode")?.jsonPrimitive?.contentOrNull
     if (res == null || prefValue == null) {
-        val clean = storedV3Pref?.trim().orEmpty()
+        val clean = storedV4Pref?.trim().orEmpty()
         if (clean.isEmpty()) {
-            persistV3Pref(EchRoutingMode.FORCE_DIRECT.prefValue)
-            return EchRoutingMode.FORCE_DIRECT
+            persistV4Pref(EchRoutingMode.SMART_AUTO.prefValue)
+            return EchRoutingMode.SMART_AUTO
         }
         return parseEchPrefValueFallback(clean)
     }
     val mode = when (prefValue) {
         "system_default" -> EchRoutingMode.SYSTEM_DEFAULT
-        "smart_auto" -> EchRoutingMode.SMART_AUTO
-        else -> EchRoutingMode.FORCE_DIRECT
+        "ech_force_direct" -> EchRoutingMode.FORCE_DIRECT
+        else -> EchRoutingMode.SMART_AUTO
     }
     if (res["persist"]?.jsonPrimitive?.booleanOrNull == true) {
-        persistV3Pref(prefValue)
+        persistV4Pref(prefValue)
     }
     return mode
 }
@@ -61,12 +62,12 @@ enum class EchRoutingMode(
     SMART_AUTO(
         prefValue = "smart_auto",
         labelZh = "代理优先",
-        descZh = "开启代理或 VPN 时优先使用代理通道，无代理时自动启用内置 ECH 直连；切换实时生效，无需重启"
+        descZh = "默认推荐：优先使用系统代理或 VPN 原生浏览器通道（未开代理时不自动回退内置 ECH 直连）；如需直连请手动切换「内置直连」"
     ),
     FORCE_DIRECT(
         prefValue = "ech_force_direct",
-        labelZh = "内部默认",
-        descZh = "默认启用内置 DoH + ECH 物理直连（开启代理或 VPN 时仍自动绕过异常代理分流）；切换实时生效，无需重启"
+        labelZh = "内置直连",
+        descZh = "不推荐：强制启用内置 DoH + ECH 直连。为坚持完全合规、不踩红线，部分数据（如阅读计数、时长）上报可能无法通过验证；如必须使用，请配合直连和代理自行切换使用"
     ),
     SYSTEM_DEFAULT(
         prefValue = "system_default",
@@ -83,8 +84,8 @@ enum class EchRoutingMode(
             ) ?: return parseEchPrefValueFallback(raw)
             return when (parsed) {
                 "system_default" -> SYSTEM_DEFAULT
-                "smart_auto" -> SMART_AUTO
-                else -> FORCE_DIRECT
+                "ech_force_direct" -> FORCE_DIRECT
+                else -> SMART_AUTO
             }
         }
     }
@@ -222,7 +223,7 @@ internal class FakeIpProbeHistory(provisional: Boolean = false) : AutoCloseable 
 data class EchRuntimeSnapshot(
     val supported: Boolean = false,
     val active: Boolean = false,
-    val mode: EchRoutingMode = EchRoutingMode.FORCE_DIRECT,
+    val mode: EchRoutingMode = EchRoutingMode.SMART_AUTO,
     val listenPort: Int = 0,
     val okhttpBridgePort: Int = 0,
     val tlsBridgeOnly: Boolean = false,
@@ -462,7 +463,7 @@ fun decideRescueBannerFromCore(
 data class InPlaceNetworkSwitchDecision(
     val show: Boolean = false,
     val reason: String = "none",
-    val currentMode: EchRoutingMode = EchRoutingMode.FORCE_DIRECT,
+    val currentMode: EchRoutingMode = EchRoutingMode.SMART_AUTO,
     val recommendedMode: EchRoutingMode? = null,
     val title: String = "",
     val subtitle: String = "",
@@ -524,12 +525,12 @@ fun decideInPlaceNetworkSwitchFromCore(
         title = (res["title"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty(),
         subtitle = (res["subtitle"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty(),
         primaryActionLabel = (res["primaryActionLabel"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty(),
-        availableModes = avail.ifEmpty { listOf(EchRoutingMode.FORCE_DIRECT, EchRoutingMode.SMART_AUTO, EchRoutingMode.SYSTEM_DEFAULT) }
+        availableModes = avail.ifEmpty { listOf(EchRoutingMode.SMART_AUTO, EchRoutingMode.FORCE_DIRECT, EchRoutingMode.SYSTEM_DEFAULT) }
     )
 }
 
 object EchRoutingPolicy {
-    var mode by mutableStateOf(EchRoutingMode.FORCE_DIRECT)
+    var mode by mutableStateOf(EchRoutingMode.SMART_AUTO)
         private set
 
     var snapshot by mutableStateOf(EchRuntimeSnapshot())
@@ -567,7 +568,7 @@ object EchRoutingPolicy {
         leafVerifier = null
         resetActiveEchDirectKeepaliveInCore("android")
         runUiSafeStateWrite {
-            mode = EchRoutingMode.FORCE_DIRECT
+            mode = EchRoutingMode.SMART_AUTO
             snapshot = EchRuntimeSnapshot()
         }
     }
@@ -622,16 +623,17 @@ object EchRoutingPolicy {
         if (snap.mode == EchRoutingMode.FORCE_DIRECT && snap.vpnLockdownYielded && !snap.active) {
             return "当前 VPN 禁止绕过 · 已回退代理通道（可将代理切为全局模式或对 Lindo 分应用放行）"
         }
-        if (snap.mode == EchRoutingMode.SMART_AUTO &&
-            (snap.vpnActive || snap.upstreamFakeIpDetected || snap.vpnLockdownYielded) &&
-            !snap.active
-        ) {
-            return "检测到代理/VPN · 已自动使用代理通道（关闭代理后自动启用直连）"
-        }
         if ((snap.mode == EchRoutingMode.SMART_AUTO || snap.mode == EchRoutingMode.FORCE_DIRECT) &&
             !snap.hasIpv4Route && !snap.active
         ) {
             return "当前没有 IPv4 出站路由 · 跟随系统网络"
+        }
+        if (snap.mode == EchRoutingMode.SMART_AUTO && !snap.active) {
+            return if (snap.vpnActive || snap.upstreamFakeIpDetected || snap.vpnLockdownYielded) {
+                "检测到代理/VPN · 已优先走代理通道"
+            } else {
+                "代理优先 · 使用系统代理或默认网络（不自动启用内置直连）"
+            }
         }
         if (!snap.active) {
             return "正在初始化 ECH 通道…"

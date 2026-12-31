@@ -845,6 +845,8 @@ export interface EnhancedReadTracker {
   tick(nowMs?: number): void;
   /** 立即触发一次上报（同一时刻只允许一个请求在途）。 */
   flush(nowMs?: number): Promise<void>;
+  /** 验证通过或切换网络线路后立即解除本地冷却锁。 */
+  clearSendBlock(): void;
   /** 返回各楼层当前累计停留毫秒快照（测试/诊断用）。 */
   getDwellSnapshot(): Record<number, number>;
   /** 返回已成功上报过的楼层号列表（测试/诊断用）。 */
@@ -1084,6 +1086,10 @@ export function createEnhancedReadTracker(
     },
     tick,
     flush: (nowMs = now()) => flush(nowMs, false),
+    clearSendBlock() {
+      blockedUntilMs = 0;
+      consecutiveRetries = 0;
+    },
     // 导出当前累计停留时长快照（毫秒，四舍五入）。
     getDwellSnapshot() {
       const out: Record<number, number> = {};

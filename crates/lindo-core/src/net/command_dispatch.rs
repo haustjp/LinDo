@@ -317,8 +317,11 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 .or_else(|| arg_str(args, "mode"))
                 .unwrap_or("")
         )),
+        "ug_ech_migrate_v126" => crate::net::ech_routing::migrate_ech_routing_mode_v126(
+            arg_str(args, "storedV4Pref").or_else(|| arg_str(args, "storedPref")),
+        ),
         "ug_ech_migrate_v71" => migrate_ech_routing_mode_v71(
-            arg_str(args, "storedV3Pref").or_else(|| arg_str(args, "storedPref")),
+            arg_str(args, "storedV4Pref").or_else(|| arg_str(args, "storedPref")),
         ),
         "ug_parse_chromium_major_version" => json!(parse_chromium_major_version(
             arg_str(args, "versionName")
@@ -327,7 +330,7 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                 .unwrap_or("")
         )),
         "ug_decide_ech_gateway_route" => decide_ech_gateway_route_full(
-            arg_str(args, "mode").unwrap_or("ech_force_direct"),
+            arg_str(args, "mode").unwrap_or("smart_auto"),
             arg_bool(args, "vpnNow", false),
             arg_bool(args, "hasSysProxy", false),
             arg_bool(args, "sysProxySupportedForBridge", true),

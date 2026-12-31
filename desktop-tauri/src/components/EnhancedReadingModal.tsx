@@ -12,7 +12,7 @@ import { DEFAULT_ENABLED_REACTIONS } from "../lib/mappers/discourseMappers";
 import { SiteError, extractTauriErrorMessage } from "../lib/session/desktopSessionContext";
 import { canShowPostBoostAction, classifyBoostSubmitFailure, deletePostBoost, deletePostFloor, isPostOwnedByCurrentUser, isPostReactionBlocked, publishReply, removeTopicBookmarks, sendPostBoost, toggleCorePostLike, togglePostBookmark, togglePostReaction } from "../lib/posts/api";
 import { fetchAllNestedTopicChildren, fetchNestedTopicTree, fetchPostByNumber, fetchPostsByIds, fetchSiteCustomEmojis, fetchSiteEnabledReactions, fetchTopicDetail } from "../lib/topics/api";
-import { sendTopicTimingsBatch } from "../lib/timings/api";
+import { registerTimingsCooldownResetListener, sendTopicTimingsBatch } from "../lib/timings/api";
 import { uploadMediaToSite } from "../lib/bootstrap";
 import {
   buildUploadPlaceholder,
@@ -2397,6 +2397,9 @@ export function EnhancedReadingModal({
     });
     trackerRef.current = tracker;
     tracker.start();
+    const unregisterCooldownReset = registerTimingsCooldownResetListener(() => {
+      tracker.clearSendBlock();
+    });
     const observed = observedFloorElsRef.current;
     observed.clear();
     const observer =
@@ -2425,6 +2428,7 @@ export function EnhancedReadingModal({
     };
     scrollRoot.addEventListener("scroll", onScrollActivity, { passive: true });
     return () => {
+      unregisterCooldownReset();
       scrollRoot.removeEventListener("scroll", onScrollActivity);
       observer?.disconnect();
       floorObserverRef.current = null;

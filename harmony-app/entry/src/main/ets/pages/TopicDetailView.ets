@@ -204,7 +204,7 @@ export struct TopicDetailView {
   @Prop quickImmersiveReader: boolean = true;
   @Prop defaultImmersiveReader: boolean = false;
   @Prop verticalFloorScrubber: boolean = true;
-  @Prop echRoutingMode: string = 'ech_force_direct';
+  @Prop echRoutingMode: string = 'smart_auto';
   @Prop @Watch('onAuthOwnerChanged') isLoggedIn: boolean = false;
   @Prop @Watch('syncPostDataSource') isStaffUser: boolean = false;
   @Prop @Watch('syncPostDataSource') currentUserId: number = 0;

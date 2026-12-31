@@ -554,6 +554,7 @@ internal fun NetworkRoutingSetting(
     val scope = rememberCoroutineScope()
     var working by remember { mutableStateOf(false) }
     var state by remember(selected) { mutableStateOf(RouteAction.IDLE) }
+    var showForceDirectConfirm by remember { mutableStateOf(false) }
     val clear = EchRoutingPolicy.clearNetworkMemory
     LaunchedEffect(state) {
         if (state !in listOf(RouteAction.IDLE, RouteAction.TESTING, RouteAction.CLEARING)) {
@@ -591,10 +592,31 @@ internal fun NetworkRoutingSetting(
     val controls: @Composable () -> Unit = {
         Column(Modifier.widthIn(max = 360.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             SettingsChoices(
-                options = listOf(EchRoutingMode.FORCE_DIRECT, EchRoutingMode.SMART_AUTO, EchRoutingMode.SYSTEM_DEFAULT),
+                options = listOf(EchRoutingMode.SMART_AUTO, EchRoutingMode.FORCE_DIRECT, EchRoutingMode.SYSTEM_DEFAULT),
                 selected = selected, label = { it.labelZh }, fillRow = true,
-                onSelect = { if (it != selected) EchRoutingPolicy.selectMode(it) }
+                onSelect = { next ->
+                    if (next != selected) {
+                        if (next == EchRoutingMode.FORCE_DIRECT) {
+                            showForceDirectConfirm = true
+                        } else {
+                            EchRoutingPolicy.selectMode(next)
+                        }
+                    }
+                }
             )
+            if (selected == EchRoutingMode.FORCE_DIRECT) {
+                ForceDirectInlineNotice()
+            }
+            if (showForceDirectConfirm) {
+                ForceDirectConfirmDialog(
+                    currentMode = selected,
+                    onDismiss = { showForceDirectConfirm = false },
+                    onConfirm = {
+                        showForceDirectConfirm = false
+                        EchRoutingPolicy.selectMode(EchRoutingMode.FORCE_DIRECT)
+                    }
+                )
+            }
             RouteActionRow(
                 state, !working && EchRoutingPolicy.snapshot.mode == selected, clear != null && !working,
                 showClear = clear != null,

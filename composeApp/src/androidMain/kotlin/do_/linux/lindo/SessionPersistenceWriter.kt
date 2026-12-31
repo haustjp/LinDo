@@ -25,7 +25,6 @@ import do_.linux.lindo.core.network.NetworkRecoveryPolicy
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.network.accountCookieSnapshotOrNull
-import do_.linux.lindo.core.network.sanitizeAndroidWebViewUserAgent
 import do_.linux.lindo.ui.AppAppearance
 import do_.linux.lindo.core.connect.ScreenTrackEngine
 import do_.linux.lindo.core.diagnostics.DiagnosticCategory
@@ -123,10 +122,10 @@ internal fun MainActivity.restoredProfile(username: String): AuthenticatedUserPr
 
 internal fun MainActivity.restoreSessionFromDisk() {
     val userAgent = restorePart("WebView user agent") {
-        val sanitizedUa = sanitizeAndroidWebViewUserAgent(WebSettings.getDefaultUserAgent(this))
-        UserApiKeyAuthManager.customUserAgent = sanitizedUa
-        UserApiKeyAuthManager.androidWebViewClientHintsBrand = "Android WebView"
-        sanitizedUa
+        val nativeUa = WebSettings.getDefaultUserAgent(this).trim()
+        UserApiKeyAuthManager.customUserAgent = nativeUa
+        UserApiKeyAuthManager.androidWebViewClientHintsBrand = null
+        nativeUa
     }
     restorePart("client IDs") {
         val savedClientId = prefs.getString("client_id", null)

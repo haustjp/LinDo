@@ -122,7 +122,7 @@ export struct MessagesTabView {
   @Prop pmInitialized: boolean = false;
   @Prop pmHasMore: boolean = false;
   @Prop pmError: string = '';
-  @Prop echRoutingMode: string = 'ech_force_direct';
+  @Prop echRoutingMode: string = 'smart_auto';
 
   onRequireLogin: () => void = () => {};
   onSwitchNetworkModeAndRetry: (nextMode: string) => void = () => {};
