@@ -1164,15 +1164,14 @@ fn bdd_write_challenge_and_post_pass_rechallenge_route_directly_to_challenge_and
         LiveClearanceProbeFailureDisposition,
     };
 
-    // 1) All `SiteWindow::Verification` entries (including first-time GET JSON API challenges)
-    //    MUST route directly to `https://linux.do/challenge` in 1 hop so users never solve Turnstile
-    //    twice (`/` -> wipe fresh `cf_clearance` -> `/challenge` -> CF HTTP 429 challenge loop).
-    assert!(should_route_verification_directly_to_challenge(
+    // 1) Ordinary first-time read verification keeps normal forum entry (`/`) and escalates
+    //    to `/challenge` only when needed (matches proven v1.2.6-beta.3 clean pass baseline).
+    assert!(!should_route_verification_directly_to_challenge(
         false,
         false,
         None
     ));
-    assert!(should_route_verification_directly_to_challenge(
+    assert!(!should_route_verification_directly_to_challenge(
         false,
         false,
         Some(90),
@@ -1534,4 +1533,112 @@ fn bdd_login_and_otp_challenge_pivot_mints_tier2_without_ping_pong() {
     )
     .unwrap();
     assert_eq!(ffi, json!("pivot_to_tier2_challenge"));
+}
+
+#[test]
+fn bdd_reveal_verify_window_before_navigate_for_challenge_and_login() {
+    use lindo_core::domains::verify_routing::{
+        should_reveal_verify_window_before_navigate, AutoVerifyWindowMode,
+    };
+
+    // Given manual/interactive direct `/challenge` or force-refresh verification,
+    // When opening the site window,
+    // Then the visible container MUST reveal BEFORE `navigate` so mobile WebViews never
+    // initialize Turnstile inside a hidden 1x1 / alpha=0.01f host and reparent mid-challenge.
+    assert!(should_reveal_verify_window_before_navigate(
+        AutoVerifyWindowMode::ManualOrInteractive,
+        false,
+        true,
+        false,
+    ));
+    assert!(should_reveal_verify_window_before_navigate(
+        AutoVerifyWindowMode::ManualOrInteractive,
+        false,
+        false,
+        true,
+    ));
+    assert!(should_reveal_verify_window_before_navigate(
+        AutoVerifyWindowMode::ManualOrInteractive,
+        true,
+        false,
+        false,
+    ));
+
+    // Given HeadlessPopOnDemand background-first verification or unforced non-`/challenge` read,
+    // Then remain hidden before `navigate` so non-challenged or quick auto checks never flash.
+    assert!(!should_reveal_verify_window_before_navigate(
+        AutoVerifyWindowMode::HeadlessPopOnDemand,
+        false,
+        true,
+        true,
+    ));
+    assert!(!should_reveal_verify_window_before_navigate(
+        AutoVerifyWindowMode::ManualOrInteractive,
+        false,
+        false,
+        false,
+    ));
+}
+
+#[test]
+fn bdd_tier2_clearance_confirmation_blocks_tier1_false_positive_on_write_and_challenge_routes() {
+    use lindo_core::domains::verify_routing::{
+        is_tier2_challenge_probe_satisfied, requires_tier2_clearance_confirmation,
+    };
+
+    // Given ordinary read verification on `/` without force-refresh or write challenge,
+    // Then Tier-1 `/session/csrf.json` + blocked GET reprobe suffices without forcing Tier-2 `/challenge`.
+    assert!(!requires_tier2_clearance_confirmation(false, false, false));
+    assert!(is_tier2_challenge_probe_satisfied(false, true, None, false));
+    assert!(!is_tier2_challenge_probe_satisfied(false, false, None, false));
+
+    // Given an unresolved `POST /posts.json` write challenge, manual/ReadingSync force-refresh,
+    // or active `/challenge` route,
+    // Then Tier-2 `/challenge` confirmation is MANDATORY before declaring a fresh `cf_clearance` valid.
+    assert!(requires_tier2_clearance_confirmation(false, true, false));
+    assert!(requires_tier2_clearance_confirmation(true, false, false));
+    assert!(requires_tier2_clearance_confirmation(false, false, true));
+
+    // When Tier-1 `/session/csrf.json` passed (200) on a half-baked cookie while `/challenge`
+    // still returns `HTTP 403 cf-mitigated: challenge` (or aborted with status 0),
+    // Then Tier-2 confirmation MUST reject the false-positive pass!
+    assert!(!is_tier2_challenge_probe_satisfied(
+        true,
+        true,
+        Some(403),
+        true,
+    ));
+    assert!(!is_tier2_challenge_probe_satisfied(
+        true,
+        true,
+        Some(429),
+        false,
+    ));
+    assert!(!is_tier2_challenge_probe_satisfied(
+        true,
+        true,
+        Some(0),
+        false,
+    ));
+    assert!(!is_tier2_challenge_probe_satisfied(
+        true,
+        true,
+        None,
+        false,
+    ));
+
+    // When BOTH Tier-1 `/session/csrf.json` (200) AND Tier-2 `/challenge` (non-challenge Discourse 404) pass,
+    // Then Tier-2 confirmation succeeds so genuine close-salvage / stalled Turnstile recovers immediately.
+    assert!(is_tier2_challenge_probe_satisfied(
+        true,
+        true,
+        Some(404),
+        false,
+    ));
+    assert!(is_tier2_challenge_probe_satisfied(
+        true,
+        true,
+        Some(200),
+        false,
+    ));
 }

@@ -875,6 +875,20 @@ pub enum AutoVerifyWindowMode {
     HeadlessPopOnDemand,
 }
 
+/// Pure single-track rule deciding whether `SiteWindow` should reveal its visible container
+/// BEFORE calling `navigate` (preventing Turnstile from booting inside a hidden `1x1` / `0.01f`
+/// host and being reparented mid-challenge on Android/mobile WebViews).
+pub fn should_reveal_verify_window_before_navigate(
+    window_mode: AutoVerifyWindowMode,
+    needs_user: bool,
+    route_directly_to_challenge: bool,
+    force_refresh: bool,
+) -> bool {
+    needs_user
+        || (window_mode == AutoVerifyWindowMode::ManualOrInteractive
+            && (route_directly_to_challenge || force_refresh))
+}
+
 /// Pure single-track rule deciding whether `SiteWindow` should reveal its UI overlay now.
 pub fn should_reveal_verify_window(
     window_mode: AutoVerifyWindowMode,
@@ -969,20 +983,19 @@ pub fn should_offer_immediate_proxy_exit_lock_rescue(
 
 /// Pure single-track rule deciding when `SiteWindow::Verification` MUST navigate directly to
 /// `https://linux.do/challenge` instead of a `GET` forum HTML URL (`/` or `/t/:id`):
-///
-/// Under Linux.do's current Cloudflare WAF tiering, solving Turnstile on `GET /` only clears
-/// HTML + `/session/csrf.json` while leaving `/latest.json`, `/t/:id.json`, and `POST` endpoints
-/// at `HTTP 403 cf-mitigated: challenge` — which previously forced `EscalateToChallengeRoute`
-/// to wipe the freshly solved `cf_clearance` and make the user solve Turnstile a second time on
-/// `/challenge` (frequently tripping Cloudflare `HTTP 429` challenge loops). Routing directly to
-/// `https://linux.do/challenge` mints a full API+write clearance in 1 hop while
-/// `should_pre_purge_clearance_before_challenge` still protects healthy incumbent tickets.
+/// 1. Explicit manual/ReadingSync `effective_force_refresh`.
+/// 2. Active unresolved `POST`/`PUT`/`DELETE` write challenge (`POST /posts.json`, `/drafts.json`, etc.):
+///    `GET /t/:id` and `GET /session/csrf.json` often return HTTP 200 without Turnstile while
+///    Cloudflare's write WAF rule still blocks `POST` (and `POST` cannot be replayed by `reprobe_challenged_path`).
+/// 3. Re-entering verification within `45s` of an already-completed verification pass.
 pub fn should_route_verification_directly_to_challenge(
-    _effective_force_refresh: bool,
-    _has_unresolved_write_challenge: bool,
-    _last_pass_age_secs: Option<u64>,
+    effective_force_refresh: bool,
+    has_unresolved_write_challenge: bool,
+    last_pass_age_secs: Option<u64>,
 ) -> bool {
-    true
+    effective_force_refresh
+        || has_unresolved_write_challenge
+        || last_pass_age_secs.is_some_and(|age| age <= 45)
 }
 
 /// Pure single-track rule deciding whether `SiteWindow::Verification` must purge existing
@@ -1070,6 +1083,48 @@ pub fn classify_live_clearance_probe_failure(
     } else {
         LiveClearanceProbeFailureDisposition::TransientNavigationIgnore
     }
+}
+
+/// Pure single-track rule deciding whether a newly observed `cf_clearance` during
+/// live-loop breakout or user-close salvage MUST pass a Tier-2 (`GET https://linux.do/challenge`
+/// reaching non-challenge Discourse origin `404` / `2xx..3xx`) probe in addition to Tier-1
+/// `GET /session/csrf.json`:
+///
+/// Why:
+/// - Under Linux.do's 2-tier Cloudflare WAF, `GET /session/csrf.json` and `GET /about` are
+///   Tier-1 endpoints that return `HTTP 200` on a Tier-1 or intermediate `cf_clearance` even
+///   while `/challenge`, `POST /posts.json`, and `POST /topics/timings` still reject that
+///   cookie with `HTTP 403 cf-mitigated: challenge`.
+/// - Whenever `effective_force_refresh` is requested, an unresolved write challenge is active,
+///   or `SiteWindow` routed/escalated to `/challenge`, accepting Tier-1 `GET /session/csrf.json`
+///   alone falsely reports `"验证已完成"` while the user's immediate `POST /posts.json` reply
+///   retry still fails with `403 challenge`.
+pub fn requires_tier2_clearance_confirmation(
+    effective_force_refresh: bool,
+    has_unresolved_write_challenge: bool,
+    challenge_route_active: bool,
+) -> bool {
+    effective_force_refresh || has_unresolved_write_challenge || challenge_route_active
+}
+
+/// Pure single-track validator for the combined Tier-1 (`/session/csrf.json`) + optional
+/// Tier-2 (`/challenge` non-challenge Discourse origin `404` / `2xx..3xx`) clearance probe.
+pub fn is_tier2_challenge_probe_satisfied(
+    requires_tier2: bool,
+    csrf_ok: bool,
+    tier2_status: Option<u64>,
+    tier2_challenged: bool,
+) -> bool {
+    if !csrf_ok {
+        return false;
+    }
+    if !requires_tier2 {
+        return true;
+    }
+    if tier2_challenged {
+        return false;
+    }
+    matches!(tier2_status, Some(404) | Some(200..=399))
 }
 
 // ============================================================================

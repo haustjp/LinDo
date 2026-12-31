@@ -30,6 +30,7 @@ import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.runUiSafeStateWrite
 import do_.linux.lindo.ech.EchGatewayManager
 import do_.linux.lindo.ui.PlatformSessionRecovery
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -182,6 +183,12 @@ internal class AndroidLindoWebViewHost(
         private set
     @Volatile
     private var rescueTextGuidanceActive: Boolean = false
+    @Volatile
+    private var modalAttachSignal: CompletableDeferred<Unit>? = null
+
+    fun noteModalWebViewAttached() {
+        modalAttachSignal?.complete(Unit)
+    }
 
     var bridgeRescueLabel by mutableStateOf("")
         private set
@@ -1238,6 +1245,12 @@ $script
                             modalUrl = currentUrl.takeIf { isLiveReloadableLinuxDoUrl(it) }
                                 ?: if (loginMode) "https://linux.do/login" else "https://linux.do/challenge"
                         }
+                        val wasModalVisible = bridgeModalVisible
+                        val attachWaiter = if (!wasModalVisible) {
+                            CompletableDeferred<Unit>().also { modalAttachSignal = it }
+                        } else {
+                            null
+                        }
                         withContext(Dispatchers.Main) {
                             bridgeMaskVisible = false
                             if (darkParam != null) bridgeMaskDark = darkParam
@@ -1255,6 +1268,12 @@ $script
                             bridgeModalLoginMode = loginMode
                             bridgeModalVisible = true
                             syncAndroidVerifyingFlag()
+                        }
+                        if (attachWaiter != null) {
+                            withTimeoutOrNull(180L) { attachWaiter.await() }
+                            if (modalAttachSignal === attachWaiter) {
+                                modalAttachSignal = null
+                            }
                         }
                         NativeLindoCoreBridge.completeWebViewCommand(reqId, true, "{}")
                     }
@@ -1546,6 +1565,25 @@ $script
                 }
             }
             return winner
+        }
+
+        internal fun shouldSyncBrowserCookiesOnPageFinished(
+            url: String?,
+            mainFrameChallenge: Boolean,
+            bootstrapChallenged: Boolean
+        ): Boolean {
+            if (mainFrameChallenge || bootstrapChallenged) return false
+            if (MainActivity.isChallengeOrAuthDocumentUrl(url)) return false
+            return true
+        }
+
+        internal fun shouldRunBridgeDocumentJsProbes(
+            url: String?,
+            mainFrameChallenge: Boolean
+        ): Boolean {
+            if (mainFrameChallenge) return false
+            if (MainActivity.isChallengeOrAuthDocumentUrl(url)) return false
+            return true
         }
 
         internal fun parseCookieInfoToJsonArray(rawHeader: String, cookieInfos: List<String>): JsonArray {
