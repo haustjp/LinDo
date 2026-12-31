@@ -105,7 +105,6 @@ import {
   normalizeColorSchemePreset,
   performSmoothThemeSwitch,
 } from "./lib/palette";
-import { normalizeExternalLinkOpenMode, setExternalLinkOpenMode } from "./lib/externalLinks";
 import {
   DEFAULT_GUEST_LOGIN_PROMPT,
   MESSAGES_GUEST_LOGIN_PROMPT,
@@ -1089,10 +1088,6 @@ export const App: React.FC = () => {
   useLayoutEffect(() => {
     document.documentElement.classList.toggle("lindo-reduce-motion", !effectiveAnimations);
   }, [effectiveAnimations]);
-
-  useEffect(() => {
-    setExternalLinkOpenMode(normalizeExternalLinkOpenMode(preferences.externalLinkOpenMode));
-  }, [preferences.externalLinkOpenMode]);
 
   useEffect(() => {
     const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
@@ -4772,6 +4767,9 @@ export const App: React.FC = () => {
       } else {
         await openTopic(topic, { resumeTab: true });
       }
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      );
     }
     try {
       await printMainWebviewInRust();
@@ -4780,12 +4778,24 @@ export const App: React.FC = () => {
     }
   };
 
+  const resolveOpenTopicBookmarked = (topic: TopicSummary): boolean => {
+    const detail =
+      activeDetail?.id === topic.id
+        ? activeDetail
+        : msgDetail?.id === topic.id
+          ? msgDetail
+          : tabViews.get(topic.id)?.detail;
+    const firstPost = detail?.posts?.find((p) => p.postNumber === 1) ?? null;
+    return Boolean(detail?.bookmarked ?? firstPost?.bookmarked ?? topic.bookmarked);
+  };
+
   const hasOpenTopicBar = Boolean(preferences.keepOpenTopics && openTopics.length > 0);
   // 增强阅读弹窗打开时屏蔽 OpenTopicBar，防止弹窗与标签栏同时响应点击。
   const renderOpenTopics = (activeId?: number, topEdge = false) => preferences.keepOpenTopics && (
     <OpenTopicBar topics={openTopics} activeId={activeId} topEdge={topEdge}
       blocked={Boolean(community || feature || enhancedTopic || (isWideLayout && readerCollapsed) || composerReq || showGlobalSearch ||
         lightboxState || showAuthModal || showQrLoginModal || showLogoutConfirm || showCloseAllTabsConfirm || showSiteBadgesModal ||
+        showInAppBrowserLauncher || tabBookmarkModalTarget || tabExportTarget ||
         inspectedUsername || inspectedBadge || guestPrompt || betaModalInfo || update.detailsOpen)}
       onSelect={(topic) => {
         if (currentTab === "MESSAGES" && isWideLayout) {
@@ -4804,6 +4814,7 @@ export const App: React.FC = () => {
       onRemoveOthers={(keepTopic) => closeOtherOpenTopics(keepTopic, activeId)}
       onRemoveAll={requestCloseAllOpenTopics}
       onToggleBookmark={(topic) => { void handleToggleOpenTopicBookmark(topic); }}
+      isBookmarked={resolveOpenTopicBookmarked}
       onExport={handleExportOpenTopic}
       onPrint={(topic) => { void handlePrintOpenTopic(topic); }} />
   );

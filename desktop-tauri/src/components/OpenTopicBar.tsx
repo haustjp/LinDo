@@ -15,6 +15,7 @@ export function OpenTopicBar({
   onRemoveOthers,
   onRemoveAll,
   onToggleBookmark,
+  isBookmarked,
   onExport,
   onPrint,
   blocked = false,
@@ -30,6 +31,7 @@ export function OpenTopicBar({
   onRemoveOthers?: (keepTopic: TopicSummary) => void;
   onRemoveAll?: () => void;
   onToggleBookmark?: (topic: TopicSummary) => void;
+  isBookmarked?: (topic: TopicSummary) => boolean;
   onExport?: (topic: TopicSummary) => void;
   onPrint?: (topic: TopicSummary) => void;
 }) {
@@ -277,24 +279,27 @@ export function OpenTopicBar({
             关闭其他
           </button>
         )}
-        {onToggleBookmark && (
-          <button
-            type="button"
-            role="menuitem"
-            className="lindo-interactive flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium cursor-pointer"
-            style={{ color: "var(--ink-primary)" }}
-            onClick={() => {
-              const target = tabMenu.topic;
-              setTabMenu(null);
-              onToggleBookmark(target);
-            }}
-          >
-            <span style={{ color: tabMenu.topic.bookmarked ? "var(--brand-gold)" : "var(--ink-secondary)" }}>
-              <LinDoIcons.Bookmark size={15} />
-            </span>
-            {tabMenu.topic.bookmarked ? "取消收藏" : "收藏帖子"}
-          </button>
-        )}
+        {onToggleBookmark && (() => {
+          const bookmarked = isBookmarked ? isBookmarked(tabMenu.topic) : Boolean(tabMenu.topic.bookmarked);
+          return (
+            <button
+              type="button"
+              role="menuitem"
+              className="lindo-interactive flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium cursor-pointer"
+              style={{ color: "var(--ink-primary)" }}
+              onClick={() => {
+                const target = tabMenu.topic;
+                setTabMenu(null);
+                onToggleBookmark(target);
+              }}
+            >
+              <span style={{ color: bookmarked ? "var(--brand-gold)" : "var(--ink-secondary)" }}>
+                <LinDoIcons.Bookmark size={15} />
+              </span>
+              {bookmarked ? "取消收藏" : "收藏帖子"}
+            </button>
+          );
+        })()}
         {onExport && (
           <button
             type="button"
