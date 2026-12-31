@@ -54,6 +54,7 @@ import { CommunityPanel } from "./components/CommunityPanel";
 import { recordApp, type CommunityRoute } from "./lib/communityTools";
 import { useDirectChatUnread } from "./lib/chatUnread";
 import { OpenTopicBar } from "./components/OpenTopicBar";
+import { BookmarkReminderModal } from "./components/ReaderEnhancements";
 import { WindowsWindowControls } from "./components/WindowsWindowControls";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -994,6 +995,15 @@ export const App: React.FC = () => {
 
   const inMainApp = isAuthorized || isGuestMode;
   const [showInAppBrowserLauncher, setShowInAppBrowserLauncher] = useState(false);
+  const [tabBookmarkModalTarget, setTabBookmarkModalTarget] = useState<{
+    topic: TopicSummary;
+    postId: number;
+    bookmarkableType: "Post" | "Topic";
+    isCurrentlyBookmarked: boolean;
+    existingBookmarkId?: number | null;
+    initialName?: string | null;
+    initialReminderAt?: string | null;
+  } | null>(null);
   const visibleReader = useRef(false);
   visibleReader.current = readingForum && (isWideLayout || narrowShowingReader);
   useEffect(() => {
@@ -4611,40 +4621,110 @@ export const App: React.FC = () => {
     }
   };
 
+  const applyTopicBookmarkState = (
+    topicId: number,
+    next: {
+      bookmarked: boolean;
+      bookmarkId?: number | null;
+      bookmarkName?: string | null;
+      bookmarkReminderAt?: string | null;
+    }
+  ) => {
+    setOpenTopics((prev) =>
+      prev.map((t) => (t.id === topicId ? { ...t, bookmarked: next.bookmarked } : t))
+    );
+    setTopics((prev) =>
+      prev.map((t) => (t.id === topicId ? { ...t, bookmarked: next.bookmarked } : t))
+    );
+    const patchDetail = (prev: TopicDetailModel | null): TopicDetailModel | null => {
+      if (!prev || prev.id !== topicId) return prev;
+      return {
+        ...prev,
+        bookmarked: next.bookmarked,
+        bookmarkId: next.bookmarkId ?? null,
+        bookmarkName: next.bookmarkName ?? null,
+        bookmarkReminderAt: next.bookmarkReminderAt ?? null,
+        posts: prev.posts.map((p) =>
+          p.postNumber === 1
+            ? {
+                ...p,
+                bookmarked: next.bookmarked,
+                bookmarkId: next.bookmarkId ?? null,
+                bookmarkName: next.bookmarkName ?? null,
+                bookmarkReminderAt: next.bookmarkReminderAt ?? null,
+              }
+            : p
+        ),
+      };
+    };
+    setActiveSummary((prev) => (prev && prev.id === topicId ? { ...prev, bookmarked: next.bookmarked } : prev));
+    setActiveDetail(patchDetail);
+    setMsgSummary((prev) => (prev && prev.id === topicId ? { ...prev, bookmarked: next.bookmarked } : prev));
+    setMsgDetail(patchDetail);
+    const cached = tabViews.get(topicId);
+    if (cached) {
+      const updated = patchDetail(cached.detail);
+      if (updated) tabViews.set(topicId, { ...cached, detail: updated });
+    }
+  };
+
+  const handleRefreshOpenTopic = (topic: TopicSummary) => {
+    markManualRetryIntent();
+    if (currentTab === "MESSAGES" && isWideLayout) {
+      void openMessageTopic(topic, { forceRefresh: true, inPlace: true, resumeTab: true });
+    } else {
+      void openTopic(topic, { forceRefresh: true, inPlace: true, resumeTab: true });
+    }
+  };
+
   const handleToggleOpenTopicBookmark = async (topic: TopicSummary) => {
     if (!isAuthorized) {
       requestGuestLogin("登录后收藏帖子", "登录 LINUX DO 账号后即可收藏帖子");
       return;
     }
-    const cachedDetail = tabViews.get(topic.id)?.detail;
-    const isCurrentlyBookmarked = Boolean(
-      (activeDetail?.id === topic.id ? activeDetail.bookmarked : undefined) ??
-      (msgDetail?.id === topic.id ? msgDetail.bookmarked : undefined) ??
-      cachedDetail?.bookmarked ??
-      topic.bookmarked
-    );
+    const detail =
+      activeDetail?.id === topic.id
+        ? activeDetail
+        : msgDetail?.id === topic.id
+          ? msgDetail
+          : tabViews.get(topic.id)?.detail;
+    const firstPost = detail?.posts?.find((p) => p.postNumber === 1) ?? null;
+    const isCurrentlyBookmarked = Boolean(detail?.bookmarked ?? firstPost?.bookmarked ?? topic.bookmarked);
+    const existingBookmarkId = detail?.bookmarkId ?? firstPost?.bookmarkId ?? null;
+    const usePostTarget = Boolean(firstPost?.id && firstPost.bookmarked && !detail?.bookmarked);
+    const targetType: "Post" | "Topic" = usePostTarget ? "Post" : "Topic";
+    const targetId = usePostTarget && firstPost ? firstPost.id : topic.id;
+
+    // 对齐 TopicReaderPane 页内收藏逻辑：默认「备注与提醒」模式打开 BookmarkReminderModal
+    if (!preferences.quickSilentBookmark) {
+      setTabBookmarkModalTarget({
+        topic,
+        postId: targetId,
+        bookmarkableType: targetType,
+        isCurrentlyBookmarked,
+        existingBookmarkId,
+        initialName: detail?.bookmarkName ?? firstPost?.bookmarkName ?? null,
+        initialReminderAt: detail?.bookmarkReminderAt ?? firstPost?.bookmarkReminderAt ?? null,
+      });
+      return;
+    }
+
     const nextBookmarked = !isCurrentlyBookmarked;
     try {
       if (isCurrentlyBookmarked) {
         await removeTopicBookmarks(topic.id);
+        applyTopicBookmarkState(topic.id, { bookmarked: false });
+        setGlobalNotice("已取消收藏");
       } else {
-        await saveBookmarkWithDetails({ postId: topic.id, bookmarkableType: "Topic" });
+        const saved = await saveBookmarkWithDetails({ postId: topic.id, bookmarkableType: "Topic" });
+        applyTopicBookmarkState(topic.id, {
+          bookmarked: true,
+          bookmarkId: saved.id,
+          bookmarkName: saved.name ?? null,
+          bookmarkReminderAt: saved.reminderAt ?? null,
+        });
+        setGlobalNotice("已收藏帖子");
       }
-      setOpenTopics((prev) =>
-        prev.map((t) => (t.id === topic.id ? { ...t, bookmarked: nextBookmarked } : t))
-      );
-      setTopics((prev) =>
-        prev.map((t) => (t.id === topic.id ? { ...t, bookmarked: nextBookmarked } : t))
-      );
-      setActiveSummary((prev) => (prev && prev.id === topic.id ? { ...prev, bookmarked: nextBookmarked } : prev));
-      setActiveDetail((prev) => (prev && prev.id === topic.id ? { ...prev, bookmarked: nextBookmarked } : prev));
-      setMsgSummary((prev) => (prev && prev.id === topic.id ? { ...prev, bookmarked: nextBookmarked } : prev));
-      setMsgDetail((prev) => (prev && prev.id === topic.id ? { ...prev, bookmarked: nextBookmarked } : prev));
-      const cached = tabViews.get(topic.id);
-      if (cached) {
-        tabViews.set(topic.id, { ...cached, detail: { ...cached.detail, bookmarked: nextBookmarked } });
-      }
-      setGlobalNotice(nextBookmarked ? "已收藏帖子" : "已取消收藏");
     } catch (err: any) {
       setGlobalNotice(err?.message || (nextBookmarked ? "收藏失败" : "取消收藏失败"));
     }
@@ -4669,6 +4749,7 @@ export const App: React.FC = () => {
           void openTopic(topic, { resumeTab: true, fromTabBar: true });
         }
       }}
+      onRefresh={handleRefreshOpenTopic}
       onRemove={(id) => closeOpenTopic(id, activeId)}
       onRemoveOthers={(keepTopic) => closeOtherOpenTopics(keepTopic, activeId)}
       onRemoveAll={requestCloseAllOpenTopics}
@@ -6434,6 +6515,31 @@ export const App: React.FC = () => {
 
       {showInAppBrowserLauncher && (
         <InAppBrowserLauncherModal onClose={() => setShowInAppBrowserLauncher(false)} />
+      )}
+      {tabBookmarkModalTarget && (
+        <BookmarkReminderModal
+          postId={tabBookmarkModalTarget.postId}
+          postNumber={1}
+          bookmarkableType={tabBookmarkModalTarget.bookmarkableType}
+          topicId={tabBookmarkModalTarget.topic.id}
+          isCurrentlyBookmarked={tabBookmarkModalTarget.isCurrentlyBookmarked}
+          existingBookmarkId={tabBookmarkModalTarget.existingBookmarkId}
+          initialName={tabBookmarkModalTarget.initialName}
+          initialReminderAt={tabBookmarkModalTarget.initialReminderAt}
+          accountUsername={currentUser?.username ?? null}
+          onSaved={({ id, name, reminderAt }) => {
+            const tid = tabBookmarkModalTarget.topic.id;
+            setTabBookmarkModalTarget(null);
+            applyTopicBookmarkState(tid, {
+              bookmarked: Boolean(id),
+              bookmarkId: id || null,
+              bookmarkName: name ?? null,
+              bookmarkReminderAt: reminderAt ?? null,
+            });
+            setGlobalNotice(id ? "已保存收藏" : "已取消收藏");
+          }}
+          onCancel={() => setTabBookmarkModalTarget(null)}
+        />
       )}
 
       {/* 账号管理 / 切换账号 / 添加账号弹窗 */}

@@ -10,6 +10,7 @@ export function OpenTopicBar({
   topics,
   activeId,
   onSelect,
+  onRefresh,
   onRemove,
   onRemoveOthers,
   onRemoveAll,
@@ -22,6 +23,7 @@ export function OpenTopicBar({
   topics: TopicSummary[];
   activeId?: number;
   onSelect: (topic: TopicSummary) => void;
+  onRefresh?: (topic: TopicSummary) => void;
   onRemove: (id: number) => void;
   onRemoveOthers?: (keepTopic: TopicSummary) => void;
   onRemoveAll?: () => void;
@@ -178,7 +180,7 @@ export function OpenTopicBar({
               setTabMenu({
                 topic,
                 x: Math.max(8, Math.min(e.clientX, window.innerWidth - 184)),
-                y: Math.max(8, Math.min(e.clientY, window.innerHeight - 148)),
+                y: Math.max(8, Math.min(e.clientY, window.innerHeight - 188)),
               });
             } : undefined}>
             <button type="button" aria-current={active ? "page" : undefined} title={resolvePlainTopicTitle(topic.title, topic.fancyTitle)}
@@ -225,6 +227,22 @@ export function OpenTopicBar({
         }}
         onContextMenu={(e) => e.preventDefault()}
       >
+        {onRefresh && (
+          <button
+            type="button"
+            role="menuitem"
+            className="lindo-interactive flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium cursor-pointer"
+            style={{ color: "var(--ink-primary)" }}
+            onClick={() => {
+              const target = tabMenu.topic;
+              setTabMenu(null);
+              onRefresh(target);
+            }}
+          >
+            <span style={{ color: "var(--ink-secondary)" }}><LinDoIcons.Refresh size={15} /></span>
+            刷新
+          </button>
+        )}
         <button
           type="button"
           role="menuitem"
