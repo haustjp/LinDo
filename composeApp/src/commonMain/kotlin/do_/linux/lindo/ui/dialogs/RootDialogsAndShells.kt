@@ -1393,6 +1393,38 @@ internal fun LinDoDetailAndConfirmOverlays(
 
     FeatureOverlay(overlays.feature, themeStyle, onUpdateThemeStyle, onOpenDiagnosticChat) { overlays.feature = null }
 
+    val pendingAnnouncement = AppUpdateManager.activeAnnouncement
+    val canShowAnnouncementModal =
+        !AppUpdateManager.dialogVisible &&
+            !AppUpdateManager.betaDialogVisible &&
+            overlays.activeWebLoginUrl == null &&
+            !overlays.showAuthSheet &&
+            overlays.qrLoginSheetMode == null &&
+            !overlays.showSiteVerifySheet &&
+            overlays.guestLoginPrompt == null &&
+            overlays.feature == null &&
+            !overlays.showCreateTopicSheet &&
+            !overlays.showDebugDiagnosticsSheet &&
+            !overlays.showLogoutConfirm &&
+            overlays.pendingExternalLink == null &&
+            overlays.blockedExternalLinkNotice == null &&
+            do_.linux.lindo.ui.PlatformSessionRecovery.isBridgeModalVisible?.invoke() != true
+    if (pendingAnnouncement != null &&
+        pendingAnnouncement.active &&
+        pendingAnnouncement.display == "modal" &&
+        canShowAnnouncementModal
+    ) {
+        do_.linux.lindo.ui.AppAnnouncementModalDialog(
+            info = pendingAnnouncement,
+            onOpenTopic = { tid, title ->
+                onOpenTopicById(tid, title, null, null)
+            },
+            onDismiss = { id ->
+                AppUpdateManager.dismissAnnouncement(id)
+            }
+        )
+    }
+
     val pendingMobileUpdate = if (AppUpdateManager.betaDialogVisible) {
         AppUpdateManager.betaUpdateInfo
     } else {

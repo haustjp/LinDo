@@ -4162,6 +4162,7 @@ internal fun LinDoApp(
                                                             onLoadMore = { loadNextPageTopics() },
                                                             onClearLoadMoreError = { feed.loadMoreError = false },
                                                             onOpenWebUrl = { openWebPage(it) },
+                                                            onOpenTopicById = { tid, title -> openTopicById(tid, title) },
                                                             onSelectTopic = { openTopic(it, resumeTab = true) },
                                                             onAvatarClick = { switchMainTabSafely(MainTab.PROFILE) }
                                                         )
@@ -4487,6 +4488,7 @@ internal fun LinDoApp(
                                                 onLoadMore = { loadNextPageTopics() },
                                                 onClearLoadMoreError = { feed.loadMoreError = false },
                                                 onOpenWebUrl = { openWebPage(it) },
+                                                onOpenTopicById = { tid, title -> openTopicById(tid, title) },
                                                 onSelectTopic = { openTopic(it, resumeTab = true) },
                                                 onAvatarClick = { feed.currentTab = MainTab.PROFILE }
                                             )

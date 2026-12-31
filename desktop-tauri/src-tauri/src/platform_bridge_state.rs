@@ -131,9 +131,8 @@ pub fn normalize_rescue_target_mode(raw: &str) -> Option<&'static str> {
 #[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 pub fn default_rescue_action_label(target_mode: &str) -> &'static str {
     match target_mode {
-        "smart_auto" => "切换代理优先重试",
         "system_default" => "跟随系统网络重试",
-        _ => "切换内置直连重试",
+        _ => "切换代理优先重试",
     }
 }
 
@@ -419,13 +418,13 @@ mod tests {
         let spec = tracker
             .set_rescue_bar(
                 true,
-                Some("ech_force_direct"),
-                Some("切换内置直连重试"),
+                Some("smart_auto"),
+                Some("切换代理优先重试"),
                 Some("challenge_loop"),
             )
             .expect("expected armed rescue bar spec");
-        assert_eq!(spec.target_mode, "ech_force_direct");
-        assert_eq!(spec.label, "切换内置直连重试");
+        assert_eq!(spec.target_mode, "smart_auto");
+        assert_eq!(spec.label, "切换代理优先重试");
         assert_eq!(spec.reason, "challenge_loop");
         assert_eq!(tracker.active(), Some(spec.clone()));
 
@@ -440,7 +439,7 @@ mod tests {
         let cmd = format!("{RESCUE_TITLE_CMD_PREFIX}{}", spec.nonce);
         assert_eq!(
             tracker.consume_title_command(&cmd),
-            Some("ech_force_direct".to_string())
+            Some("smart_auto".to_string())
         );
         assert!(tracker.active().is_none());
         assert_eq!(tracker.consume_title_command(&cmd), None);

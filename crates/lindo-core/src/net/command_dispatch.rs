@@ -14,6 +14,7 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
     let reg = registry();
     let val = match cmd {
         // --- Pure Classifiers & Light-DDD Domain State Machines ---
+        "ug_evaluate_announcement" => crate::announcement::evaluate_announcement_command(args),
         "ug_looks_like_cf_challenge" => {
             json!(looks_like_cloudflare_challenge(arg_str(args, "rawBody").unwrap_or("")))
         }
@@ -259,6 +260,17 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             arg_bool(args, "hasIpv4Route", true),
             arg_str(args, "lastError").unwrap_or("")
         )),
+        "ug_decide_login_challenge_pivot" => serde_json::to_value(
+            crate::domains::verify_routing::decide_login_challenge_pivot(
+                arg_str(args, "currentUrl").unwrap_or(""),
+                arg_str(args, "requestUrl").unwrap_or(""),
+                arg_bool(args, "isMainFrame", true),
+                arg_i32(args, "statusCode", 0).clamp(0, 999) as u16,
+                arg_bool(args, "isCfChallenge", false),
+                arg_bool(args, "alreadyPivotedToChallenge", false),
+            ),
+        )
+        .unwrap_or(Value::Null),
 
         // --- Retry-After & Challenge 429 Helpers ---
         "ug_server_retry_after_ms" => json!(server_retry_after_ms(

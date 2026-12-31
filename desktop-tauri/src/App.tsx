@@ -156,6 +156,11 @@ import {
 import { AuthModal, ConfirmDialog, GuestLoginGuideModal, QrLoginModal } from "./screens/AuthModals";
 import { BadgeDetailModal } from "./screens/BadgeDetailModal";
 import { DesktopUpdateModal, DesktopUpdateNotice, InAppBrowserLauncherModal, SiteBadgesModal } from "./screens/UpdateNotice";
+import {
+  AppAnnouncementBanner,
+  AppAnnouncementModal,
+  useAppAnnouncement,
+} from "./components/AppAnnouncementOverlay";
 import { createDiscoverSession, DiscoverView } from "./screens/DiscoverScreen";
 import { GlobalSearchModal } from "./screens/SearchScreen";
 import { ImageLightboxModal, PublicUserCardModal } from "./screens/UserAndMediaModals";
@@ -865,13 +870,20 @@ export const App: React.FC = () => {
   const [betaUpdateError, setBetaUpdateError] = useState<string | null>(null);
 
   // 增强阅读弹窗等阻塞浮层打开期间不弹出更新提示，避免多层弹窗叠加。
-  const update = useUpdatePrompt(
-    bootstrapped,
+  const canPromptGlobalOverlay =
     (isAuthorized || isGuestMode) && !composerReq && !showAuthModal && !showQrLoginModal &&
       !guestPrompt && !authCompleting && !switchingBusy && !showLogoutConfirm &&
       !verifyActive && verification.stage !== "panel" && !globalNotice && !pendingReviewNotice && !showGlobalSearch &&
       !lightboxState && !enhancedTopic && !inspectedBadge && !inspectedUsername && !showSiteBadgesModal &&
-      !betaModalInfo && !checkingBetaUpdate && !installingBetaUpdate,
+      !betaModalInfo && !checkingBetaUpdate && !installingBetaUpdate;
+  const { announcement: appAnnouncement, dismissAnnouncement: dismissAppAnnouncement } =
+    useAppAnnouncement(bootstrapped && (isAuthorized || isGuestMode));
+  const announcementModalOpen = Boolean(
+    appAnnouncement?.active && appAnnouncement.display === "modal"
+  );
+  const update = useUpdatePrompt(
+    bootstrapped,
+    canPromptGlobalOverlay && !announcementModalOpen,
     setGlobalNotice
   );
   const updateInfo = update.info;
@@ -5702,6 +5714,17 @@ export const App: React.FC = () => {
                     />
                   ) : (
                     <HomeFeedPane
+                      topAnnouncementBanner={
+                        appAnnouncement?.active && appAnnouncement.display === "banner" ? (
+                          <AppAnnouncementBanner
+                            info={appAnnouncement}
+                            onOpenTopic={(tid, title) => openTopicById(tid, title, undefined, false)}
+                            onDismiss={(id) => {
+                              void dismissAppAnnouncement(id);
+                            }}
+                          />
+                        ) : undefined
+                      }
                       networkSettings={<NetworkRoutingSetting mode={preferences.echRoutingMode}
                         onSelect={(echRoutingMode) => updatePreferences({ ...preferences, echRoutingMode })} />}
                       echRoutingMode={preferences.echRoutingMode}
@@ -6160,6 +6183,17 @@ export const App: React.FC = () => {
               />
             ) : (
               <HomeFeedPane
+                topAnnouncementBanner={
+                  appAnnouncement?.active && appAnnouncement.display === "banner" ? (
+                    <AppAnnouncementBanner
+                      info={appAnnouncement}
+                      onOpenTopic={(tid, title) => openTopicById(tid, title, undefined, false)}
+                      onDismiss={(id) => {
+                        void dismissAppAnnouncement(id);
+                      }}
+                    />
+                  ) : undefined
+                }
                 scrollToTopNonce={uiSignals.homeFeedScrollToTopSeq}
                 savedScrollTopRef={homeFeedScrollTopRef}
                 openTopicBar={renderOpenTopics()}
@@ -6803,6 +6837,19 @@ export const App: React.FC = () => {
           onClose={() => setInspectedBadge(null)}
         />
       )}
+
+      {appAnnouncement?.active &&
+        appAnnouncement.display === "modal" &&
+        canPromptGlobalOverlay &&
+        !update.detailsOpen && (
+          <AppAnnouncementModal
+            info={appAnnouncement}
+            onOpenTopic={(tid, title) => openTopicById(tid, title, undefined, false)}
+            onDismiss={(id) => {
+              void dismissAppAnnouncement(id);
+            }}
+          />
+        )}
 
       {update.showNotice && updateInfo && (
         <DesktopUpdateNotice version={updateInfo.latestVersion}

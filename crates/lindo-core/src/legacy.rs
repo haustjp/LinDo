@@ -686,6 +686,8 @@ pub struct PersistedState {
     pub guest_drafts: HashMap<String, LocalDraftRecord>,
     #[serde(default)]
     pub pinned_topics: Vec<PinnedTopicRecord>,
+    #[serde(default)]
+    pub dismissed_announcement_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

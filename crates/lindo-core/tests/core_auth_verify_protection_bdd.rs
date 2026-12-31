@@ -175,7 +175,7 @@ fn bdd_in_place_network_switch_triggers_proxy_multi_exit_with_standard_challenge
     );
     assert!(with_loop.show);
     assert_eq!(with_loop.reason, "proxy_multi_exit");
-    assert_eq!(with_loop.recommended_mode, "ech_force_direct");
+    assert_eq!(with_loop.recommended_mode, "system_default");
 }
 
 #[test]
