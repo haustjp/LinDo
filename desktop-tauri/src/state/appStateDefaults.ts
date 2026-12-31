@@ -68,8 +68,9 @@ export const DEFAULT_PREFS: UserPreferences = {
   readerFontStep: 0,
   readerWidthMode: "standard",
   readerPaperMode: "theme",
-  echRoutingMode: "ech_force_direct",
+  echRoutingMode: "smart_auto",
   echDefaultDirectV71Migrated: true,
+  echProxyFirstV126Migrated: true,
   appIcon: DEFAULT_DESKTOP_APP_ICON,
 };
 

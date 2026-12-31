@@ -726,6 +726,43 @@ describe("EnhancedReadTracker", () => {
     await tracker.stop();
     expect(sendCalls).toBe(1);
   });
+
+  it("clears enhanced tracker cooldown immediately on clearSendBlock() after verify pass or route switch", async () => {
+    let now = 1_000;
+    let sendCalls = 0;
+    let nextOutcome: TimingSendOutcome = { deferMs: 120_000, local: false };
+    const tracker = createEnhancedReadTracker({
+      topicId: 779,
+      thresholdMs: ENHANCED_READ_THRESHOLD_MS,
+      flushIntervalMs: 3_600_000,
+      now: () => now,
+      isDocumentVisible: () => true,
+      sendBatch: async () => {
+        sendCalls += 1;
+        return nextOutcome;
+      },
+    });
+    tracker.start();
+    tracker.setVisible(1, true);
+    now = 3_000;
+    await tracker.flush(now);
+    expect(sendCalls).toBe(1);
+
+    // Still blocked 5s later -> flush skipped
+    tracker.setVisible(2, true);
+    now = 8_000;
+    await tracker.flush(now);
+    expect(sendCalls).toBe(1);
+    expect(tracker.getSkippedByCooldownCount()).toBe(1);
+
+    // Verify pass / route switch clears send block -> next flush dispatches immediately
+    nextOutcome = "ok";
+    tracker.clearSendBlock();
+    now = 10_000;
+    await tracker.flush(now);
+    expect(sendCalls).toBe(2);
+    await tracker.stop();
+  });
 });
 
 // ==================== 桌面端集成测试 ====================

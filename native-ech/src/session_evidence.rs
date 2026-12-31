@@ -17,6 +17,7 @@ static RECENT: Mutex<VecDeque<Evidence>> = Mutex::new(VecDeque::new());
 pub(crate) struct Sent {
     path: &'static str,
     t_count: usize,
+    cf_count: usize,
     has_rt: bool,
     logged_in: bool,
 }
@@ -41,6 +42,7 @@ pub(crate) fn sent<B>(host: &str, req: &Request<B>) -> Option<Sent> {
     let mut sent = Sent {
         path,
         t_count: 0,
+        cf_count: 0,
         has_rt: false,
         logged_in: req.headers().contains_key("discourse-logged-in"),
     };
@@ -57,6 +59,7 @@ pub(crate) fn sent<B>(host: &str, req: &Request<B>) -> Option<Sent> {
             }
             match name {
                 "_t" => sent.t_count += 1,
+                "cf_clearance" => sent.cf_count += 1,
                 "_rt" => sent.has_rt = true,
                 _ => {}
             }
@@ -129,7 +132,8 @@ fn evidence(sent: Sent, status: u16, headers: &HeaderMap) -> Option<Evidence> {
     let logout = headers
         .get("discourse-logged-out")
         .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"true"));
-    let changed = t != "none" || rt != "none" || logout;
+    let timings_403 = sent.path == "timings" && status == 403;
+    let changed = t != "none" || rt != "none" || logout || timings_403;
     let ray = headers
         .get("cf-ray")
         .and_then(|v| v.to_str().ok())
@@ -142,8 +146,8 @@ fn evidence(sent: Sent, status: u16, headers: &HeaderMap) -> Option<Evidence> {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
-    let line = format!("atMs={ms} route={} status={status} cfRay={} sentTCount={} sentRt={} loggedInHeader={} loggedOutHeader={logout} setT={t} setRt={rt} setFs={fs} setCf={cf}",
-        sent.path, if ray.is_empty() { "unknown" } else { ray }, sent.t_count, sent.has_rt, sent.logged_in);
+    let line = format!("atMs={ms} route={} status={status} cfRay={} sentTCount={} sentCfCount={} sentRt={} loggedInHeader={} loggedOutHeader={logout} setT={t} setRt={rt} setFs={fs} setCf={cf}",
+        sent.path, if ray.is_empty() { "unknown" } else { ray }, sent.t_count, sent.cf_count, sent.has_rt, sent.logged_in);
     Some(Evidence {
         ray: ray.to_owned(),
         changed,
@@ -199,8 +203,8 @@ mod tests {
     fn private_fields_never_leave_the_header_parser() {
         let req = Request::builder()
             .uri("/session/otp/private?secret=hidden")
-            .header(header::COOKIE, "_t=first; _rt=runtime")
-            .header(header::COOKIE, "_t=second")
+            .header(header::COOKIE, "_t=first; cf_clearance=sent_cf_1; _rt=runtime")
+            .header(header::COOKIE, "_t=second; cf_clearance=sent_cf_2")
             .body(())
             .unwrap();
         assert!(sent("cdn.linux.do", &req).is_none());
@@ -213,12 +217,14 @@ mod tests {
         headers.append(header::SET_COOKIE, "cf_clearance=ticket".parse().unwrap());
         headers.insert("cf-ray", "untrusted".parse().unwrap());
         let ev = evidence(sent("linux.do", &req).unwrap(), 200, &headers).unwrap();
-        assert!(ev.line.contains("sentTCount=2 sentRt=true"));
+        assert!(ev.line.contains("sentTCount=2 sentCfCount=2 sentRt=true"));
         assert!(ev.line.contains("setT=mixed"));
         assert!(ev.line.contains("setCf=set"));
         for secret in [
             "first",
             "second",
+            "sent_cf_1",
+            "sent_cf_2",
             "runtime",
             "replacement",
             "ticket",
@@ -238,5 +244,28 @@ mod tests {
         assert!(take("another").is_empty());
         assert!(take("a6ba80198decde0b-LAX").contains("setT=none"));
         assert!(take("a6ba80198decde0b-LAX").is_empty());
+    }
+    #[test]
+    fn timings_403_evidence_drains_without_exact_ray_and_redacts_secrets() {
+        let req = Request::builder()
+            .uri("/topics/timings")
+            .header(header::COOKIE, "_t=secret_t; cf_clearance=secret_cf_ticket; _rt=secret_rt")
+            .header("discourse-logged-in", "true")
+            .body(())
+            .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("cf-ray", "a720bd102db778ef-LAX".parse().unwrap());
+        observe(sent("linux.do", &req).unwrap(), 403, &headers);
+        let out = take("");
+        assert!(out.contains("route=timings status=403 cfRay=a720bd102db778ef-LAX"));
+        assert!(out.contains("sentTCount=1 sentCfCount=1 sentRt=true"));
+        assert!(!out.contains("secret_t") && !out.contains("secret_cf_ticket") && !out.contains("secret_rt"));
+
+        // Healthy 200 timings without Set-Cookie does not spam take("")
+        let mut ok_headers = HeaderMap::new();
+        ok_headers.insert("cf-ray", "a720bd102db778f0-LAX".parse().unwrap());
+        observe(sent("linux.do", &req).unwrap(), 200, &ok_headers);
+        assert!(take("").is_empty());
+        assert!(take("a720bd102db778f0-LAX").contains("route=timings status=200"));
     }
 }

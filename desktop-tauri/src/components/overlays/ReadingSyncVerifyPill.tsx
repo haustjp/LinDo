@@ -5,9 +5,10 @@
 // Log tag:        [desktop.verify_pill]
 // Targeted test:  cd desktop-tauri && npx vitest run src/__tests__/verificationRecovery.test.ts
 
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
+import { ForceDirectConfirmDialog } from "../ForceDirectConfirmDialog";
 import { LinDoIcons } from "../LinDoIcons";
 import { extractTauriErrorMessage, markManualRetryIntent } from "../../lib/session/desktopSessionContext";
 import { switchNetworkModeAndRetrySiteWindow, switchToForceDirectAndRetrySiteWindow } from "../../lib/bootstrap";
@@ -146,6 +147,7 @@ export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = React
   onSetGlobalNotice,
 }) => {
   const mountedRef = useRef(true);
+  const [confirmRescueDirectOpen, setConfirmRescueDirectOpen] = useState(false);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -361,57 +363,77 @@ export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = React
             <span className="min-w-0 text-[12.2px] font-medium leading-snug">
               {summaryText}
             </span>
-            {targetMode && targetLabel && (
-              <button
-                type="button"
-                data-testid="site-window-rescue-force-direct-btn"
-                disabled={rescueSwitching}
-                onClick={() => {
-                  onSetRescueSwitching(true);
-                  const invokeSwitch =
-                    targetMode === "ech_force_direct"
-                      ? switchToForceDirectAndRetrySiteWindow()
-                      : switchNetworkModeAndRetrySiteWindow(targetMode);
-                  void invokeSwitch
-                    .then((snap) => {
-                      if (!mountedRef.current) return;
-                      onSetPreferences((prev) => ({ ...prev, echRoutingMode: targetMode }));
-                      if (targetMode !== "ech_force_direct" || !snap?.vpnYielded) {
-                        onSetSiteWindowRescue(null);
-                        onSetGlobalNotice(`已${targetLabel}`);
+            {targetMode && targetLabel && (() => {
+              const executeRescueSwitch = () => {
+                onSetRescueSwitching(true);
+                const invokeSwitch =
+                  targetMode === "ech_force_direct"
+                    ? switchToForceDirectAndRetrySiteWindow()
+                    : switchNetworkModeAndRetrySiteWindow(targetMode);
+                void invokeSwitch
+                  .then((snap) => {
+                    if (!mountedRef.current) return;
+                    onSetPreferences((prev) => ({ ...prev, echRoutingMode: targetMode }));
+                    if (targetMode !== "ech_force_direct" || !snap?.vpnYielded) {
+                      onSetSiteWindowRescue(null);
+                      onSetGlobalNotice(`已${targetLabel}`);
+                    } else {
+                      onSetSiteWindowRescue((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              canForceDirect: false,
+                              recommendedMode: "smart_auto",
+                              vpnYielded: true,
+                            }
+                          : prev
+                      );
+                    }
+                  })
+                  .catch((err) => {
+                    if (!mountedRef.current) return;
+                    onSetGlobalNotice(extractTauriErrorMessage(err, `${targetLabel}失败，请重试`));
+                  })
+                  .finally(() => {
+                    // Always clear parent rescueSwitching even if this overlay unmounted mid-flight
+                    // so App.tsx can never stay stuck in switching state.
+                    onSetRescueSwitching(false);
+                  });
+              };
+              return (
+                <>
+                  <button
+                    type="button"
+                    data-testid="site-window-rescue-force-direct-btn"
+                    disabled={rescueSwitching}
+                    onClick={() => {
+                      if (targetMode === "ech_force_direct") {
+                        setConfirmRescueDirectOpen(true);
                       } else {
-                        onSetSiteWindowRescue((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                canForceDirect: false,
-                                recommendedMode: "smart_auto",
-                                vpnYielded: true,
-                              }
-                            : prev
-                        );
+                        executeRescueSwitch();
                       }
-                    })
-                    .catch((err) => {
-                      if (!mountedRef.current) return;
-                      onSetGlobalNotice(extractTauriErrorMessage(err, `${targetLabel}失败，请重试`));
-                    })
-                    .finally(() => {
-                      // Always clear parent rescueSwitching even if this overlay unmounted mid-flight
-                      // so App.tsx can never stay stuck in switching state.
-                      onSetRescueSwitching(false);
-                    });
-                }}
-                className="lindo-interactive shrink-0 whitespace-nowrap w-max rounded-full px-2.5 py-1 text-[11.6px] font-medium cursor-pointer disabled:opacity-60"
-                style={{
-                  backgroundColor: "color-mix(in srgb, var(--brand-gold) 14%, transparent)",
-                  border: "0.5px solid color-mix(in srgb, var(--brand-gold) 36%, transparent)",
-                  color: "var(--brand-gold)",
-                }}
-              >
-                {rescueSwitching ? "切换中…" : targetLabel}
-              </button>
-            )}
+                    }}
+                    className="lindo-interactive shrink-0 whitespace-nowrap w-max rounded-full px-2.5 py-1 text-[11.6px] font-medium cursor-pointer disabled:opacity-60"
+                    style={{
+                      backgroundColor: "color-mix(in srgb, var(--brand-gold) 14%, transparent)",
+                      border: "0.5px solid color-mix(in srgb, var(--brand-gold) 36%, transparent)",
+                      color: "var(--brand-gold)",
+                    }}
+                  >
+                    {rescueSwitching ? "切换中…" : targetLabel}
+                  </button>
+                  <ForceDirectConfirmDialog
+                    open={confirmRescueDirectOpen}
+                    currentMode="smart_auto"
+                    onCancel={() => setConfirmRescueDirectOpen(false)}
+                    onConfirm={() => {
+                      setConfirmRescueDirectOpen(false);
+                      executeRescueSwitch();
+                    }}
+                  />
+                </>
+              );
+            })()}
             <button
               type="button"
               aria-label="关闭提示"

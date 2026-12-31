@@ -475,7 +475,7 @@ fn bdd_network_mode_advisor_covers_overseas_egress_split_tls_reset_and_windows_r
     assert_eq!(overseas["recommendedMode"], "system_default");
     assert_eq!(overseas["reasonCode"], "overseas_native_direct");
 
-    // 2. Proxy egress IP split while direct ECH is clean & bindable -> recommends ech_force_direct
+    // 2. Proxy egress IP split -> keeps smart_auto + proxy strategy-group alignment guidance (never auto-recommends ech_force_direct)
     let proxy_split = dispatch_sync_command(
         "ug_recommend_network_mode",
         &json!({
@@ -488,8 +488,9 @@ fn bdd_network_mode_advisor_covers_overseas_egress_split_tls_reset_and_windows_r
         }),
     )
     .unwrap();
-    assert_eq!(proxy_split["recommendedMode"], "ech_force_direct");
+    assert_eq!(proxy_split["recommendedMode"], "smart_auto");
     assert_eq!(proxy_split["egressSplitDetected"], true);
+    assert_eq!(proxy_split["needsProxyGlobalRule"], true);
 
     // 3. Proxy egress IP split on unbindable Linux/VPN lockdown -> smart_auto + global proxy rule guidance
     let split_locked = dispatch_sync_command(
@@ -522,8 +523,8 @@ fn bdd_network_mode_advisor_covers_overseas_egress_split_tls_reset_and_windows_r
     assert_eq!(tls_reset["tlsResetDetected"], true);
     assert_eq!(tls_reset["reasonCode"], "direct_tls_reset_use_proxy");
 
-    // 5. Domestic direct with Windows WebView2 launched without gateway (pinned_port == 0) -> flags restartRequired
-    let win_restart = dispatch_sync_command(
+    // 5. Domestic unproxied network: smart_auto never silently falls back to ECH direct (no WebView2 proxy restart required)
+    let win_unproxied = dispatch_sync_command(
         "ug_recommend_network_mode",
         &json!({
             "currentMode": "system_default",
@@ -535,8 +536,8 @@ fn bdd_network_mode_advisor_covers_overseas_egress_split_tls_reset_and_windows_r
         }),
     )
     .unwrap();
-    assert_eq!(win_restart["recommendedMode"], "ech_force_direct");
-    assert_eq!(win_restart["restartRequired"], true);
+    assert_eq!(win_unproxied["recommendedMode"], "smart_auto");
+    assert_eq!(win_unproxied["restartRequired"], false);
 }
 
 #[test]

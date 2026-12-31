@@ -2323,14 +2323,17 @@ async function verifySessionStabilityAndCoreGovernance() {
   S.pref = prefs
   await S.initializeVault(prefs)
 
-  // 1. v71 one-time migration to 'ech_force_direct' + sticky user override
-  values.set('ech_routing_mode', 'smart_auto')
-  assert.equal(S.loadEchRoutingMode(), 'ech_force_direct')
-  assert.equal(values.get('ech_routing_mode_v3'), 'ech_force_direct')
-  S.saveEchRoutingMode('smart_auto')
+  // 1. v126 one-time override of legacy v2/v3 to 'smart_auto' + sticky user override in v4
+  values.set('ech_routing_mode', 'ech_force_direct')
+  values.set('ech_routing_mode_v3', 'ech_force_direct')
   assert.equal(S.loadEchRoutingMode(), 'smart_auto')
+  assert.equal(values.get('ech_routing_mode_v4'), 'smart_auto')
+  S.saveEchRoutingMode('ech_force_direct')
+  assert.equal(S.loadEchRoutingMode(), 'ech_force_direct')
   S.saveEchRoutingMode('system_default')
   assert.equal(S.loadEchRoutingMode(), 'system_default')
+  S.saveEchRoutingMode('smart_auto')
+  assert.equal(S.loadEchRoutingMode(), 'smart_auto')
 
   const sharedOrig = B.shared
   try {
@@ -2527,7 +2530,8 @@ async function verifySessionStabilityAndCoreGovernance() {
     const callsBeforeCoreSuite = liveRustSyncCalls
 
     // 1. ECH routing mode normalization, Chromium UA parsing, and route decision matrix
-    assert.equal(normalizeEchRoutingMode(''), 'ech_force_direct')
+    assert.equal(normalizeEchRoutingMode(''), 'smart_auto')
+    assert.equal(normalizeEchRoutingMode('unknown_future_mode'), 'smart_auto')
     assert.equal(normalizeEchRoutingMode('force_direct'), 'ech_force_direct')
     assert.equal(normalizeEchRoutingMode('smart_auto'), 'smart_auto')
     assert.equal(normalizeEchRoutingMode('ech_priority'), 'smart_auto')
@@ -2549,7 +2553,7 @@ async function verifySessionStabilityAndCoreGovernance() {
     assert.equal(smartAutoVpn.wantTlsBridge, true)
     assert.equal(smartAutoVpn.yielded, false)
     const smartAutoClean = decideHarmonyEchRoute('smart_auto', false, false, false, false, true, true)
-    assert.equal(smartAutoClean.wantEchDirect, true)
+    assert.equal(smartAutoClean.wantEchDirect, false)
     assert.equal(smartAutoClean.wantTlsBridge, false)
     assert.equal(smartAutoClean.yielded, false)
     const systemDefaultClean = decideHarmonyEchRoute('system_default', false, false, false, false, true, true)
@@ -5770,13 +5774,25 @@ async function verifySessionStabilityAndCoreGovernance() {
         TopicTimingsQueue.syncOwner(true, 'tl3_tester')
         assert.ok(clearedOwners.includes('tl3_tester'), 'syncOwner must purge any legacy persisted pending timings key')
 
-        // Challenge drops batch immediately without hoarding
+        // Challenge drops batch immediately without hoarding, and arms local cooldown
         TopicTimingsQueue.consolidateBatch(3390001, 4500, new Map([[1, 2000], [2, 2500]]), 0, 0)
         activeDiscourseClient.sendTopicTimingsWithResult = async () => ({
           ok: false, rateLimited: false, challengeRequired: true, retryAfterMs: 0, transientError: false, status: 403, unauthenticated: false
         })
         await TopicTimingsQueue.drain()
         assert.equal(TopicTimingsQueue.hasPending(), false, 'TopicTimingsQueue must drop batch cleanly on CF challenge')
+
+        // Post-verify / route-change resumeAfterVerify() MUST clear the active challenge cooldown immediately
+        fakeNow += 20_000
+        TopicTimingsQueue.resumeAfterVerify()
+        TopicTimingsQueue.consolidateBatch(3390004, 3000, new Map([[1, 3000]]), 0, 0)
+        let resumedPostVerifyTopic = 0
+        activeDiscourseClient.sendTopicTimingsWithResult = async (topicId) => {
+          resumedPostVerifyTopic = topicId
+          return { ok: true, rateLimited: false, challengeRequired: false, retryAfterMs: 0, transientError: false, status: 200, unauthenticated: false }
+        }
+        await TopicTimingsQueue.drain()
+        assert.equal(resumedPostVerifyTopic, 3390004, 'resumeAfterVerify must clear stale CF challenge cooldown immediately')
 
         // HTTP 429 drops batch immediately without hoarding
         fakeNow += 400_000
@@ -5798,11 +5814,70 @@ async function verifySessionStabilityAndCoreGovernance() {
         await TopicTimingsQueue.drain()
         assert.deepEqual(drainedPayload, { topicId: 3390003, topicTimeMs: 4500, post1: 2000, post2: 2500 })
         assert.equal(TopicTimingsQueue.hasPending(), false)
+
+        // Route change drops stale pre-switch batches cleanly without arming a send block
+        TopicTimingsQueue.consolidateBatch(3390099, 6000, new Map([[1, 6000]]), 0, 0)
+        assert.equal(TopicTimingsQueue.hasPending(), true)
+        TopicTimingsQueue.dropPendingBatchesForRouteChange()
+        assert.equal(TopicTimingsQueue.hasPending(), false, 'dropPendingBatchesForRouteChange must drop stale batches')
+        fakeNow += 10_000
+        TopicTimingsQueue.consolidateBatch(3390100, 3000, new Map([[1, 3000]]), 0, 0)
+        let postRouteTopic = 0
+        activeDiscourseClient.sendTopicTimingsWithResult = async (topicId) => {
+          postRouteTopic = topicId
+          return { ok: true, rateLimited: false, challengeRequired: false, retryAfterMs: 0, transientError: false, status: 200, unauthenticated: false }
+        }
+        await TopicTimingsQueue.drain()
+        assert.equal(postRouteTopic, 3390100, 'dropPendingBatchesForRouteChange must allow new post-switch topics immediately')
       } finally {
         Date.now = origNow
         activeDiscourseClient.sendTopicTimingsWithResult = origSend
         TopicTimingsQueue.clearPendingTimings()
         lib.SessionStore.clearLegacyPendingTimings = origClearLegacy
+      }
+    }
+
+    // HarmonyLindoWebViewHost pre-start onHttpErrorReceive -> onPageBegin carry-over + PreferencesStore v4 override parity
+    {
+      const { HarmonyLindoWebViewHost } = load('core/network/HarmonyLindoWebViewHost')
+      const host = new HarmonyLindoWebViewHost()
+      host.noteMainFrameNavigation('https://linux.do/challenge', 403, true, 1000)
+      assert.equal(host.notePageBegin('https://linux.do/challenge', 1105), true)
+      assert.equal(host.isMainFrameChallengeActive(), true)
+      host.noteModalChallengeDetected(false)
+      assert.equal(host.mainFrameChallengeCount, 1, 'Pass #1 pre-start 403 + DOM probe must not double-count')
+
+      host.noteMainFrameNavigation('https://linux.do/challenge', 404, false, 5000)
+      assert.equal(host.notePageBegin('https://linux.do/challenge', 5100), true)
+      assert.equal(host.origin404, true, 'Trailing onPageBegin must preserve /challenge origin404')
+      assert.equal(host.mainFrameStatus, 404)
+      assert.equal(host.isMainFrameChallengeActive(), false)
+
+      host.noteModalVerifyPassed()
+      assert.equal(host.notePageBegin('https://linux.do/t/123', 10000), false)
+      host.noteMainFrameNavigation('https://linux.do/t/123', 403, true, 10200)
+      assert.equal(host.notePageBegin('https://linux.do/t/123', 10600), false, 'Normal-order 403 must not bleed into next 200 nav')
+      assert.equal(host.mainFrameStatus, 0)
+
+      // PreferencesStore v4 overrides legacy v3 ech_force_direct -> smart_auto once, then preserves manual v4 choice
+      const { PreferencesStore } = load('core/storage/PreferencesStore')
+      const { PreferenceBackend } = load('core/storage/PreferenceBackend')
+      const prevPref = PreferenceBackend.pref
+      try {
+        const prefMap = new Map([['ech_routing_mode_v3', 'ech_force_direct']])
+        PreferenceBackend.pref = {
+          getSync: (k, d) => (prefMap.has(k) ? prefMap.get(k) : d),
+          putSync: (k, v) => { prefMap.set(k, v) },
+          deleteSync: (k) => { prefMap.delete(k) },
+          flush: async () => {},
+          flushSync: () => {},
+        }
+        assert.equal(PreferencesStore.loadEchRoutingMode(), 'smart_auto', 'Legacy v3 ech_force_direct must be overridden to smart_auto')
+        assert.equal(prefMap.get('ech_routing_mode_v4'), 'smart_auto')
+        PreferencesStore.saveEchRoutingMode('ech_force_direct')
+        assert.equal(PreferencesStore.loadEchRoutingMode(), 'ech_force_direct', 'Manual v4 choice after override must persist')
+      } finally {
+        PreferenceBackend.pref = prevPref
       }
     }
 

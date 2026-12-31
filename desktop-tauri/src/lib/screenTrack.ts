@@ -400,13 +400,31 @@ export class ScreenTrackController {
     this.queue = [];
   }
 
-  resumeAfterVerify(nowMs = this.nowFn()): void {
+  resumeAfterVerify(
+    nowMs = this.nowFn(),
+    options?: { clearCooldown?: boolean }
+  ): void {
+    const clearCooldown = options?.clearCooldown !== false;
     this.pausedForVerify = false;
     this.lastTickMs = nowMs;
     this.lastActivityMs = nowMs;
-    if (this.postVerifyQuietMs > 0) {
-      this.blockSendingUntilMs = Math.max(this.blockSendingUntilMs, nowMs + this.postVerifyQuietMs);
+    if (clearCooldown) {
+      this.consecutiveFailures = 0;
+      this.blockSendingUntilMs =
+        this.postVerifyQuietMs > 0 ? nowMs + this.postVerifyQuietMs : 0;
+    } else if (this.postVerifyQuietMs > 0) {
+      this.blockSendingUntilMs = Math.max(
+        this.blockSendingUntilMs,
+        nowMs + this.postVerifyQuietMs
+      );
     }
+    this.scheduleAutoDrain();
+  }
+
+  clearSendBlock(nowMs = this.nowFn()): void {
+    this.consecutiveFailures = 0;
+    this.blockSendingUntilMs = 0;
+    this.lastTickMs = nowMs;
     this.scheduleAutoDrain();
   }
 

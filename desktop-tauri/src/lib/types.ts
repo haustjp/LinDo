@@ -107,6 +107,7 @@ export interface UserPreferences {
   discoverSectionOrder?: DiscoverSectionId[];
   echRoutingMode?: EchRoutingModePref | "smart_bypass" | "direct_only" | "ech_priority";
   echDefaultDirectV71Migrated?: boolean;
+  echProxyFirstV126Migrated?: boolean;
   appIcon?: string;
   appIconV4Migrated?: boolean;
   appIconV5Migrated?: boolean;

@@ -2405,6 +2405,7 @@ object LinuxDoRepository {
     @Synchronized
     internal fun clearTransientRateLimit() {
         timingBackoff.reset()
+        ScreenTrackEngine.clearSendBlock()
         backgroundReadWaitUntilMs.set(0L)
         backgroundChallengeUntilMs.set(0L)
         postVerifyBackgroundQuietUntilMs.set(0L)
@@ -7643,6 +7644,13 @@ object LinuxDoRepository {
                 return@withContext ScreenTrackEngine.STATUS_LOCALLY_DEFERRED
             }
             if (f.isChallenge) {
+                if (f.status == 403 && !f.isUnauthenticated) {
+                    LinDoDiagnosticLogger.warn(
+                        DiagnosticCategory.NETWORK,
+                        "TimingsSync",
+                        "send_topic_timings HTTP 403 (CF) topicId=${batch.topicId} code=${f.code}"
+                    )
+                }
                 if (!asyncCoreRunning) {
                     if (f.status == 403 && !f.isUnauthenticated) {
                         NetworkPolicyEngine.recordTimingsOutcome("cf403", 403)
@@ -7684,6 +7692,16 @@ object LinuxDoRepository {
         if (outcomeObj["isChallenge"]?.jsonPrimitive?.booleanOrNull == true) {
             // 后台阅读时长上报撞盾：ScreenTrackEngine 自身挂起并退避，绝不 noteChallengeHit() 或暂停后台 GET；
             // 仅确认为远端 CF 403 质询（排除 429 及 not_logged_in 等业务 403）才累计 3 次手动验证提示。
+            if (statusCode == 403 && !isUnauth) {
+                val cfRay = outcomeObj["cfRay"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "-"
+                val cfMit = outcomeObj["cfMitigated"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "-"
+                val ct = outcomeObj["contentType"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "-"
+                LinDoDiagnosticLogger.warn(
+                    DiagnosticCategory.NETWORK,
+                    "TimingsSync",
+                    "send_topic_timings HTTP 403 (CF) topicId=${batch.topicId} cfRay=$cfRay cfMit=$cfMit ct=$ct"
+                )
+            }
             if (!asyncCoreRunning) {
                 if (statusCode == 403 && !isUnauth) {
                     NetworkPolicyEngine.recordTimingsOutcome("cf403", 403)

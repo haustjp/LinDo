@@ -1594,6 +1594,12 @@ it("site-window-rescue bar renders compact copy without embedded FAQ and invokes
     expect(rescueBtn).toBeTruthy();
     expect(rescueBtn?.textContent).toBe("切换内置直连");
     await act(async () => rescueBtn!.click());
+    expect(commands).not.toContain("switch_to_force_direct_and_retry_site_window");
+    const rescueConfirm = document.body.querySelector('[data-testid="force-direct-confirm-dialog"]');
+    expect(rescueConfirm?.textContent).toContain("完全合规、不踩红线");
+    await act(async () =>
+      document.body.querySelector<HTMLButtonElement>('[data-testid="force-direct-confirm-accept"]')!.click()
+    );
     expect(commands).toContain("switch_to_force_direct_and_retry_site_window");
     expect(document.body.querySelector('[data-testid="site-window-rescue-card"]')).toBeNull();
 

@@ -373,9 +373,9 @@ export default function networkPolicyAndBridgeTest(): void {
     });
 
     it('appUpdateManager_semverManifestAndSha256SumsSynthesis', 0, () => {
-      expect(AppUpdateManager.CURRENT_VERSION).assertEqual('1.2.6-beta.1');
-      expect(AppUpdateManager.CURRENT_BUILD_NUMBER).assertEqual(262);
-      expect(AppUpdateManager.CURRENT_HARMONY_VERSION_CODE).assertEqual(1002262);
+      expect(AppUpdateManager.CURRENT_VERSION).assertEqual('1.2.6-beta.3');
+      expect(AppUpdateManager.CURRENT_BUILD_NUMBER).assertEqual(264);
+      expect(AppUpdateManager.CURRENT_HARMONY_VERSION_CODE).assertEqual(1002264);
       AppUpdateManager.resetPreviewStateForTest();
       expect(AppUpdateManager.previewCheckDue(1_000_000)).assertTrue();
       expect(AppUpdateManager.hasAvailableUpdate()).assertFalse();
@@ -525,7 +525,7 @@ export default function networkPolicyAndBridgeTest(): void {
     });
 
     it('echRoutingChromiumMajorLoopRescueAndReadingTimingBackoff', 0, () => {
-      expect(normalizeEchRoutingMode('')).assertEqual('ech_force_direct');
+      expect(normalizeEchRoutingMode('')).assertEqual('smart_auto');
       expect(normalizeEchRoutingMode('ech_force_direct')).assertEqual('ech_force_direct');
       expect(normalizeEchRoutingMode('force_direct')).assertEqual('ech_force_direct');
       expect(normalizeEchRoutingMode('smart_auto')).assertEqual('smart_auto');
@@ -556,7 +556,7 @@ export default function networkPolicyAndBridgeTest(): void {
       expect(proxyPriorityWithVpn.yielded).assertFalse();
 
       const proxyPriorityClean: RouteDecision = decideHarmonyEchRoute('smart_auto', false, false, false, false, true, false);
-      expect(proxyPriorityClean.wantEchDirect).assertTrue();
+      expect(proxyPriorityClean.wantEchDirect).assertFalse();
 
       expect(isVerificationChallengeLooping(2, 12_000)).assertFalse();
       expect(isVerificationChallengeLooping(3, 7_500)).assertFalse();

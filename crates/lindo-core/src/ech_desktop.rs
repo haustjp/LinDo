@@ -36,8 +36,8 @@ impl EchRoutingMode {
     pub fn from_pref(raw: &str) -> Self {
         match crate::net::ech_routing::parse_ech_routing_mode(raw) {
             "system_default" => EchRoutingMode::SystemDefault,
-            "smart_auto" => EchRoutingMode::SmartAuto,
-            _ => EchRoutingMode::ForceDirect,
+            "ech_force_direct" => EchRoutingMode::ForceDirect,
+            _ => EchRoutingMode::SmartAuto,
         }
     }
 }
@@ -1109,15 +1109,10 @@ pub fn decide_desktop_ech_route(
     can_bind_phys: bool,
 ) -> (bool, bool) {
     match mode {
-        EchRoutingMode::SystemDefault => (false, false),
-        EchRoutingMode::SmartAuto => {
-            if !env.has_proxy_or_vpn() && !env.upstream_fake_ip && !env.ipv4_unavailable {
-                (true, false)
-            } else {
-                // Strict binary routing: whenever a system proxy or VPN/TUN is active,
-                // unconditionally route through the system proxy/VPN without silently flipping to direct ECH.
-                (false, false)
-            }
+        EchRoutingMode::SystemDefault | EchRoutingMode::SmartAuto => {
+            // Strict Proxy-First ("代理优先"): NEVER silently fall back to built-in ECH direct when
+            // no proxy/VPN is detected. Built-in ECH direct requires manual opt-in via ForceDirect.
+            (false, false)
         }
         EchRoutingMode::ForceDirect => {
             if env.ipv4_unavailable {
@@ -1269,23 +1264,26 @@ pub fn format_status_subtitle_with_yield(
     if mode == EchRoutingMode::ForceDirect && vpn_yielded && !active {
         return "当前全局 TUN 拦截了物理直连 · 已回退代理通道（可将代理切为全局模式或关闭 TUN）".to_string();
     }
-    if mode == EchRoutingMode::SmartAuto && env.has_proxy_or_vpn() && !active {
-        return "检测到代理/VPN · 已自动使用代理通道（关闭代理后自动启用直连）".to_string();
-    }
-    if mode == EchRoutingMode::SmartAuto && env.upstream_fake_ip && !active {
-        return "系统 DNS 命中软路由 Fake-IP · 跟随系统网络".into();
-    }
     if env.ipv4_unavailable && !active {
         return "当前没有 IPv4 出站路由 · 跟随系统网络".into();
+    }
+    if mode == EchRoutingMode::SmartAuto && !active {
+        if env.has_proxy_or_vpn() {
+            return "检测到代理/VPN · 已优先走代理通道".to_string();
+        }
+        if env.upstream_fake_ip {
+            return "检测到软路由/Fake-IP · 已优先走代理通道".into();
+        }
+        return "代理优先 · 使用系统代理或默认网络（不自动启用内置直连）".to_string();
     }
     if !active {
         return "正在初始化 ECH 通道…".to_string();
     }
     let iface = if mode == EchRoutingMode::ForceDirect && env.has_proxy_or_vpn() {
         if !env.phys_iface.is_empty() {
-            format!("内部默认 {}", env.phys_iface)
+            format!("内置直连 {}", env.phys_iface)
         } else {
-            "内部默认 · 绕过代理".to_string()
+            "内置直连 · 绕过代理".to_string()
         }
     } else if env.route_iface.is_empty() {
         "直连".to_string()
@@ -1531,7 +1529,11 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
                 lindo_ech::notify_network_changed();
             }
             #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
-            crate::host::set_linux_webkit_proxy_port(port);
+            crate::host::set_linux_webkit_proxy_port(if should_ech || env.sys_proxy {
+                port
+            } else {
+                0
+            });
         } else {
             #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             crate::host::set_linux_webkit_proxy_port(0);
@@ -2142,7 +2144,7 @@ mod tests {
 
         assert_eq!(
             decide_should_use_ech(EchRoutingMode::SmartAuto, &direct_env),
-            (true, false)
+            (false, false)
         );
         assert_eq!(
             decide_should_use_ech(EchRoutingMode::SmartAuto, &sys_proxy_env),
@@ -2156,7 +2158,7 @@ mod tests {
         for pref in ["ech_priority", "direct_only", " ECH_PRIORITY "] {
             let mode = EchRoutingMode::from_pref(pref);
             assert_eq!(mode.as_str(), "smart_auto");
-            assert_eq!(decide_should_use_ech(mode, &direct_env), (true, false));
+            assert_eq!(decide_should_use_ech(mode, &direct_env), (false, false));
             assert_eq!(decide_should_use_ech(mode, &sys_proxy_env), (false, false));
             assert_eq!(decide_should_use_ech(mode, &tun_env), (false, false));
         }
@@ -2259,8 +2261,8 @@ mod tests {
             "104.18.10.118",
             false,
         );
-        assert!(active_sub.contains("内部默认 en0"));
-        assert_eq!(EchRoutingMode::from_pref(""), EchRoutingMode::ForceDirect);
+        assert!(active_sub.contains("内置直连 en0"));
+        assert_eq!(EchRoutingMode::from_pref(""), EchRoutingMode::SmartAuto);
     }
 
     #[test]
@@ -2275,10 +2277,14 @@ mod tests {
         };
         assert_eq!(
             format_status_subtitle(true, EchRoutingMode::SmartAuto, false, &env, ""),
-            "检测到代理/VPN · 已自动使用代理通道（关闭代理后自动启用直连）"
+            "检测到代理/VPN · 已优先走代理通道"
         );
         assert_eq!(
-            format_status_subtitle(true, EchRoutingMode::SmartAuto, true, &NetEnv { sys_proxy: false, ..env }, "104.16.132.229"),
+            format_status_subtitle(true, EchRoutingMode::SmartAuto, false, &NetEnv { sys_proxy: false, ..env.clone() }, ""),
+            "代理优先 · 使用系统代理或默认网络（不自动启用内置直连）"
+        );
+        assert_eq!(
+            format_status_subtitle(true, EchRoutingMode::ForceDirect, true, &NetEnv { sys_proxy: false, ..env }, "104.16.132.229"),
             "已开启直连 (en0 · 固定边缘 104.16.132.229)"
         );
     }

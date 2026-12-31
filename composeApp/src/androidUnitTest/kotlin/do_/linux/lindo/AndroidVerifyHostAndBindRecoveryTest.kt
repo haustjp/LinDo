@@ -434,4 +434,75 @@ class AndroidVerifyHostAndBindRecoveryTest {
             ScreenTrackEngine.resetForTest()
         }
     }
+
+    @Test
+    fun sdk37PreStartHttpErrorCarryOverPreventsDoubleChallengeCountAndPreservesOrigin404() {
+        val host = newTestWebViewHost()
+
+        // 1. Android SDK 37 order: onReceivedHttpError(403 CF) fires ~107ms BEFORE onPageStarted.
+        //    Pass #1 must stay mainFrameChallengeCount == 1 even after DOM probe runs.
+        host.noteMainFrameNavigation("https://linux.do/challenge", httpStatus = 403, isCfChallenge = true, nowElapsedMs = 1_000L)
+        assertEquals(1, host.mainFrameChallengeCount)
+        assertTrue(host.notePageStarted("https://linux.do/challenge", nowElapsedMs = 1_107L))
+        assertEquals(403, host.mainFrameStatus)
+        assertTrue(host.mainFrameChallenge)
+        assertFalse(host.origin404)
+        assertFalse(host.originCommitted)
+        host.noteModalChallengeDetected(interactive = false)
+        assertEquals(1, host.mainFrameChallengeCount, "DOM probe on same document must not double-count pass #1 to 2")
+
+        // 2. Genuine 2nd challenge reload on SDK 37 (while pass #1 already had HTTP error):
+        //    counts once (1 -> 2) and survives its trailing onPageStarted.
+        host.noteMainFrameNavigation("https://linux.do/challenge", httpStatus = 403, isCfChallenge = true, nowElapsedMs = 16_000L)
+        assertEquals(2, host.mainFrameChallengeCount)
+        assertTrue(host.notePageStarted("https://linux.do/challenge", nowElapsedMs = 16_104L))
+        assertEquals(403, host.mainFrameStatus)
+        assertTrue(host.mainFrameChallenge)
+        host.noteModalChallengeDetected(interactive = false)
+        assertEquals(2, host.mainFrameChallengeCount, "Pass #2 DOM probe must keep count at 2")
+
+        // 3. Post-Turnstile redirect to /challenge origin 404 on SDK 37:
+        //    onReceivedHttpError(404) followed 100ms later by onPageStarted MUST preserve origin404=true!
+        host.noteMainFrameNavigation("https://linux.do/challenge", httpStatus = 404, isCfChallenge = false, nowElapsedMs = 20_000L)
+        assertTrue(host.origin404)
+        assertTrue(host.notePageStarted("https://linux.do/challenge", nowElapsedMs = 20_100L))
+        assertEquals(404, host.mainFrameStatus)
+        assertTrue(host.origin404, "Trailing onPageStarted must not wipe /challenge origin404")
+        assertFalse(host.mainFrameChallenge)
+
+        // 4. Normal SDK 29-36 order (onPageStarted BEFORE onReceivedHttpError):
+        //    a subsequent HTTP 200 reload's onPageStarted MUST cleanly reset status to 0 with no stale carry-over.
+        host.noteModalVerifyPassed()
+        assertFalse(host.notePageStarted("https://linux.do/t/3456181", nowElapsedMs = 30_000L))
+        host.noteMainFrameNavigation("https://linux.do/t/3456181", httpStatus = 403, isCfChallenge = true, nowElapsedMs = 30_250L)
+        assertEquals(1, host.mainFrameChallengeCount)
+        assertFalse(
+            host.notePageStarted("https://linux.do/t/3456181", nowElapsedMs = 30_600L),
+            "Post-start 403 on older WebView must never carry over into the next HTTP 200 navigation"
+        )
+        assertEquals(0, host.mainFrameStatus)
+        assertFalse(host.mainFrameChallenge)
+    }
+
+    @Test
+    fun routeChangeDropsStaleQueuedTimingsWithoutBlockingNewTopics() {
+        ScreenTrackEngine.resetForTest()
+        try {
+            val epochBefore = ScreenTrackEngine.currentQueueEpoch()
+            ScreenTrackEngine.consolidateBatch(3456181, 4500, mapOf(1 to 4500))
+            assertTrue(ScreenTrackEngine.pendingBatchesCount > 0)
+
+            ScreenTrackEngine.dropPendingBatchesForRouteChange()
+            assertEquals(0, ScreenTrackEngine.pendingBatchesCount)
+            assertTrue(ScreenTrackEngine.currentQueueEpoch() > epochBefore)
+            assertEquals(null, ScreenTrackEngine.popNextSendableBatch(nowMs = 50_000L))
+
+            // New topic read after route switch must flush immediately (not blocked for 90s).
+            ScreenTrackEngine.consolidateBatch(3456999, 2500, mapOf(1 to 2500))
+            val freshBatch = ScreenTrackEngine.popNextSendableBatch(nowMs = 50_100L)
+            assertTrue(freshBatch != null && freshBatch.topicId == 3456999)
+        } finally {
+            ScreenTrackEngine.resetForTest()
+        }
+    }
 }

@@ -552,4 +552,54 @@ describe("desktop-tauri v1.1.75-beta.4 reader UX parity", () => {
       Object.defineProperty(globalThis, "localStorage", { configurable: true, value: prevStorage });
     }
   });
+
+  it("clears pre-verify 300s challenge cooldown on verified pass and route change, while preserving it on cancelled unpause", async () => {
+    let now = 3_000_000;
+    let nextOutcome: TimingSendOutcome = { deferMs: 300_000, local: false };
+    const sentTopics: number[] = [];
+    const controller = new ScreenTrackController({
+      now: () => now,
+      postVerifyQuietMs: 20_000,
+      minSendIntervalMs: 0,
+      sendBatch: async (payload) => {
+        sentTopics.push(payload.topicId);
+        return nextOutcome;
+      },
+    });
+
+    // 1) Hit a 300s CF 403 cooldown
+    controller.recordManualTimings(5001, [1], 1_500, now);
+    await flush(1);
+    expect(sentTopics).toEqual([5001]);
+
+    // 2) Unpausing after a cancelled/dismissed verify (`clearCooldown: false`) MUST preserve the 300s lock
+    now += 10_000;
+    controller.pauseAndDropPending();
+    controller.resumeAfterVerify(now, { clearCooldown: false });
+    nextOutcome = "ok";
+    now += 30_000; // still well inside the original 300s lock
+    controller.recordManualTimings(5002, [1], 1_500, now);
+    await flush(1);
+    expect(sentTopics).toEqual([5001]);
+
+    // 3) Confirmed verify pass (`clearCooldown: true`, default) clears the stale 300s lock down to 20s quiet
+    controller.resumeAfterVerify(now);
+    now += 20_500;
+    await controller.flushNow(now);
+    expect(sentTopics).toEqual([5001, 5002]);
+
+    // 4) Route change (`clearSendBlock`) immediately lifts an active 300s cooldown without 20s wait
+    nextOutcome = { deferMs: 300_000, local: false };
+    now += 5_000;
+    controller.recordManualTimings(5003, [1], 1_500, now);
+    await flush(1);
+    expect(sentTopics).toEqual([5001, 5002, 5003]);
+
+    nextOutcome = "ok";
+    now += 2_000;
+    controller.clearSendBlock(now);
+    controller.recordManualTimings(5004, [1], 1_500, now);
+    await flush(1);
+    expect(sentTopics).toEqual([5001, 5002, 5003, 5004]);
+  });
 });

@@ -2,7 +2,7 @@
   "app": {
     "bundleName": "do.linux.lindo",
     "vendor": "lindo",
-    "versionCode": 1002262,
+    "versionCode": 1002264,
     "versionName": "1.2.6",
     "icon": "$media:app_layered_image",
     "label": "$string:app_name",
