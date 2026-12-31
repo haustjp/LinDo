@@ -35,6 +35,7 @@ import {
 import { fetchPendingPosts, fetchPublicUserProfile, fetchReadHistoryTopics, fetchSiteBadges, fetchUserActions, fetchUserBadges, fetchUserBookmarksPage, fetchUserFollowList, refreshCurrentUserSession, toggleFollowUser, updateUserProfileInfo } from "../lib/topics/api";
 import { LINDO_AUTHOR_USERNAME } from "../lib/chat/api";
 import { searchCommunity } from "../lib/search/api";
+import { formatProfileReadTime } from "./SearchScreen";
 import {
 DEFAULT_DESKTOP_APP_ICON,
 parseDesktopAppIcon,
@@ -143,6 +144,7 @@ export function resolveConnectQuickChipLabel(trustLevel?: number | null): string
 
 interface ProfileMyStats {
   daysVisited: number;
+  timeReadSeconds: number;
   postsReadCount: number;
   likesReceived: number;
   postCount: number;
@@ -402,6 +404,7 @@ export const ProfileSettingsView: React.FC<{
         if (cancelled) return;
         const stats: ProfileMyStats = {
           daysVisited: profile.daysVisited,
+          timeReadSeconds: profile.timeReadSeconds,
           postsReadCount: profile.postsReadCount,
           likesReceived: profile.likesReceived,
           postCount: profile.postCount,
@@ -1050,7 +1053,7 @@ export const ProfileSettingsView: React.FC<{
               </div>
             </div>
 
-            {/* 数据条：访问天数 / 已读帖子 / 获赞 / 发帖数 */}
+            {/* 数据条：访问天数 / 阅读时长 / 已读帖子 / 获赞 / 发帖数 */}
             {isAuthorized && (
               <div
                 role="group"
@@ -1058,19 +1061,35 @@ export const ProfileSettingsView: React.FC<{
                 className="mt-3 flex w-full items-center gap-1 rounded-2xl px-2 py-3"
                 style={{ backgroundColor: "var(--subtle-surface)" }}
               >
-                <div className="grid flex-1 min-w-0 grid-cols-4">
+                <div className="grid flex-1 min-w-0 grid-cols-5">
                   {[
-                    { label: "访问天数", value: myStats?.daysVisited },
-                    { label: "已读帖子", value: myStats?.postsReadCount },
-                    { label: "获赞", value: myStats?.likesReceived },
-                    { label: "发帖数", value: myStats?.postCount },
+                    {
+                      label: "访问天数",
+                      display: myStats?.daysVisited == null ? "—" : formatCompactCount(myStats.daysVisited),
+                    },
+                    {
+                      label: "阅读时长",
+                      display: myStats?.timeReadSeconds == null ? "—" : formatProfileReadTime(myStats.timeReadSeconds),
+                    },
+                    {
+                      label: "已读帖子",
+                      display: myStats?.postsReadCount == null ? "—" : formatCompactCount(myStats.postsReadCount),
+                    },
+                    {
+                      label: "获赞",
+                      display: myStats?.likesReceived == null ? "—" : formatCompactCount(myStats.likesReceived),
+                    },
+                    {
+                      label: "发帖数",
+                      display: myStats?.postCount == null ? "—" : formatCompactCount(myStats.postCount),
+                    },
                   ].map((item) => (
                     <div key={item.label} className="flex min-w-0 flex-col items-center gap-0.5">
                       <span
-                        className="text-[17px] font-bold leading-tight tabular-nums"
+                        className="truncate text-[16px] font-bold leading-tight tabular-nums"
                         style={{ color: "var(--ink-primary)" }}
                       >
-                        {item.value == null ? "—" : formatCompactCount(item.value)}
+                        {item.display}
                       </span>
                       <span className="text-[11.5px]" style={{ color: "var(--ink-tertiary)" }}>
                         {item.label}
