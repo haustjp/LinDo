@@ -4747,7 +4747,7 @@ export const App: React.FC = () => {
     const opUsername =
       detail?.opUsername ||
       detail?.posts?.find((p) => p.postNumber === 1)?.username ||
-      topic.authorUsername ||
+      topic.originalPoster?.username ||
       "";
     setTabExportTarget({ summary: topic, detail, opUsername });
   };
@@ -6578,7 +6578,7 @@ export const App: React.FC = () => {
             });
             setGlobalNotice(id ? "已保存收藏" : "已取消收藏");
           }}
-          onCancel={() => setTabBookmarkModalTarget(null)}
+          onClose={() => setTabBookmarkModalTarget(null)}
         />
       )}
       {tabExportTarget && (
