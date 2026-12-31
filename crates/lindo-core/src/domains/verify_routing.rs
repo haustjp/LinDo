@@ -875,6 +875,20 @@ pub enum AutoVerifyWindowMode {
     HeadlessPopOnDemand,
 }
 
+/// Pure single-track rule deciding whether `SiteWindow` should reveal its visible container
+/// BEFORE calling `navigate` (preventing Turnstile from booting inside a hidden `1x1` / `0.01f`
+/// host and being reparented mid-challenge on Android/mobile WebViews).
+pub fn should_reveal_verify_window_before_navigate(
+    window_mode: AutoVerifyWindowMode,
+    needs_user: bool,
+    route_directly_to_challenge: bool,
+    force_refresh: bool,
+) -> bool {
+    needs_user
+        || (window_mode == AutoVerifyWindowMode::ManualOrInteractive
+            && (route_directly_to_challenge || force_refresh))
+}
+
 /// Pure single-track rule deciding whether `SiteWindow` should reveal its UI overlay now.
 pub fn should_reveal_verify_window(
     window_mode: AutoVerifyWindowMode,

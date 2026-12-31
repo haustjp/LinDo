@@ -67,7 +67,7 @@ import do_.linux.lindo.core.network.webPagePurpose
 import do_.linux.lindo.core.network.webPageToolbarLabel
 import do_.linux.lindo.core.network.NetworkRecoveryPolicy
 import do_.linux.lindo.core.session.UserApiKeyAuthManager
-import do_.linux.lindo.core.network.resolveAndroidWebViewUserAgentForHost
+import do_.linux.lindo.core.network.sanitizeAndroidWebViewUserAgent
 import do_.linux.lindo.core.site.LinuxDoSiteRules
 import do_.linux.lindo.ui.navigation.BackNavigationBridge
 import do_.linux.lindo.ui.theme.LocalPalette
@@ -679,13 +679,11 @@ internal fun AndroidWebLoginModal(
                             }
                         }
                         MainActivity.bindWebViewToActiveProfile(view)
-                        val nativeModalUa = runCatching { view.settings.userAgentString.orEmpty().trim() }.getOrDefault("")
                         runCatching {
                             view.settings.apply {
-                                val initialHost = runCatching { Uri.parse(initialUrl).host }.getOrNull()
-                                val desiredUa = resolveAndroidWebViewUserAgentForHost(nativeModalUa, initialHost)
-                                if (desiredUa.isNotBlank() && userAgentString != desiredUa) {
-                                    userAgentString = desiredUa
+                                val sanitizedUa = sanitizeAndroidWebViewUserAgent(userAgentString)
+                                if (sanitizedUa.isNotBlank() && userAgentString != sanitizedUa) {
+                                    userAgentString = sanitizedUa
                                 }
                                 javaScriptEnabled = true
                                 domStorageEnabled = true
@@ -844,12 +842,6 @@ internal fun AndroidWebLoginModal(
                                         allowHttp = !login && purpose == WebPagePurpose.BROWSE
                                     )
                                 }.getOrDefault(false)
-                                if (allowed && request?.isForMainFrame == true && v != null && nativeModalUa.isNotBlank()) {
-                                    val desiredUa = resolveAndroidWebViewUserAgentForHost(nativeModalUa, request.url?.host)
-                                    if (desiredUa.isNotBlank() && v.settings.userAgentString != desiredUa) {
-                                        runCatching { v.settings.userAgentString = desiredUa }
-                                    }
-                                }
                                 return !allowed
                             }
 
@@ -858,12 +850,6 @@ internal fun AndroidWebLoginModal(
                                 val target = url.orEmpty()
                                 currentUrl = target
                                 host = runCatching { Uri.parse(target).host.orEmpty() }.getOrDefault(host)
-                                if (v != null && nativeModalUa.isNotBlank()) {
-                                    val desiredUa = resolveAndroidWebViewUserAgentForHost(nativeModalUa, host)
-                                    if (desiredUa.isNotBlank() && v.settings.userAgentString != desiredUa) {
-                                        runCatching { v.settings.userAgentString = desiredUa }
-                                    }
-                                }
                                 canGoBack = runCatching { v?.canGoBack() == true }.getOrDefault(false)
                                 isLoading = true
                                 progress = progress.coerceAtLeast(10)

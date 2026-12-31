@@ -52,9 +52,9 @@ object ClientHints {
 
 /**
  * Strips Android WebView identity markers (`; wv` inside UA parentheses and legacy `Version/4.0`)
- * strictly for third-party Google OAuth hosts (`accounts.google.com`) that reject `; wv` with
- * `403 disallowed_useragent`. Forum and Cloudflare navigations MUST keep the genuine native
- * Chromium WebView UA so `User-Agent` and `Sec-CH-UA: "Android WebView"` remain 100% consistent.
+ * uniformly across Android WebViews (API bridge, verification, login, and OAuth) so embedded
+ * WebViews match standard mobile Chromium browser UA formatting across `linux.do`, Cloudflare,
+ * and Google OAuth without mid-session UA drift.
  */
 fun sanitizeAndroidWebViewUserAgent(rawUa: String?): String {
     val trimmed = rawUa?.trim().orEmpty()
@@ -74,17 +74,12 @@ fun isGoogleOAuthUserAgentHost(host: String?): Boolean {
 }
 
 /**
- * Resolves the effective Android WebView `User-Agent` for a navigation target host:
- * - `accounts.google.com`: strips `; wv` / `Version/4.0` so Google OAuth does not reject login;
- * - all other hosts (including `linux.do` & Cloudflare): preserves the genuine native Chromium
- *   WebView `User-Agent` untouched so `User-Agent` matches `Sec-CH-UA` (`"Android WebView"`).
+ * Resolves the effective Android WebView `User-Agent` for any navigation target host:
+ * uniformly strips `; wv` / `Version/4.0` on Android while leaving non-Android UAs untouched,
+ * preventing Cloudflare Turnstile and OAuth loops caused by explicit `; wv` tokens.
  */
 fun resolveAndroidWebViewUserAgentForHost(nativeUa: String?, host: String?): String {
     val clean = nativeUa?.trim().orEmpty()
     if (clean.isEmpty()) return ""
-    return if (isGoogleOAuthUserAgentHost(host)) {
-        sanitizeAndroidWebViewUserAgent(clean)
-    } else {
-        clean
-    }
+    return sanitizeAndroidWebViewUserAgent(clean)
 }

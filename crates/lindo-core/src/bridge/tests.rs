@@ -4840,6 +4840,8 @@
 
         let navigated_urls: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
         let nav_ref = Arc::clone(&navigated_urls);
+        let call_order: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
+        let order_ref = Arc::clone(&call_order);
         let csrf_probe_calls = Arc::new(AtomicUsize::new(0));
         let csrf_ref = Arc::clone(&csrf_probe_calls);
         let challenge_navigated = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -4851,7 +4853,11 @@
 
         let hook: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
             Arc::new(move |method, params| match method {
-                "init" | "show" | "hide" | "setVerifyMask" | "setRescueButton"
+                "show" => {
+                    order_ref.lock().unwrap().push("show".to_string());
+                    Ok(json!({}))
+                }
+                "init" | "hide" | "setVerifyMask" | "setRescueButton"
                 | "setCookies" => Ok(json!({})),
                 "clearForumClearance" => {
                     cleared_for_clear.store(true, Ordering::SeqCst);
@@ -4859,6 +4865,7 @@
                 }
                 "navigate" => {
                     if let Some(u) = params.get("url").and_then(Value::as_str) {
+                        order_ref.lock().unwrap().push(format!("navigate:{u}"));
                         nav_ref.lock().unwrap().push(u.to_string());
                         if u == "https://linux.do/challenge" {
                             nav_flag_for_nav.store(true, Ordering::SeqCst);
@@ -4956,6 +4963,13 @@
             navs.first().map(String::as_str),
             Some("https://linux.do/challenge"),
             "unresolved write challenge must open https://linux.do/challenge directly instead of GET /t/3438630 (got {navs:?})"
+        );
+        let seq = call_order.lock().unwrap().clone();
+        let show_idx = seq.iter().position(|e| e == "show");
+        let nav_idx = seq.iter().position(|e| e == "navigate:https://linux.do/challenge");
+        assert!(
+            matches!((show_idx, nav_idx), (Some(s), Some(n)) if s < n),
+            "expected show() BEFORE navigate(/challenge) so mobile WebView never boots Turnstile inside hidden 1x1 host (seq={seq:?})"
         );
         assert!(
             csrf_probe_calls.load(Ordering::SeqCst) >= 3,

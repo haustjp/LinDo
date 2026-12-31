@@ -2144,24 +2144,42 @@ impl BridgeEngine {
                 }
             }
         }
-        native_call("navigate", json!({ "url": target }), 10).await?;
         let show = || native_call("show", json!({ "dark": is_dark, "login": needs_user, "forumConnection": !needs_user }), 8);
         let (_, initial_typing_guard) = self.ui_typing_guard_state(now_epoch_ms());
-        let mut shown = crate::domains::verify_routing::should_reveal_verify_window(
-            effective_window_mode,
-            needs_user,
-            false,
-            false,
-            effective_force_refresh,
-            initial_typing_guard,
-            0,
-        );
+        let reveal_before_navigate =
+            crate::domains::verify_routing::should_reveal_verify_window_before_navigate(
+                effective_window_mode,
+                needs_user,
+                route_directly_to_challenge,
+                effective_force_refresh,
+            );
+        let mut shown = reveal_before_navigate
+            || crate::domains::verify_routing::should_reveal_verify_window(
+                effective_window_mode,
+                needs_user,
+                false,
+                false,
+                effective_force_refresh,
+                initial_typing_guard,
+                0,
+            );
         if shown {
             show().await?;
             if let Some(out) = panel_shown_out {
                 out.store(true, Ordering::Release);
             }
+            if !needs_user && reveal_before_navigate {
+                emit_diag(
+                    app,
+                    "INFO",
+                    "AUTH",
+                    "SiteWindow",
+                    "已展开站点确认窗口",
+                    Some("elapsedMs=0 challenge=true preNav=true"),
+                );
+            }
         }
+        native_call("navigate", json!({ "url": target }), 10).await?;
         let is_otp_window = matches!(window, SiteWindow::Otp(_));
         let original_user_target = target.clone();
         let mut login_pivoted_to_challenge = false;
