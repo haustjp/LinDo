@@ -116,6 +116,7 @@ static void lindoNotifyBridgeRequestCompleted(long long request) {
 @property WKNavigation *pendingOpen;
 @property BOOL pendingCompact;
 @property BOOL currentCompact;
+@property BOOL allowExternal;
 @property NSMapTable<WKDownload *, LindoAttachmentSave *> *downloads API_AVAILABLE(macos(11.3));
 @property BOOL invalidated;
 - (void)invalidate;
@@ -238,7 +239,8 @@ static void lindoNotifyBridgeRequestCompleted(long long request) {
     if (u) [[NSWorkspace sharedWorkspace] openURL:u];
 }
 
-- (void)openUrl:(NSURL *)url dark:(BOOL)dark compact:(BOOL)compact {
+- (void)openUrl:(NSURL *)url dark:(BOOL)dark compact:(BOOL)compact allowExternal:(BOOL)allowExternal {
+    self.allowExternal = allowExternal;
     NSColor *bg = dark
         ? [NSColor colorWithRed:0.063 green:0.071 blue:0.090 alpha:1.0]
         : [NSColor colorWithRed:0.97 green:0.975 blue:0.985 alpha:1.0];
@@ -499,10 +501,20 @@ static void lindoNotifyBridgeRequestCompleted(long long request) {
     NSURL *url = action.request.URL;
     NSString *scheme = url.scheme.lowercaseString;
     if ([scheme isEqualToString:@"discourse"] || [scheme isEqualToString:@"lindo"]) {
-        if (gEventReply) sendReply(gEventReply, 0, @{@"redirect": url.absoluteString}, nil);
-        _pendingOpen = nil;
-        [_window orderOut:nil];
-        [self parkWebViewToBlankIfNoDownloads];
+        NSString *cbHost = url.host.lowercaseString ?: @"";
+        BOOL isKnownCallback = ([scheme isEqualToString:@"discourse"] && [cbHost isEqualToString:@"auth_redirect"]) ||
+                               ([scheme isEqualToString:@"lindo"] &&
+                                ([cbHost isEqualToString:@"auth_redirect"] ||
+                                 [cbHost isEqualToString:@"qr-login"] ||
+                                 (cbHost.length == 0 && [url.path hasPrefix:@"/qr-login"])));
+        NSString *sourceHost = action.sourceFrame.securityOrigin.host.lowercaseString ?: @"";
+        NSString *pageHost = webView.URL.host.lowercaseString ?: @"";
+        if (isKnownCallback && (isForumHost(sourceHost) || isForumHost(pageHost))) {
+            if (gEventReply) sendReply(gEventReply, 0, @{@"redirect": url.absoluteString}, nil);
+            _pendingOpen = nil;
+            [_window orderOut:nil];
+            [self parkWebViewToBlankIfNoDownloads];
+        }
         decision(WKNavigationActionPolicyCancel);
         return;
     }
@@ -834,7 +846,7 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
                 return;
             }
             if (!gBrowser) gBrowser = [LindoBrowseHost new];
-            [gBrowser openUrl:url dark:[p[@"dark"] boolValue] compact:[p[@"compact"] boolValue]];
+            [gBrowser openUrl:url dark:[p[@"dark"] boolValue] compact:[p[@"compact"] boolValue] allowExternal:YES];
             sendReply(callback, request, @{}, nil);
         } else if ([method isEqualToString:@"show"]) {
             gHost.showingForumConnection = [p[@"forumConnection"] boolValue];

@@ -6,6 +6,58 @@ use std::collections::BTreeMap;
 
 pub const COOKIE_OPERATION_SECS: u64 = 6;
 
+pub fn is_forum_origin_host(host: Option<&str>) -> bool {
+    let Some(raw) = host else { return false };
+    let lower = raw.trim().to_ascii_lowercase();
+    lower == "linux.do" || lower.ends_with(".linux.do")
+}
+
+/// QR login (`lindo://qr-login`, `lindo:///qr-login`) and Discourse API-key auth
+/// (`discourse://auth_redirect`, `lindo://auth_redirect`) callbacks are only valid when
+/// initiated by a genuine forum document. Reject any external page attempting to forge
+/// these custom-scheme redirects.
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
+pub fn is_auth_callback_allowed(url: &url::Url, current_page_host: Option<&str>) -> bool {
+    let scheme_ok = matches!(url.scheme(), "discourse" | "lindo");
+    let host = url.host_str().unwrap_or("");
+    let is_auth_host = matches!(host, "auth_redirect" | "qr-login");
+    let is_triple_slash_qr = url.scheme() == "lindo"
+        && host.is_empty()
+        && (url.path() == "/qr-login" || url.path().starts_with("/qr-login/"));
+    scheme_ok && (is_auth_host || is_triple_slash_qr) && is_forum_origin_host(current_page_host)
+}
+
+/// Separate navigation policy by window type:
+/// - Forum-only panel (`allow_external == false`): strictly `about:blank` or `https://*.linux.do`.
+/// - External-link in-app browser (`allow_external == true`): allows cross-site `https://` for
+///   OAuth flows, while blocking `file://`, custom schemes, and `http://` downgrades to forum hosts.
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
+pub fn is_browser_navigation_allowed(url: &url::Url, allow_external: bool) -> bool {
+    if url.as_str() == "about:blank" {
+        return true;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    if !allow_external {
+        return url.scheme() == "https" && is_forum_origin_host(Some(host));
+    }
+    match url.scheme() {
+        "https" => true,
+        "http" => !is_forum_origin_host(Some(host)),
+        _ => false,
+    }
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
+pub fn format_browser_title_with_host(host: &str, title: &str) -> String {
+    if host.is_empty() || title == host || title.starts_with(&format!("{host} ")) {
+        title.to_string()
+    } else {
+        format!("{host} — {title}")
+    }
+}
+
 /// Only the forum's host and domain cookies belong to this migration. Subdomains
 /// retain their own sessions and their own clearance.
 pub fn is_forum_clearance(name: &str, domain: &str) -> bool {
@@ -717,5 +769,67 @@ mod tests {
         );
         assert!(parked.contains("forum:1p/28.0MB[renderer=28.0MB]"));
         assert!(parked.contains("windows(bridge=parked, forumBrowser=closed)"));
+    }
+
+    #[test]
+    fn auth_callbacks_require_forum_origin_host() {
+        let qr: url::Url = "lindo://qr-login?token=abc".parse().unwrap();
+        let qr_triple: url::Url = "lindo:///qr-login?token=abc".parse().unwrap();
+        let auth: url::Url = "discourse://auth_redirect?payload=xyz".parse().unwrap();
+        let lindo_auth: url::Url = "lindo://auth_redirect?payload=xyz".parse().unwrap();
+        let other: url::Url = "lindo://other?x=1".parse().unwrap();
+
+        assert!(is_auth_callback_allowed(&qr, Some("linux.do")));
+        assert!(is_auth_callback_allowed(&qr_triple, Some("linux.do")));
+        assert!(is_auth_callback_allowed(&auth, Some("connect.linux.do")));
+        assert!(is_auth_callback_allowed(&lindo_auth, Some("linux.do")));
+        assert!(!is_auth_callback_allowed(&qr, Some("evil.example")));
+        assert!(!is_auth_callback_allowed(&qr_triple, Some("evil.example")));
+        assert!(!is_auth_callback_allowed(&auth, Some("notlinux.do")));
+        assert!(!is_auth_callback_allowed(&qr, None));
+        assert!(!is_auth_callback_allowed(&other, Some("linux.do")));
+    }
+
+    #[test]
+    fn browser_navigation_separates_forum_panel_from_external_oauth_window() {
+        let forum_https: url::Url = "https://linux.do/t/topic/1".parse().unwrap();
+        let connect_https: url::Url = "https://connect.linux.do/oauth2/authorize".parse().unwrap();
+        let ext_https: url::Url = "https://github.com/login/oauth/authorize".parse().unwrap();
+        let forum_http: url::Url = "http://linux.do/login".parse().unwrap();
+        let connect_http: url::Url = "http://connect.linux.do/".parse().unwrap();
+        let file_url: url::Url = "file:///C:/Windows/win.ini".parse().unwrap();
+        let custom_scheme: url::Url = "ms-msdt:/id".parse().unwrap();
+        let blank: url::Url = "about:blank".parse().unwrap();
+
+        // Forum-only panel (`allow_external = false`): strictly forum HTTPS + about:blank
+        assert!(is_browser_navigation_allowed(&forum_https, false));
+        assert!(is_browser_navigation_allowed(&connect_https, false));
+        assert!(is_browser_navigation_allowed(&blank, false));
+        assert!(!is_browser_navigation_allowed(&ext_https, false));
+        assert!(!is_browser_navigation_allowed(&forum_http, false));
+        assert!(!is_browser_navigation_allowed(&file_url, false));
+        assert!(!is_browser_navigation_allowed(&custom_scheme, false));
+
+        // External-link browser (`allow_external = true`): allows cross-site HTTPS, blocks file/custom/http-to-forum
+        assert!(is_browser_navigation_allowed(&ext_https, true));
+        assert!(is_browser_navigation_allowed(&forum_https, true));
+        assert!(is_browser_navigation_allowed(&connect_https, true));
+        assert!(is_browser_navigation_allowed(&blank, true));
+        assert!(!is_browser_navigation_allowed(&forum_http, true));
+        assert!(!is_browser_navigation_allowed(&connect_http, true));
+        assert!(!is_browser_navigation_allowed(&file_url, true));
+        assert!(!is_browser_navigation_allowed(&custom_scheme, true));
+    }
+
+    #[test]
+    fn browser_title_prefix_formats_real_host_consistently() {
+        assert_eq!(
+            format_browser_title_with_host("github.com", "Sign in"),
+            "github.com — Sign in"
+        );
+        assert_eq!(
+            format_browser_title_with_host("github.com", "github.com"),
+            "github.com"
+        );
     }
 }

@@ -584,6 +584,10 @@ export function setApiDarkTheme(isDark: boolean): void {
   currentApiDarkTheme = isDark;
 }
 
+export function getApiDarkTheme(): boolean {
+  return currentApiDarkTheme;
+}
+
 export interface InteractiveVerifyOptions {
   manual?: boolean;
   forceRefresh?: boolean;

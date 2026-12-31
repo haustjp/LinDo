@@ -44,6 +44,8 @@ use windows_core::{Interface, HSTRING, PCWSTR, PWSTR};
 const BRIDGE_WINDOW_LABEL: &str = "lindo-bridge-host";
 const BROWSER_WINDOW_LABEL: &str = "lindo-forum-browser";
 
+static BROWSER_ALLOW_EXTERNAL: AtomicBool = AtomicBool::new(false);
+
 static BRIDGE_BROWSER_PROCESS_EXITED: AtomicBool = AtomicBool::new(false);
 static MAIN_MEMORY_LOW: AtomicBool = AtomicBool::new(false);
 static HIDDEN_BOOTSTRAP_ONLY: AtomicBool = AtomicBool::new(false);
@@ -297,6 +299,12 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
             if !matches!(url.scheme(), "discourse" | "lindo")
                 || !matches!(url.host_str(), Some("auth_redirect" | "qr-login"))
             {
+                if window_label == BROWSER_WINDOW_LABEL {
+                    let allow_ext = BROWSER_ALLOW_EXTERNAL.load(Ordering::Acquire);
+                    if !crate::platform_bridge::is_browser_navigation_allowed(url, allow_ext) {
+                        return false;
+                    }
+                }
                 if window_label == BRIDGE_WINDOW_LABEL {
                     // `observe_main_document`'s `NavigationStarting` handler runs after `on_navigation`
                     // and resets per-document challenge state via `BRIDGE_RUNTIME_STATE.challenge.begin_document()` before
@@ -318,6 +326,13 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
                     return matches!(url.scheme(), "https" | "http" | "about");
                 }
                 return true;
+            }
+            let committed_host = host
+                .get_webview_window(window_label)
+                .and_then(|w| w.url().ok())
+                .and_then(|u| u.host_str().map(|s| s.to_string()));
+            if !crate::platform_bridge::is_auth_callback_allowed(url, committed_host.as_deref()) {
+                return false;
             }
             let left_site_window = window_label == BRIDGE_WINDOW_LABEL;
             if left_site_window {
@@ -714,7 +729,9 @@ fn open_or_reuse_browser_window(
     target_url: Url,
     dark: bool,
     compact: bool,
+    allow_external: bool,
 ) -> Result<(), String> {
+    BROWSER_ALLOW_EXTERNAL.store(allow_external, Ordering::Release);
     let theme = if dark { Theme::Dark } else { Theme::Light };
     let (width, height, min_w, min_h) = if compact {
         (460.0, 680.0, 380.0, 520.0)
@@ -751,11 +768,19 @@ fn open_or_reuse_browser_window(
     .on_document_title_changed(|window, title| {
         let clean = title.trim();
         if !clean.is_empty() {
-            let _ = window.set_title(clean);
+            let host = window
+                .url()
+                .ok()
+                .and_then(|u| u.host_str().map(|s| s.to_string()))
+                .unwrap_or_default();
+            let _ = window.set_title(&crate::platform_bridge::format_browser_title_with_host(&host, clean));
         }
     })
     .on_new_window(move |url, _features| {
-        if matches!(url.scheme(), "https" | "http") {
+        let allow_ext = BROWSER_ALLOW_EXTERNAL.load(Ordering::Acquire);
+        if matches!(url.scheme(), "https" | "http")
+            && crate::platform_bridge::is_browser_navigation_allowed(&url, allow_ext)
+        {
             // Dispatch asynchronously to avoid re-entrant WebView2 callback deadlocks on Windows.
             let host = new_win_app.clone();
             tauri::async_runtime::spawn(async move {
@@ -1167,7 +1192,7 @@ pub async fn native_call(
             }
             let dark = params.get("dark").and_then(|v| v.as_bool()).unwrap_or(true);
             let compact = params.get("compact").and_then(|v| v.as_bool()).unwrap_or(false);
-            open_or_reuse_browser_window(&app, parsed, dark, compact)?;
+            open_or_reuse_browser_window(&app, parsed, dark, compact, true)?;
             Ok(json!({}))
         }
         "show" => {

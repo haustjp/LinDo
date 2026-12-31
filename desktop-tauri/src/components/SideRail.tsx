@@ -1,7 +1,7 @@
 import { navigationOrder, type NavItem } from "../lib/customization";
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { CategoryMeta, MainTab, PinnedTopicRecord, TopicSummary } from "../lib/types";
+import type { CategoryMeta, MainTab, PinnedTopicRecord, TopicSummary, UserProfile } from "../lib/types";
 import { handleTitlebarMouseDown, MAX_PINNED_TOPICS } from "../lib/bootstrap";
 import { isImeComposingEvent } from "../lib/imeGuard";
 import { parseDesktopAppIcon, resolveDisplayedDesktopArtwork } from "../lib/appIcons";
@@ -9,6 +9,12 @@ import { useDesktopAppIcon, useUiVisualMode } from "../lib/uiVisualMode";
 import { AppIconArtworkImg } from "./AppIconControls";
 import { LinDoCategoryBadge, LinDoIcons, LinDoTopicTagChip } from "./LinDoIcons";
 import { AvatarWithFlair } from "../screens/sharedUi";
+import {
+  clampHomeAccountMenuPos,
+  HomeAccountContextMenu,
+  type HomeAccountMenuAction,
+  type HomeAccountMenuPos,
+} from "../features/pc-only/HomeAccountContextMenu";
 
 export interface PinnedDrawerAnchorRect {
   left: number;
@@ -20,6 +26,7 @@ interface SideRailProps {
   chatUnread?: boolean;
   navOrder?: string[];
   currentTab: MainTab;
+  currentUser?: Pick<UserProfile, "username" | "avatarTemplate" | "animatedAvatar"> | null;
   isDark: boolean;
   unreadCount: number;
   hasUpdate?: boolean;
@@ -38,6 +45,10 @@ interface SideRailProps {
   onJumpToLatestMessage?: () => void;
   onOpenSearch?: () => void;
   onPublishClick: () => void;
+  onHomeAccountAction?: (action: HomeAccountMenuAction) => void;
+  canSwitchAccount?: boolean;
+  showInAppBrowserButton?: boolean;
+  onOpenInAppBrowserLauncher?: () => void;
   onToggleTheme: () => void;
   onTriggerVerify?: () => void;
 }
@@ -47,6 +58,7 @@ export const SideRail: React.FC<SideRailProps> = ({
   navOrder,
   chatUnread,
   currentTab,
+  currentUser,
   isDark,
   unreadCount,
   hasUpdate = false,
@@ -65,6 +77,10 @@ export const SideRail: React.FC<SideRailProps> = ({
   onJumpToLatestMessage,
   onOpenSearch,
   onPublishClick,
+  onHomeAccountAction,
+  canSwitchAccount = true,
+  showInAppBrowserButton = false,
+  onOpenInAppBrowserLauncher,
   onToggleTheme,
   onTriggerVerify,
 }) => {
@@ -75,6 +91,7 @@ export const SideRail: React.FC<SideRailProps> = ({
     [appIconKey, hideMascot]
   );
   const [pinPopoverOpen, setPinPopoverOpen] = useState(false);
+  const [homeMenuPos, setHomeMenuPos] = useState<HomeAccountMenuPos | null>(null);
   const [drawerRect, setDrawerRect] = useState<PinnedDrawerAnchorRect>({
     left: isMacos ? 76 : 72,
     width: 420,
@@ -170,7 +187,7 @@ export const SideRail: React.FC<SideRailProps> = ({
     showDot?: boolean
   ) => {
     const selected = currentTab === tab;
-    const isHomeMascot = tab === "HOME" && !hideMascot;
+    const isHomeMascot = tab === "HOME" && (!hideMascot || Boolean(currentUser?.username));
     const badgeText = badge && badge > 0 ? (badge > 99 ? "99+" : String(badge)) : null;
 
     return (
@@ -179,7 +196,7 @@ export const SideRail: React.FC<SideRailProps> = ({
         type="button"
         title={
           tab === "HOME"
-            ? "首页（双击回到顶部并刷新）"
+            ? "首页（双击回到顶部并刷新，右键切换/新增账号）"
             : tab === "SEARCH"
               ? isMacos
                 ? "搜索 (⌘K)"
@@ -189,6 +206,15 @@ export const SideRail: React.FC<SideRailProps> = ({
                 : undefined
         }
         onDoubleClick={tab === "MESSAGES" && selected ? onJumpToLatestMessage : undefined}
+        onContextMenu={
+          tab === "HOME" && onHomeAccountAction
+            ? (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setHomeMenuPos(clampHomeAccountMenuPos(e.clientX, e.clientY));
+              }
+            : undefined
+        }
         onClick={() => tab === "SEARCH" ? onOpenSearch?.() : onSelectTab(tab)}
         className={`lindo-no-drag group relative flex ${
           isHomeMascot ? "h-[56px]" : "h-[52px]"
@@ -270,7 +296,15 @@ export const SideRail: React.FC<SideRailProps> = ({
 
   const items: Record<NavItem, React.ReactNode> = {
     HOME: renderTab("HOME", "首页", (selected) =>
-      lightweight || (hideMascot && effectiveHomeArtwork.id === "official") ? (
+      currentUser?.username ? (
+        <AvatarWithFlair
+          username={currentUser.username}
+          avatarTemplate={currentUser.avatarTemplate}
+          animatedAvatar={currentUser.animatedAvatar}
+          sizePx={28}
+          alwaysAnimate
+        />
+      ) : lightweight || (hideMascot && effectiveHomeArtwork.id === "official") ? (
         selected ? <LinDoIcons.HomeSelected size={19.5} /> : <LinDoIcons.Home size={19.5} />
       ) : (
         <AppIconArtworkImg
@@ -718,6 +752,20 @@ export const SideRail: React.FC<SideRailProps> = ({
               )}
           </div>
 
+          {showInAppBrowserButton && onOpenInAppBrowserLauncher && (
+            <button
+              type="button"
+              data-testid="siderail-inapp-browser-btn"
+              onClick={onOpenInAppBrowserLauncher}
+              title="内置浏览器打开链接"
+              aria-label="内置浏览器打开链接"
+              className="lindo-no-drag lindo-interactive flex h-9 w-9 items-center justify-center rounded-full cursor-pointer"
+              style={{ color: "var(--ink-secondary)" }}
+            >
+              <LinDoIcons.Globe size={18} />
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onToggleTheme}
@@ -771,6 +819,15 @@ export const SideRail: React.FC<SideRailProps> = ({
         </div>
       </div>
       </div>
+      {onHomeAccountAction && (
+        <HomeAccountContextMenu
+          pos={homeMenuPos}
+          canSwitchAccount={canSwitchAccount}
+          collapsed={collapsed}
+          onAction={onHomeAccountAction}
+          onClose={() => setHomeMenuPos(null)}
+        />
+      )}
     </aside>
   );
 };

@@ -275,12 +275,13 @@ export async function printMainWebviewInRust(): Promise<void> {
 export async function openInAppForumPanel(
   url: string,
   isDark: boolean,
-  opts?: { compact?: boolean }
+  opts?: { compact?: boolean; allowExternal?: boolean }
 ): Promise<void> {
   return invoke("open_in_app_forum_panel", {
     url,
     isDark,
     ...(opts?.compact ? { compact: true } : {}),
+    ...(opts?.allowExternal ? { allowExternal: true } : {}),
   });
 }
 

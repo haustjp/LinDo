@@ -14,6 +14,7 @@ import {
   FLOATING_REFRESH_DEFAULT_Y_RATIO,
 } from "../components/FloatingRefreshButton";
 import { normalizeColorSchemePreset } from "../lib/palette";
+import { normalizeExternalLinkOpenMode } from "../lib/externalLinks";
 import {
   clampReaderFontStep,
   normalizeReaderFontFamily,
@@ -60,6 +61,8 @@ export const DEFAULT_PREFS: UserPreferences = {
   multiTabBrowserClickMode: false,
   pendingFeedNewTopicsOnly: false,
   defaultFeedSort: "latest",
+  externalLinkOpenMode: "ask",
+  showInAppBrowserRailButton: false,
   enhanceReading: false,
   readerFontFamily: "sans",
   readerFontStep: 0,
@@ -123,6 +126,8 @@ export function normalizeUserPreferences(raw?: Partial<UserPreferences> | null):
   merged.multiTabBrowserClickMode = Boolean(merged.multiTabBrowserClickMode);
   merged.pendingFeedNewTopicsOnly = Boolean(merged.pendingFeedNewTopicsOnly);
   merged.defaultFeedSort = normalizeDefaultFeedSort(merged.defaultFeedSort);
+  merged.externalLinkOpenMode = normalizeExternalLinkOpenMode(merged.externalLinkOpenMode);
+  merged.showInAppBrowserRailButton = Boolean(merged.showInAppBrowserRailButton);
   merged.enhanceReading = Boolean(merged.enhanceReading);
   merged.colorSchemePreset = normalizeColorSchemePreset(merged.colorSchemePreset);
   merged.readerFontFamily = normalizeReaderFontFamily(merged.readerFontFamily);

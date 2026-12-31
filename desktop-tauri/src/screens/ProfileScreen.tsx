@@ -32,7 +32,7 @@ import {
   isCloudDraftSuppressedByDiscard,
   markCloudDraftDiscarded,
 } from "../lib/drafts/api";
-import { fetchPendingPosts, fetchReadHistoryTopics, fetchSiteBadges, fetchUserActions, fetchUserBadges, fetchUserBookmarksPage, fetchUserFollowList, refreshCurrentUserSession, toggleFollowUser, updateUserProfileInfo } from "../lib/topics/api";
+import { fetchPendingPosts, fetchPublicUserProfile, fetchReadHistoryTopics, fetchSiteBadges, fetchUserActions, fetchUserBadges, fetchUserBookmarksPage, fetchUserFollowList, refreshCurrentUserSession, toggleFollowUser, updateUserProfileInfo } from "../lib/topics/api";
 import { LINDO_AUTHOR_USERNAME } from "../lib/chat/api";
 import { searchCommunity } from "../lib/search/api";
 import {
@@ -141,6 +141,28 @@ export function resolveConnectQuickChipLabel(trustLevel?: number | null): string
   return "Connect";
 }
 
+interface ProfileMyStats {
+  daysVisited: number;
+  postsReadCount: number;
+  likesReceived: number;
+  postCount: number;
+}
+
+const MY_STATS_CACHE_TTL_MS = 5 * 60 * 1000;
+const myStatsCache = new Map<string, { stats: ProfileMyStats; fetchedAt: number }>();
+
+function readCachedMyStats(username?: string | null): ProfileMyStats | null {
+  const key = username?.trim().toLowerCase();
+  if (!key) return null;
+  const hit = myStatsCache.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.fetchedAt >= MY_STATS_CACHE_TTL_MS) {
+    myStatsCache.delete(key);
+    return null;
+  }
+  return hit.stats;
+}
+
 export const ProfileSettingsView: React.FC<{
   isAuthorized: boolean;
   isDark: boolean;
@@ -159,6 +181,7 @@ export const ProfileSettingsView: React.FC<{
   onOpenQrLoginSheet: () => void;
   onRequestGuestLogin: (title: string, subtitle: string) => void;
   onOpenInAppUrl: (url: string) => void;
+  onOpenInAppBrowserLauncher?: () => void;
   onDiagnosticChat?: (channel: number) => void;
   onRequestLogout: () => void;
   onOpenTopicById: (
@@ -229,6 +252,7 @@ export const ProfileSettingsView: React.FC<{
   onOpenQrLoginSheet,
   onRequestGuestLogin,
   onOpenInAppUrl,
+  onOpenInAppBrowserLauncher,
   onDiagnosticChat,
   onRequestLogout,
   onOpenTopicById,
@@ -337,6 +361,65 @@ export const ProfileSettingsView: React.FC<{
   const [showClearCacheConfirm, setShowClearCacheConfirm] = useState(false);
   const [cacheClearedNotice, setCacheClearedNotice] = useState<string | null>(null);
   const [showArchiveConfirm, setShowArchiveConfirm] = useState(false);
+
+  // 「我的」页数据条：访问天数 / 已读帖子 / 获赞 / 发帖数，来自公开资料 summary（5 分钟内存缓存，支持手动刷新）。
+  const [myStats, setMyStats] = useState<ProfileMyStats | null>(() =>
+    isAuthorized ? readCachedMyStats(currentUser?.username) : null
+  );
+  const prevStatsOwnerRef = useRef<string>("");
+  const [myStatsRefreshing, setMyStatsRefreshing] = useState(false);
+  const [myStatsRefreshNonce, setMyStatsRefreshNonce] = useState(0);
+  const handleRefreshMyStats = () => {
+    const username = currentUser?.username?.trim().toLowerCase();
+    if (!isAuthorized || !username || myStatsRefreshing) return;
+    myStatsCache.delete(username);
+    setMyStatsRefreshNonce((n) => n + 1);
+  };
+  useEffect(() => {
+    const username = currentUser?.username?.trim();
+    if (!isAuthorized || !username) {
+      prevStatsOwnerRef.current = "";
+      setMyStats(null);
+      setMyStatsRefreshing(false);
+      return;
+    }
+    const ownerKey = username.toLowerCase();
+    const ownerChanged = prevStatsOwnerRef.current !== ownerKey;
+    prevStatsOwnerRef.current = ownerKey;
+    const cached = readCachedMyStats(username);
+    if (cached) {
+      setMyStats(cached);
+      setMyStatsRefreshing(false);
+      return;
+    }
+    if (ownerChanged) {
+      setMyStats(null);
+    }
+    let cancelled = false;
+    setMyStatsRefreshing(true);
+    fetchPublicUserProfile(username)
+      .then((profile) => {
+        if (cancelled) return;
+        const stats: ProfileMyStats = {
+          daysVisited: profile.daysVisited,
+          postsReadCount: profile.postsReadCount,
+          likesReceived: profile.likesReceived,
+          postCount: profile.postCount,
+        };
+        if (myStatsCache.size >= 20) myStatsCache.clear();
+        myStatsCache.set(username.toLowerCase(), { stats, fetchedAt: Date.now() });
+        setMyStats(stats);
+      })
+      .catch(() => {
+        if (!cancelled) setMyStats((prev) => prev);
+      })
+      .finally(() => {
+        if (!cancelled) setMyStatsRefreshing(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthorized, currentUser?.username, myStatsRefreshNonce]);
 
   useEffect(() => {
     if (
@@ -966,6 +1049,48 @@ export const ProfileSettingsView: React.FC<{
                 ))}
               </div>
             </div>
+
+            {/* 数据条：访问天数 / 已读帖子 / 获赞 / 发帖数 */}
+            {isAuthorized && (
+              <div
+                role="group"
+                aria-label="我的社区数据"
+                className="mt-3 flex w-full items-center gap-1 rounded-2xl px-2 py-3"
+                style={{ backgroundColor: "var(--subtle-surface)" }}
+              >
+                <div className="grid flex-1 min-w-0 grid-cols-4">
+                  {[
+                    { label: "访问天数", value: myStats?.daysVisited },
+                    { label: "已读帖子", value: myStats?.postsReadCount },
+                    { label: "获赞", value: myStats?.likesReceived },
+                    { label: "发帖数", value: myStats?.postCount },
+                  ].map((item) => (
+                    <div key={item.label} className="flex min-w-0 flex-col items-center gap-0.5">
+                      <span
+                        className="text-[17px] font-bold leading-tight tabular-nums"
+                        style={{ color: "var(--ink-primary)" }}
+                      >
+                        {item.value == null ? "—" : formatCompactCount(item.value)}
+                      </span>
+                      <span className="text-[11.5px]" style={{ color: "var(--ink-tertiary)" }}>
+                        {item.label}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleRefreshMyStats}
+                  disabled={myStatsRefreshing}
+                  title="立即刷新社区数据"
+                  aria-label="刷新社区数据"
+                  className="lindo-interactive flex h-8 w-8 shrink-0 items-center justify-center rounded-full cursor-pointer disabled:opacity-50"
+                  style={{ color: "var(--ink-secondary)" }}
+                >
+                  <SmoothRefreshIcon spinning={myStatsRefreshing} size={15} />
+                </button>
+              </div>
+            )}
 
             {/* 社区资产与成长快捷入口：Connect / Credit 积分 / CDK（复用既有内置链接，零后台请求） */}
             <div role="group" aria-label="社区资产入口" className="mt-3.5 grid w-full grid-cols-3 gap-2">
@@ -1615,6 +1740,23 @@ export const ProfileSettingsView: React.FC<{
                 }
               />
             </ExpandableSetting>
+            {onOpenInAppBrowserLauncher && (
+              <SettingRow
+                icon={<LinDoIcons.ExternalLink size={19} />}
+                title="内置浏览器打开链接"
+                value="输入链接"
+                onClick={onOpenInAppBrowserLauncher}
+              />
+            )}
+            <ToggleSettingRow
+              icon={<LinDoIcons.Sidebar size={19} />}
+              title="左侧菜单栏展示内置浏览器入口"
+              info="开启后在左侧导航栏底部显示地球快捷图标，点击即可弹窗输入链接并用内置浏览器打开。"
+              checked={preferences.showInAppBrowserRailButton === true}
+              onChange={(showInAppBrowserRailButton) =>
+                onUpdatePreferences({ ...preferences, showInAppBrowserRailButton })
+              }
+            />
             <ToggleSettingRow
               icon={<LinDoIcons.BookOpen size={19} />}
               title="启动后自动打开首帖"
