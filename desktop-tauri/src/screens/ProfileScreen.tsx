@@ -35,6 +35,7 @@ import {
 import { fetchPendingPosts, fetchPublicUserProfile, fetchReadHistoryTopics, fetchSiteBadges, fetchUserActions, fetchUserBadges, fetchUserBookmarksPage, fetchUserFollowList, refreshCurrentUserSession, toggleFollowUser, updateUserProfileInfo } from "../lib/topics/api";
 import { LINDO_AUTHOR_USERNAME } from "../lib/chat/api";
 import { searchCommunity } from "../lib/search/api";
+import { clearTrustedExternalHosts, getTrustedExternalHosts, removeTrustedExternalHost } from "../lib/cooked";
 import { formatProfileReadTime } from "./SearchScreen";
 import {
 DEFAULT_DESKTOP_APP_ICON,
@@ -322,6 +323,7 @@ export const ProfileSettingsView: React.FC<{
     | "multiTabMode"
     | "bookmarkMode"
     | "defaultFeedSort"
+    | "trustedExternalHosts"
     | "shortcuts"
     | null
   >(null);
@@ -367,6 +369,9 @@ export const ProfileSettingsView: React.FC<{
   const [showBetaConfirm, setShowBetaConfirm] = useState(false);
   const [showClearCacheConfirm, setShowClearCacheConfirm] = useState(false);
   const [cacheClearedNotice, setCacheClearedNotice] = useState<string | null>(null);
+  const [trustedHosts, setTrustedHosts] = useState<string[]>(() =>
+    Array.from(getTrustedExternalHosts()).sort()
+  );
   const [showArchiveConfirm, setShowArchiveConfirm] = useState(false);
 
   // 「我的」页数据条：访问天数 / 已读帖子 / 获赞 / 发帖数，来自公开资料 summary（5 分钟内存缓存，支持手动刷新）。
@@ -1994,6 +1999,72 @@ export const ProfileSettingsView: React.FC<{
               value={cacheClearedNotice ?? ""}
               onClick={() => setShowClearCacheConfirm(true)}
             />
+            <ExpandableSetting
+              icon={<LinDoIcons.ShieldCheck size={19} />}
+              title="已信任的外链域名"
+              value={trustedHosts.length > 0 ? `${trustedHosts.length} 个` : "无"}
+              info="外链确认弹窗中勾选「信任该域名」后会记录在此。移除后下次点击该域名链接会重新弹窗确认。"
+              expanded={expandedRow === "trustedExternalHosts"}
+              onToggle={() => {
+                const nextExpanded = expandedRow === "trustedExternalHosts" ? null : "trustedExternalHosts";
+                if (nextExpanded) {
+                  setTrustedHosts(Array.from(getTrustedExternalHosts()).sort());
+                }
+                setExpandedRow(nextExpanded);
+              }}
+            >
+              {trustedHosts.length === 0 ? (
+                <div className="py-1 text-[12.5px]" style={{ color: "var(--ink-tertiary)" }}>
+                  暂无已信任的外链域名
+                </div>
+              ) : (
+                <div className="flex flex-col gap-2">
+                  <div className="flex flex-wrap gap-1.5">
+                    {trustedHosts.map((host) => (
+                      <span
+                        key={host}
+                        className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px]"
+                        style={{
+                          backgroundColor: "var(--subtle-surface)",
+                          border: "0.5px solid var(--hairline)",
+                          color: "var(--ink-primary)",
+                        }}
+                      >
+                        <span className="max-w-[200px] truncate">{host}</span>
+                        <button
+                          type="button"
+                          aria-label={`移除信任域名 ${host}`}
+                          title={`移除 ${host}`}
+                          onClick={() => {
+                            const next = removeTrustedExternalHost(host);
+                            setTrustedHosts(next);
+                            setToast(`已解除信任：${host}`);
+                          }}
+                          className="lindo-interactive inline-flex h-4 w-4 items-center justify-center rounded-full cursor-pointer"
+                          style={{ color: "var(--ink-secondary)" }}
+                        >
+                          <LinDoIcons.Close size={11} />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearTrustedExternalHosts();
+                        setTrustedHosts([]);
+                        setToast("已清空全部信任域名");
+                      }}
+                      className="lindo-interactive rounded-lg px-2.5 py-1 text-[12px] font-medium cursor-pointer"
+                      style={{ color: isDark ? "#D97979" : "#C45B5B" }}
+                    >
+                      清空全部
+                    </button>
+                  </div>
+                </div>
+              )}
+            </ExpandableSetting>
             {isAuthorized && currentUser && (
               <>
                 <SettingRow
