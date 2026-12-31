@@ -1127,6 +1127,48 @@ export const ProfileSettingsView: React.FC<{
                   </button>
                 </div>
 
+                {showMoreStats && (
+                  <div className="mt-2.5 flex w-full items-center gap-1">
+                    <div className="grid flex-1 min-w-0 grid-cols-5">
+                      {[
+                        {
+                          label: "浏览话题",
+                          display: myStats?.topicsEntered == null ? "—" : formatCompactCount(myStats.topicsEntered),
+                        },
+                        {
+                          label: "送出赞",
+                          display: myStats?.likesGiven == null ? "—" : formatCompactCount(myStats.likesGiven),
+                        },
+                        {
+                          label: "发表主题",
+                          display: myStats?.topicCount == null ? "—" : formatCompactCount(myStats.topicCount),
+                        },
+                        {
+                          label: "解决方案",
+                          display: myStats?.solvedCount == null ? "—" : formatCompactCount(myStats.solvedCount),
+                        },
+                        {
+                          label: "徽章",
+                          display: myStats?.badgeCount == null ? "—" : formatCompactCount(myStats.badgeCount),
+                        },
+                      ].map((m) => (
+                        <div key={m.label} className="flex min-w-0 flex-col items-center gap-0.5">
+                          <span
+                            className="truncate text-[16px] font-bold leading-tight tabular-nums"
+                            style={{ color: "var(--ink-primary)" }}
+                          >
+                            {m.display}
+                          </span>
+                          <span className="text-[11.5px]" style={{ color: "var(--ink-tertiary)" }}>
+                            {m.label}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                    <span aria-hidden="true" className="h-8 w-8 shrink-0" />
+                  </div>
+                )}
+
                 <div
                   className="mt-2.5 flex items-center justify-end pt-2"
                   style={{ borderTop: "0.5px solid var(--hairline-soft)" }}
@@ -1146,45 +1188,6 @@ export const ProfileSettingsView: React.FC<{
                     )}
                   </button>
                 </div>
-
-                {showMoreStats && (
-                  <div className="mt-2 flex flex-wrap items-baseline gap-x-5 gap-y-1.5 px-1.5">
-                    {[
-                      {
-                        label: "浏览话题",
-                        display: myStats?.topicsEntered == null ? "—" : formatCompactCount(myStats.topicsEntered),
-                      },
-                      {
-                        label: "送出赞",
-                        display: myStats?.likesGiven == null ? "—" : formatCompactCount(myStats.likesGiven),
-                      },
-                      {
-                        label: "发表主题",
-                        display: myStats?.topicCount == null ? "—" : formatCompactCount(myStats.topicCount),
-                      },
-                      {
-                        label: "解决方案",
-                        display: myStats?.solvedCount == null ? "—" : formatCompactCount(myStats.solvedCount),
-                      },
-                      {
-                        label: "徽章",
-                        display: myStats?.badgeCount == null ? "—" : formatCompactCount(myStats.badgeCount),
-                      },
-                    ].map((m) => (
-                      <div key={m.label} className="inline-flex items-baseline gap-1.5">
-                        <span
-                          className="text-[13.5px] font-semibold tabular-nums"
-                          style={{ color: "var(--ink-primary)" }}
-                        >
-                          {m.display}
-                        </span>
-                        <span className="text-[11.5px]" style={{ color: "var(--ink-tertiary)" }}>
-                          {m.label}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
               </div>
             )}
 
