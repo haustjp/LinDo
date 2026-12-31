@@ -7,7 +7,15 @@ const MAX_BOOKMARK_NAME_LEN = 100;
 const MAX_BOOKMARK_TAGS = 8;
 const MAX_TAG_LEN = 24;
 const MAX_HISTORY_TAGS = 40;
+const MAX_HISTORY_NOTES = 40;
 const LEADING_TAG_RE = /^#([^\s#,，]{1,24})(?:\s+|$)/;
+
+/** Normalize a plain bookmark remark, discarding empty strings and `?` placeholders (matching FluxDO). */
+export function normalizeBookmarkNote(raw?: string | null): string {
+  const cleaned = String(raw || "").replace(/\s+/g, " ").trim();
+  if (!cleaned || cleaned === "?" || cleaned === "？") return "";
+  return cleaned;
+}
 
 export function normalizeBookmarkTag(raw: string): string {
   const cleaned = raw
@@ -73,6 +81,69 @@ function historyStorageKey(username?: string | null): string {
   return `lindo.bookmark_tags.v1:${acct}`;
 }
 
+function noteHistoryStorageKey(username?: string | null): string {
+  const acct = (username || "default").trim().toLowerCase() || "default";
+  return `lindo.bookmark_notes.v1:${acct}`;
+}
+
+export function loadBookmarkNoteHistory(username?: string | null): string[] {
+  if (typeof localStorage === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(noteHistoryStorageKey(username));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const item of parsed) {
+      if (typeof item !== "string") continue;
+      const n = normalizeBookmarkNote(item);
+      if (!n) continue;
+      const lower = n.toLowerCase();
+      if (seen.has(lower)) continue;
+      seen.add(lower);
+      out.push(n);
+      if (out.length >= MAX_HISTORY_NOTES) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function writeBookmarkNoteHistory(username: string | null | undefined, list: string[]): string[] {
+  const capped = list.slice(0, MAX_HISTORY_NOTES);
+  if (typeof localStorage !== "undefined") {
+    try {
+      localStorage.setItem(noteHistoryStorageKey(username), JSON.stringify(capped));
+    } catch {
+      // ignore quota failures
+    }
+  }
+  return capped;
+}
+
+export function recordBookmarkNote(
+  username: string | null | undefined,
+  note: string | null | undefined
+): string[] {
+  const n = normalizeBookmarkNote(note);
+  const existing = loadBookmarkNoteHistory(username);
+  if (!n) return existing;
+  const merged: string[] = [n];
+  const seen = new Set<string>([n.toLowerCase()]);
+  for (const item of existing) {
+    const clean = normalizeBookmarkNote(item);
+    if (!clean) continue;
+    const lower = clean.toLowerCase();
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    merged.push(clean);
+    if (merged.length >= MAX_HISTORY_NOTES) break;
+  }
+  return writeBookmarkNoteHistory(username, merged);
+}
+
 export function loadBookmarkTagHistory(username?: string | null): string[] {
   if (typeof localStorage === "undefined") return [];
   try {
@@ -135,10 +206,28 @@ export function ingestBookmarkNamesIntoHistory(
 ): string[] {
   const existing = loadBookmarkTagHistory(username);
   const extracted: string[] = [];
+  const extractedNotes: string[] = [];
   for (const name of names) {
     if (!name) continue;
     const parsed = parseBookmarkName(name);
     for (const t of parsed.tags) extracted.push(t);
+    const cleanNote = normalizeBookmarkNote(parsed.note);
+    if (cleanNote) extractedNotes.push(cleanNote);
+  }
+  if (extractedNotes.length > 0) {
+    const existingNotes = loadBookmarkNoteHistory(username);
+    const mergedNotes: string[] = [];
+    const seenNotes = new Set<string>();
+    for (const raw of [...existingNotes, ...extractedNotes]) {
+      const n = normalizeBookmarkNote(raw);
+      if (!n) continue;
+      const lower = n.toLowerCase();
+      if (seenNotes.has(lower)) continue;
+      seenNotes.add(lower);
+      mergedNotes.push(n);
+      if (mergedNotes.length >= MAX_HISTORY_NOTES) break;
+    }
+    writeBookmarkNoteHistory(username, mergedNotes);
   }
   if (extracted.length === 0) return existing;
   const merged: string[] = [];
@@ -153,6 +242,35 @@ export function ingestBookmarkNamesIntoHistory(
     if (merged.length >= MAX_HISTORY_TAGS) break;
   }
   return writeBookmarkTagHistory(username, merged);
+}
+
+export function suggestBookmarkNotes(params: {
+  username?: string | null;
+  extractedNames?: readonly (string | null | undefined)[];
+  currentNote?: string;
+  limit?: number;
+}): string[] {
+  const current = normalizeBookmarkNote(params.currentNote).toLowerCase();
+  const limit = Math.max(1, params.limit ?? 20);
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+  const pushNote = (raw: string | null | undefined) => {
+    const n = normalizeBookmarkNote(raw);
+    if (!n) return;
+    const lower = n.toLowerCase();
+    if (lower === current || seen.has(lower)) return;
+    if (current && !lower.includes(current)) return;
+    seen.add(lower);
+    candidates.push(n);
+  };
+  for (const n of loadBookmarkNoteHistory(params.username)) {
+    pushNote(n);
+  }
+  for (const rawName of params.extractedNames ?? []) {
+    if (!rawName) continue;
+    pushNote(parseBookmarkName(rawName).note);
+  }
+  return candidates.slice(0, limit);
 }
 
 export function suggestBookmarkTags(params: {

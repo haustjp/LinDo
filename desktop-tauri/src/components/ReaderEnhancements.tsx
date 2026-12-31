@@ -12,10 +12,13 @@ import { deleteBookmarkById, fetchPostReactionUsers, fetchPostRevision, inviteUs
 import { fetchUserBookmarksPage } from "../lib/topics/api";
 import { searchUsersForMention } from "../lib/search/api";
 import {
+  normalizeBookmarkNote,
   normalizeBookmarkTag,
   parseBookmarkName,
+  recordBookmarkNote,
   recordBookmarkTags,
   serializeBookmarkName,
+  suggestBookmarkNotes,
   suggestBookmarkTags,
   syncBookmarkTagHistoryFromServer,
 } from "../lib/bookmarkTags";
@@ -461,6 +464,17 @@ export const BookmarkReminderModal: React.FC<{
     [accountUsername, knownBookmarkNames, tags, tagDraft, tagSyncVersion]
   );
 
+  const noteSuggestions = useMemo(
+    () =>
+      suggestBookmarkNotes({
+        username: accountUsername,
+        extractedNames: knownBookmarkNames,
+        currentNote: note,
+        limit: 20,
+      }),
+    [accountUsername, knownBookmarkNames, note, tagSyncVersion]
+  );
+
   const commitDraftTag = (raw: string) => {
     const parts = raw.split(/[\s,，]+/).map(normalizeBookmarkTag).filter(Boolean);
     if (parts.length === 0) {
@@ -572,6 +586,9 @@ export const BookmarkReminderModal: React.FC<{
       });
       if (finalTags.length > 0) {
         recordBookmarkTags(accountUsername, finalTags);
+      }
+      if (normalizeBookmarkNote(note)) {
+        recordBookmarkNote(accountUsername, note);
       }
       onSaved({ id: res.id, name: res.name ?? null, reminderAt: res.reminderAt ?? null });
       onClose();
@@ -750,6 +767,29 @@ export const BookmarkReminderModal: React.FC<{
                 color: "var(--ink-primary)",
               }}
             />
+            {noteSuggestions.length > 0 && (
+              <div className="flex max-h-[72px] flex-wrap items-center gap-1.5 overflow-y-auto pt-0.5">
+                <span className="text-[11px]" style={{ color: "var(--ink-tertiary)" }}>
+                  常用备注：
+                </span>
+                {noteSuggestions.map((sug) => (
+                  <button
+                    key={sug}
+                    type="button"
+                    onClick={() => setNote(sug)}
+                    className="lindo-interactive rounded-full px-2 py-0.5 text-[11.2px] truncate max-w-[200px]"
+                    style={{
+                      backgroundColor: "var(--subtle-surface)",
+                      color: "var(--ink-secondary)",
+                      border: "0.5px solid var(--hairline)",
+                    }}
+                    title={sug}
+                  >
+                    {sug}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="space-y-2">
