@@ -95,7 +95,7 @@ import { resetNotificationReadState, drainPendingMarkReads, getShortCachedUnread
 import { evaluateAndNotifyMessages, resetLocalNotificationState } from "./lib/notifications/localSystemNotify";
 import { fetchCustomRangeTopTopics, fetchPostsByIds, fetchTopicDetail, fetchTopicFeed, fetchUserBadges, readCachedUserBadges, refreshCurrentUserSession, seedForumBadges } from "./lib/topics/api";
 import { hasViewerParticipatedInTopic, isLotteryTopicTags } from "./lib/mappers/discourseMappers";
-import { openOrCreateDirectMessageChannel } from "./lib/posts/api";
+import { openOrCreateDirectMessageChannel, removeTopicBookmarks, saveBookmarkWithDetails } from "./lib/posts/api";
 import { subscribeForumBadges, getForumBadges } from "./lib/notifications/forumBadges";
 import {
   applyPaletteToDocument,
@@ -4570,6 +4570,77 @@ export const App: React.FC = () => {
     }
   };
 
+  const closeOtherOpenTopics = (keepTopic: TopicSummary, activeId?: number) => {
+    const closeOthers = () => {
+      const keepId = keepTopic.id;
+      for (const t of openTopics) {
+        if (t.id === keepId) continue;
+        openFloors.current.delete(t.id);
+        tabViews.delete(t.id);
+        liveScrollTopByTopicRef.current.delete(t.id);
+      }
+      if (lastOpenTopic.current && lastOpenTopic.current.id !== keepId) {
+        lastOpenTopic.current = keepTopic;
+      }
+      setOpenTopics((previous) => previous.filter((t) => t.id === keepId));
+      setHomeReaderHistory((history) => history.filter((entry) => entry.summary.id === keepId));
+      setMsgReaderHistory((history) => history.filter((entry) => entry.summary.id === keepId));
+      setComposerReq((req) => (req?.topicId && req.topicId !== keepId ? null : req));
+      if (activeId !== keepId) {
+        if (currentTab === "MESSAGES" && isWideLayout) {
+          void openMessageTopic(keepTopic, { bypassGuard: true, resumeTab: true });
+        } else {
+          void openTopic(keepTopic, { bypassGuard: true, resumeTab: true });
+        }
+      }
+    };
+    const editor = composerReqRef.current;
+    if (editor?.topicId && editor.topicId !== keepTopic.id && composerExitGuardRef.current) {
+      composerExitGuardRef.current(closeOthers);
+    } else {
+      closeOthers();
+    }
+  };
+
+  const handleToggleOpenTopicBookmark = async (topic: TopicSummary) => {
+    if (!isAuthorized) {
+      requestGuestLogin("登录后收藏帖子", "登录 LINUX DO 账号后即可收藏帖子");
+      return;
+    }
+    const cachedDetail = tabViews.get(topic.id)?.detail;
+    const isCurrentlyBookmarked = Boolean(
+      (activeDetail?.id === topic.id ? activeDetail.bookmarked : undefined) ??
+      (msgDetail?.id === topic.id ? msgDetail.bookmarked : undefined) ??
+      cachedDetail?.bookmarked ??
+      topic.bookmarked
+    );
+    const nextBookmarked = !isCurrentlyBookmarked;
+    try {
+      if (isCurrentlyBookmarked) {
+        await removeTopicBookmarks(topic.id);
+      } else {
+        await saveBookmarkWithDetails({ postId: topic.id, bookmarkableType: "Topic" });
+      }
+      setOpenTopics((prev) =>
+        prev.map((t) => (t.id === topic.id ? { ...t, bookmarked: nextBookmarked } : t))
+      );
+      setTopics((prev) =>
+        prev.map((t) => (t.id === topic.id ? { ...t, bookmarked: nextBookmarked } : t))
+      );
+      setActiveSummary((prev) => (prev && prev.id === topic.id ? { ...prev, bookmarked: nextBookmarked } : prev));
+      setActiveDetail((prev) => (prev && prev.id === topic.id ? { ...prev, bookmarked: nextBookmarked } : prev));
+      setMsgSummary((prev) => (prev && prev.id === topic.id ? { ...prev, bookmarked: nextBookmarked } : prev));
+      setMsgDetail((prev) => (prev && prev.id === topic.id ? { ...prev, bookmarked: nextBookmarked } : prev));
+      const cached = tabViews.get(topic.id);
+      if (cached) {
+        tabViews.set(topic.id, { ...cached, detail: { ...cached.detail, bookmarked: nextBookmarked } });
+      }
+      setGlobalNotice(nextBookmarked ? "已收藏帖子" : "已取消收藏");
+    } catch (err: any) {
+      setGlobalNotice(err?.message || (nextBookmarked ? "收藏失败" : "取消收藏失败"));
+    }
+  };
+
   const hasOpenTopicBar = Boolean(preferences.keepOpenTopics && openTopics.length > 0);
   // 增强阅读弹窗打开时屏蔽 OpenTopicBar，防止弹窗与标签栏同时响应点击。
   const renderOpenTopics = (activeId?: number, topEdge = false) => preferences.keepOpenTopics && (
@@ -4590,7 +4661,9 @@ export const App: React.FC = () => {
         }
       }}
       onRemove={(id) => closeOpenTopic(id, activeId)}
-      onRemoveAll={requestCloseAllOpenTopics} />
+      onRemoveOthers={(keepTopic) => closeOtherOpenTopics(keepTopic, activeId)}
+      onRemoveAll={requestCloseAllOpenTopics}
+      onToggleBookmark={(topic) => { void handleToggleOpenTopicBookmark(topic); }} />
   );
   const activeRightSummary = currentTab === "MESSAGES" ? msgSummary : activeSummary;
   const activeRightDetail = currentTab === "MESSAGES" ? msgDetail : activeDetail;
