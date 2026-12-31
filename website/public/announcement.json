@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "enabled": true,
+  "id": "2026-12-31-proxy-first-preview-1",
+  "display": "banner",
+  "level": "info",
+  "title": "默认网络模式已切换为「代理优先」",
+  "body": "自 v1.2.6 起默认启用「代理优先」模式以保障合规与阅读进度、时长稳定同步。开启代理时请将 linux.do 与 challenges.cloudflare.com 固定为同一节点（勿开启自动测速频繁跳 IP）。",
+  "topicId": 3328943,
+  "actionText": "查看说明帖",
+  "minVersion": "1.2.6-beta.3",
+  "maxVersion": "",
+  "platforms": [
+    "macos",
+    "windows",
+    "linux",
+    "android",
+    "harmony",
+    "ios"
+  ],
+  "startsAt": "",
+  "endsAt": ""
+}
