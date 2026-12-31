@@ -148,6 +148,11 @@ interface ProfileMyStats {
   postsReadCount: number;
   likesReceived: number;
   postCount: number;
+  topicsEntered: number;
+  likesGiven: number;
+  topicCount: number;
+  solvedCount: number;
+  badgeCount: number;
 }
 
 const MY_STATS_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -369,6 +374,7 @@ export const ProfileSettingsView: React.FC<{
     isAuthorized ? readCachedMyStats(currentUser?.username) : null
   );
   const prevStatsOwnerRef = useRef<string>("");
+  const [showMoreStats, setShowMoreStats] = useState(false);
   const [myStatsRefreshing, setMyStatsRefreshing] = useState(false);
   const [myStatsRefreshNonce, setMyStatsRefreshNonce] = useState(0);
   const handleRefreshMyStats = () => {
@@ -408,6 +414,11 @@ export const ProfileSettingsView: React.FC<{
           postsReadCount: profile.postsReadCount,
           likesReceived: profile.likesReceived,
           postCount: profile.postCount,
+          topicsEntered: profile.topicsEntered,
+          likesGiven: profile.likesGiven,
+          topicCount: profile.topicCount,
+          solvedCount: profile.solvedCount,
+          badgeCount: profile.badgeCount,
         };
         if (myStatsCache.size >= 20) myStatsCache.clear();
         myStatsCache.set(username.toLowerCase(), { stats, fetchedAt: Date.now() });
@@ -1053,61 +1064,122 @@ export const ProfileSettingsView: React.FC<{
               </div>
             </div>
 
-            {/* 数据条：访问天数 / 阅读时长 / 已读帖子 / 获赞 / 发帖数 */}
+            {/* 数据条：可视区域（访问天数 / 阅读时长 / 已读帖子 / 获赞 / 发帖数），其余可折叠展开 */}
             {isAuthorized && (
               <div
                 role="group"
                 aria-label="我的社区数据"
-                className="mt-3 flex w-full items-center gap-1 rounded-2xl px-2 py-3"
+                className="mt-3 rounded-2xl px-2.5 py-3"
                 style={{ backgroundColor: "var(--subtle-surface)" }}
               >
-                <div className="grid flex-1 min-w-0 grid-cols-5">
-                  {[
-                    {
-                      label: "访问天数",
-                      display: myStats?.daysVisited == null ? "—" : formatCompactCount(myStats.daysVisited),
-                    },
-                    {
-                      label: "阅读时长",
-                      display: myStats?.timeReadSeconds == null ? "—" : formatProfileReadTime(myStats.timeReadSeconds),
-                    },
-                    {
-                      label: "已读帖子",
-                      display: myStats?.postsReadCount == null ? "—" : formatCompactCount(myStats.postsReadCount),
-                    },
-                    {
-                      label: "获赞",
-                      display: myStats?.likesReceived == null ? "—" : formatCompactCount(myStats.likesReceived),
-                    },
-                    {
-                      label: "发帖数",
-                      display: myStats?.postCount == null ? "—" : formatCompactCount(myStats.postCount),
-                    },
-                  ].map((item) => (
-                    <div key={item.label} className="flex min-w-0 flex-col items-center gap-0.5">
-                      <span
-                        className="truncate text-[16px] font-bold leading-tight tabular-nums"
-                        style={{ color: "var(--ink-primary)" }}
-                      >
-                        {item.display}
-                      </span>
-                      <span className="text-[11.5px]" style={{ color: "var(--ink-tertiary)" }}>
-                        {item.label}
-                      </span>
-                    </div>
-                  ))}
+                <div className="flex w-full items-center gap-1">
+                  <div className="grid flex-1 min-w-0 grid-cols-5">
+                    {[
+                      {
+                        label: "访问天数",
+                        display: myStats?.daysVisited == null ? "—" : formatCompactCount(myStats.daysVisited),
+                      },
+                      {
+                        label: "阅读时长",
+                        display: myStats?.timeReadSeconds == null ? "—" : formatProfileReadTime(myStats.timeReadSeconds),
+                      },
+                      {
+                        label: "已读帖子",
+                        display: myStats?.postsReadCount == null ? "—" : formatCompactCount(myStats.postsReadCount),
+                      },
+                      {
+                        label: "获赞",
+                        display: myStats?.likesReceived == null ? "—" : formatCompactCount(myStats.likesReceived),
+                      },
+                      {
+                        label: "发帖数",
+                        display: myStats?.postCount == null ? "—" : formatCompactCount(myStats.postCount),
+                      },
+                    ].map((item) => (
+                      <div key={item.label} className="flex min-w-0 flex-col items-center gap-0.5">
+                        <span
+                          className="truncate text-[16px] font-bold leading-tight tabular-nums"
+                          style={{ color: "var(--ink-primary)" }}
+                        >
+                          {item.display}
+                        </span>
+                        <span className="text-[11.5px]" style={{ color: "var(--ink-tertiary)" }}>
+                          {item.label}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleRefreshMyStats}
+                    disabled={myStatsRefreshing}
+                    title="立即刷新社区数据"
+                    aria-label="刷新社区数据"
+                    className="lindo-interactive flex h-8 w-8 shrink-0 items-center justify-center rounded-full cursor-pointer disabled:opacity-50"
+                    style={{ color: "var(--ink-secondary)" }}
+                  >
+                    <SmoothRefreshIcon spinning={myStatsRefreshing} size={15} />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleRefreshMyStats}
-                  disabled={myStatsRefreshing}
-                  title="立即刷新社区数据"
-                  aria-label="刷新社区数据"
-                  className="lindo-interactive flex h-8 w-8 shrink-0 items-center justify-center rounded-full cursor-pointer disabled:opacity-50"
-                  style={{ color: "var(--ink-secondary)" }}
+
+                <div
+                  className="mt-2.5 flex items-center justify-end pt-2"
+                  style={{ borderTop: "0.5px solid var(--hairline-soft)" }}
                 >
-                  <SmoothRefreshIcon spinning={myStatsRefreshing} size={15} />
-                </button>
+                  <button
+                    type="button"
+                    aria-expanded={showMoreStats}
+                    onClick={() => setShowMoreStats((v) => !v)}
+                    className="lindo-interactive inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11.5px] font-medium cursor-pointer"
+                    style={{ color: "var(--ink-tertiary)" }}
+                  >
+                    <span>{showMoreStats ? "收起社区数据" : "展开社区数据"}</span>
+                    {showMoreStats ? (
+                      <LinDoIcons.ChevronUp size={12.5} />
+                    ) : (
+                      <LinDoIcons.ChevronDown size={12.5} />
+                    )}
+                  </button>
+                </div>
+
+                {showMoreStats && (
+                  <div className="mt-2 flex flex-wrap items-baseline gap-x-5 gap-y-1.5 px-1.5">
+                    {[
+                      {
+                        label: "浏览话题",
+                        display: myStats?.topicsEntered == null ? "—" : formatCompactCount(myStats.topicsEntered),
+                      },
+                      {
+                        label: "送出赞",
+                        display: myStats?.likesGiven == null ? "—" : formatCompactCount(myStats.likesGiven),
+                      },
+                      {
+                        label: "发表主题",
+                        display: myStats?.topicCount == null ? "—" : formatCompactCount(myStats.topicCount),
+                      },
+                      {
+                        label: "解决方案",
+                        display: myStats?.solvedCount == null ? "—" : formatCompactCount(myStats.solvedCount),
+                      },
+                      {
+                        label: "徽章",
+                        display: myStats?.badgeCount == null ? "—" : formatCompactCount(myStats.badgeCount),
+                      },
+                    ].map((m) => (
+                      <div key={m.label} className="inline-flex items-baseline gap-1.5">
+                        <span
+                          className="text-[13.5px] font-semibold tabular-nums"
+                          style={{ color: "var(--ink-primary)" }}
+                        >
+                          {m.display}
+                        </span>
+                        <span className="text-[11.5px]" style={{ color: "var(--ink-tertiary)" }}>
+                          {m.label}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 
