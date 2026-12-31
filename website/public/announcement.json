@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "enabled": true,
-  "id": "2026-12-31-proxy-first-preview-2",
+  "id": "2026-12-31-proxy-first-preview-3",
   "display": "modal",
   "level": "warning",
   "title": "默认网络模式已切换为「代理优先」",
