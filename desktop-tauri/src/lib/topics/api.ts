@@ -1061,13 +1061,15 @@ export async function fetchUserFollowList(
 
 export async function fetchUserBookmarksPage(
   username: string,
-  page = 0
+  page = 0,
+  opts?: { background?: boolean }
 ): Promise<{ bookmarks: any[]; hasMore: boolean }> {
   try {
     const res = await LindoDiscourseClient.fetchUserBookmarks({
       username,
       page,
       omitPageZero: true,
+      ...(opts?.background ? { background: true } : {}),
     });
     const bookmarks = (res?.bookmarks ?? []).map((bm: any) => ({
       id: Number(bm.id || 0),

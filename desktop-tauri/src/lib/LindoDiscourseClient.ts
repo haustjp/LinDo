@@ -1201,6 +1201,7 @@ export class LindoDiscourseClient {
     username: string;
     page?: number;
     omitPageZero?: boolean;
+    background?: boolean;
   }): Promise<{
     bookmarks: Array<Record<string, unknown>>;
     hasMore: boolean;

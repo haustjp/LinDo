@@ -191,3 +191,46 @@ export function suggestBookmarkTags(params: {
   }
   return candidates.slice(0, limit);
 }
+
+const BOOKMARK_TAG_SYNC_TTL_MS = 5 * 60 * 1000;
+const BOOKMARK_TAG_SYNC_RETRY_COOLDOWN_MS = 60 * 1000;
+const tagSyncNextAllowedAt = new Map<string, number>();
+const tagSyncInFlight = new Map<string, Promise<string[]>>();
+
+/**
+ * Quietly pulls bookmark names from the server and merges any `#tag` prefixes into
+ * the local per-account suggestion history. Cached with a 5-min TTL, in-flight deduped,
+ * and cooled down for 60s on failure so opening the bookmark modal stays 429-safe.
+ */
+export async function syncBookmarkTagHistoryFromServer(
+  username: string | null | undefined,
+  fetchNames: (acct: string) => Promise<readonly (string | null | undefined)[]>
+): Promise<string[]> {
+  const acct = (username || "").trim();
+  if (!acct) return loadBookmarkTagHistory(username);
+  const key = acct.toLowerCase();
+  const now = Date.now();
+  const nextAllowed = tagSyncNextAllowedAt.get(key) ?? 0;
+  if (now < nextAllowed) {
+    return loadBookmarkTagHistory(acct);
+  }
+  const existingPromise = tagSyncInFlight.get(key);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const task = (async () => {
+    try {
+      const names = await fetchNames(acct);
+      tagSyncNextAllowedAt.set(key, Date.now() + BOOKMARK_TAG_SYNC_TTL_MS);
+      return ingestBookmarkNamesIntoHistory(acct, names);
+    } catch {
+      tagSyncNextAllowedAt.set(key, Date.now() + BOOKMARK_TAG_SYNC_RETRY_COOLDOWN_MS);
+      return loadBookmarkTagHistory(acct);
+    } finally {
+      tagSyncInFlight.delete(key);
+    }
+  })();
+  tagSyncInFlight.set(key, task);
+  return task;
+}

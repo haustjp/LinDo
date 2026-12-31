@@ -9,6 +9,7 @@ import type {
   TopicPoster,
 } from "../lib/types";
 import { deleteBookmarkById, fetchPostReactionUsers, fetchPostRevision, inviteUserToPm, removeTopicBookmarks, removeUserFromPm, saveBookmarkWithDetails } from "../lib/posts/api";
+import { fetchUserBookmarksPage } from "../lib/topics/api";
 import { searchUsersForMention } from "../lib/search/api";
 import {
   normalizeBookmarkTag,
@@ -16,6 +17,7 @@ import {
   recordBookmarkTags,
   serializeBookmarkName,
   suggestBookmarkTags,
+  syncBookmarkTagHistoryFromServer,
 } from "../lib/bookmarkTags";
 import { prepareCookedHtml } from "../lib/cooked";
 import { isImeComposingEvent } from "../lib/imeGuard";
@@ -419,7 +421,25 @@ export const BookmarkReminderModal: React.FC<{
   >(() => (initialReminderAt ? "custom" : "none"));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [tagSyncVersion, setTagSyncVersion] = useState(0);
   const customDateInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const acct = (accountUsername || "").trim();
+    if (!acct) return;
+    let cancelled = false;
+    void syncBookmarkTagHistoryFromServer(acct, async (u) => {
+      const res = await fetchUserBookmarksPage(u, 0, { background: true });
+      return res.bookmarks.map((b: any) => b?.name);
+    }).then(() => {
+      if (!cancelled) {
+        setTagSyncVersion((v) => v + 1);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [accountUsername]);
 
   const suggestions = useMemo(
     () =>
@@ -430,7 +450,7 @@ export const BookmarkReminderModal: React.FC<{
         query: tagDraft,
         limit: 10,
       }),
-    [accountUsername, knownBookmarkNames, tags, tagDraft]
+    [accountUsername, knownBookmarkNames, tags, tagDraft, tagSyncVersion]
   );
 
   const commitDraftTag = (raw: string) => {

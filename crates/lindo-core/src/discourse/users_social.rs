@@ -1510,6 +1510,10 @@ fn step_fetch_user_bookmarks(
         .get("omitPageZero")
         .and_then(Value::as_bool)
         .unwrap_or(true);
+    let background = params
+        .get("background")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
 
     let Some(resp) = http else {
         let mut url = format!(
@@ -1520,7 +1524,8 @@ fn step_fetch_user_bookmarks(
             url.push_str(&format!("?page={page}"));
         }
         return DiscourseStepOutput::Http {
-            request: HttpRequestSpec::get(url, "fetch_user_bookmarks"),
+            request: HttpRequestSpec::get(url, "fetch_user_bookmarks")
+                .with_background(background),
             next_state: json!({ "stage": "done" }),
         };
     };
