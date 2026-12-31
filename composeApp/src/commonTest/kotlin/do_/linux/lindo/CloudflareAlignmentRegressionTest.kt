@@ -173,15 +173,15 @@ class CloudflareAlignmentRegressionTest {
         assertTrue(overriddenHints["sec-ch-ua"].orEmpty().contains("\"Android WebView\";v=\"158\""))
         assertTrue(overriddenHints["sec-ch-ua"].orEmpty().contains("\"Chromium\";v=\"158\""))
 
-        // Uniform Android WebView UA sanitization: strip "; wv" & "Version/4.0" across linux.do,
-        // Cloudflare, and Google OAuth so embedded WebViews never trigger "; wv" challenge loops
-        // or suffer mid-session UA drift.
+        // Per-host Android WebView UA consistency: preserve genuine native "; wv" UA on linux.do
+        // and Cloudflare so User-Agent matches Chromium's native `Sec-CH-UA: "Android WebView"`,
+        // while stripping "; wv" only for third-party Google OAuth (`accounts.google.com`).
         assertEquals(
-            cleaned,
+            standardWebViewUa,
             resolveAndroidWebViewUserAgentForHost(standardWebViewUa, "linux.do")
         )
         assertEquals(
-            cleaned,
+            standardWebViewUa,
             resolveAndroidWebViewUserAgentForHost(standardWebViewUa, "challenges.cloudflare.com")
         )
         assertEquals(
@@ -190,7 +190,7 @@ class CloudflareAlignmentRegressionTest {
         )
         val alignedHints = ClientHints.fromUserAgent(
             resolveAndroidWebViewUserAgentForHost(standardWebViewUa, "linux.do"),
-            productBrandOverride = "Android WebView"
+            productBrandOverride = null
         )
         assertTrue(alignedHints["sec-ch-ua"].orEmpty().contains("\"Android WebView\";v=\"158\""))
     }

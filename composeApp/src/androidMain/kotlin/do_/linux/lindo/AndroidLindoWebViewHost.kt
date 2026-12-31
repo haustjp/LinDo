@@ -1577,6 +1577,15 @@ $script
             return true
         }
 
+        internal fun shouldRunBridgeDocumentJsProbes(
+            url: String?,
+            mainFrameChallenge: Boolean
+        ): Boolean {
+            if (mainFrameChallenge) return false
+            if (MainActivity.isChallengeOrAuthDocumentUrl(url)) return false
+            return true
+        }
+
         internal fun parseCookieInfoToJsonArray(rawHeader: String, cookieInfos: List<String>): JsonArray {
             if (cookieInfos.isEmpty()) {
                 return parseCookieHeaderToJsonArray(rawHeader)

@@ -983,20 +983,19 @@ pub fn should_offer_immediate_proxy_exit_lock_rescue(
 
 /// Pure single-track rule deciding when `SiteWindow::Verification` MUST navigate directly to
 /// `https://linux.do/challenge` instead of a `GET` forum HTML URL (`/` or `/t/:id`):
-///
-/// Under Linux.do's current Cloudflare WAF tiering, solving Turnstile on `GET /` only clears
-/// HTML + `/session/csrf.json` while leaving `/latest.json`, `/t/:id.json`, and `POST` endpoints
-/// at `HTTP 403 cf-mitigated: challenge` — which previously forced `EscalateToChallengeRoute`
-/// to wipe the freshly solved `cf_clearance` and make the user solve Turnstile a second time on
-/// `/challenge` (frequently tripping Cloudflare `HTTP 429` challenge loops). Routing directly to
-/// `https://linux.do/challenge` mints a full API+write clearance in 1 hop while
-/// `should_pre_purge_clearance_before_challenge` still protects healthy incumbent tickets.
+/// 1. Explicit manual/ReadingSync `effective_force_refresh`.
+/// 2. Active unresolved `POST`/`PUT`/`DELETE` write challenge (`POST /posts.json`, `/drafts.json`, etc.):
+///    `GET /t/:id` and `GET /session/csrf.json` often return HTTP 200 without Turnstile while
+///    Cloudflare's write WAF rule still blocks `POST` (and `POST` cannot be replayed by `reprobe_challenged_path`).
+/// 3. Re-entering verification within `45s` of an already-completed verification pass.
 pub fn should_route_verification_directly_to_challenge(
-    _effective_force_refresh: bool,
-    _has_unresolved_write_challenge: bool,
-    _last_pass_age_secs: Option<u64>,
+    effective_force_refresh: bool,
+    has_unresolved_write_challenge: bool,
+    last_pass_age_secs: Option<u64>,
 ) -> bool {
-    true
+    effective_force_refresh
+        || has_unresolved_write_challenge
+        || last_pass_age_secs.is_some_and(|age| age <= 45)
 }
 
 /// Pure single-track rule deciding whether `SiteWindow::Verification` must purge existing

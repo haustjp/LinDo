@@ -766,4 +766,56 @@ class AndroidVerifyHostAndBindRecoveryTest {
             )
         )
     }
+
+    @Test
+    fun bridgeManagedDocumentJsProbesStayDisabledOnChallengeAndAuthDocuments() {
+        assertFalse(
+            AndroidLindoWebViewHost.shouldRunBridgeDocumentJsProbes(
+                url = "https://linux.do/challenge",
+                mainFrameChallenge = true
+            )
+        )
+        assertFalse(
+            AndroidLindoWebViewHost.shouldRunBridgeDocumentJsProbes(
+                url = "https://linux.do/challenge",
+                mainFrameChallenge = false
+            )
+        )
+        assertFalse(
+            AndroidLindoWebViewHost.shouldRunBridgeDocumentJsProbes(
+                url = "https://linux.do/",
+                mainFrameChallenge = true
+            )
+        )
+        assertFalse(
+            AndroidLindoWebViewHost.shouldRunBridgeDocumentJsProbes(
+                url = "https://linux.do/login",
+                mainFrameChallenge = false
+            )
+        )
+        assertFalse(
+            AndroidLindoWebViewHost.shouldRunBridgeDocumentJsProbes(
+                url = "https://linux.do/session/otp/abc123",
+                mainFrameChallenge = false
+            )
+        )
+        assertTrue(
+            AndroidLindoWebViewHost.shouldRunBridgeDocumentJsProbes(
+                url = "https://linux.do/",
+                mainFrameChallenge = false
+            )
+        )
+        assertTrue(
+            AndroidLindoWebViewHost.shouldRunBridgeDocumentJsProbes(
+                url = "https://linux.do/t/3458137",
+                mainFrameChallenge = false
+            )
+        )
+        assertTrue(
+            AndroidLindoWebViewHost.shouldRunBridgeDocumentJsProbes(
+                url = "https://linux.do/__lindo_bridge__",
+                mainFrameChallenge = false
+            )
+        )
+    }
 }

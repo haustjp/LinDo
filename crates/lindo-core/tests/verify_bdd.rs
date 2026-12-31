@@ -1164,15 +1164,14 @@ fn bdd_write_challenge_and_post_pass_rechallenge_route_directly_to_challenge_and
         LiveClearanceProbeFailureDisposition,
     };
 
-    // 1) All `SiteWindow::Verification` entries (including first-time GET JSON API challenges)
-    //    MUST route directly to `https://linux.do/challenge` in 1 hop so users never solve Turnstile
-    //    twice (`/` -> wipe fresh `cf_clearance` -> `/challenge` -> CF HTTP 429 challenge loop).
-    assert!(should_route_verification_directly_to_challenge(
+    // 1) Ordinary first-time read verification keeps normal forum entry (`/`) and escalates
+    //    to `/challenge` only when needed (matches proven v1.2.6-beta.3 clean pass baseline).
+    assert!(!should_route_verification_directly_to_challenge(
         false,
         false,
         None
     ));
-    assert!(should_route_verification_directly_to_challenge(
+    assert!(!should_route_verification_directly_to_challenge(
         false,
         false,
         Some(90),

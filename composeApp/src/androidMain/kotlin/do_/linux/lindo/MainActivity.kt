@@ -102,7 +102,7 @@ import do_.linux.lindo.core.discourse.PlatformMediaPicker
 import do_.linux.lindo.core.network.QrLoginManager
 import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.network.accountCookieSnapshot
-import do_.linux.lindo.core.network.sanitizeAndroidWebViewUserAgent
+import do_.linux.lindo.core.network.resolveAndroidWebViewUserAgentForHost
 import do_.linux.lindo.ui.PlatformQrScanner
 import do_.linux.lindo.core.site.LinuxDoSiteRules
 import do_.linux.lindo.ui.AppAppearance
@@ -184,12 +184,6 @@ class MainActivity : ComponentActivity() {
         private const val BRIDGE_BOOTSTRAP_URL = "https://linux.do/__lindo_bridge__"
         private const val BRIDGE_BOOTSTRAP_HTML =
             "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"lindo-bridge-document\" content=\"1\"><meta name=\"referrer\" content=\"origin\"><link rel=\"icon\" href=\"data:,\"><title>Lindo</title></head><body></body></html>"
-        // Passive DocumentStart listener matching macOS/iOS WKUserScript: Cloudflare Managed Challenge
-        // mounts its Turnstile iframe inside a closed Shadow Root (`querySelector('iframe')` is null)
-        // and posts `{source:'cloudflare-challenge', event:'interactiveBegin'}` to `window`.
-        // Keep state purely inside a local closure with ZERO `window.__lindo*` global properties.
-        private const val CF_CHALLENGE_INTERACTIVE_DOC_START_JS =
-            "(function(){try{var sent=false;function notify(){if(!sent){sent=true;try{if(window.LinDoJsBridge&&window.LinDoJsBridge.onCfInteractive)window.LinDoJsBridge.onCfInteractive();}catch(_){}}}window.addEventListener('message',function(e){try{var d=e&&e.data;if(typeof d==='string'){var t=d.trim();if(t==='interactiveBegin'||t==='interactive-begin'||t==='interactiveTimeout'){notify();return;}if(t.charAt(0)==='{'){d=JSON.parse(t);}}if(d&&d.source==='cloudflare-challenge'&&(d.event==='interactiveBegin'||d.event==='interactiveTimeout')){notify();}}catch(_){}},false);}catch(_){}})();"
 
         private fun createSyntheticBridgeOriginResponse(): android.webkit.WebResourceResponse =
             android.webkit.WebResourceResponse(
@@ -1337,12 +1331,6 @@ class MainActivity : ComponentActivity() {
     internal var lastCookieFlushEpochMs: Long = 0L
 
     inner class LinDoJsBridge(private val boundWebViewGeneration: Long) {
-        @JavascriptInterface
-        fun onCfInteractive() {
-            if (boundWebViewGeneration != apiWebViewGeneration) return
-            androidLindoWebViewHost.noteModalChallengeDetected(interactive = true)
-        }
-
         @JavascriptInterface
         fun onHttpResult(reqId: String, status: Int, body: String) {
             pendingHttpCallbacks.remove(reqId)?.complete(status to body)
@@ -2914,15 +2902,12 @@ class MainActivity : ComponentActivity() {
                     wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
                 }
             }
-            // 统一剥离 Android WebView 身份标记 ("; wv" 与遗留 "Version/4.0")，对齐 CFluxDo 稳定版策略：
-            // 应用内所有 WebView（API 桥 + 验证页 + 登录页）共享同一清理后 UA，避免站点/OAuth 将嵌入式 WebView 升级风控，
-            // 同时通过 androidWebViewClientHintsBrand 保持辅助请求 Client Hints 与 Chromium 真实发送头一致。
-            val sanitizedUa = sanitizeAndroidWebViewUserAgent(wv.settings.userAgentString)
-            if (sanitizedUa.isNotBlank() && wv.settings.userAgentString != sanitizedUa) {
-                wv.settings.userAgentString = sanitizedUa
-            }
-            UserApiKeyAuthManager.customUserAgent = sanitizedUa.ifBlank { wv.settings.userAgentString }
-            UserApiKeyAuthManager.androidWebViewClientHintsBrand = "Android WebView"
+            // 保留 Chromium Android WebView 原生 User-Agent，确保 User-Agent 与 Chromium 原生发送的
+            // Sec-CH-UA ("Android WebView") 100% 自洽，避免 UA 与 Client Hints 品牌冲突；
+            // 仅在三方 Google OAuth (accounts.google.com) 导航时按 host 临时切换并在回到主站后立即恢复。
+            val nativeWebViewUa = wv.settings.userAgentString.orEmpty().trim()
+            UserApiKeyAuthManager.customUserAgent = nativeWebViewUa
+            UserApiKeyAuthManager.androidWebViewClientHintsBrand = null
             wv.settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
@@ -3092,23 +3077,6 @@ class MainActivity : ComponentActivity() {
             val nextWebViewGeneration = apiWebViewGeneration + 1L
             wv.addJavascriptInterface(LinDoJsBridge(nextWebViewGeneration), "LinDoJsBridge")
             wv.addJavascriptInterface(androidLindoWebViewHost.evalJsBridge, "LinDoCoreEval")
-            val docStartScriptRegistered = if (runCatching {
-                    androidx.webkit.WebViewFeature.isFeatureSupported(
-                        androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT
-                    )
-                }.getOrDefault(false)
-            ) {
-                runCatching {
-                    androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
-                        wv,
-                        CF_CHALLENGE_INTERACTIVE_DOC_START_JS,
-                        setOf("https://linux.do")
-                    )
-                    true
-                }.getOrDefault(false)
-            } else {
-                false
-            }
             wv.webChromeClient = object : android.webkit.WebChromeClient() {
                 override fun onPermissionRequest(request: android.webkit.PermissionRequest?) {
                     runCatching { request?.deny() }
@@ -3138,6 +3106,12 @@ class MainActivity : ComponentActivity() {
                         )
                     }.getOrDefault(false)
                     if (allowed) {
+                        if (request.isForMainFrame && view != null && nativeWebViewUa.isNotBlank()) {
+                            val desiredUa = resolveAndroidWebViewUserAgentForHost(nativeWebViewUa, targetUri.host)
+                            if (desiredUa.isNotBlank() && view.settings.userAgentString != desiredUa) {
+                                runCatching { view.settings.userAgentString = desiredUa }
+                            }
+                        }
                         return false
                     }
                     if (request.isForMainFrame &&
@@ -3169,6 +3143,13 @@ class MainActivity : ComponentActivity() {
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     super.onPageStarted(view, url, favicon)
                     if (view != null && view !== apiWebView) return
+                    if (view != null && nativeWebViewUa.isNotBlank()) {
+                        val pageHost = runCatching { Uri.parse(url.orEmpty()).host }.getOrNull()
+                        val desiredUa = resolveAndroidWebViewUserAgentForHost(nativeWebViewUa, pageHost)
+                        if (desiredUa.isNotBlank() && view.settings.userAgentString != desiredUa) {
+                            runCatching { view.settings.userAgentString = desiredUa }
+                        }
+                    }
                     val preservedPreStart = androidLindoWebViewHost.notePageStarted(url)
                     if (apiWebViewCommitSignal != null && url?.startsWith(BRIDGE_BOOTSTRAP_URL, ignoreCase = true) == true) {
                         restoreNavigationStarted = true
@@ -3208,20 +3189,15 @@ class MainActivity : ComponentActivity() {
                         if (!apiWebViewBootstrapChallenged) {
                             androidLindoWebViewHost.notePageCommitVisible(url)
                         }
-                        if (androidLindoWebViewHost.isRegistered() && androidLindoWebViewHost.mainFrameChallenge) {
-                            if (!docStartScriptRegistered) {
-                                view?.evaluateJavascript(CF_CHALLENGE_INTERACTIVE_DOC_START_JS, null)
-                            }
-                            if (!androidLindoWebViewHost.bridgeModalVisible) {
-                                probeBridgeManagedChallengeOrForum(
-                                    view,
-                                    url,
-                                    androidLindoWebViewHost.currentNavEpoch(),
-                                    retryIndex = 0
-                                )
-                            }
+                        val bridgeManaged = androidLindoWebViewHost.isRegistered()
+                        if (!bridgeManaged ||
+                            AndroidLindoWebViewHost.shouldRunBridgeDocumentJsProbes(
+                                url = url,
+                                mainFrameChallenge = androidLindoWebViewHost.mainFrameChallenge
+                            )
+                        ) {
+                            confirmCommittedLinuxDoOrigin(view, neutralizeChallengeDom = false)
                         }
-                        confirmCommittedLinuxDoOrigin(view, neutralizeChallengeDom = false)
                     }
                 }
 
@@ -3376,17 +3352,14 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     val bridgeManaged = androidLindoWebViewHost.isRegistered()
-                    if (bridgeManaged) {
-                        // Must run even on `https://linux.do/challenge` (where `confirmCommittedLinuxDoOrigin`
-                        // intentionally skips marking `apiWebViewOriginHealthy`), matching HarmonyOS
-                        // `HiddenApiWebHost.probeOrigin` so interactive Turnstile widgets reveal immediately
-                        // instead of waiting 12s for `HeadlessPopOnDemand` fallback.
-                        probeBridgeManagedChallengeOrForum(
-                            view,
-                            url,
-                            androidLindoWebViewHost.currentNavEpoch(),
-                            retryIndex = 0
+                    if (bridgeManaged &&
+                        !AndroidLindoWebViewHost.shouldRunBridgeDocumentJsProbes(
+                            url = url,
+                            mainFrameChallenge = androidLindoWebViewHost.mainFrameChallenge
                         )
+                    ) {
+                        // Keep Cloudflare challenge & auth documents completely untouched by host JS probes.
+                        return
                     }
                     confirmCommittedLinuxDoOrigin(view, neutralizeChallengeDom = !bridgeManaged) { verifiedNavEpoch ->
                         if (bridgeManaged) {
