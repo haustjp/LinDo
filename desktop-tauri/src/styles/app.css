@@ -1469,6 +1469,31 @@ html.lindo-theme-lightweight .lindo-cooked img.lindo-img-loaded {
   border: 0.5px solid var(--hairline);
 }
 
+.lindo-code-block {
+  position: relative;
+  margin: 0.8em 0;
+}
+.lindo-code-block > pre {
+  margin: 0;
+}
+.lindo-code-copy-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 1;
+  padding: 2px 8px;
+  font-size: 11px;
+  border-radius: 6px;
+  background: var(--tonal-pill);
+  color: var(--ink-secondary);
+  border: 0.5px solid var(--hairline);
+  cursor: pointer;
+  opacity: 0.94;
+}
+.lindo-code-copy-btn:hover {
+  opacity: 1;
+}
+
 .lindo-cooked pre {
   position: relative;
   margin: 0.8em 0;
@@ -1479,6 +1504,9 @@ html.lindo-theme-lightweight .lindo-cooked img.lindo-img-loaded {
   letter-spacing: 0;
   text-autospace: no-autospace;
   overflow-x: auto;
+}
+.lindo-cooked .lindo-code-block > pre {
+  margin: 0;
 }
 .lindo-cooked pre code {
   padding: 0;

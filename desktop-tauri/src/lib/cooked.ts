@@ -1467,26 +1467,31 @@ export function prepareCookedHtml(
     }
   });
 
-  // Add one-click copy button (and language badge if present) to every non-mermaid <pre> code block
+  // Add one-click copy button (and language badge if present) to every non-mermaid <pre> code block.
+  // Wrap <pre> in a non-scrolling relative container so the button stays pinned top-right when
+  // long code lines scroll horizontally.
   doc.querySelectorAll("pre").forEach((pre) => {
     const codeEl = pre.querySelector("code");
     const isMermaid =
       pre.classList.contains("mermaid") ||
       Boolean(codeEl?.className.match(/(?:^|\s)(?:lang|language)-mermaid\b/i));
     if (isMermaid) return;
+    if (pre.parentElement?.classList.contains("lindo-code-block")) return;
 
     const langMatch = codeEl?.className.match(/(?:lang|language)-([a-zA-Z0-9_+#-]+)/);
     const lang = langMatch?.[1] && langMatch[1] !== "auto" ? langMatch[1] : "";
 
+    const wrapper = doc.createElement("div");
+    wrapper.className = "lindo-code-block";
+    pre.parentNode?.insertBefore(wrapper, pre);
+    wrapper.appendChild(pre);
+
     const btn = doc.createElement("button");
     btn.setAttribute("type", "button");
     btn.setAttribute("data-copy-code", "1");
+    btn.className = "lindo-code-copy-btn";
     btn.textContent = lang ? `${lang} · 复制` : "复制";
-    btn.setAttribute(
-      "style",
-      "position:absolute;top:8px;right:8px;padding:2px 8px;font-size:11px;border-radius:6px;background:var(--tonal-pill);color:var(--ink-secondary);border:0.5px solid var(--hairline);cursor:pointer;opacity:0.88;"
-    );
-    pre.appendChild(btn);
+    wrapper.appendChild(btn);
   });
 
   return doc.body.innerHTML;
