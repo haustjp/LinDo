@@ -15,6 +15,8 @@ export function OpenTopicBar({
   onRemoveOthers,
   onRemoveAll,
   onToggleBookmark,
+  onExport,
+  onPrint,
   blocked = false,
   topEdge = false,
 }: {
@@ -28,6 +30,8 @@ export function OpenTopicBar({
   onRemoveOthers?: (keepTopic: TopicSummary) => void;
   onRemoveAll?: () => void;
   onToggleBookmark?: (topic: TopicSummary) => void;
+  onExport?: (topic: TopicSummary) => void;
+  onPrint?: (topic: TopicSummary) => void;
 }) {
   const selected = useRef<HTMLDivElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
@@ -180,7 +184,7 @@ export function OpenTopicBar({
               setTabMenu({
                 topic,
                 x: Math.max(8, Math.min(e.clientX, window.innerWidth - 184)),
-                y: Math.max(8, Math.min(e.clientY, window.innerHeight - 188)),
+                y: Math.max(8, Math.min(e.clientY, window.innerHeight - 260)),
               });
             } : undefined}>
             <button type="button" aria-current={active ? "page" : undefined} title={resolvePlainTopicTitle(topic.title, topic.fancyTitle)}
@@ -289,6 +293,38 @@ export function OpenTopicBar({
               <LinDoIcons.Bookmark size={15} />
             </span>
             {tabMenu.topic.bookmarked ? "取消收藏" : "收藏帖子"}
+          </button>
+        )}
+        {onExport && (
+          <button
+            type="button"
+            role="menuitem"
+            className="lindo-interactive flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium cursor-pointer"
+            style={{ color: "var(--ink-primary)" }}
+            onClick={() => {
+              const target = tabMenu.topic;
+              setTabMenu(null);
+              onExport(target);
+            }}
+          >
+            <span style={{ color: "var(--ink-secondary)" }}><LinDoIcons.Download size={15} /></span>
+            导出保存
+          </button>
+        )}
+        {onPrint && (
+          <button
+            type="button"
+            role="menuitem"
+            className="lindo-interactive flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium cursor-pointer"
+            style={{ color: "var(--ink-primary)" }}
+            onClick={() => {
+              const target = tabMenu.topic;
+              setTabMenu(null);
+              onPrint(target);
+            }}
+          >
+            <span style={{ color: "var(--ink-secondary)" }}><LinDoIcons.FileText size={15} /></span>
+            打印
           </button>
         )}
       </div>,

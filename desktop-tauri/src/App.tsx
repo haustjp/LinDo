@@ -55,6 +55,8 @@ import { recordApp, type CommunityRoute } from "./lib/communityTools";
 import { useDirectChatUnread } from "./lib/chatUnread";
 import { OpenTopicBar } from "./components/OpenTopicBar";
 import { BookmarkReminderModal } from "./components/ReaderEnhancements";
+import { TopicExportModal } from "./components/ReaderModeFeatures";
+import { printMainWebviewInRust } from "./lib/bootstrap";
 import { WindowsWindowControls } from "./components/WindowsWindowControls";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -1003,6 +1005,11 @@ export const App: React.FC = () => {
     existingBookmarkId?: number | null;
     initialName?: string | null;
     initialReminderAt?: string | null;
+  } | null>(null);
+  const [tabExportTarget, setTabExportTarget] = useState<{
+    summary: TopicSummary;
+    detail: TopicDetailModel | null;
+    opUsername: string;
   } | null>(null);
   const visibleReader = useRef(false);
   visibleReader.current = readingForum && (isWideLayout || narrowShowingReader);
@@ -4730,6 +4737,37 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleExportOpenTopic = (topic: TopicSummary) => {
+    const detail =
+      activeDetail?.id === topic.id
+        ? activeDetail
+        : msgDetail?.id === topic.id
+          ? msgDetail
+          : tabViews.get(topic.id)?.detail ?? null;
+    const opUsername =
+      detail?.opUsername ||
+      detail?.posts?.find((p) => p.postNumber === 1)?.username ||
+      topic.authorUsername ||
+      "";
+    setTabExportTarget({ summary: topic, detail, opUsername });
+  };
+
+  const handlePrintOpenTopic = async (topic: TopicSummary) => {
+    const currentActiveId = currentTab === "MESSAGES" && isWideLayout ? msgSummary?.id : activeSummary?.id;
+    if (currentActiveId !== topic.id) {
+      if (currentTab === "MESSAGES" && isWideLayout) {
+        await openMessageTopic(topic, { resumeTab: true });
+      } else {
+        await openTopic(topic, { resumeTab: true });
+      }
+    }
+    try {
+      await printMainWebviewInRust();
+    } catch (err: any) {
+      setGlobalNotice(err?.message || "无法调用系统打印");
+    }
+  };
+
   const hasOpenTopicBar = Boolean(preferences.keepOpenTopics && openTopics.length > 0);
   // 增强阅读弹窗打开时屏蔽 OpenTopicBar，防止弹窗与标签栏同时响应点击。
   const renderOpenTopics = (activeId?: number, topEdge = false) => preferences.keepOpenTopics && (
@@ -4753,7 +4791,9 @@ export const App: React.FC = () => {
       onRemove={(id) => closeOpenTopic(id, activeId)}
       onRemoveOthers={(keepTopic) => closeOtherOpenTopics(keepTopic, activeId)}
       onRemoveAll={requestCloseAllOpenTopics}
-      onToggleBookmark={(topic) => { void handleToggleOpenTopicBookmark(topic); }} />
+      onToggleBookmark={(topic) => { void handleToggleOpenTopicBookmark(topic); }}
+      onExport={handleExportOpenTopic}
+      onPrint={(topic) => { void handlePrintOpenTopic(topic); }} />
   );
   const activeRightSummary = currentTab === "MESSAGES" ? msgSummary : activeSummary;
   const activeRightDetail = currentTab === "MESSAGES" ? msgDetail : activeDetail;
@@ -6539,6 +6579,15 @@ export const App: React.FC = () => {
             setGlobalNotice(id ? "已保存收藏" : "已取消收藏");
           }}
           onCancel={() => setTabBookmarkModalTarget(null)}
+        />
+      )}
+      {tabExportTarget && (
+        <TopicExportModal
+          summary={tabExportTarget.summary}
+          detail={tabExportTarget.detail}
+          opUsername={tabExportTarget.opUsername}
+          onNotice={(msg) => setGlobalNotice(msg)}
+          onClose={() => setTabExportTarget(null)}
         />
       )}
 
