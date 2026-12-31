@@ -17,6 +17,7 @@ import { DiagnosticLogger } from '../core/diagnostics/DiagnosticLogger';
 import { ArkWebApiBridge } from '../core/network/ArkWebApiBridge';
 import { DiscourseClient } from '../core/network/DiscourseClient';
 import { EchGatewayBridge, EchStatusSnapshot } from '../core/network/EchGatewayBridge';
+import { HarmonyLindoWebViewHost } from '../core/network/HarmonyLindoWebViewHost';
 import { HarmonyRustSync } from '../core/network/LindoCoreSyncDispatcher';
 import { PostLoginSettlePolicy, PostLoginSettleResult } from '../core/network/PostLoginSettlePolicy';
 import {
@@ -25,6 +26,7 @@ import {
   CHALLENGE_LOOP_MIN_RESPONSES,
   canOfferForceDirectRecovery,
   canOfferSmartAutoRecovery,
+  decideLoginChallengePivot,
   describeChallengeWidgetSubresourceBlocked,
   isChallengeFramePageLoopingConsoleMessage,
   isCriticalChallengeWidgetSubresourceFailure,
@@ -110,6 +112,10 @@ export struct WebModalOverlay {
   @State private challengeLooping: boolean = false;
   @State private rescueBannerDismissed: boolean = false;
   @State private showVerifyFaqDialog: boolean = false;
+  @State private transitionMaskMessage: string = '';
+  private alreadyPivotedToChallenge: boolean = false;
+  private returningFromChallenge: boolean = false;
+  private pivotEpoch: number = 0;
 
   aboutToAppear(): void {
     this.disposed = false;
@@ -144,6 +150,10 @@ export struct WebModalOverlay {
     this.navEpoch = 0;
     this.firstChallengeAtMs = 0;
     this.challengeLooping = false;
+    this.transitionMaskMessage = '';
+    this.alreadyPivotedToChallenge = false;
+    this.returningFromChallenge = false;
+    this.pivotEpoch = 0;
     this.clearChallengeLoopTimer();
     this.resetPostLoginSettleState();
     this.backInterceptorId = BackNavigationBridge.register(() => this.handleSystemBack(), 100);
@@ -284,14 +294,21 @@ export struct WebModalOverlay {
       this.cancelPendingJsPrompt();
       return true;
     }
-    if (this.mode === 'browse' && this.controllerAttached && !this.renderExited) {
-      try {
-        if (this.controller.accessBackward()) {
-          this.controller.backward();
-          return true;
+    if (this.controllerAttached && !this.renderExited) {
+      let allowBackward: boolean = this.mode === 'browse';
+      if (this.mode === 'login') {
+        const host: string = EchGatewayBridge.extractHostFromUrl(this.currentUrl).toLowerCase();
+        allowBackward = host.length > 0 && host !== 'linux.do' && !host.endsWith('.linux.do');
+      }
+      if (allowBackward) {
+        try {
+          if (this.controller.accessBackward()) {
+            this.controller.backward();
+            return true;
+          }
+        } catch (_err) {
+          // ignore
         }
-      } catch (_err) {
-        // ignore
       }
     }
     return false;
@@ -316,6 +333,10 @@ export struct WebModalOverlay {
     this.loginCompactScale = false;
     this.showVerifyFaqDialog = false;
     this.rescueBannerDismissed = false;
+    this.transitionMaskMessage = '';
+    this.alreadyPivotedToChallenge = false;
+    this.returningFromChallenge = false;
+    this.pivotEpoch += 1;
     this.resetPostLoginSettleState();
     this.cancelPendingJsPrompt();
     this.syncBridgeGatesForMode(this.mode);
@@ -456,15 +477,9 @@ export struct WebModalOverlay {
         : '直连验证码受阻，可一键切换跟随系统网络重试';
     }
     if (this.challengeLooping && !this.challengeWidgetBlocked) {
-      if (this.canOfferForceDirectSwitch()) {
-        return '验证反复跳转，可一键切换内置直连重试';
-      }
       return EchGatewayBridge.getSnapshot().vpnLockdownYielded
         ? '验证反复跳转，当前 VPN 禁止绕过，可切换代理为全局模式后重试'
-        : '验证反复跳转，请检查代理节点或重新加载';
-    }
-    if (this.canOfferForceDirectSwitch()) {
-      return '验证码加载受阻，可一键切换内置直连绕过异常代理分流';
+        : '验证反复跳转，请固定代理单节点（勿自动切换 IP）后重试';
     }
     const snap: EchStatusSnapshot = EchGatewayBridge.getSnapshot();
     const canSmart: boolean = this.canOfferSmartEchSwitch();
@@ -507,6 +522,10 @@ export struct WebModalOverlay {
       this.challengeLooping = false;
       this.clearChallengeLoopTimer();
       this.challengeWidgetBlocked = false;
+      this.alreadyPivotedToChallenge = false;
+      this.returningFromChallenge = false;
+      this.transitionMaskMessage = '';
+      this.pivotEpoch += 1;
       this.notifyToast('已切换内置直连');
       try {
         this.controller.loadUrl(this.resolvedInitialUrl());
@@ -536,6 +555,10 @@ export struct WebModalOverlay {
       this.challengeLooping = false;
       this.clearChallengeLoopTimer();
       this.challengeWidgetBlocked = false;
+      this.alreadyPivotedToChallenge = false;
+      this.returningFromChallenge = false;
+      this.transitionMaskMessage = '';
+      this.pivotEpoch += 1;
       this.notifyToast('已切换代理优先');
       try {
         this.controller.loadUrl(this.resolvedInitialUrl());
@@ -565,6 +588,10 @@ export struct WebModalOverlay {
       this.challengeLooping = false;
       this.clearChallengeLoopTimer();
       this.challengeWidgetBlocked = false;
+      this.alreadyPivotedToChallenge = false;
+      this.returningFromChallenge = false;
+      this.transitionMaskMessage = '';
+      this.pivotEpoch += 1;
       this.notifyToast('已切换跟随系统网络');
       try {
         this.controller.loadUrl(this.resolvedInitialUrl());
@@ -989,6 +1016,12 @@ export struct WebModalOverlay {
     if (this.forumInspectScript.length === 0 || !this.controllerAttached || this.disposed) {
       return;
     }
+    if (
+      this.mode === 'login' &&
+      (this.returningFromChallenge || this.currentUrl.toLowerCase().startsWith('https://linux.do/challenge'))
+    ) {
+      return;
+    }
     const capturedEpoch: number = this.navEpoch;
     if (this.mode === 'login' && this.loginSessionScript.length > 0) {
       const owner: string = this.loginProbeOwner.length > 0 ? this.loginProbeOwner : 'harmony_modal';
@@ -1016,6 +1049,67 @@ export struct WebModalOverlay {
       }
     }
     return trimmed;
+  }
+
+  private completeTier2ChallengeAndReturnToInitialUrl(): void {
+    if (this.returningFromChallenge) {
+      return;
+    }
+    this.returningFromChallenge = true;
+    const capturedPivotEpoch: number = ++this.pivotEpoch;
+    this.transitionMaskMessage = '正在确认验证结果…';
+    this.challengeCount = 0;
+    this.firstChallengeAtMs = 0;
+    this.challengeLooping = false;
+    this.clearChallengeLoopTimer();
+    this.challengeWidgetBlocked = false;
+    try {
+      this.controller.stop();
+    } catch (_err) {
+      // ignore
+    }
+    const finalizeReturn = async (): Promise<void> => {
+      try {
+        await webview.WebCookieManager.saveCookieAsync();
+      } catch (_err) {
+        // ignore
+      }
+      let freshCf: string = '';
+      for (let attempt = 0; attempt < 6; attempt++) {
+        if (this.disposed || this.completed || capturedPivotEpoch !== this.pivotEpoch) {
+          return;
+        }
+        freshCf = ArkWebApiBridge.shared().noteVerifyRotatedFromCookieJar();
+        if (freshCf.length > 0) {
+          break;
+        }
+        if (attempt < 5) {
+          await new Promise<void>((resolve) => {
+            setTimeout(() => resolve(), 100);
+          });
+        }
+      }
+      if (this.disposed || this.completed || capturedPivotEpoch !== this.pivotEpoch) {
+        return;
+      }
+      DiagnosticLogger.info(
+        'AUTH',
+        'WebLogin',
+        'Tier-2 /challenge completed (cfTag=' + DiagnosticLogger.secretTag('cf', freshCf) + '); returning to login/OTP page'
+      );
+      const restoreUrl: string = this.resolvedInitialUrl();
+      this.currentUrl = restoreUrl;
+      try {
+        this.controller.loadUrl(restoreUrl);
+      } catch (_err) {
+        this.transitionMaskMessage = '';
+      }
+    };
+    finalizeReturn().catch(() => {
+      if (capturedPivotEpoch === this.pivotEpoch) {
+        this.transitionMaskMessage = '';
+      }
+    });
   }
 
   private dismissLoginKeyboard(): void {
@@ -1361,7 +1455,12 @@ export struct WebModalOverlay {
           } catch (_err) {
             this.canGoBack = false;
           }
-        } else if (this.mode === 'login' && this.currentUrl.startsWith('https://linux.do') && !this.completed) {
+        } else if (
+          this.mode === 'login' &&
+          this.currentUrl.startsWith('https://linux.do') &&
+          !this.currentUrl.toLowerCase().startsWith('https://linux.do/challenge') &&
+          !this.completed
+        ) {
           this.runSessionProbe(true);
         }
       })
@@ -1381,6 +1480,59 @@ export struct WebModalOverlay {
         }
         const reqUrl: string = event.request.getRequestUrl();
         const code: number = event.response.getResponseCode();
+        let cfMitigated: string = '';
+        const headers: Array<Header> = event.response.getResponseHeader();
+        for (let i = 0; i < headers.length; i++) {
+          if (headers[i].headerKey.toLowerCase() === 'cf-mitigated') {
+            cfMitigated = headers[i].headerValue.toLowerCase();
+            break;
+          }
+        }
+        const isChallengeResp: boolean = new BridgeHttpResponse(code, '', cfMitigated).isCloudflareChallenge();
+        if (this.mode === 'login' && !this.completed && !this.disposed) {
+          const pivotAction: string = decideLoginChallengePivot(
+            this.currentUrl,
+            reqUrl,
+            event.request.isMainFrame(),
+            code,
+            isChallengeResp,
+            this.alreadyPivotedToChallenge
+          );
+          if (pivotAction === 'pivot_to_tier2_challenge' && !this.alreadyPivotedToChallenge) {
+            this.alreadyPivotedToChallenge = true;
+            this.returningFromChallenge = false;
+            const capturedPivotEpoch: number = ++this.pivotEpoch;
+            this.transitionMaskMessage = '正在准备安全确认…';
+            this.challengeCount = 0;
+            this.firstChallengeAtMs = 0;
+            this.challengeLooping = false;
+            this.clearChallengeLoopTimer();
+            try {
+              this.controller.stop();
+            } catch (_err) {
+              // ignore
+            }
+            HarmonyLindoWebViewHost.shared().purgeAllForumClearanceCookies().then(() => {
+              if (!this.disposed && !this.completed && capturedPivotEpoch === this.pivotEpoch) {
+                this.currentUrl = 'https://linux.do/challenge';
+                try {
+                  this.controller.loadUrl('https://linux.do/challenge');
+                } catch (_err) {
+                  this.transitionMaskMessage = '';
+                }
+              }
+            }).catch(() => {
+              if (capturedPivotEpoch === this.pivotEpoch) {
+                this.transitionMaskMessage = '';
+              }
+            });
+            return;
+          }
+          if (pivotAction === 'return_from_tier2_challenge_to_login' && !this.returningFromChallenge) {
+            this.completeTier2ChallengeAndReturnToInitialUrl();
+            return;
+          }
+        }
         if (!event.request.isMainFrame()) {
           const subHost: string = EchGatewayBridge.extractHostFromUrl(reqUrl);
           const subPath: string = DiagnosticLogger.normalizePathForTelemetry(reqUrl);
@@ -1406,17 +1558,9 @@ export struct WebModalOverlay {
           }
           return;
         }
-        let cfMitigated: string = '';
-        const headers: Array<Header> = event.response.getResponseHeader();
-        for (let i = 0; i < headers.length; i++) {
-          if (headers[i].headerKey.toLowerCase() === 'cf-mitigated') {
-            cfMitigated = headers[i].headerValue.toLowerCase();
-            break;
-          }
-        }
-        const isChallengeResp: boolean = new BridgeHttpResponse(code, '', cfMitigated).isCloudflareChallenge();
         DiagnosticLogger.info('NETWORK', 'WebModal', 'MainFrame HTTP ' + code.toString() + ' cf=' + cfMitigated + ' epoch=' + this.navEpoch.toString() + ' url=' + reqUrl);
         if (isChallengeResp) {
+          this.transitionMaskMessage = '';
           ArkWebApiBridge.shared().noteChallengedClearance();
           this.challengeCount += 1;
           this.noteChallengeResponseObserved();
@@ -1465,7 +1609,13 @@ export struct WebModalOverlay {
           }
           return;
         }
-        DiagnosticLogger.warn('NETWORK', 'WebModal', 'MainFrame net error: ' + event.error.getErrorInfo() + ' code=' + event.error.getErrorCode().toString() + ' url=' + event.request.getRequestUrl());
+        const mainErrCode: number = event.error.getErrorCode();
+        const mainErrInfo: string = event.error.getErrorInfo();
+        DiagnosticLogger.warn('NETWORK', 'WebModal', 'MainFrame net error: ' + mainErrInfo + ' code=' + mainErrCode.toString() + ' url=' + event.request.getRequestUrl());
+        if (mainErrCode !== -3 && !mainErrInfo.toUpperCase().includes('ERR_ABORTED')) {
+          this.returningFromChallenge = false;
+          this.transitionMaskMessage = '';
+        }
       })
       .onPageEnd(() => {
         this.pageFinished = true;
@@ -1475,23 +1625,61 @@ export struct WebModalOverlay {
         if (this.mode === 'login') {
           this.loginSlowHintVisible = false;
           this.stopLoginSlowTimer();
-          if (this.loginCompactScale) {
-            try {
-              this.controller.runJavaScript(
-                '(function(){try{if(document&&document.documentElement){document.documentElement.style.zoom="0.86";}}catch(_){}})()'
-              ).catch(() => {});
-            } catch (_err) {
-              // ignore
+          if (this.currentUrl.toLowerCase().startsWith('https://linux.do/challenge')) {
+            if (this.alreadyPivotedToChallenge && !this.returningFromChallenge) {
+              this.transitionMaskMessage = '';
+              const capturedEpoch: number = this.pivotEpoch;
+              try {
+                this.controller.runJavaScript(
+                  '(function(){try{var d=document;if(!d||d.readyState==="loading")return "loading";' +
+                    'if(d.getElementById("challenge-form")||d.querySelector("[id^=\\"cf-chl-widget-\\"],script[src*=\\"/cdn-cgi/challenge-platform/\\"],iframe[src*=\\"challenges.cloudflare.com\\"]"))return "cf";' +
+                    'return (d.getElementById("data-preloaded")||d.getElementById("d-splash")||d.querySelector(".page-not-found"))?"origin":"other";' +
+                    '}catch(_){return "err";}})()'
+                ).then((rawState: string) => {
+                  if (!this.disposed && !this.completed &&
+                    capturedEpoch === this.pivotEpoch &&
+                    this.alreadyPivotedToChallenge && !this.returningFromChallenge &&
+                    this.unwrapJsString(rawState) === 'origin') {
+                    this.completeTier2ChallengeAndReturnToInitialUrl();
+                  }
+                }).catch(() => {});
+              } catch (_err) {
+                // ignore
+              }
+            } else if (!this.returningFromChallenge) {
+              this.transitionMaskMessage = '';
             }
-          }
-          if (this.loginFrameLayoutScript.length > 0) {
-            try {
-              this.controller.runJavaScript(this.loginFrameLayoutScript).catch((_err: BusinessError) => {});
-            } catch (_err) {
-              // The page may have closed while loading.
+          } else {
+            if (this.alreadyPivotedToChallenge && !this.returningFromChallenge && this.transitionMaskMessage === '正在准备安全确认…') {
+              return;
             }
+            this.transitionMaskMessage = '';
+            if (this.returningFromChallenge) {
+              this.returningFromChallenge = false;
+              try {
+                this.controller.clearHistory();
+              } catch (_err) {
+                // ignore
+              }
+            }
+            if (this.loginCompactScale) {
+              try {
+                this.controller.runJavaScript(
+                  '(function(){try{if(document&&document.documentElement){document.documentElement.style.zoom="0.86";}}catch(_){}})()'
+                ).catch(() => {});
+              } catch (_err) {
+                // ignore
+              }
+            }
+            if (this.loginFrameLayoutScript.length > 0) {
+              try {
+                this.controller.runJavaScript(this.loginFrameLayoutScript).catch((_err: BusinessError) => {});
+              } catch (_err) {
+                // The page may have closed while loading.
+              }
+            }
+            this.runSessionProbe(true);
           }
-          this.runSessionProbe(true);
         } else if (this.mode === 'browse') {
           try {
             this.canGoBack = this.controller.accessBackward();
@@ -1858,8 +2046,18 @@ export struct WebModalOverlay {
               .height(44)
               .onClick(() => {
                 this.renderExited = false;
+                this.alreadyPivotedToChallenge = false;
+                this.returningFromChallenge = false;
+                this.transitionMaskMessage = '';
+                this.pivotEpoch += 1;
                 try {
-                  this.controller.refresh();
+                  if (this.currentUrl.toLowerCase().startsWith('https://linux.do/challenge')) {
+                    const restoreUrl: string = this.resolvedInitialUrl();
+                    this.currentUrl = restoreUrl;
+                    this.controller.loadUrl(restoreUrl);
+                  } else {
+                    this.controller.refresh();
+                  }
                 } catch (_err) {
                   // ignore
                 }
@@ -1895,15 +2093,13 @@ export struct WebModalOverlay {
                   .fontColor(this.palette.inkSecondary)
                   .lineHeight(16)
                   .layoutWeight(1)
-                Text(this.canOfferForceDirectSwitch()
-                  ? (this.switchingToSystemNetwork ? '切换中…' : '切换内置直连')
-                  : (this.reverseRescueTargetMode() === 'smart_auto'
-                    ? (this.switchingToSystemNetwork ? '切换中…' : '切换代理优先')
-                    : (this.reverseRescueTargetMode() === 'system_default'
-                      ? (this.switchingToSystemNetwork ? '切换中…' : '跟随系统网络')
-                      : (this.canOfferSmartEchSwitch()
-                        ? (this.switchingToSystemNetwork ? '切换中…' : '开启内置直连')
-                        : '重新加载'))))
+                Text(this.reverseRescueTargetMode() === 'smart_auto'
+                  ? (this.switchingToSystemNetwork ? '切换中…' : '切换代理优先')
+                  : (this.reverseRescueTargetMode() === 'system_default'
+                    ? (this.switchingToSystemNetwork ? '切换中…' : '跟随系统网络')
+                    : (this.canOfferSmartEchSwitch()
+                      ? (this.switchingToSystemNetwork ? '切换中…' : '切换代理优先')
+                      : '重新加载')))
                   .fontSize(11.5)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.isDark ? '#F3B353' : '#B86E08')
@@ -1913,9 +2109,7 @@ export struct WebModalOverlay {
                   .border({ width: 0.5, color: withHexAlpha(this.palette.brandGold, this.palette.isDark ? '61' : '57') })
                   .onClick(() => {
                     const reverseMode: string = this.reverseRescueTargetMode();
-                    if (this.canOfferForceDirectSwitch()) {
-                      this.switchToForceDirectAndReload();
-                    } else if (reverseMode === 'smart_auto') {
+                    if (reverseMode === 'smart_auto') {
                       this.switchToSmartAutoAndReload();
                     } else if (reverseMode === 'system_default') {
                       this.switchToSystemDefaultAndReload();
@@ -1925,7 +2119,13 @@ export struct WebModalOverlay {
                       try {
                         this.challengeWidgetBlocked = false;
                         this.challengeLooping = false;
-                        this.controller.refresh();
+                        this.alreadyPivotedToChallenge = false;
+                        this.returningFromChallenge = false;
+                        this.transitionMaskMessage = '';
+                        this.pivotEpoch += 1;
+                        const restoreUrl: string = this.resolvedInitialUrl();
+                        this.currentUrl = restoreUrl;
+                        this.controller.loadUrl(restoreUrl);
                       } catch (_err) {
                         // ignore
                       }
@@ -1995,6 +2195,23 @@ export struct WebModalOverlay {
 
           Stack({ alignContent: Alignment.Center }) {
             this.buildWebContent()
+            if (this.transitionMaskMessage.length > 0 && !this.renderExited) {
+              Column({ space: 10 }) {
+                LoadingProgress()
+                  .width(24)
+                  .height(24)
+                  .color(this.palette.brandGold)
+                Text(this.transitionMaskMessage)
+                  .fontSize(13)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.inkSecondary)
+              }
+              .width('100%')
+              .height('100%')
+              .justifyContent(FlexAlign.Center)
+              .alignItems(HorizontalAlign.Center)
+              .backgroundColor(this.palette.cardSurface)
+            }
             if (this.renderExited) {
               Column({ space: 10 }) {
                 LinDoIcon({ name: 'AlertTriangle', sizeVp: 28, color: this.palette.brandGold })

@@ -39,6 +39,15 @@ import {
  *   零 WebView 销毁重建、零双 WebView 分脑；
  * - `"hide"` 或用户点击关闭时原地折叠回隐蔽常驻态。
  */
+const CF_CHALLENGE_INTERACTIVE_DOC_START_JS: string =
+  '(function(){try{if(window.__lindoCfMsgInstalled)return;window.__lindoCfMsgInstalled=true;var sent=false;' +
+  'function notify(){if(!sent){sent=true;try{if(window.LinDoJsBridge&&window.LinDoJsBridge.onCfInteractive)window.LinDoJsBridge.onCfInteractive();}catch(_){}}}' +
+  'window.addEventListener("message",function(e){try{var d=e&&e.data;if(typeof d==="string"){var t=d.trim();' +
+  'if(t==="interactiveBegin"||t==="interactive-begin"||t==="interactiveTimeout"){notify();return;}' +
+  'if(t.charAt(0)==="{"){d=JSON.parse(t);}}' +
+  'if(d&&d.source==="cloudflare-challenge"&&(d.event==="interactiveBegin"||d.event==="interactiveTimeout")){notify();}}' +
+  'catch(_){}},false);}catch(_){}})();';
+
 @Component
 export struct HiddenApiWebHost {
   private controller: webview.WebviewController = new webview.WebviewController();
@@ -280,6 +289,12 @@ export struct HiddenApiWebHost {
     if (this.bridgeRescueMode.length === 0 && this.bridgeRescueVpnYielded) {
       return '当前 VPN 拦截了直连，请切为全局代理模式后重试';
     }
+    if (this.bridgeRescueMode.length === 0 && this.bridgeRescueReason === 'challenge_loop') {
+      return '验证反复跳转或触发限流，请在代理软件固定单节点并稍候重试';
+    }
+    if (this.bridgeRescueMode.length === 0) {
+      return '验证码加载较慢，请检查代理节点后点右上角刷新';
+    }
     if (this.bridgeRescueReason === 'challenge_loop') {
       return '验证反复跳转，可切换线路重试';
     }
@@ -395,7 +410,7 @@ export struct HiddenApiWebHost {
                 .layoutWeight(1)
 
               if (this.bridgeRescueMode.length > 0) {
-                Text(this.switchingRescueMode ? '切换中…' : (this.bridgeRescueLabel.length > 0 ? this.bridgeRescueLabel : '切内置直连'))
+                Text(this.switchingRescueMode ? '切换中…' : (this.bridgeRescueLabel.length > 0 ? this.bridgeRescueLabel : '切代理优先'))
                   .fontSize(12)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.bridgeMaskDark ? '#F3B353' : '#B86E08')
@@ -478,6 +493,12 @@ export struct HiddenApiWebHost {
             methodList: this.bridge.proxyMethodList,
             controller: this.controller
           })
+          .javaScriptOnDocumentStart([
+            {
+              script: CF_CHALLENGE_INTERACTIVE_DOC_START_JS,
+              scriptRules: ['https://linux.do']
+            }
+          ])
           .onControllerAttached(() => {
             this.bridge.attachController(this.controller);
           })

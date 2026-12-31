@@ -97,7 +97,8 @@ import {
   LinDoPalette,
   withHexAlpha
 } from '../core/theme/LinDoPalette';
-import { AppUpdateManager, UpdateCheckInfo } from '../core/update/AppUpdateManager';
+import { AppAnnouncementInfo, AppUpdateManager, UpdateCheckInfo } from '../core/update/AppUpdateManager';
+import { AppAnnouncementModalDialog } from '../ui/AppAnnouncementControls';
 import { CustomTopRangeConfig } from '../ui/CustomTopRangeBar';
 import { HarmonyLocalNotificationBridge, HarmonyMessagesRouteTab } from '../core/notify/HarmonyLocalNotificationBridge';
 import { HarmonyMessageBusClient, HarmonyPushedNotificationMeta } from '../core/network/HarmonyMessageBusClient';
@@ -443,6 +444,7 @@ struct Index {
   @State private updateDialogIsBeta: boolean = false;
   @State private showUpdateDialog: boolean = false;
   @State private showUpdateNotice: boolean = false;
+  @State private activeAnnouncement: AppAnnouncementInfo | null = null;
   private updateNoticeTimerId: number = -1;
   private updateOpenSeq: number = 0;
   private deferredPreviewNotice: boolean = false;
@@ -634,6 +636,24 @@ struct Index {
       this.readerCollapsed = true;
     }
     this.startBootstrap();
+    setTimeout(() => {
+      this.refreshAppAnnouncement(true);
+    }, 1400);
+  }
+
+  private async refreshAppAnnouncement(force: boolean): Promise<void> {
+    const next: AppAnnouncementInfo | null = await AppUpdateManager.checkAnnouncement(force);
+    this.activeAnnouncement = AppUpdateManager.filterUndismissedAnnouncement(next);
+  }
+
+  private dismissAppAnnouncement(id: string): void {
+    const clean: string = id.trim();
+    if (clean.length > 0) {
+      AppUpdateManager.dismissAnnouncement(clean);
+    }
+    if (this.activeAnnouncement !== null && this.activeAnnouncement.id === clean) {
+      this.activeAnnouncement = null;
+    }
   }
 
   private startBootstrap(): void {
@@ -1280,6 +1300,7 @@ struct Index {
     const pausedMs: number = this.lastHiddenAtMs > 0 ? Math.max(0, nowMs - this.lastHiddenAtMs) : 0;
     this.lastHiddenAtMs = 0;
     this.startForegroundPollTimers();
+    this.refreshAppAnnouncement(false);
     if (pausedMs > 0 && this.homeReadyForSession && !this.showWelcome && !this.showUpdateDialog &&
       AppUpdateManager.usesPreviewChannel()) {
       this.triggerUpdateCheck(false);
@@ -6251,6 +6272,15 @@ struct Index {
         networkTestRunning: this.networkTestRunning,
         networkTestResult: this.networkTestResult,
         pinnedTopicCount: this.pinnedTopics.length,
+        activeAnnouncement: this.activeAnnouncement,
+        onOpenAnnouncementTopic: (tid: number) => {
+          if (tid > 0) {
+            this.openTopic(tid, 0);
+          }
+        },
+        onDismissAnnouncement: (id: string) => {
+          this.dismissAppAnnouncement(id);
+        },
         onOpenPinnedTopics: () => {
           this.closeBrowseTags();
           this.showPinnedTopicsSheet = true;
@@ -8292,6 +8322,35 @@ struct Index {
         }
         .width('100%')
         .height('100%')
+        .transition(this.opacityFadeTransition())
+      }
+
+      if (this.activeAnnouncement !== null &&
+        this.activeAnnouncement.active &&
+        this.activeAnnouncement.display === 'modal' &&
+        !this.showWelcome &&
+        !this.showUpdateDialog &&
+        !this.isAnyWebModalActive()) {
+        Stack() {
+          AppAnnouncementModalDialog({
+            palette: this.palette,
+            info: this.activeAnnouncement,
+            onOpenTopic: (tid: number) => {
+              if (this.activeAnnouncement !== null) {
+                this.dismissAppAnnouncement(this.activeAnnouncement.id);
+              }
+              if (tid > 0) {
+                this.openTopic(tid, 0);
+              }
+            },
+            onDismiss: (id: string) => {
+              this.dismissAppAnnouncement(id);
+            }
+          })
+        }
+        .width('100%')
+        .height('100%')
+        .zIndex(960)
         .transition(this.opacityFadeTransition())
       }
 

@@ -408,7 +408,55 @@ internal object AndroidVerificationEnginePolicy {
         vpnLockdownYielded: Boolean = false
     ): String = when {
         vpnLockdownYielded -> "验证反复跳转，可切换代理为全局模式重试"
-        canSwitchForceDirect -> "验证反复跳转，可切换内置直连重试"
-        else -> "验证反复跳转"
+        else -> "验证反复跳转，请固定代理单节点（勿自动切换 IP）后重试"
+    }
+
+    fun decideLoginChallengePivot(
+        currentUrl: String?,
+        requestUrl: String?,
+        isMainFrame: Boolean,
+        statusCode: Int,
+        isCfChallenge: Boolean,
+        alreadyPivotedToChallenge: Boolean
+    ): String = do_.linux.lindo.core.NativeLindoCoreBridge.callSyncString(
+        "ug_decide_login_challenge_pivot",
+        buildJsonObject {
+            put("currentUrl", currentUrl.orEmpty())
+            put("requestUrl", requestUrl.orEmpty())
+            put("isMainFrame", isMainFrame)
+            put("statusCode", statusCode)
+            put("isCfChallenge", isCfChallenge)
+            put("alreadyPivotedToChallenge", alreadyPivotedToChallenge)
+        },
+        default = "none"
+    )
+
+    fun shouldCompleteTier2ChallengeOnSettledDom(
+        alreadyPivotedToChallenge: Boolean,
+        returningFromChallenge: Boolean,
+        settledDomKind: String?
+    ): Boolean = alreadyPivotedToChallenge &&
+        !returningFromChallenge &&
+        settledDomKind == "origin"
+
+    fun shouldNavigateBackInsideModal(
+        login: Boolean,
+        canGoBack: Boolean,
+        currentUrl: String?
+    ): Boolean {
+        if (!canGoBack) return false
+        if (!login) return true
+        val host = currentUrl
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.substringAfter("://", "")
+            ?.substringBefore('/')
+            ?.substringBefore('?')
+            ?.substringBefore('#')
+            ?.substringBefore(':')
+            ?.lowercase()
+            .orEmpty()
+        if (host.isBlank()) return false
+        return host != "linux.do" && !host.endsWith(".linux.do")
     }
 }

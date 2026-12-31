@@ -63,15 +63,15 @@ fn bdd_bidirectional_rescue_banner_eliminates_dead_ends_in_all_routing_modes() {
     assert_eq!(ffi_reverse["recommendedMode"], "smart_auto");
     assert_eq!(ffi_reverse["showNativeButton"], true);
 
-    // Given: user is on `smart_auto` through a split-tunnel proxy (`ech_active == false`)
-    // Then: actionable "切换内置直连" rescue banner IS emitted
+    // Given: user is on `smart_auto` (v1.2.6 Proxy-First default, `ech_active == false`)
+    // Then: NEVER auto-recommends `ech_force_direct`; emits text-only proxy node guidance instead
     assert_eq!(
         decide_rescue_banner(RescueReason::WidgetBlocked, true, false, "smart_auto", false),
         RescueBannerDecision::Emit {
             reason: RescueReason::WidgetBlocked,
-            can_force_direct: true,
-            recommended_mode: Some("ech_force_direct"),
-            show_native_button: true,
+            can_force_direct: false,
+            recommended_mode: None,
+            show_native_button: false,
             vpn_yielded: false,
         }
     );
@@ -872,7 +872,7 @@ fn bdd_ld186_in_place_network_switch_excludes_background_daily_quota_and_auth_wh
         assert!(!vpn_conflict["subtitle"].as_str().unwrap().contains(forbidden));
     }
 
-    // 5. Short burst 429 (retryAfter <= 120s) on `smart_auto` -> recommends `ech_force_direct`, zero jargon
+    // 5. Short burst 429 (retryAfter <= 120s) on `smart_auto` -> recommends `system_default` (never pushing `ech_force_direct`), zero jargon
     let burst_429 = dispatch_sync_command(
         "ug_decide_in_place_network_switch",
         &json!({
@@ -891,8 +891,8 @@ fn bdd_ld186_in_place_network_switch_excludes_background_daily_quota_and_auth_wh
     .unwrap();
     assert_eq!(burst_429["show"], true);
     assert_eq!(burst_429["reason"], "burst_rate_limit");
-    assert_eq!(burst_429["recommendedMode"], "ech_force_direct");
-    assert_eq!(burst_429["primaryActionLabel"], "切至内置直连并重试");
+    assert_eq!(burst_429["recommendedMode"], "system_default");
+    assert_eq!(burst_429["primaryActionLabel"], "切至跟随系统并重试");
     assert!(!burst_429["title"].as_str().unwrap().contains("429"));
     assert!(!burst_429["subtitle"].as_str().unwrap().contains("429"));
 

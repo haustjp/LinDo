@@ -2163,6 +2163,9 @@ impl BridgeEngine {
             }
         }
         let is_otp_window = matches!(window, SiteWindow::Otp(_));
+        let original_user_target = target.clone();
+        let mut login_pivoted_to_challenge = false;
+        let mut login_returning_from_challenge_masked = false;
         let make_login_check = |nonce: &str| -> String {
             let probe = if needs_user {
                 let login_probe = include_str!("../../assets/visible-login-session.js");
@@ -2408,6 +2411,9 @@ impl BridgeEngine {
                     // Cloudflare does not loop rejecting an IP-mismatched cookie.
                     self.purge_challenged_clearance_before_challenge_nav(initial_jar_clearances)
                         .await;
+                } else {
+                    login_pivoted_to_challenge = false;
+                    target = original_user_target.clone();
                 }
                 emit_diag(
                     app,
@@ -2430,6 +2436,7 @@ impl BridgeEngine {
                 if let Some(u) = status["url"].as_str().map(str::trim) {
                     if u.starts_with("https://linux.do")
                         && !u.starts_with("https://linux.do/session/otp/")
+                        && !crate::domains::verify_routing::is_challenge_route_url(u)
                     {
                         otp_url_departed = true;
                     }
@@ -2588,6 +2595,97 @@ impl BridgeEngine {
             verify_sm.target_url = observed_url
                 .map(str::to_string)
                 .unwrap_or_else(|| target.clone());
+            if needs_user && !closed {
+                let raw_main_status = status["mainFrameStatus"].as_u64().unwrap_or(0) as u16;
+                let main_challenged = status["mainFrameChallenge"] == true;
+                let eff_status = if raw_main_status == 0 && status["origin404"] == true && !main_challenged {
+                    404
+                } else {
+                    raw_main_status
+                };
+                if login_returning_from_challenge_masked
+                    && !crate::domains::verify_routing::is_challenge_route_url(&verify_sm.target_url)
+                    && (origin_committed || main_challenged || !loading)
+                {
+                    login_returning_from_challenge_masked = false;
+                    let _ = native_call(
+                        "setVerifyMask",
+                        json!({ "visible": false, "dark": is_dark }),
+                        2,
+                    )
+                    .await;
+                }
+                match crate::domains::verify_routing::decide_login_challenge_pivot(
+                    &target,
+                    &verify_sm.target_url,
+                    true,
+                    eff_status,
+                    main_challenged,
+                    login_pivoted_to_challenge,
+                ) {
+                    crate::domains::verify_routing::LoginChallengePivotAction::PivotToTier2Challenge => {
+                        login_pivoted_to_challenge = true;
+                        transport.challenge_responses = 0;
+                        transport.first_challenge_at = None;
+                        self.purge_challenged_clearance_before_challenge_nav(
+                            initial_jar_clearances,
+                        )
+                        .await;
+                        target = "https://linux.do/challenge".to_string();
+                        verify_sm.target_url = target.clone();
+                        leaving = self.next_nav_nonce();
+                        self.stamp_leaving_nonce(&leaving).await;
+                        check = make_login_check(&leaving);
+                        emit_diag(
+                            app,
+                            "INFO",
+                            "AUTH",
+                            "SiteWindow",
+                            "登录/授权页触发站点验证，已切换至 /challenge 签发完整会话票据",
+                            Some(&format!("otp={is_otp_window}")),
+                        );
+                        native_call("navigate", json!({ "url": target }), 10).await?;
+                        next_poll_delay = Self::verify_poll_interval(true, false, needs_user);
+                        continue;
+                    }
+                    crate::domains::verify_routing::LoginChallengePivotAction::ReturnFromTier2ChallengeToLogin => {
+                        login_returning_from_challenge_masked = true;
+                        let _ = native_call(
+                            "setVerifyMask",
+                            json!({
+                                "visible": true,
+                                "dark": is_dark,
+                                "originReached": true,
+                                "message": "正在确认验证结果…"
+                            }),
+                            2,
+                        )
+                        .await;
+                        let _ = self.sync_cookies_from_webkit(false).await;
+                        target = original_user_target.clone();
+                        verify_sm.target_url = target.clone();
+                        verify_sm.saw_challenge = false;
+                        verify_sm.challenge_active = false;
+                        transport.challenge_responses = 0;
+                        transport.first_challenge_at = None;
+                        leaving = self.next_nav_nonce();
+                        self.stamp_leaving_nonce(&leaving).await;
+                        check = make_login_check(&leaving);
+                        emit_diag(
+                            app,
+                            "INFO",
+                            "AUTH",
+                            "SiteWindow",
+                            "/challenge 验证完成，正在返回登录/授权确认页",
+                            Some(&format!("otp={is_otp_window}")),
+                        );
+                        native_call("navigate", json!({ "url": target }), 10).await?;
+                        next_poll_delay = Self::verify_poll_interval(true, false, needs_user);
+                        continue;
+                    }
+                    crate::domains::verify_routing::LoginChallengePivotAction::None => {}
+                }
+            }
             match verify_sm.step_main_frame_status(
                 status["mainFrameStatus"].as_u64(),
                 status["mainFrameChallenge"] == true,
@@ -2813,7 +2911,6 @@ impl BridgeEngine {
                             loop_rescue_emitted = true;
                         }
                         let action_label = match recommended_mode {
-                            Some("ech_force_direct") => "切换内置直连重试",
                             Some("smart_auto") => "切换代理优先重试",
                             Some("system_default") => "跟随系统网络重试",
                             _ => "",
@@ -2861,6 +2958,12 @@ impl BridgeEngine {
                             }
                             (crate::domains::verify_routing::RescueReason::ChallengeLoop, Some("system_default")) => {
                                 "检测到验证反复跳转循环，已提示切换跟随系统网络重试"
+                            }
+                            (crate::domains::verify_routing::RescueReason::ChallengeLoop, None) => {
+                                "检测到验证反复循环或限流，已提示固定代理单节点并稍候重试"
+                            }
+                            (crate::domains::verify_routing::RescueReason::WidgetBlocked, None) => {
+                                "检测到验证码加载较慢，已提示检查代理节点后刷新重试"
                             }
                             _ => "检测到验证受阻或反复跳转，已展示救援指引",
                         };

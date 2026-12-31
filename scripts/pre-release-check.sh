@@ -586,6 +586,8 @@ print(f"Harmony manifests: ver={upd_ver} core={ver_core} build={copy_bld} versio
 PYHARM
     python3 scripts/validate_harmony_version_json.py --self-test || return 1
     python3 scripts/validate_harmony_version_json.py website/public/harmony-version.json || return 1
+    python3 scripts/validate_announcement_json.py --self-test || return 1
+    python3 scripts/validate_announcement_json.py website/public/announcement.json || return 1
   fi
 }
 

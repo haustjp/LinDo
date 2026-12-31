@@ -71,6 +71,7 @@ export class PreferencesStore {
   private static readonly KEY_APP_ICON_V5_FULL_RESET_MIGRATED: string = 'app_icon_v5_full_reset_v1';
   private static readonly KEY_APP_ICON_V5_PENDING_DESKTOP_RESET: string = 'app_icon_v5_pending_desktop_reset_v1';
   private static readonly KEY_LAST_PROMPTED_RELEASE: string = 'last_prompted_release_v1';
+  private static readonly KEY_DISMISSED_ANNOUNCEMENTS: string = 'dismissed_announcements_v1';
   private static readonly KEY_CHALLENGE_LOOP_DISMISS: string = 'challenge_loop_dismiss_v1';
   private static readonly KEY_CACHED_CATEGORIES: string = 'cached_categories_v1';
 
@@ -637,6 +638,48 @@ export class PreferencesStore {
 
   static saveLastPromptedRelease(tag: string): void {
     PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_LAST_PROMPTED_RELEASE, tag.trim());
+  }
+
+  static loadDismissedAnnouncementIds(): string[] {
+    const p: preferences.Preferences | null = PreferenceBackend.pref;
+    if (p === null) {
+      return [];
+    }
+    try {
+      const raw: string = (p.getSync(PreferencesStore.KEY_DISMISSED_ANNOUNCEMENTS, '') as string).trim();
+      if (raw.length === 0) {
+        return [];
+      }
+      const parts: string[] = raw.split(',');
+      const out: string[] = [];
+      for (let i = 0; i < parts.length; i++) {
+        const clean: string = parts[i].trim();
+        if (clean.length > 0 && !out.includes(clean)) {
+          out.push(clean);
+        }
+      }
+      return out.length > 32 ? out.slice(out.length - 32) : out;
+    } catch (_err) {
+      return [];
+    }
+  }
+
+  static recordDismissedAnnouncementId(id: string): string[] {
+    const clean: string = id.trim();
+    const existing: string[] = PreferencesStore.loadDismissedAnnouncementIds();
+    if (clean.length === 0) {
+      return existing;
+    }
+    const next: string[] = [];
+    for (let i = 0; i < existing.length; i++) {
+      if (existing[i] !== clean) {
+        next.push(existing[i]);
+      }
+    }
+    next.push(clean);
+    const bounded: string[] = next.length > 32 ? next.slice(next.length - 32) : next;
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_DISMISSED_ANNOUNCEMENTS, bounded.join(','));
+    return bounded;
   }
 
   static loadChallengeLoopDismissMap(): Record<string, number> {

@@ -180,6 +180,9 @@ internal class AndroidLindoWebViewHost(
         private set
     var bridgeRescueVpnYielded by mutableStateOf(false)
         private set
+    @Volatile
+    private var rescueTextGuidanceActive: Boolean = false
+
     var bridgeRescueLabel by mutableStateOf("")
         private set
     var bridgeRescueReason by mutableStateOf("widget_blocked")
@@ -187,6 +190,7 @@ internal class AndroidLindoWebViewHost(
 
     fun dismissRescueBanner() {
         rescueBtnVisible = false
+        rescueTextGuidanceActive = false
         runUiSafeStateWrite {
             bridgeRescueVisible = false
             bridgeRescueTargetMode = null
@@ -469,8 +473,9 @@ internal class AndroidLindoWebViewHost(
                     else -> ""
                 }
                 rescueBtnVisible = visible && recMode != null
+                rescueTextGuidanceActive = visible && recMode == null
                 runUiSafeStateWrite {
-                    bridgeRescueVisible = visible && (recMode != null || vpnYielded)
+                    bridgeRescueVisible = visible
                     if (visible) {
                         bridgeRescueTargetMode = recMode
                         bridgeRescueVpnYielded = vpnYielded
@@ -725,6 +730,12 @@ internal class AndroidLindoWebViewHost(
             origin404 = pending.origin404
             docChallengeCounted = pending.isCfChallenge
             originCommitted = false
+            if (pending.isCfChallenge) {
+                maskVisible = false
+            } else if (pending.origin404 && modalVisible && !bridgeModalLoginMode) {
+                maskVisible = true
+                maskMessage = "正在确认验证结果…"
+            }
         } else {
             currentPageHasHttpError = false
             origin404 = false
@@ -735,8 +746,12 @@ internal class AndroidLindoWebViewHost(
         // Fail any in-flight `evaluate` commands from the previous V8 document immediately so
         // BridgeEngine never stalls for 27 seconds waiting on a destroyed context.
         failAllPendingEvals("WebView navigated")
+        val syncMaskVisible = maskVisible
+        val syncMaskMessage = maskMessage
         runUiSafeStateWrite {
             bridgeLoading = true
+            bridgeMaskVisible = syncMaskVisible
+            if (syncMaskMessage.isNotBlank()) bridgeMaskMessage = syncMaskMessage
             if (isAllowedLinuxDoUrl(cleanUrl)) bridgeCurrentUrl = cleanUrl
         }
         return preservedPreStartError
@@ -816,13 +831,13 @@ internal class AndroidLindoWebViewHost(
         }
         origin404 = false
         originCommitted = false
+        // C1: Never leave full-screen settle mask covering a live Cloudflare challenge or Turnstile checkbox.
+        maskVisible = false
         if (interactive) {
             interactiveRequired = true
-            // C1: Never leave full-screen settle mask covering an interactive 2nd-stage Turnstile checkbox.
-            maskVisible = false
-            runUiSafeStateWrite {
-                bridgeMaskVisible = false
-            }
+        }
+        runUiSafeStateWrite {
+            bridgeMaskVisible = false
         }
     }
 
@@ -851,8 +866,18 @@ internal class AndroidLindoWebViewHost(
         origin404 = false
         originCommitted = true
         loading = false
+        val maskSettlingForum = (modalVisible || bridgeModalVisible) && !bridgeModalLoginMode
+        if (maskSettlingForum) {
+            maskVisible = true
+            maskMessage = "正在确认验证结果…"
+        }
         runUiSafeStateWrite {
             bridgeLoading = false
+            if (maskSettlingForum) {
+                bridgeMaskMessage = "正在确认验证结果…"
+                bridgeMaskDark = maskDark
+                bridgeMaskVisible = true
+            }
         }
     }
 
@@ -940,6 +965,10 @@ internal class AndroidLindoWebViewHost(
             }
             origin404 = false
             originCommitted = false
+            maskVisible = false
+            runUiSafeStateWrite {
+                bridgeMaskVisible = false
+            }
         } else {
             val lowerPath = runCatching {
                 android.net.Uri.parse(cleanUrl).path
@@ -953,6 +982,15 @@ internal class AndroidLindoWebViewHost(
             origin404 = isOriginChallenge404
             if (isOriginChallenge404) {
                 interactiveRequired = false
+                if ((modalVisible || bridgeModalVisible) && !bridgeModalLoginMode) {
+                    maskVisible = true
+                    maskMessage = "正在确认验证结果…"
+                    runUiSafeStateWrite {
+                        bridgeMaskMessage = "正在确认验证结果…"
+                        bridgeMaskDark = maskDark
+                        bridgeMaskVisible = true
+                    }
+                }
             }
             if (httpStatus in 200..399) {
                 originCommitted = true
@@ -1040,6 +1078,7 @@ internal class AndroidLindoWebViewHost(
                             observedMainFrameChallenge = false
                             originCommitted = false
                             lastNavigationError = ""
+                            maskVisible = false
                             val wv = ensureApiWebView()
                             if (wv == null) {
                                 NativeLindoCoreBridge.completeWebViewCommand(reqId, false, """{"error":"WebView unavailable"}""")
@@ -1050,7 +1089,18 @@ internal class AndroidLindoWebViewHost(
                                 currentUrl = targetUrl
                                 if (modalVisible) modalUrl = targetUrl
                                 bridgeLoading = true
+                                bridgeMaskVisible = false
                                 bridgeCurrentUrl = targetUrl
+                                if ((modalVisible || bridgeModalVisible) && !bridgeModalLoginMode) {
+                                    // Clear stale Discourse `#d-splash` / forum shell before escalating `/` -> `/challenge`
+                                    // so the previous giant Linux.do splash logo never freezes under `linux.do/challenge`.
+                                    runCatching {
+                                        wv.evaluateJavascript(
+                                            "try{var s=document.getElementById('d-splash');if(s)s.remove();if(document.querySelector('#data-preloaded,header.d-header')&&document.body){document.body.innerHTML='';}}catch(_){}",
+                                            null
+                                        )
+                                    }
+                                }
                                 wv.loadUrl(targetUrl)
                             }
                             NativeLindoCoreBridge.completeWebViewCommand(reqId, true, "{}")
@@ -1164,6 +1214,8 @@ $script
                     "show" -> {
                         cancelled = false
                         val loginMode = params["login"]?.jsonPrimitive?.booleanOrNull == true
+                        val darkParam = params["dark"]?.jsonPrimitive?.booleanOrNull
+                        if (darkParam != null) maskDark = darkParam
                         val explicitUrl = params["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                         val wv = ensureApiWebView()
                         if (wv == null) {
@@ -1188,6 +1240,7 @@ $script
                         }
                         withContext(Dispatchers.Main) {
                             bridgeMaskVisible = false
+                            if (darkParam != null) bridgeMaskDark = darkParam
                             if (explicitUrl.isNotEmpty() && isAllowedLinuxDoUrl(explicitUrl) &&
                                 wv.url != explicitUrl
                             ) {
@@ -1300,14 +1353,17 @@ $script
                             else -> ""
                         }
                         rescueBtnVisible = vis && targetMode != null
+                        if (vis && targetMode != null) {
+                            rescueTextGuidanceActive = false
+                        }
                         withContext(Dispatchers.Main) {
                             if (vis && targetMode != null) {
                                 bridgeRescueVisible = true
                                 bridgeRescueTargetMode = targetMode
                                 bridgeRescueLabel = resolvedLabel
                                 if (reason.isNotEmpty()) bridgeRescueReason = reason
-                            } else if (!vis && !bridgeRescueVpnYielded) {
-                                // Do not clobber a text-only VPN-yielded guidance banner emitted via
+                            } else if (!vis && !bridgeRescueVpnYielded && !rescueTextGuidanceActive) {
+                                // Do not clobber a text-only guidance banner emitted via
                                 // `lindo://site-window-rescue` when `setRescueButton(visible=false)` follows.
                                 bridgeRescueVisible = false
                                 bridgeRescueTargetMode = null

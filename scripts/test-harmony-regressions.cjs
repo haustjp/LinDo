@@ -2524,6 +2524,7 @@ async function verifySessionStabilityAndCoreGovernance() {
       isVerificationChallengeLooping,
       canOfferForceDirectRecovery,
       canOfferSmartAutoRecovery,
+      decideLoginChallengePivot,
     } = load('core/network/WebBridgeContract')
 
     assert.equal(CoreSync.hasInvoker(), true, 'Harmony sync dispatcher must be backed by live Rust lindo-core')
@@ -2586,9 +2587,17 @@ async function verifySessionStabilityAndCoreGovernance() {
       [[2, 99999], [3, 7999], [3, 8000], [4, 0], [4, 1000]].map(([r, e]) => isVerificationChallengeLooping(r, e)),
       [false, false, true, true, true]
     )
-    assert.equal(canOfferForceDirectRecovery('smart_auto', true, false, false, true, ''), true)
+    assert.equal(canOfferForceDirectRecovery('smart_auto', true, false, false, true, ''), false)
     assert.equal(canOfferForceDirectRecovery('ech_force_direct', true, false, false, true, ''), false)
     assert.equal(canOfferForceDirectRecovery('smart_auto', true, false, false, true, 'native library missing'), false)
+    assert.equal(
+      decideLoginChallengePivot('https://linux.do/session/otp/tok', 'https://linux.do/session/otp/tok', true, 403, true, false),
+      'pivot_to_tier2_challenge'
+    )
+    assert.equal(
+      decideLoginChallengePivot('https://linux.do/challenge', 'https://linux.do/challenge', true, 404, false, true),
+      'return_from_tier2_challenge_to_login'
+    )
     assert.equal(canOfferSmartAutoRecovery('system_default', true, false, false, true, ''), true)
     assert.equal(canOfferSmartAutoRecovery('smart_auto', true, false, false, true, ''), false)
     assert.deepEqual(
@@ -3580,7 +3589,7 @@ async function verifySessionStabilityAndCoreGovernance() {
       assert.equal(vpnSw.title.includes('429'), false)
       const burstSw = wbc.decideInPlaceNetworkSwitch(false, false, 429, 12, false, '请求较频繁', true, 'smart_auto', true, false)
       assert.equal(burstSw.show, true)
-      assert.equal(burstSw.recommendedMode, 'ech_force_direct')
+      assert.equal(burstSw.recommendedMode, 'system_default')
 
       // 2. LD-187: dual-egress expiry attribution
       const attr = wbc.classifySessionExpiryAttribution('ech_force_direct', true, false, 0, 0, 0)
@@ -5876,6 +5885,45 @@ async function verifySessionStabilityAndCoreGovernance() {
         assert.equal(prefMap.get('ech_routing_mode_v4'), 'smart_auto')
         PreferencesStore.saveEchRoutingMode('ech_force_direct')
         assert.equal(PreferencesStore.loadEchRoutingMode(), 'ech_force_direct', 'Manual v4 choice after override must persist')
+
+        // PreferencesStore 32-item dismissed announcement LRU + AppUpdateManager cache eviction parity
+        const { AppUpdateManager } = load('core/update/AppUpdateManager')
+        for (let idx = 1; idx <= 36; idx++) {
+          PreferencesStore.recordDismissedAnnouncementId('ann-' + idx)
+        }
+        const savedIds = PreferencesStore.loadDismissedAnnouncementIds()
+        assert.equal(savedIds.length, 32, 'Dismissed announcement IDs must cap at 32 LRU items')
+        assert.equal(savedIds[0], 'ann-5')
+        assert.equal(savedIds[31], 'ann-36')
+
+        AppUpdateManager.resetAnnouncementStateForTest()
+        const sampleRaw = JSON.stringify({
+          schemaVersion: 1,
+          enabled: true,
+          id: '2026-12-31-harmony-parity',
+          display: 'modal',
+          level: 'warning',
+          title: '默认代理优先',
+          body: '固定节点稳定同步。',
+          topicId: 3328943,
+          actionText: '查看说明',
+        })
+        const evalOk = AppUpdateManager.evaluateAnnouncementRaw(sampleRaw, [])
+        assert.equal(evalOk.active, true)
+        assert.equal(evalOk.display, 'modal')
+        AppUpdateManager.activeAnnouncementCache = evalOk
+        AppUpdateManager.dismissAnnouncement('2026-12-31-harmony-parity')
+        assert.equal(AppUpdateManager.activeAnnouncementCache, null, 'dismissAnnouncement must evict in-memory cache immediately')
+        assert.equal(AppUpdateManager.filterUndismissedAnnouncement(evalOk), null, 'Dismissed announcement must never resurrect on resume/offline')
+
+        assert.equal(
+          decideLoginChallengePivot('https://linux.do/login', 'https://linux.do/session', false, 403, true, false),
+          'pivot_to_tier2_challenge'
+        )
+        assert.equal(
+          decideLoginChallengePivot('https://linux.do/session/otp/tok', 'https://linux.do/optimize-dict/site-v5-123.dict', false, 403, true, false),
+          'none'
+        )
       } finally {
         PreferenceBackend.pref = prevPref
       }

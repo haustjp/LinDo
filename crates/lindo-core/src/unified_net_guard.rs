@@ -361,7 +361,8 @@ mod tests {
         assert_eq!(parse_chromium_major_version("116-beta.0.1"), 116);
         assert_eq!(parse_chromium_major_version("0.1.0"), 0);
 
-        assert!(can_offer_force_direct_recovery("smart_auto", true, false, false, true, ""));
+        assert!(!can_offer_force_direct_recovery("smart_auto", true, false, false, true, ""));
+        assert!(!can_offer_force_direct_recovery("system_default", true, false, false, true, ""));
         assert!(!can_offer_force_direct_recovery("force_direct", true, false, false, true, ""));
         assert!(!can_offer_force_direct_recovery("smart_auto", true, false, true, true, ""));
         assert!(!can_offer_force_direct_recovery("smart_auto", true, false, false, true, "native library missing"));
