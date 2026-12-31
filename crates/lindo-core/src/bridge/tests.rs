@@ -3494,13 +3494,14 @@
         let mut init_rot = PersistedState::default();
         init_rot.raw_cookies = "_t=tok_ok; cf_clearance=cf_old_1".into();
         let engine_rot = BridgeEngine::new(init_rot);
-        let cookie_calls = Arc::new(AtomicUsize::new(0));
-        let cookie_calls_ref = Arc::clone(&cookie_calls);
+        let navigated = Arc::new(AtomicBool::new(false));
+        let navigated_ref = Arc::clone(&navigated);
         let nav_urls: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
         let nav_urls_ref = Arc::clone(&nav_urls);
         let hook_rot: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
             Arc::new(move |method, params| match method {
                 "navigate" => {
+                    navigated_ref.store(true, Ordering::SeqCst);
                     if let Some(u) = params.get("url").and_then(Value::as_str) {
                         nav_urls_ref.lock().unwrap().push(u.to_string());
                     }
@@ -3515,9 +3516,8 @@
                     "observedMainFrameChallenge": true
                 })),
                 "cookies" => {
-                    let n = cookie_calls_ref.fetch_add(1, Ordering::SeqCst);
-                    if n == 0 {
-                        // Opening snapshot inside `run_verify_loop`
+                    if !navigated_ref.load(Ordering::SeqCst) {
+                        // Pre-navigation snapshots (pre-purge + opening snapshot inside `run_verify_loop`)
                         Ok(json!({
                             "cookies": [
                                 { "name": "_t", "value": "tok_ok", "domain": "linux.do", "hostOnly": true },

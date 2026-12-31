@@ -503,6 +503,8 @@ pub fn run() {
             commands::update::check_app_update,
             commands::update::check_beta_app_update,
             commands::update::download_and_install_update,
+            commands::update::fetch_app_announcement,
+            commands::update::dismiss_app_announcement,
             clear_startup_log,
             commands::diagnostics::get_diag_runtime_snapshot,
             commands::diagnostics::get_ech_status,

@@ -3,6 +3,7 @@ package do_.linux.lindo.core.update
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import do_.linux.lindo.core.NativeLindoCoreBridge
 import do_.linux.lindo.core.diagnostics.DiagnosticCategory
 import do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger
 import do_.linux.lindo.core.runUiSafeStateWrite
@@ -25,9 +26,12 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 
 /** Release lookups have their own limits, unrelated to the forum session.
  * A plain 403 does not establish quota exhaustion. Only share a wait across
@@ -107,6 +111,11 @@ object AppUpdateManager {
         "https://github.com/lucaslus/LinDo/releases"
     const val PAGES_STATIC_UPDATE_MANIFEST_URL: String =
         "https://lucaslus.github.io/LinDo/update-manifest.json"
+    const val PAGES_ANNOUNCEMENT_URL: String =
+        "https://lucaslus.github.io/LinDo/announcement.json"
+    private const val ANNOUNCEMENT_COOLDOWN_MS: Long = 60_000L
+    private const val MAX_ANNOUNCEMENT_BYTES: Int = 16_384
+    private const val MAX_DISMISSED_ANNOUNCEMENTS: Int = 32
     const val RELEASE_ASSET_STATIC_UPDATE_MANIFEST_URL: String =
         "https://github.com/lucaslus/LinDo/releases/latest/download/update-manifest.json"
     const val GITHUB_LATEST_RELEASE_REDIRECT_URL: String =
@@ -122,6 +131,152 @@ object AppUpdateManager {
 
     var checking by mutableStateOf(false)
         private set
+
+    data class AppAnnouncementInfo(
+        val active: Boolean,
+        val reason: String,
+        val id: String,
+        val display: String,
+        val level: String,
+        val title: String,
+        val body: String,
+        val topicId: Int,
+        val actionText: String
+    )
+
+    var activeAnnouncement by mutableStateOf<AppAnnouncementInfo?>(null)
+        private set
+
+    @Volatile
+    var dismissedAnnouncementIds: List<String> = emptyList()
+    var persistDismissedAnnouncements: (List<String>) -> Unit = {}
+    private val announcementMutex = Mutex()
+    @Volatile
+    private var lastAnnouncementCheckAtMs: Long = 0L
+
+    fun evaluateAnnouncementRaw(
+        rawJson: String,
+        platform: String = "android",
+        appVersion: String = LinDoDiagnosticLogger.APP_VERSION_NAME,
+        nowEpochMs: Long = System.currentTimeMillis(),
+        dismissedIds: List<String> = dismissedAnnouncementIds
+    ): AppAnnouncementInfo {
+        val args = buildJsonObject {
+            put("rawJson", rawJson)
+            put("platform", platform)
+            put("appVersion", appVersion)
+            put("nowEpochMs", nowEpochMs)
+            put(
+                "dismissedIds",
+                buildJsonArray {
+                    dismissedIds.forEach { add(JsonPrimitive(it)) }
+                }
+            )
+        }
+        val obj = NativeLindoCoreBridge.callSync("ug_evaluate_announcement", args) as? JsonObject
+            ?: return AppAnnouncementInfo(
+                active = false,
+                reason = "bridge_unavailable",
+                id = "",
+                display = "banner",
+                level = "info",
+                title = "",
+                body = "",
+                topicId = 0,
+                actionText = ""
+            )
+        return AppAnnouncementInfo(
+            active = obj["active"]?.jsonPrimitive?.booleanOrNull == true,
+            reason = obj["reason"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            id = obj["id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            display = obj["display"]?.jsonPrimitive?.contentOrNull ?: "banner",
+            level = obj["level"]?.jsonPrimitive?.contentOrNull ?: "info",
+            title = obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            body = obj["body"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            topicId = obj["topicId"]?.jsonPrimitive?.intOrNull ?: 0,
+            actionText = obj["actionText"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        )
+    }
+
+    suspend fun checkAnnouncement(
+        force: Boolean = false,
+        endpointOverride: String? = null
+    ): AppAnnouncementInfo? {
+        val now = System.currentTimeMillis()
+        if (!force && lastAnnouncementCheckAtMs > 0L && now - lastAnnouncementCheckAtMs < ANNOUNCEMENT_COOLDOWN_MS) {
+            return activeAnnouncement
+        }
+        return announcementMutex.withLock {
+            val checkNow = System.currentTimeMillis()
+            if (!force && lastAnnouncementCheckAtMs > 0L && checkNow - lastAnnouncementCheckAtMs < ANNOUNCEMENT_COOLDOWN_MS) {
+                return@withLock activeAnnouncement
+            }
+            val fetchedRaw = withContext(Dispatchers.IO) {
+                runCatching {
+                    val base = endpointOverride ?: PAGES_ANNOUNCEMENT_URL
+                    val sep = if (base.contains('?')) '&' else '?'
+                    val target = "$base${sep}_t=${System.currentTimeMillis()}"
+                    val conn = (URI.create(target).toURL().openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        instanceFollowRedirects = true
+                        connectTimeout = 8000
+                        readTimeout = 10000
+                        useCaches = false
+                        setRequestProperty("Cache-Control", "no-cache")
+                        setRequestProperty("Pragma", "no-cache")
+                        setRequestProperty("User-Agent", "Lindo-Android/${LinDoDiagnosticLogger.APP_VERSION_NAME}")
+                    }
+                    try {
+                        if (conn.responseCode !in 200..299) return@runCatching null
+                        val bytes = conn.inputStream.use { stream ->
+                            val buf = java.io.ByteArrayOutputStream()
+                            val chunk = ByteArray(4096)
+                            var total = 0
+                            while (true) {
+                                val n = stream.read(chunk)
+                                if (n <= 0) break
+                                total += n
+                                if (total > MAX_ANNOUNCEMENT_BYTES) {
+                                    return@runCatching null
+                                }
+                                buf.write(chunk, 0, n)
+                            }
+                            buf.toByteArray()
+                        }
+                        bytes.toString(Charsets.UTF_8)
+                    } finally {
+                        conn.disconnect()
+                    }
+                }.getOrNull()
+            }
+            lastAnnouncementCheckAtMs = System.currentTimeMillis()
+            if (fetchedRaw == null) {
+                return@withLock activeAnnouncement?.takeUnless { it.id in dismissedAnnouncementIds }
+            }
+            val evaluated = evaluateAnnouncementRaw(fetchedRaw)
+            val next = evaluated.takeIf {
+                it.active && it.id.isNotBlank() && it.id !in dismissedAnnouncementIds
+            }
+            runUiSafeStateWrite {
+                activeAnnouncement = next?.takeUnless { it.id in dismissedAnnouncementIds }
+            }
+            activeAnnouncement
+        }
+    }
+
+    fun dismissAnnouncement(id: String) {
+        val clean = id.trim()
+        if (clean.isEmpty()) return
+        val updated = (dismissedAnnouncementIds.filterNot { it == clean } + clean)
+            .takeLast(MAX_DISMISSED_ANNOUNCEMENTS)
+        dismissedAnnouncementIds = updated
+        persistDismissedAnnouncements(updated)
+        runUiSafeStateWrite {
+            if (activeAnnouncement?.id == clean) {
+                activeAnnouncement = null
+            }
+        }
+    }
 
     var downloading by mutableStateOf(false)
         private set
@@ -438,6 +593,9 @@ object AppUpdateManager {
             fetchUpdate(apiEndpointOverride).also {
                 completedCheck = CompletedCheck(it, System.currentTimeMillis())
             }
+        }
+        if (openDialogWhenAvailable && apiEndpointOverride == null) {
+            runCatching { checkAnnouncement(force = true) }
         }
         if (openDialogWhenAvailable) openDialog()
         return result

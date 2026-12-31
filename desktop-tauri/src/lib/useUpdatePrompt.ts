@@ -75,6 +75,9 @@ export function useUpdatePrompt(ready: boolean, canPrompt: boolean, notify: (mes
   const close = useCallback(() => setDetailsOpen(false), []);
 
   const checkManually = async () => {
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("lindo:refresh-announcement"));
+    }
     try {
       const release = await check();
       if (release.hasUpdate) viewDetails(release);

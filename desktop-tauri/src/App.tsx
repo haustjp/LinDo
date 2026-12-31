@@ -54,6 +54,9 @@ import { CommunityPanel } from "./components/CommunityPanel";
 import { recordApp, type CommunityRoute } from "./lib/communityTools";
 import { useDirectChatUnread } from "./lib/chatUnread";
 import { OpenTopicBar } from "./components/OpenTopicBar";
+import { BookmarkReminderModal } from "./components/ReaderEnhancements";
+import { TopicExportModal } from "./components/ReaderModeFeatures";
+import { printMainWebviewInRust } from "./lib/bootstrap";
 import { WindowsWindowControls } from "./components/WindowsWindowControls";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -95,7 +98,7 @@ import { resetNotificationReadState, drainPendingMarkReads, getShortCachedUnread
 import { evaluateAndNotifyMessages, resetLocalNotificationState } from "./lib/notifications/localSystemNotify";
 import { fetchCustomRangeTopTopics, fetchPostsByIds, fetchTopicDetail, fetchTopicFeed, fetchUserBadges, readCachedUserBadges, refreshCurrentUserSession, seedForumBadges } from "./lib/topics/api";
 import { hasViewerParticipatedInTopic, isLotteryTopicTags } from "./lib/mappers/discourseMappers";
-import { openOrCreateDirectMessageChannel } from "./lib/posts/api";
+import { openOrCreateDirectMessageChannel, removeTopicBookmarks, saveBookmarkWithDetails } from "./lib/posts/api";
 import { subscribeForumBadges, getForumBadges } from "./lib/notifications/forumBadges";
 import {
   applyPaletteToDocument,
@@ -153,6 +156,11 @@ import {
 import { AuthModal, ConfirmDialog, GuestLoginGuideModal, QrLoginModal } from "./screens/AuthModals";
 import { BadgeDetailModal } from "./screens/BadgeDetailModal";
 import { DesktopUpdateModal, DesktopUpdateNotice, InAppBrowserLauncherModal, SiteBadgesModal } from "./screens/UpdateNotice";
+import {
+  AppAnnouncementBanner,
+  AppAnnouncementModal,
+  useAppAnnouncement,
+} from "./components/AppAnnouncementOverlay";
 import { createDiscoverSession, DiscoverView } from "./screens/DiscoverScreen";
 import { GlobalSearchModal } from "./screens/SearchScreen";
 import { ImageLightboxModal, PublicUserCardModal } from "./screens/UserAndMediaModals";
@@ -862,13 +870,20 @@ export const App: React.FC = () => {
   const [betaUpdateError, setBetaUpdateError] = useState<string | null>(null);
 
   // 增强阅读弹窗等阻塞浮层打开期间不弹出更新提示，避免多层弹窗叠加。
-  const update = useUpdatePrompt(
-    bootstrapped,
+  const canPromptGlobalOverlay =
     (isAuthorized || isGuestMode) && !composerReq && !showAuthModal && !showQrLoginModal &&
       !guestPrompt && !authCompleting && !switchingBusy && !showLogoutConfirm &&
       !verifyActive && verification.stage !== "panel" && !globalNotice && !pendingReviewNotice && !showGlobalSearch &&
       !lightboxState && !enhancedTopic && !inspectedBadge && !inspectedUsername && !showSiteBadgesModal &&
-      !betaModalInfo && !checkingBetaUpdate && !installingBetaUpdate,
+      !betaModalInfo && !checkingBetaUpdate && !installingBetaUpdate;
+  const { announcement: appAnnouncement, dismissAnnouncement: dismissAppAnnouncement } =
+    useAppAnnouncement(bootstrapped && (isAuthorized || isGuestMode));
+  const announcementModalOpen = Boolean(
+    appAnnouncement?.active && appAnnouncement.display === "modal"
+  );
+  const update = useUpdatePrompt(
+    bootstrapped,
+    canPromptGlobalOverlay && !announcementModalOpen,
     setGlobalNotice
   );
   const updateInfo = update.info;
@@ -994,6 +1009,20 @@ export const App: React.FC = () => {
 
   const inMainApp = isAuthorized || isGuestMode;
   const [showInAppBrowserLauncher, setShowInAppBrowserLauncher] = useState(false);
+  const [tabBookmarkModalTarget, setTabBookmarkModalTarget] = useState<{
+    topic: TopicSummary;
+    postId: number;
+    bookmarkableType: "Post" | "Topic";
+    isCurrentlyBookmarked: boolean;
+    existingBookmarkId?: number | null;
+    initialName?: string | null;
+    initialReminderAt?: string | null;
+  } | null>(null);
+  const [tabExportTarget, setTabExportTarget] = useState<{
+    summary: TopicSummary;
+    detail: TopicDetailModel | null;
+    opUsername: string;
+  } | null>(null);
   const visibleReader = useRef(false);
   visibleReader.current = readingForum && (isWideLayout || narrowShowingReader);
   useEffect(() => {
@@ -4579,6 +4608,178 @@ export const App: React.FC = () => {
     }
   };
 
+  const closeOtherOpenTopics = (keepTopic: TopicSummary, activeId?: number) => {
+    const closeOthers = () => {
+      const keepId = keepTopic.id;
+      for (const t of openTopics) {
+        if (t.id === keepId) continue;
+        openFloors.current.delete(t.id);
+        tabViews.delete(t.id);
+        liveScrollTopByTopicRef.current.delete(t.id);
+      }
+      if (lastOpenTopic.current && lastOpenTopic.current.id !== keepId) {
+        lastOpenTopic.current = keepTopic;
+      }
+      setOpenTopics((previous) => previous.filter((t) => t.id === keepId));
+      setHomeReaderHistory((history) => history.filter((entry) => entry.summary.id === keepId));
+      setMsgReaderHistory((history) => history.filter((entry) => entry.summary.id === keepId));
+      setComposerReq((req) => (req?.topicId && req.topicId !== keepId ? null : req));
+      if (activeId !== keepId) {
+        if (currentTab === "MESSAGES" && isWideLayout) {
+          void openMessageTopic(keepTopic, { bypassGuard: true, resumeTab: true });
+        } else {
+          void openTopic(keepTopic, { bypassGuard: true, resumeTab: true });
+        }
+      }
+    };
+    const editor = composerReqRef.current;
+    if (editor?.topicId && editor.topicId !== keepTopic.id && composerExitGuardRef.current) {
+      composerExitGuardRef.current(closeOthers);
+    } else {
+      closeOthers();
+    }
+  };
+
+  const applyTopicBookmarkState = (
+    topicId: number,
+    next: {
+      bookmarked: boolean;
+      bookmarkId?: number | null;
+      bookmarkName?: string | null;
+      bookmarkReminderAt?: string | null;
+    }
+  ) => {
+    setOpenTopics((prev) =>
+      prev.map((t) => (t.id === topicId ? { ...t, bookmarked: next.bookmarked } : t))
+    );
+    setTopics((prev) =>
+      prev.map((t) => (t.id === topicId ? { ...t, bookmarked: next.bookmarked } : t))
+    );
+    const patchDetail = (prev: TopicDetailModel | null): TopicDetailModel | null => {
+      if (!prev || prev.id !== topicId) return prev;
+      return {
+        ...prev,
+        bookmarked: next.bookmarked,
+        bookmarkId: next.bookmarkId ?? null,
+        bookmarkName: next.bookmarkName ?? null,
+        bookmarkReminderAt: next.bookmarkReminderAt ?? null,
+        posts: prev.posts.map((p) =>
+          p.postNumber === 1
+            ? {
+                ...p,
+                bookmarked: next.bookmarked,
+                bookmarkId: next.bookmarkId ?? null,
+                bookmarkName: next.bookmarkName ?? null,
+                bookmarkReminderAt: next.bookmarkReminderAt ?? null,
+              }
+            : p
+        ),
+      };
+    };
+    setActiveSummary((prev) => (prev && prev.id === topicId ? { ...prev, bookmarked: next.bookmarked } : prev));
+    setActiveDetail(patchDetail);
+    setMsgSummary((prev) => (prev && prev.id === topicId ? { ...prev, bookmarked: next.bookmarked } : prev));
+    setMsgDetail(patchDetail);
+    const cached = tabViews.get(topicId);
+    if (cached) {
+      const updated = patchDetail(cached.detail);
+      if (updated) tabViews.set(topicId, { ...cached, detail: updated });
+    }
+  };
+
+  const handleRefreshOpenTopic = (topic: TopicSummary) => {
+    markManualRetryIntent();
+    if (currentTab === "MESSAGES" && isWideLayout) {
+      void openMessageTopic(topic, { forceRefresh: true, inPlace: true, resumeTab: true });
+    } else {
+      void openTopic(topic, { forceRefresh: true, inPlace: true, resumeTab: true });
+    }
+  };
+
+  const handleToggleOpenTopicBookmark = async (topic: TopicSummary) => {
+    if (!isAuthorized) {
+      requestGuestLogin("登录后收藏帖子", "登录 LINUX DO 账号后即可收藏帖子");
+      return;
+    }
+    const detail =
+      activeDetail?.id === topic.id
+        ? activeDetail
+        : msgDetail?.id === topic.id
+          ? msgDetail
+          : tabViews.get(topic.id)?.detail;
+    const firstPost = detail?.posts?.find((p) => p.postNumber === 1) ?? null;
+    const isCurrentlyBookmarked = Boolean(detail?.bookmarked ?? firstPost?.bookmarked ?? topic.bookmarked);
+    const existingBookmarkId = detail?.bookmarkId ?? firstPost?.bookmarkId ?? null;
+    const usePostTarget = Boolean(firstPost?.id && firstPost.bookmarked && !detail?.bookmarked);
+    const targetType: "Post" | "Topic" = usePostTarget ? "Post" : "Topic";
+    const targetId = usePostTarget && firstPost ? firstPost.id : topic.id;
+
+    // 对齐 TopicReaderPane 页内收藏逻辑：默认「备注与提醒」模式打开 BookmarkReminderModal
+    if (!preferences.quickSilentBookmark) {
+      setTabBookmarkModalTarget({
+        topic,
+        postId: targetId,
+        bookmarkableType: targetType,
+        isCurrentlyBookmarked,
+        existingBookmarkId,
+        initialName: detail?.bookmarkName ?? firstPost?.bookmarkName ?? null,
+        initialReminderAt: detail?.bookmarkReminderAt ?? firstPost?.bookmarkReminderAt ?? null,
+      });
+      return;
+    }
+
+    const nextBookmarked = !isCurrentlyBookmarked;
+    try {
+      if (isCurrentlyBookmarked) {
+        await removeTopicBookmarks(topic.id);
+        applyTopicBookmarkState(topic.id, { bookmarked: false });
+        setGlobalNotice("已取消收藏");
+      } else {
+        const saved = await saveBookmarkWithDetails({ postId: topic.id, bookmarkableType: "Topic" });
+        applyTopicBookmarkState(topic.id, {
+          bookmarked: true,
+          bookmarkId: saved.id,
+          bookmarkName: saved.name ?? null,
+          bookmarkReminderAt: saved.reminderAt ?? null,
+        });
+        setGlobalNotice("已收藏帖子");
+      }
+    } catch (err: any) {
+      setGlobalNotice(err?.message || (nextBookmarked ? "收藏失败" : "取消收藏失败"));
+    }
+  };
+
+  const handleExportOpenTopic = (topic: TopicSummary) => {
+    const detail =
+      activeDetail?.id === topic.id
+        ? activeDetail
+        : msgDetail?.id === topic.id
+          ? msgDetail
+          : tabViews.get(topic.id)?.detail ?? null;
+    const opUsername =
+      detail?.opUsername ||
+      detail?.posts?.find((p) => p.postNumber === 1)?.username ||
+      topic.originalPoster?.username ||
+      "";
+    setTabExportTarget({ summary: topic, detail, opUsername });
+  };
+
+  const handlePrintOpenTopic = async (topic: TopicSummary) => {
+    const currentActiveId = currentTab === "MESSAGES" && isWideLayout ? msgSummary?.id : activeSummary?.id;
+    if (currentActiveId !== topic.id) {
+      if (currentTab === "MESSAGES" && isWideLayout) {
+        await openMessageTopic(topic, { resumeTab: true });
+      } else {
+        await openTopic(topic, { resumeTab: true });
+      }
+    }
+    try {
+      await printMainWebviewInRust();
+    } catch (err: any) {
+      setGlobalNotice(err?.message || "无法调用系统打印");
+    }
+  };
+
   const hasOpenTopicBar = Boolean(preferences.keepOpenTopics && openTopics.length > 0);
   // 增强阅读弹窗打开时屏蔽 OpenTopicBar，防止弹窗与标签栏同时响应点击。
   const renderOpenTopics = (activeId?: number, topEdge = false) => preferences.keepOpenTopics && (
@@ -4598,8 +4799,13 @@ export const App: React.FC = () => {
           void openTopic(topic, { resumeTab: true, fromTabBar: true });
         }
       }}
+      onRefresh={handleRefreshOpenTopic}
       onRemove={(id) => closeOpenTopic(id, activeId)}
-      onRemoveAll={requestCloseAllOpenTopics} />
+      onRemoveOthers={(keepTopic) => closeOtherOpenTopics(keepTopic, activeId)}
+      onRemoveAll={requestCloseAllOpenTopics}
+      onToggleBookmark={(topic) => { void handleToggleOpenTopicBookmark(topic); }}
+      onExport={handleExportOpenTopic}
+      onPrint={(topic) => { void handlePrintOpenTopic(topic); }} />
   );
   const activeRightSummary = currentTab === "MESSAGES" ? msgSummary : activeSummary;
   const activeRightDetail = currentTab === "MESSAGES" ? msgDetail : activeDetail;
@@ -5508,6 +5714,17 @@ export const App: React.FC = () => {
                     />
                   ) : (
                     <HomeFeedPane
+                      topAnnouncementBanner={
+                        appAnnouncement?.active && appAnnouncement.display === "banner" ? (
+                          <AppAnnouncementBanner
+                            info={appAnnouncement}
+                            onOpenTopic={(tid, title) => openTopicById(tid, title, undefined, false)}
+                            onDismiss={(id) => {
+                              void dismissAppAnnouncement(id);
+                            }}
+                          />
+                        ) : undefined
+                      }
                       networkSettings={<NetworkRoutingSetting mode={preferences.echRoutingMode}
                         onSelect={(echRoutingMode) => updatePreferences({ ...preferences, echRoutingMode })} />}
                       echRoutingMode={preferences.echRoutingMode}
@@ -5966,6 +6183,17 @@ export const App: React.FC = () => {
               />
             ) : (
               <HomeFeedPane
+                topAnnouncementBanner={
+                  appAnnouncement?.active && appAnnouncement.display === "banner" ? (
+                    <AppAnnouncementBanner
+                      info={appAnnouncement}
+                      onOpenTopic={(tid, title) => openTopicById(tid, title, undefined, false)}
+                      onDismiss={(id) => {
+                        void dismissAppAnnouncement(id);
+                      }}
+                    />
+                  ) : undefined
+                }
                 scrollToTopNonce={uiSignals.homeFeedScrollToTopSeq}
                 savedScrollTopRef={homeFeedScrollTopRef}
                 openTopicBar={renderOpenTopics()}
@@ -6362,6 +6590,40 @@ export const App: React.FC = () => {
       {showInAppBrowserLauncher && (
         <InAppBrowserLauncherModal onClose={() => setShowInAppBrowserLauncher(false)} />
       )}
+      {tabBookmarkModalTarget && (
+        <BookmarkReminderModal
+          postId={tabBookmarkModalTarget.postId}
+          postNumber={1}
+          bookmarkableType={tabBookmarkModalTarget.bookmarkableType}
+          topicId={tabBookmarkModalTarget.topic.id}
+          isCurrentlyBookmarked={tabBookmarkModalTarget.isCurrentlyBookmarked}
+          existingBookmarkId={tabBookmarkModalTarget.existingBookmarkId}
+          initialName={tabBookmarkModalTarget.initialName}
+          initialReminderAt={tabBookmarkModalTarget.initialReminderAt}
+          accountUsername={currentUser?.username ?? null}
+          onSaved={({ id, name, reminderAt }) => {
+            const tid = tabBookmarkModalTarget.topic.id;
+            setTabBookmarkModalTarget(null);
+            applyTopicBookmarkState(tid, {
+              bookmarked: Boolean(id),
+              bookmarkId: id || null,
+              bookmarkName: name ?? null,
+              bookmarkReminderAt: reminderAt ?? null,
+            });
+            setGlobalNotice(id ? "已保存收藏" : "已取消收藏");
+          }}
+          onClose={() => setTabBookmarkModalTarget(null)}
+        />
+      )}
+      {tabExportTarget && (
+        <TopicExportModal
+          summary={tabExportTarget.summary}
+          detail={tabExportTarget.detail}
+          opUsername={tabExportTarget.opUsername}
+          onNotice={(msg) => setGlobalNotice(msg)}
+          onClose={() => setTabExportTarget(null)}
+        />
+      )}
 
       {/* 账号管理 / 切换账号 / 添加账号弹窗 */}
       {showAuthModal && (
@@ -6575,6 +6837,19 @@ export const App: React.FC = () => {
           onClose={() => setInspectedBadge(null)}
         />
       )}
+
+      {appAnnouncement?.active &&
+        appAnnouncement.display === "modal" &&
+        canPromptGlobalOverlay &&
+        !update.detailsOpen && (
+          <AppAnnouncementModal
+            info={appAnnouncement}
+            onOpenTopic={(tid, title) => openTopicById(tid, title, undefined, false)}
+            onDismiss={(id) => {
+              void dismissAppAnnouncement(id);
+            }}
+          />
+        )}
 
       {update.showNotice && updateInfo && (
         <DesktopUpdateNotice version={updateInfo.latestVersion}

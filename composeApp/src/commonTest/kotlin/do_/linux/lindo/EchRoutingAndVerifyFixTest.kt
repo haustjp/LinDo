@@ -911,7 +911,7 @@ class EchRoutingAndVerifyFixTest {
             ),
             "Primary Turnstile entry asset failing with net::ERR_FAILED must trigger widget-blocked rescue"
         )
-        assertTrue(
+        assertFalse(
             policy.canOfferForceDirectRecovery(
                 EchRuntimeSnapshot(
                     supported = true,
@@ -921,7 +921,8 @@ class EchRoutingAndVerifyFixTest {
                     hasIpv4Route = true
                 ),
                 EchRoutingMode.SMART_AUTO
-            )
+            ),
+            "Proxy-First policy must never proactively recommend ech_force_direct in verification/login rescue banners"
         )
         assertFalse(
             policy.canOfferForceDirectRecovery(
@@ -960,7 +961,7 @@ class EchRoutingAndVerifyFixTest {
         assertTrue(policy.isChallengeLooping(challengeResponses = 3, elapsedSinceFirstChallengeMs = 14_557L))
         assertTrue(policy.isChallengeLooping(challengeResponses = 4, elapsedSinceFirstChallengeMs = 1_000L))
         assertEquals(
-            "验证反复跳转，可切换内置直连重试",
+            "验证反复跳转，请固定代理单节点（勿自动切换 IP）后重试",
             policy.describeChallengeLooping(canSwitchForceDirect = true, vpnLockdownYielded = false)
         )
         assertEquals(
@@ -968,7 +969,7 @@ class EchRoutingAndVerifyFixTest {
             policy.describeChallengeLooping(canSwitchForceDirect = false, vpnLockdownYielded = true)
         )
         assertEquals(
-            "验证反复跳转",
+            "验证反复跳转，请固定代理单节点（勿自动切换 IP）后重试",
             policy.describeChallengeLooping(canSwitchForceDirect = false, vpnLockdownYielded = false)
         )
     }

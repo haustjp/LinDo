@@ -5,13 +5,12 @@
 // Log tag:        [desktop.verify_pill]
 // Targeted test:  cd desktop-tauri && npx vitest run src/__tests__/verificationRecovery.test.ts
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
-import { ForceDirectConfirmDialog } from "../ForceDirectConfirmDialog";
 import { LinDoIcons } from "../LinDoIcons";
 import { extractTauriErrorMessage, markManualRetryIntent } from "../../lib/session/desktopSessionContext";
-import { switchNetworkModeAndRetrySiteWindow, switchToForceDirectAndRetrySiteWindow } from "../../lib/bootstrap";
+import { switchNetworkModeAndRetrySiteWindow } from "../../lib/bootstrap";
 import { useUiVisualMode } from "../../lib/uiVisualMode";
 import type { SiteWindowRescueEvent, UserPreferences } from "../../lib/types";
 
@@ -147,7 +146,6 @@ export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = React
   onSetGlobalNotice,
 }) => {
   const mountedRef = useRef(true);
-  const [confirmRescueDirectOpen, setConfirmRescueDirectOpen] = useState(false);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -306,9 +304,11 @@ export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = React
       {siteWindowRescue?.visible &&
         typeof document !== "undefined" &&
         (() => {
+          const rawMode = siteWindowRescue.recommendedMode;
           const targetMode =
-            siteWindowRescue.recommendedMode ??
-            (siteWindowRescue.canForceDirect ? "ech_force_direct" : null);
+            rawMode === "smart_auto" || rawMode === "system_default"
+              ? rawMode
+              : null;
           // macOS native sheet already displays `_forceDirectBtn` in its header bar for
           // verify/login/otp windows; suppress duplicate background clickable card on macOS
           // while preserving `browser_callback` and text-only VPN guidance (`targetMode == null`).
@@ -316,31 +316,27 @@ export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = React
             return null;
           }
           const targetLabel =
-            targetMode === "ech_force_direct"
-              ? "切换内置直连"
-              : targetMode === "smart_auto"
-                ? "切换代理优先"
-                : targetMode === "system_default"
-                  ? "跟随系统网络"
-                  : null;
+            targetMode === "smart_auto"
+              ? "切换代理优先"
+              : targetMode === "system_default"
+                ? "跟随系统网络"
+                : null;
           const summaryText =
             siteWindowRescue.reason === "challenge_loop"
               ? siteWindowRescue.vpnYielded
                 ? "验证反复跳转，可切换代理为全局模式重试"
-                : targetMode === "ech_force_direct"
-                  ? "验证反复跳转，可切换内置直连重试"
-                  : targetMode === "smart_auto"
-                    ? "验证反复跳转，可切换代理优先重试"
-                    : targetMode === "system_default"
-                      ? "验证反复跳转，可切换跟随系统网络重试"
-                      : "验证反复跳转"
+                : targetMode === "smart_auto"
+                  ? "直连验证反复跳转，可切换代理优先重试"
+                  : targetMode === "system_default"
+                    ? "直连验证反复跳转，可切换跟随系统网络重试"
+                    : "验证反复跳转或触发限流，请固定代理单节点并稍候重试"
               : siteWindowRescue.vpnYielded
                 ? "验证码加载受阻，可切换代理为全局模式重试"
                 : targetMode === "smart_auto"
                   ? "直连验证码受阻，可切换代理优先重试"
                   : targetMode === "system_default"
                     ? "直连验证码受阻，可切换跟随系统网络重试"
-                    : "验证码加载受阻";
+                    : "验证码加载较慢，请检查代理节点后刷新重试";
           return createPortal(
             <div
               role="status"
@@ -366,29 +362,12 @@ export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = React
             {targetMode && targetLabel && (() => {
               const executeRescueSwitch = () => {
                 onSetRescueSwitching(true);
-                const invokeSwitch =
-                  targetMode === "ech_force_direct"
-                    ? switchToForceDirectAndRetrySiteWindow()
-                    : switchNetworkModeAndRetrySiteWindow(targetMode);
-                void invokeSwitch
-                  .then((snap) => {
+                void switchNetworkModeAndRetrySiteWindow(targetMode)
+                  .then(() => {
                     if (!mountedRef.current) return;
                     onSetPreferences((prev) => ({ ...prev, echRoutingMode: targetMode }));
-                    if (targetMode !== "ech_force_direct" || !snap?.vpnYielded) {
-                      onSetSiteWindowRescue(null);
-                      onSetGlobalNotice(`已${targetLabel}`);
-                    } else {
-                      onSetSiteWindowRescue((prev) =>
-                        prev
-                          ? {
-                              ...prev,
-                              canForceDirect: false,
-                              recommendedMode: "smart_auto",
-                              vpnYielded: true,
-                            }
-                          : prev
-                      );
-                    }
+                    onSetSiteWindowRescue(null);
+                    onSetGlobalNotice(`已${targetLabel}`);
                   })
                   .catch((err) => {
                     if (!mountedRef.current) return;
@@ -401,37 +380,20 @@ export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = React
                   });
               };
               return (
-                <>
-                  <button
-                    type="button"
-                    data-testid="site-window-rescue-force-direct-btn"
-                    disabled={rescueSwitching}
-                    onClick={() => {
-                      if (targetMode === "ech_force_direct") {
-                        setConfirmRescueDirectOpen(true);
-                      } else {
-                        executeRescueSwitch();
-                      }
-                    }}
-                    className="lindo-interactive shrink-0 whitespace-nowrap w-max rounded-full px-2.5 py-1 text-[11.6px] font-medium cursor-pointer disabled:opacity-60"
-                    style={{
-                      backgroundColor: "color-mix(in srgb, var(--brand-gold) 14%, transparent)",
-                      border: "0.5px solid color-mix(in srgb, var(--brand-gold) 36%, transparent)",
-                      color: "var(--brand-gold)",
-                    }}
-                  >
-                    {rescueSwitching ? "切换中…" : targetLabel}
-                  </button>
-                  <ForceDirectConfirmDialog
-                    open={confirmRescueDirectOpen}
-                    currentMode="smart_auto"
-                    onCancel={() => setConfirmRescueDirectOpen(false)}
-                    onConfirm={() => {
-                      setConfirmRescueDirectOpen(false);
-                      executeRescueSwitch();
-                    }}
-                  />
-                </>
+                <button
+                  type="button"
+                  data-testid="site-window-rescue-force-direct-btn"
+                  disabled={rescueSwitching}
+                  onClick={executeRescueSwitch}
+                  className="lindo-interactive shrink-0 whitespace-nowrap w-max rounded-full px-2.5 py-1 text-[11.6px] font-medium cursor-pointer disabled:opacity-60"
+                  style={{
+                    backgroundColor: "color-mix(in srgb, var(--brand-gold) 14%, transparent)",
+                    border: "0.5px solid color-mix(in srgb, var(--brand-gold) 36%, transparent)",
+                    color: "var(--brand-gold)",
+                  }}
+                >
+                  {rescueSwitching ? "切换中…" : targetLabel}
+                </button>
               );
             })()}
             <button

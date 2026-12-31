@@ -182,6 +182,8 @@ export class SessionStore {
   static clearCachedCategories(): Promise<void> { return PreferencesStore.clearCachedCategories(); }
   static loadLastPromptedRelease(): string { return PreferencesStore.loadLastPromptedRelease(); }
   static saveLastPromptedRelease(tag: string): void { PreferencesStore.saveLastPromptedRelease(tag); }
+  static loadDismissedAnnouncementIds(): string[] { return PreferencesStore.loadDismissedAnnouncementIds(); }
+  static recordDismissedAnnouncementId(id: string): string[] { return PreferencesStore.recordDismissedAnnouncementId(id); }
   static loadChallengeLoopDismissMap(): Record<string, number> { return PreferencesStore.loadChallengeLoopDismissMap(); }
   static saveChallengeLoopDismissMap(map: Record<string, number>): void { PreferencesStore.saveChallengeLoopDismissMap(map); }
 

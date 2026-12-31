@@ -35,6 +35,8 @@ import {
 import { fetchPendingPosts, fetchPublicUserProfile, fetchReadHistoryTopics, fetchSiteBadges, fetchUserActions, fetchUserBadges, fetchUserBookmarksPage, fetchUserFollowList, refreshCurrentUserSession, toggleFollowUser, updateUserProfileInfo } from "../lib/topics/api";
 import { LINDO_AUTHOR_USERNAME } from "../lib/chat/api";
 import { searchCommunity } from "../lib/search/api";
+import { clearTrustedExternalHosts, getTrustedExternalHosts, removeTrustedExternalHost } from "../lib/cooked";
+import { formatProfileReadTime } from "./SearchScreen";
 import {
 DEFAULT_DESKTOP_APP_ICON,
 parseDesktopAppIcon,
@@ -143,9 +145,15 @@ export function resolveConnectQuickChipLabel(trustLevel?: number | null): string
 
 interface ProfileMyStats {
   daysVisited: number;
+  timeReadSeconds: number;
   postsReadCount: number;
   likesReceived: number;
   postCount: number;
+  topicsEntered: number;
+  likesGiven: number;
+  topicCount: number;
+  solvedCount: number;
+  badgeCount: number;
 }
 
 const MY_STATS_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -315,6 +323,7 @@ export const ProfileSettingsView: React.FC<{
     | "multiTabMode"
     | "bookmarkMode"
     | "defaultFeedSort"
+    | "trustedExternalHosts"
     | "shortcuts"
     | null
   >(null);
@@ -360,6 +369,9 @@ export const ProfileSettingsView: React.FC<{
   const [showBetaConfirm, setShowBetaConfirm] = useState(false);
   const [showClearCacheConfirm, setShowClearCacheConfirm] = useState(false);
   const [cacheClearedNotice, setCacheClearedNotice] = useState<string | null>(null);
+  const [trustedHosts, setTrustedHosts] = useState<string[]>(() =>
+    Array.from(getTrustedExternalHosts()).sort()
+  );
   const [showArchiveConfirm, setShowArchiveConfirm] = useState(false);
 
   // 「我的」页数据条：访问天数 / 已读帖子 / 获赞 / 发帖数，来自公开资料 summary（5 分钟内存缓存，支持手动刷新）。
@@ -367,6 +379,7 @@ export const ProfileSettingsView: React.FC<{
     isAuthorized ? readCachedMyStats(currentUser?.username) : null
   );
   const prevStatsOwnerRef = useRef<string>("");
+  const [showMoreStats, setShowMoreStats] = useState(false);
   const [myStatsRefreshing, setMyStatsRefreshing] = useState(false);
   const [myStatsRefreshNonce, setMyStatsRefreshNonce] = useState(0);
   const handleRefreshMyStats = () => {
@@ -402,9 +415,15 @@ export const ProfileSettingsView: React.FC<{
         if (cancelled) return;
         const stats: ProfileMyStats = {
           daysVisited: profile.daysVisited,
+          timeReadSeconds: profile.timeReadSeconds,
           postsReadCount: profile.postsReadCount,
           likesReceived: profile.likesReceived,
           postCount: profile.postCount,
+          topicsEntered: profile.topicsEntered,
+          likesGiven: profile.likesGiven,
+          topicCount: profile.topicCount,
+          solvedCount: profile.solvedCount,
+          badgeCount: profile.badgeCount,
         };
         if (myStatsCache.size >= 20) myStatsCache.clear();
         myStatsCache.set(username.toLowerCase(), { stats, fetchedAt: Date.now() });
@@ -1050,45 +1069,125 @@ export const ProfileSettingsView: React.FC<{
               </div>
             </div>
 
-            {/* 数据条：访问天数 / 已读帖子 / 获赞 / 发帖数 */}
+            {/* 数据条：可视区域（访问天数 / 阅读时长 / 已读帖子 / 获赞 / 发帖数），其余可折叠展开 */}
             {isAuthorized && (
               <div
                 role="group"
                 aria-label="我的社区数据"
-                className="mt-3 flex w-full items-center gap-1 rounded-2xl px-2 py-3"
+                className="mt-3 rounded-2xl px-2.5 py-3"
                 style={{ backgroundColor: "var(--subtle-surface)" }}
               >
-                <div className="grid flex-1 min-w-0 grid-cols-4">
-                  {[
-                    { label: "访问天数", value: myStats?.daysVisited },
-                    { label: "已读帖子", value: myStats?.postsReadCount },
-                    { label: "获赞", value: myStats?.likesReceived },
-                    { label: "发帖数", value: myStats?.postCount },
-                  ].map((item) => (
-                    <div key={item.label} className="flex min-w-0 flex-col items-center gap-0.5">
-                      <span
-                        className="text-[17px] font-bold leading-tight tabular-nums"
-                        style={{ color: "var(--ink-primary)" }}
-                      >
-                        {item.value == null ? "—" : formatCompactCount(item.value)}
-                      </span>
-                      <span className="text-[11.5px]" style={{ color: "var(--ink-tertiary)" }}>
-                        {item.label}
-                      </span>
-                    </div>
-                  ))}
+                <div className="flex w-full items-center gap-1">
+                  <div className="grid flex-1 min-w-0 grid-cols-5">
+                    {[
+                      {
+                        label: "访问天数",
+                        display: myStats?.daysVisited == null ? "—" : formatCompactCount(myStats.daysVisited),
+                      },
+                      {
+                        label: "阅读时长",
+                        display: myStats?.timeReadSeconds == null ? "—" : formatProfileReadTime(myStats.timeReadSeconds),
+                      },
+                      {
+                        label: "已读帖子",
+                        display: myStats?.postsReadCount == null ? "—" : formatCompactCount(myStats.postsReadCount),
+                      },
+                      {
+                        label: "获赞",
+                        display: myStats?.likesReceived == null ? "—" : formatCompactCount(myStats.likesReceived),
+                      },
+                      {
+                        label: "发帖数",
+                        display: myStats?.postCount == null ? "—" : formatCompactCount(myStats.postCount),
+                      },
+                    ].map((item) => (
+                      <div key={item.label} className="flex min-w-0 flex-col items-center gap-0.5">
+                        <span
+                          className="truncate text-[16px] font-bold leading-tight tabular-nums"
+                          style={{ color: "var(--ink-primary)" }}
+                        >
+                          {item.display}
+                        </span>
+                        <span className="text-[11.5px]" style={{ color: "var(--ink-tertiary)" }}>
+                          {item.label}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleRefreshMyStats}
+                    disabled={myStatsRefreshing}
+                    title="立即刷新社区数据"
+                    aria-label="刷新社区数据"
+                    className="lindo-interactive flex h-8 w-8 shrink-0 items-center justify-center rounded-full cursor-pointer disabled:opacity-50"
+                    style={{ color: "var(--ink-secondary)" }}
+                  >
+                    <SmoothRefreshIcon spinning={myStatsRefreshing} size={15} />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleRefreshMyStats}
-                  disabled={myStatsRefreshing}
-                  title="立即刷新社区数据"
-                  aria-label="刷新社区数据"
-                  className="lindo-interactive flex h-8 w-8 shrink-0 items-center justify-center rounded-full cursor-pointer disabled:opacity-50"
-                  style={{ color: "var(--ink-secondary)" }}
+
+                {showMoreStats && (
+                  <div className="mt-2.5 flex w-full items-center gap-1">
+                    <div className="grid flex-1 min-w-0 grid-cols-5">
+                      {[
+                        {
+                          label: "浏览话题",
+                          display: myStats?.topicsEntered == null ? "—" : formatCompactCount(myStats.topicsEntered),
+                        },
+                        {
+                          label: "送出赞",
+                          display: myStats?.likesGiven == null ? "—" : formatCompactCount(myStats.likesGiven),
+                        },
+                        {
+                          label: "发表主题",
+                          display: myStats?.topicCount == null ? "—" : formatCompactCount(myStats.topicCount),
+                        },
+                        {
+                          label: "解决方案",
+                          display: myStats?.solvedCount == null ? "—" : formatCompactCount(myStats.solvedCount),
+                        },
+                        {
+                          label: "徽章",
+                          display: myStats?.badgeCount == null ? "—" : formatCompactCount(myStats.badgeCount),
+                        },
+                      ].map((m) => (
+                        <div key={m.label} className="flex min-w-0 flex-col items-center gap-0.5">
+                          <span
+                            className="truncate text-[16px] font-bold leading-tight tabular-nums"
+                            style={{ color: "var(--ink-primary)" }}
+                          >
+                            {m.display}
+                          </span>
+                          <span className="text-[11.5px]" style={{ color: "var(--ink-tertiary)" }}>
+                            {m.label}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                    <span aria-hidden="true" className="h-8 w-8 shrink-0" />
+                  </div>
+                )}
+
+                <div
+                  className="mt-2.5 flex items-center justify-end pt-2"
+                  style={{ borderTop: "0.5px solid var(--hairline-soft)" }}
                 >
-                  <SmoothRefreshIcon spinning={myStatsRefreshing} size={15} />
-                </button>
+                  <button
+                    type="button"
+                    aria-expanded={showMoreStats}
+                    onClick={() => setShowMoreStats((v) => !v)}
+                    className="lindo-interactive inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11.5px] font-medium cursor-pointer"
+                    style={{ color: "var(--ink-tertiary)" }}
+                  >
+                    <span>{showMoreStats ? "收起社区数据" : "展开社区数据"}</span>
+                    {showMoreStats ? (
+                      <LinDoIcons.ChevronUp size={12.5} />
+                    ) : (
+                      <LinDoIcons.ChevronDown size={12.5} />
+                    )}
+                  </button>
+                </div>
               </div>
             )}
 
@@ -1903,6 +2002,72 @@ export const ProfileSettingsView: React.FC<{
               value={cacheClearedNotice ?? ""}
               onClick={() => setShowClearCacheConfirm(true)}
             />
+            <ExpandableSetting
+              icon={<LinDoIcons.ShieldCheck size={19} />}
+              title="已信任的外链域名"
+              value={trustedHosts.length > 0 ? `${trustedHosts.length} 个` : "无"}
+              info="外链确认弹窗中勾选「信任该域名」后会记录在此。移除后下次点击该域名链接会重新弹窗确认。"
+              expanded={expandedRow === "trustedExternalHosts"}
+              onToggle={() => {
+                const nextExpanded = expandedRow === "trustedExternalHosts" ? null : "trustedExternalHosts";
+                if (nextExpanded) {
+                  setTrustedHosts(Array.from(getTrustedExternalHosts()).sort());
+                }
+                setExpandedRow(nextExpanded);
+              }}
+            >
+              {trustedHosts.length === 0 ? (
+                <div className="py-1 text-[12.5px]" style={{ color: "var(--ink-tertiary)" }}>
+                  暂无已信任的外链域名
+                </div>
+              ) : (
+                <div className="flex flex-col gap-2">
+                  <div className="flex flex-wrap gap-1.5">
+                    {trustedHosts.map((host) => (
+                      <span
+                        key={host}
+                        className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px]"
+                        style={{
+                          backgroundColor: "var(--subtle-surface)",
+                          border: "0.5px solid var(--hairline)",
+                          color: "var(--ink-primary)",
+                        }}
+                      >
+                        <span className="max-w-[200px] truncate">{host}</span>
+                        <button
+                          type="button"
+                          aria-label={`移除信任域名 ${host}`}
+                          title={`移除 ${host}`}
+                          onClick={() => {
+                            const next = removeTrustedExternalHost(host);
+                            setTrustedHosts(next);
+                            setToast(`已解除信任：${host}`);
+                          }}
+                          className="lindo-interactive inline-flex h-4 w-4 items-center justify-center rounded-full cursor-pointer"
+                          style={{ color: "var(--ink-secondary)" }}
+                        >
+                          <LinDoIcons.Close size={11} />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearTrustedExternalHosts();
+                        setTrustedHosts([]);
+                        setToast("已清空全部信任域名");
+                      }}
+                      className="lindo-interactive rounded-lg px-2.5 py-1 text-[12px] font-medium cursor-pointer"
+                      style={{ color: isDark ? "#D97979" : "#C45B5B" }}
+                    >
+                      清空全部
+                    </button>
+                  </div>
+                </div>
+              )}
+            </ExpandableSetting>
             {isAuthorized && currentUser && (
               <>
                 <SettingRow

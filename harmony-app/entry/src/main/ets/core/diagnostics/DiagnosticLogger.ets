@@ -173,8 +173,8 @@ class BreadcrumbEntry {
  * Turnstile/子资源噪音过滤、连续重复行折叠 `(×N)` 与崩溃上下文面包屑附带。
  */
 export class DiagnosticLogger {
-  static readonly DEFAULT_APP_VERSION_NAME: string = '1.2.6-beta.3';
-  static readonly DEFAULT_APP_BUILD: number = 264;
+  static readonly DEFAULT_APP_VERSION_NAME: string = '1.2.6';
+  static readonly DEFAULT_APP_BUILD: number = 265;
   private static runtimeVersionName: string = DiagnosticLogger.DEFAULT_APP_VERSION_NAME;
   private static runtimeBuildNumber: number = DiagnosticLogger.DEFAULT_APP_BUILD;
   private static readonly DOMAIN: number = 0x1D00;
@@ -270,6 +270,12 @@ export class DiagnosticLogger {
     }
     if (statusCode === 404 &&
       (cleanPath.endsWith('/favicon.ico') || cleanPath === 'favicon.ico' || cleanPath.endsWith('.map'))) {
+      return true;
+    }
+    if (statusCode === 403 &&
+      (cleanHost === 'linux.do' || cleanHost.endsWith('.linux.do')) &&
+      cleanPath.includes('/optimize-dict/') &&
+      cleanPath.endsWith('.dict')) {
       return true;
     }
     return false;

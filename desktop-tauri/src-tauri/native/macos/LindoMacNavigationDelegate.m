@@ -353,7 +353,7 @@
     _browserAuthBtn.autoresizingMask = NSViewMinXMargin;
     [bar addSubview:_browserAuthBtn];
 
-    _forceDirectBtn = [NSButton buttonWithTitle:@"切换内置直连重试"
+    _forceDirectBtn = [NSButton buttonWithTitle:@"切换代理优先重试"
                                          target:self
                                          action:@selector(forceDirectRetry:)];
     _forceDirectBtn.bordered = NO;
@@ -462,12 +462,11 @@
 }
 - (void)setRescueButtonVisible:(BOOL)visible targetMode:(NSString *)targetMode label:(NSString *)label {
     self.rescueBtnVisible = visible;
-    self.rescueTargetMode = (targetMode.length > 0) ? [targetMode copy] : @"ech_force_direct";
+    self.rescueTargetMode = (targetMode.length > 0) ? [targetMode copy] : @"smart_auto";
     if (_forceDirectBtn) {
         NSString *btnTitle = (label.length > 0) ? label : (
-            [self.rescueTargetMode isEqualToString:@"smart_auto"] ? @"切换代理优先重试" :
             [self.rescueTargetMode isEqualToString:@"system_default"] ? @"跟随系统网络重试" :
-            @"切换内置直连重试"
+            @"切换代理优先重试"
         );
         _forceDirectBtn.title = btnTitle;
         _forceDirectBtn.hidden = !visible;
@@ -478,7 +477,7 @@
     }
 }
 - (void)setRescueButtonVisible:(BOOL)visible {
-    [self setRescueButtonVisible:visible targetMode:@"ech_force_direct" label:nil];
+    [self setRescueButtonVisible:visible targetMode:@"smart_auto" label:nil];
 }
 - (void)closePanel:(id)sender { [self windowShouldClose:_panel]; }
 - (void)applyMaskVisuals {

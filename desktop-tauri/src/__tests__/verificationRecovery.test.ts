@@ -1578,7 +1578,8 @@ it("site-window-rescue bar renders compact copy without embedded FAQ and invokes
         payload: {
           visible: true,
           mode: "browser_callback",
-          canForceDirect: true,
+          canForceDirect: false,
+          recommendedMode: "smart_auto",
           vpnYielded: false,
           proxyOrVpnActive: true,
           tunActive: true,
@@ -1587,23 +1588,18 @@ it("site-window-rescue bar renders compact copy without embedded FAQ and invokes
     );
     const card = document.body.querySelector('[data-testid="site-window-rescue-card"]');
     expect(card).toBeTruthy();
-    expect(card?.textContent).toContain("验证码加载受阻");
+    expect(card?.textContent).toContain("直连验证码受阻，可切换代理优先重试");
     expect(card?.querySelector('[data-testid="verification-faq-toggle"]')).toBeNull();
 
     const rescueBtn = card?.querySelector<HTMLButtonElement>('[data-testid="site-window-rescue-force-direct-btn"]');
     expect(rescueBtn).toBeTruthy();
-    expect(rescueBtn?.textContent).toBe("切换内置直连");
+    expect(rescueBtn?.textContent).toBe("切换代理优先");
     await act(async () => rescueBtn!.click());
-    expect(commands).not.toContain("switch_to_force_direct_and_retry_site_window");
-    const rescueConfirm = document.body.querySelector('[data-testid="force-direct-confirm-dialog"]');
-    expect(rescueConfirm?.textContent).toContain("完全合规、不踩红线");
-    await act(async () =>
-      document.body.querySelector<HTMLButtonElement>('[data-testid="force-direct-confirm-accept"]')!.click()
-    );
-    expect(commands).toContain("switch_to_force_direct_and_retry_site_window");
+    expect(commands).toContain("switch_network_mode_and_retry_site_window");
     expect(document.body.querySelector('[data-testid="site-window-rescue-card"]')).toBeNull();
 
-    // Challenge-loop rescue copy for force-direct, VPN lockdown yield, and already-direct states
+    // Proxy-First policy: even if a legacy payload sets `canForceDirect: true`, rescue UI never
+    // offers switching to `ech_force_direct` and shows proxy guidance instead.
     await act(async () =>
       rescueListener!({
         payload: {
@@ -1618,8 +1614,8 @@ it("site-window-rescue bar renders compact copy without embedded FAQ and invokes
       })
     );
     const loopCard = document.body.querySelector('[data-testid="site-window-rescue-card"]');
-    expect(loopCard?.textContent).toContain("验证反复跳转，可切换内置直连重试");
-    expect(loopCard?.querySelector('[data-testid="site-window-rescue-force-direct-btn"]')?.textContent).toBe("切换内置直连");
+    expect(loopCard?.textContent).toContain("验证反复跳转或触发限流，请固定代理单节点并稍候重试");
+    expect(loopCard?.querySelector('[data-testid="site-window-rescue-force-direct-btn"]')).toBeNull();
 
     await act(async () =>
       rescueListener!({
@@ -1653,7 +1649,7 @@ it("site-window-rescue bar renders compact copy without embedded FAQ and invokes
       })
     );
     expect(document.body.querySelector('[data-testid="site-window-rescue-card"]')?.textContent?.trim()).toBe(
-      "验证反复跳转"
+      "验证反复跳转或触发限流，请固定代理单节点并稍候重试"
     );
 
     // Reverse rescue on macOS verify window is hosted in native sheet; browser_callback and Windows/Linux render clickable card

@@ -715,6 +715,7 @@ internal fun CommunityHomeFeedPane(
     onLoadMore: () -> Unit,
     onClearLoadMoreError: () -> Unit = {},
     onOpenWebUrl: (String) -> Unit = {},
+    onOpenTopicById: (Int, String) -> Unit = { _, _ -> },
     onSelectTopic: (TopicSummary) -> Unit,
     openTopicsBar: (@Composable (Int?) -> Unit)? = null,
     onOpenPinnedTopics: () -> Unit = {},
@@ -1603,6 +1604,27 @@ internal fun CommunityHomeFeedPane(
                                     )
                                 }
                                 HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+                            }
+                        }
+
+                        val feedAnnouncement = do_.linux.lindo.core.update.AppUpdateManager.activeAnnouncement
+                        if (feedAnnouncement != null &&
+                            feedAnnouncement.active &&
+                            feedAnnouncement.display == "banner"
+                        ) {
+                            item(
+                                key = "remote_announcement_banner_${feedAnnouncement.id}",
+                                contentType = "announcement"
+                            ) {
+                                do_.linux.lindo.ui.AppAnnouncementBannerCard(
+                                    info = feedAnnouncement,
+                                    onOpenTopic = { tid, title ->
+                                        onOpenTopicById(tid, title)
+                                    },
+                                    onDismiss = { id ->
+                                        do_.linux.lindo.core.update.AppUpdateManager.dismissAnnouncement(id)
+                                    }
+                                )
                             }
                         }
 

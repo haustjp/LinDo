@@ -25,15 +25,22 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.Composable
@@ -51,8 +58,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import do_.linux.lindo.core.cf.AndroidVerificationEnginePolicy
-import do_.linux.lindo.core.session.AuthenticatedUserProfile
 import do_.linux.lindo.core.cf.CookieSentinel
+import do_.linux.lindo.core.network.CfClearanceAuthority
+import do_.linux.lindo.core.session.AuthenticatedUserProfile
 import do_.linux.lindo.core.network.WebPagePurpose
 import do_.linux.lindo.core.network.isCompactBrowseWebUrl
 import do_.linux.lindo.core.network.webPagePurpose
@@ -167,7 +175,9 @@ internal fun AndroidWebLoginModal(
     var canRetryLookup by remember(initialUrl) { mutableStateOf(false) }
     var loginHint by remember(initialUrl) { mutableStateOf<String?>(null) }
     var challengeWidgetBlocked by remember(initialUrl) { mutableStateOf(false) }
-    var challengeWidgetSlow by remember(initialUrl) { mutableStateOf(false) }
+    var transitionMaskMessage by remember(initialUrl) { mutableStateOf<String?>(null) }
+    val alreadyPivotedToChallenge = remember(initialUrl) { java.util.concurrent.atomic.AtomicBoolean(false) }
+    val returningFromChallenge = remember(initialUrl) { java.util.concurrent.atomic.AtomicBoolean(false) }
     val criticalWidgetSubresFailCount = remember(initialUrl) { java.util.concurrent.atomic.AtomicInteger(0) }
     var downloadListener by remember(initialUrl) { mutableStateOf<android.webkit.DownloadListener?>(null) }
 
@@ -260,12 +270,15 @@ internal fun AndroidWebLoginModal(
     }
 
     fun triggerReload(forceStartUrl: Boolean = false) {
-        challengeWidgetSlow = false
+        val hadChallengeOrLoop = sawChallenge || challengeLooping || alreadyPivotedToChallenge.get()
         challengeResponses = 0
         firstChallengeAtMs = 0L
         challengeLooping = false
         sawChallenge = false
         challengeWidgetBlocked = false
+        transitionMaskMessage = null
+        alreadyPivotedToChallenge.set(false)
+        returningFromChallenge.set(false)
         criticalWidgetSubresFailCount.set(0)
         pendingGatewayFailure.set(null)
         pageError = null
@@ -277,12 +290,28 @@ internal fun AndroidWebLoginModal(
             webViewRecreationKey++
             return
         }
+        if (login && hadChallengeOrLoop) {
+            modalScope.launch {
+                runCatching {
+                    MainActivity.sanitizeStaleClearanceCookiesBeforeVerify(forcePurgeAll = true)
+                }
+                withContext(Dispatchers.Main.immediate) {
+                    if (webViewRef === live && !completed && !dismissed && !NativeWebViewReleaseGuard.isReleased(live)) {
+                        currentUrl = startUrl
+                        runCatching { live.loadUrl(startUrl) }
+                    }
+                }
+            }
+            return
+        }
         val reloaded = runCatching {
             val activeUrl = live.url?.trim().orEmpty()
             val onChallengeHost = runCatching {
                 Uri.parse(activeUrl).host.orEmpty().contains("cloudflare.com", ignoreCase = true)
             }.getOrDefault(false)
-            if (forceStartUrl || activeUrl.isBlank() || activeUrl.equals("about:blank", ignoreCase = true) || onChallengeHost) {
+            val onChallengeRoute = activeUrl.startsWith("https://linux.do/challenge", ignoreCase = true)
+            if (forceStartUrl || activeUrl.isBlank() || activeUrl.equals("about:blank", ignoreCase = true) || onChallengeHost || onChallengeRoute) {
+                currentUrl = startUrl
                 live.loadUrl(startUrl)
             } else {
                 live.reload()
@@ -295,11 +324,65 @@ internal fun AndroidWebLoginModal(
         }
     }
 
+    fun completeTier2ChallengeAndReturnToStartUrl(v: WebView) {
+        if (!returningFromChallenge.compareAndSet(false, true)) return
+        transitionMaskMessage = "正在确认验证结果…"
+        sawChallenge = false
+        challengeResponses = 0
+        firstChallengeAtMs = 0L
+        challengeLooping = false
+        challengeWidgetBlocked = false
+        criticalWidgetSubresFailCount.set(0)
+        runCatching { v.stopLoading() }
+        modalScope.launch {
+            val freshCf = MainActivity.runOnCookieIo {
+                val cm = MainActivity.currentWebViewCookieManager()
+                var found: String? = null
+                for (attempt in 0 until 10) {
+                    runCatching { cm.flush() }
+                    val raw = runCatching { cm.getCookie("https://linux.do").orEmpty() }.getOrDefault("")
+                    val cf = getAllCookieValues(raw, "cf_clearance").lastOrNull()?.takeIf { it.isNotBlank() }
+                    if (cf != null && !CfClearanceAuthority.isChallenged(cf)) {
+                        val nowMs = System.currentTimeMillis()
+                        CfClearanceAuthority.noteVerifyRotated(value = cf, nowMs = nowMs, issueUpdatedAtMs = nowMs)
+                        CookieSentinel.syncFromAuthoritativeBrowserCookieString(
+                            raw,
+                            verified = true,
+                            allowAuthCookies = UserApiKeyAuthManager.isAuthorized(),
+                            verifiedIssueAtMs = nowMs
+                        )
+                        found = cf
+                        break
+                    }
+                    if (attempt < 9) delay(120L)
+                }
+                found
+            }
+            LinDoDiagnosticLogger.info(
+                DiagnosticCategory.AUTH,
+                "WebLogin",
+                "Tier-2 /challenge completed (cfTag=${LinDoDiagnosticLogger.secretTag("cf", freshCf)}); returning to login/OTP page"
+            )
+            withContext(Dispatchers.Main.immediate) {
+                if (webViewRef === v && !completed && !dismissed && !NativeWebViewReleaseGuard.isReleased(v)) {
+                    currentUrl = startUrl
+                    v.loadUrl(startUrl)
+                }
+            }
+        }
+    }
+
     fun handleModalBack() {
         val live = webViewRef?.takeUnless(NativeWebViewReleaseGuard::isReleased)
         val navigatedBack = if (live != null) {
             runCatching {
-                if (live.canGoBack()) {
+                val activeUrl = live.url?.takeIf { it.isNotBlank() } ?: currentUrl
+                if (AndroidVerificationEnginePolicy.shouldNavigateBackInsideModal(
+                        login = login,
+                        canGoBack = live.canGoBack(),
+                        currentUrl = activeUrl
+                    )
+                ) {
                     live.goBack()
                     true
                 } else {
@@ -341,14 +424,6 @@ internal fun AndroidWebLoginModal(
         }
     }
 
-    LaunchedEffect(login, sawChallenge) {
-        challengeWidgetSlow = false
-        if (login && sawChallenge) {
-            delay(4_000L)
-            challengeWidgetSlow = true
-        }
-    }
-
     LaunchedEffect(login, challengeResponses, firstChallengeAtMs) {
         if (!login ||
             challengeResponses < AndroidVerificationEnginePolicy.CHALLENGE_LOOP_MIN_RESPONSES ||
@@ -375,6 +450,11 @@ internal fun AndroidWebLoginModal(
     webViewRef?.let { view ->
         LaunchedEffect(view, initialUrl, webViewRecreationKey) {
             BrowserEnvironmentReset.awaitStartupCookies()
+            if (login) {
+                runCatching {
+                    MainActivity.sanitizeStaleClearanceCookiesBeforeVerify(purgeIfOnlyChallenged = true)
+                }
+            }
             if (completed || dismissed || NativeWebViewReleaseGuard.isReleased(view)) return@LaunchedEffect
             val loadKey = System.identityHashCode(view)
             if (lastLoadedKeyRef.getAndSet(loadKey) == loadKey) return@LaunchedEffect
@@ -399,10 +479,6 @@ internal fun AndroidWebLoginModal(
     val echSnap = do_.linux.lindo.core.network.EchRoutingPolicy.snapshot
     val hasSystemTunnel = echSnap.vpnActive || echSnap.upstreamFakeIpDetected
     val proxyOrVpnPresent = hasSystemTunnel || do_.linux.lindo.ech.EchGatewayManager.isSystemHttpProxySet()
-    val canOfferForceDirectSwitch = AndroidVerificationEnginePolicy.canOfferForceDirectRecovery(
-        echSnap,
-        do_.linux.lindo.core.network.EchRoutingPolicy.mode
-    )
     fun switchNetworkModeAndReload(targetMode: do_.linux.lindo.core.network.EchRoutingMode) {
         modalScope.launch {
             do_.linux.lindo.core.network.EchRoutingPolicy.selectMode(targetMode)
@@ -412,13 +488,13 @@ internal fun AndroidWebLoginModal(
             firstChallengeAtMs = 0L
             challengeLooping = false
             challengeWidgetBlocked = false
-            challengeWidgetSlow = false
+            transitionMaskMessage = null
+            alreadyPivotedToChallenge.set(false)
+            returningFromChallenge.set(false)
             criticalWidgetSubresFailCount.set(0)
             triggerReload(forceStartUrl = login)
         }
     }
-    fun switchToForceDirectAndReload() =
-        switchNetworkModeAndReload(do_.linux.lindo.core.network.EchRoutingMode.FORCE_DIRECT)
     val effectiveErrorPrimaryLabel = if (pageError == LinDoNetworkCopy.CONNECTION_FAILED.text) {
         LinDoCommonCopy.RETRY.text
     } else {
@@ -490,10 +566,7 @@ internal fun AndroidWebLoginModal(
         } else null,
         headerExtraContent = {
             val isVerificationOrLogin = login || purpose == WebPagePurpose.VERIFICATION
-            val slowProxyChallengeStuck = isVerificationOrLogin &&
-                sawChallenge && challengeWidgetSlow &&
-                proxyOrVpnPresent && !echSnap.active
-            val showWidgetBlocked = isVerificationOrLogin && (challengeWidgetBlocked || slowProxyChallengeStuck)
+            val showWidgetBlocked = isVerificationOrLogin && challengeWidgetBlocked
             val showChallengeLoop = isVerificationOrLogin && challengeLooping
             val curEchMode = do_.linux.lindo.core.network.EchRoutingPolicy.mode
             val coreRescue = if ((showWidgetBlocked || showChallengeLoop) && pageError == null) {
@@ -520,22 +593,20 @@ internal fun AndroidWebLoginModal(
                 } else if (showWidgetBlocked) {
                     AndroidVerificationEnginePolicy.describeChallengeWidgetSubresourceBlocked(
                         vpnOrProxyActive = proxyOrVpnPresent,
-                        canForceDirectEch = canOfferForceDirectSwitch,
+                        canForceDirectEch = false,
                         vpnLockdownYielded = echSnap.vpnLockdownYielded
                     )
                 } else {
                     AndroidVerificationEnginePolicy.describeChallengeLooping(
-                        canSwitchForceDirect = proxyOrVpnPresent && canOfferForceDirectSwitch,
+                        canSwitchForceDirect = false,
                         vpnLockdownYielded = echSnap.vpnLockdownYielded
                     )
                 }
             } else null
             (widgetBlockedHint ?: loginHint)?.let { hint ->
-                val useForceDirect = widgetBlockedHint != null && proxyOrVpnPresent && canOfferForceDirectSwitch
-                val useReverseMode = widgetBlockedHint != null && !useForceDirect && reverseTargetMode != null
-                val useReload = widgetBlockedHint != null && !useForceDirect && !useReverseMode
+                val useReverseMode = widgetBlockedHint != null && reverseTargetMode != null
+                val useReload = widgetBlockedHint != null && !useReverseMode
                 val bannerAction: (() -> Unit)? = when {
-                    useForceDirect -> ::switchToForceDirectAndReload
                     useReverseMode && reverseTargetMode != null -> ({ switchNetworkModeAndReload(reverseTargetMode) })
                     useReload -> ::triggerReload
                     canRetryLookup -> ({
@@ -548,7 +619,6 @@ internal fun AndroidWebLoginModal(
                 WebModalInlineBanner(
                     message = hint,
                     actionLabel = when {
-                        useForceDirect -> "切换内置直连"
                         useReverseMode && reverseTargetMode == do_.linux.lindo.core.network.EchRoutingMode.SMART_AUTO -> "切换代理优先"
                         useReverseMode -> "跟随系统网络"
                         useReload -> "重新加载"
@@ -579,6 +649,7 @@ internal fun AndroidWebLoginModal(
             DisposableEffect(jsDialogPresenter) {
                 onDispose { jsDialogPresenter.dismissActive() }
             }
+            Box(modifier = Modifier.fillMaxSize()) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { viewContext ->
@@ -800,6 +871,9 @@ internal fun AndroidWebLoginModal(
                                     LinDoNetworkCopy.CONNECTION_FAILED.text
                                 } else null
                                 if (login) {
+                                    // Never reset HTTP error / challenge observations inside `onPageStarted`:
+                                    // on Android SDK 37 (Chromium WebView 159+), `onReceivedHttpError` fires
+                                    // ~7-110ms BEFORE `onPageStarted` for the same main-frame navigation.
                                     loginNavigation.incrementAndGet()
                                     dismissSoftKeyboard(v)
                                     LinDoDiagnosticLogger.info(
@@ -823,11 +897,49 @@ internal fun AndroidWebLoginModal(
                                 isLoading = false
                                 progress = 100
                                 if (login) {
+                                    val onChallengeDoc = url.startsWith("https://linux.do/challenge", ignoreCase = true)
                                     val pageMs = android.os.SystemClock.elapsedRealtime() - openedAtMs
                                     loginPageReadyMs.compareAndSet(-1L, pageMs)
-                                    if (host == "linux.do") {
-                                        loginFrameLayout?.let { script -> runCatching { v.evaluateJavascript(script, null) } }
-                                        probeEvents.trySend(pageMs)
+                                    if (onChallengeDoc) {
+                                        if (alreadyPivotedToChallenge.get() && !returningFromChallenge.get()) {
+                                            transitionMaskMessage = null
+                                            // Primary completion is `onReceivedHttpError(404, !challenged)` on `/challenge`.
+                                            // Only complete from `onPageFinished` if the settled DOM explicitly proves
+                                            // Discourse origin markers with zero Cloudflare challenge elements (e.g. if
+                                            // `/challenge` ever served HTTP 200), preventing SDK 37 pre-start 403 races.
+                                            runCatching {
+                                                v.evaluateJavascript(
+                                                    "(function(){try{var d=document;if(!d||d.readyState==='loading')return 'loading';" +
+                                                        "if(d.getElementById('challenge-form')||d.querySelector('[id^=\"cf-chl-widget-\"],script[src*=\"/cdn-cgi/challenge-platform/\"],iframe[src*=\"challenges.cloudflare.com\"]'))return 'cf';" +
+                                                        "return (d.getElementById('data-preloaded')||d.getElementById('d-splash')||d.querySelector('.page-not-found'))?'origin':'other';" +
+                                                        "}catch(_){return 'err';}})()"
+                                                ) { rawDomState ->
+                                                    if (webViewRef === v && !completed && !dismissed &&
+                                                        AndroidVerificationEnginePolicy.shouldCompleteTier2ChallengeOnSettledDom(
+                                                            alreadyPivotedToChallenge = alreadyPivotedToChallenge.get(),
+                                                            returningFromChallenge = returningFromChallenge.get(),
+                                                            settledDomKind = decodeJsStringResult(rawDomState)
+                                                        )
+                                                    ) {
+                                                        completeTier2ChallengeAndReturnToStartUrl(v)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        if (returningFromChallenge.compareAndSet(true, false)) {
+                                            transitionMaskMessage = null
+                                            runCatching { v.clearHistory() }
+                                            canGoBack = false
+                                        } else if (transitionMaskMessage != null) {
+                                            transitionMaskMessage = null
+                                        }
+                                        if (host == "linux.do") {
+                                            if (!sawChallenge) {
+                                                loginFrameLayout?.let { script -> runCatching { v.evaluateJavascript(script, null) } }
+                                            }
+                                            probeEvents.trySend(pageMs)
+                                        }
                                     }
                                     LinDoDiagnosticLogger.info(
                                         DiagnosticCategory.AUTH,
@@ -844,7 +956,9 @@ internal fun AndroidWebLoginModal(
                                     if (!url.isNullOrBlank()) {
                                         currentUrl = url
                                         host = runCatching { Uri.parse(url).host.orEmpty() }.getOrDefault(host)
-                                        if (login && host == "linux.do") probeEvents.trySend(0L)
+                                        if (login && host == "linux.do" && !url.startsWith("https://linux.do/challenge", ignoreCase = true)) {
+                                            probeEvents.trySend(0L)
+                                        }
                                     }
                                 }
                             }
@@ -854,6 +968,10 @@ internal fun AndroidWebLoginModal(
                                 request: WebResourceRequest,
                                 response: android.webkit.WebResourceResponse
                             ) {
+                                val challenged = (response.statusCode in setOf(403, 429, 503)) &&
+                                    response.responseHeaders.orEmpty().any { (name, value) ->
+                                        name.equals("cf-mitigated", true) && value.trim().equals("challenge", true)
+                                    }
                                 if (webViewRef === v && response.statusCode >= 400 && login) {
                                     val reqHost = request.url.host.orEmpty().lowercase()
                                     val isRelevantHost = request.isForMainFrame ||
@@ -885,14 +1003,54 @@ internal fun AndroidWebLoginModal(
                                         }
                                     }
                                 }
-                                if (webViewRef !== v || !request.isForMainFrame || completed || dismissed) return
-                                val challenged = response.responseHeaders.orEmpty().any { (name, value) ->
-                                    name.equals("cf-mitigated", true) && value.trim().equals("challenge", true)
+                                if (webViewRef === v && login && !completed && !dismissed) {
+                                    val pivotAction = AndroidVerificationEnginePolicy.decideLoginChallengePivot(
+                                        currentUrl = currentUrl.ifBlank { startUrl },
+                                        requestUrl = request.url.toString(),
+                                        isMainFrame = request.isForMainFrame,
+                                        statusCode = response.statusCode,
+                                        isCfChallenge = challenged,
+                                        alreadyPivotedToChallenge = alreadyPivotedToChallenge.get()
+                                    )
+                                    if (pivotAction == "pivot_to_tier2_challenge" &&
+                                        alreadyPivotedToChallenge.compareAndSet(false, true)
+                                    ) {
+                                        returningFromChallenge.set(false)
+                                        transitionMaskMessage = "正在准备安全确认…"
+                                        challengeResponses = 0
+                                        firstChallengeAtMs = 0L
+                                        challengeLooping = false
+                                        runCatching { v.stopLoading() }
+                                        LinDoDiagnosticLogger.info(
+                                            DiagnosticCategory.AUTH,
+                                            "WebLogin",
+                                            "Pivoting challenged login/OTP flow to /challenge for Tier-2 clearance"
+                                        )
+                                        modalScope.launch {
+                                            runCatching {
+                                                MainActivity.sanitizeStaleClearanceCookiesBeforeVerify(forcePurgeAll = true)
+                                            }
+                                            withContext(Dispatchers.Main.immediate) {
+                                                if (webViewRef === v && !completed && !dismissed && !NativeWebViewReleaseGuard.isReleased(v)) {
+                                                    currentUrl = "https://linux.do/challenge"
+                                                    v.loadUrl("https://linux.do/challenge")
+                                                }
+                                            }
+                                        }
+                                        return
+                                    }
+                                    if (pivotAction == "return_from_tier2_challenge_to_login") {
+                                        completeTier2ChallengeAndReturnToStartUrl(v)
+                                        return
+                                    }
                                 }
+                                if (webViewRef !== v || !request.isForMainFrame || completed || dismissed) return
                                 if (!challenged && request.method == "GET" &&
                                     response.statusCode in 502..504 &&
                                     response.mimeType?.substringBefore(';')?.trim().equals("text/plain", true)
                                 ) {
+                                    returningFromChallenge.set(false)
+                                    transitionMaskMessage = null
                                     pendingGatewayFailure.set(request.url.toString().substringBefore('#'))
                                     pageError = LinDoNetworkCopy.CONNECTION_FAILED.text
                                     isLoading = false
@@ -906,6 +1064,7 @@ internal fun AndroidWebLoginModal(
                                     challenged &&
                                     (response.statusCode == 403 || response.statusCode == 429)
                                 ) {
+                                    transitionMaskMessage = null
                                     sawChallenge = true
                                     if (firstChallengeAtMs == 0L) {
                                         firstChallengeAtMs = android.os.SystemClock.elapsedRealtime()
@@ -951,6 +1110,8 @@ internal fun AndroidWebLoginModal(
                                 if (failedUrl.startsWith("chrome://", ignoreCase = true)) return
                                 val code = error?.errorCode ?: ERROR_UNKNOWN
                                 if (code == ERROR_UNSUPPORTED_SCHEME) return
+                                returningFromChallenge.set(false)
+                                transitionMaskMessage = null
                                 isLoading = false
                                 progress = 100
                                 pageError = if (code == ERROR_HOST_LOOKUP || code == ERROR_CONNECT || code == ERROR_TIMEOUT) {
@@ -1048,6 +1209,10 @@ internal fun AndroidWebLoginModal(
                     )
                 }
             )
+            transitionMaskMessage?.let { maskMsg ->
+                LoginChallengeTransitionMask(message = maskMsg)
+            }
+            }
         }
     }
 
@@ -1063,6 +1228,10 @@ internal fun AndroidWebLoginModal(
             var handledRetry = loginRetry
             var identityReadySince = 0L
             while (!completed && !dismissed && webViewRef === view) {
+                if (returningFromChallenge.get() || currentUrl.startsWith("https://linux.do/challenge", ignoreCase = true)) {
+                    if (withTimeoutOrNull(500L) { probeEvents.receiveCatching().isClosed } == true) break
+                    continue
+                }
                 val result = CompletableDeferred<String?>()
                 if (handledRetry != loginRetry) {
                     handledRetry = loginRetry
@@ -1126,6 +1295,34 @@ internal fun AndroidWebLoginModal(
     }
     if (showFaqSheet) {
         do_.linux.lindo.ui.VerificationFaqSheetDialog(onDismiss = { showFaqSheet = false })
+    }
+}
+
+@Composable
+private fun LoginChallengeTransitionMask(message: String) {
+    val palette = LocalPalette.current
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(verificationModalSurfaceColor(palette, false)),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(22.dp),
+                strokeWidth = 2.2.dp,
+                color = palette.brandGold
+            )
+            Text(
+                text = message,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.inkSecondary
+            )
+        }
     }
 }
 

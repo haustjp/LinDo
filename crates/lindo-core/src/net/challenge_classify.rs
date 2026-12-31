@@ -6,7 +6,6 @@
 // Targeted test:  cargo test --manifest-path crates/lindo-core/Cargo.toml --locked --lib unified_net_guard
 
 use crate::unified_net_guard::*;
-use super::*;
 use chrono::{DateTime, NaiveDateTime};
 use serde::Serialize;
 use serde_json::Value;
@@ -429,20 +428,17 @@ pub fn is_verification_challenge_looping(
 }
 
 pub fn can_offer_force_direct_recovery(
-    current_mode: &str,
-    ech_supported: bool,
-    ech_active: bool,
-    vpn_lockdown_yielded: bool,
-    has_ipv4_route: bool,
-    last_error: &str,
+    _current_mode: &str,
+    _ech_supported: bool,
+    _ech_active: bool,
+    _vpn_lockdown_yielded: bool,
+    _has_ipv4_route: bool,
+    _last_error: &str,
 ) -> bool {
-    let clean_mode = parse_ech_routing_mode(current_mode);
-    clean_mode != "ech_force_direct"
-        && ech_supported
-        && !ech_active
-        && !vpn_lockdown_yielded
-        && has_ipv4_route
-        && !last_error.to_ascii_lowercase().contains("native library")
+    // Proxy-First architecture (`smart_auto` default): `ech_force_direct` is explicitly
+    // non-recommended and gated behind a manual Settings warning dialog; rescue banners on
+    // verification/login modals must NEVER proactively prompt switching to `ech_force_direct`.
+    false
 }
 
 pub fn can_offer_smart_auto_recovery(

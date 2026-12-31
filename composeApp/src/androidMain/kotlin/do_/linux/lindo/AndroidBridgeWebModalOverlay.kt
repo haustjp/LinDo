@@ -412,6 +412,10 @@ private fun AndroidBridgeRescueStrip(
     val hintText = when {
         targetMode == null && host.bridgeRescueVpnYielded ->
             "当前 VPN 拦截了直连，请切为全局代理模式后重试"
+        targetMode == null && host.bridgeRescueReason == "challenge_loop" ->
+            "验证反复跳转或触发限流，请在代理软件固定单节点并稍候重试"
+        targetMode == null ->
+            "验证码加载较慢，请检查代理节点后点右上角刷新"
         host.bridgeRescueReason == "challenge_loop" ->
             "验证反复跳转，可切换线路重试"
         else ->

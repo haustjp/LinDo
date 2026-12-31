@@ -1323,3 +1323,155 @@ pub async fn download_and_install_update(
 pub(crate) const MAX_ATTACHMENT_REDIRECTS: usize = 5;
 pub(crate) const MAX_WEBVIEW_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
 pub(crate) const MAX_ATTACHMENT_DOWNLOAD_BYTES: u64 = 150 * 1024 * 1024;
+
+pub(crate) const PAGES_ANNOUNCEMENT_URL: &str =
+    "https://lucaslus.github.io/LinDo/announcement.json";
+const ANNOUNCEMENT_MIN_FETCH_GAP_MS: u64 = 45_000;
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppAnnouncementInfo {
+    pub active: bool,
+    pub reason: String,
+    pub id: String,
+    pub display: String,
+    pub level: String,
+    pub title: String,
+    pub body: String,
+    pub topic_id: i64,
+    pub action_text: String,
+}
+
+static ANNOUNCEMENT_RAW_CACHE: std::sync::OnceLock<std::sync::Mutex<Option<(u64, String)>>> =
+    std::sync::OnceLock::new();
+
+fn desktop_platform_tag() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else {
+        "linux"
+    }
+}
+
+fn evaluate_cached_announcement(
+    raw_json: &str,
+    dismissed_ids: &[String],
+) -> Result<AppAnnouncementInfo, String> {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let evaluated = lindo_core::announcement::evaluate_announcement_command(&serde_json::json!({
+        "rawJson": raw_json,
+        "platform": desktop_platform_tag(),
+        "appVersion": env!("CARGO_PKG_VERSION"),
+        "nowEpochMs": now_ms,
+        "dismissedIds": dismissed_ids,
+    }));
+    Ok(AppAnnouncementInfo {
+        active: evaluated["active"].as_bool().unwrap_or(false),
+        reason: evaluated["reason"].as_str().unwrap_or("").to_string(),
+        id: evaluated["id"].as_str().unwrap_or("").to_string(),
+        display: evaluated["display"].as_str().unwrap_or("banner").to_string(),
+        level: evaluated["level"].as_str().unwrap_or("info").to_string(),
+        title: evaluated["title"].as_str().unwrap_or("").to_string(),
+        body: evaluated["body"].as_str().unwrap_or("").to_string(),
+        topic_id: evaluated["topicId"].as_i64().unwrap_or(0),
+        action_text: evaluated["actionText"].as_str().unwrap_or("").to_string(),
+    })
+}
+
+#[tauri::command]
+pub async fn fetch_app_announcement(
+    engine: State<'_, Arc<BridgeEngine>>,
+    force: Option<bool>,
+) -> Result<AppAnnouncementInfo, String> {
+    let force_now = force.unwrap_or(false);
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let cache = ANNOUNCEMENT_RAW_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    if !force_now {
+        if let Some((fetched_at, cached_raw)) = cache.lock().unwrap().clone() {
+            if now_ms.saturating_sub(fetched_at) < ANNOUNCEMENT_MIN_FETCH_GAP_MS {
+                let dismissed = engine.state.lock().unwrap().dismissed_announcement_ids.clone();
+                return evaluate_cached_announcement(&cached_raw, &dismissed);
+            }
+        }
+    }
+
+    let builder = reqwest::Client::builder()
+        .user_agent(concat!("Lindo-Desktop/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(std::time::Duration::from_secs(8))
+        .timeout(std::time::Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= MAX_ATTACHMENT_REDIRECTS {
+                attempt.error("公告跳转次数过多")
+            } else if attempt.url().scheme() != "https" {
+                attempt.error("公告仅允许 HTTPS 跳转")
+            } else {
+                attempt.follow()
+            }
+        }));
+    let client = apply_desktop_system_proxy(builder)
+        .build()
+        .map_err(|e| format!("初始化公告客户端失败: {e}"))?;
+    let req_url = append_cache_buster(PAGES_ANNOUNCEMENT_URL);
+    let mut resp = client
+        .get(&req_url)
+        .header("Cache-Control", "no-cache")
+        .header("Pragma", "no-cache")
+        .send()
+        .await
+        .map_err(|e| format!("拉取公告配置未成功: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("拉取公告配置返回 HTTP {}", resp.status().as_u16()));
+    }
+    if resp
+        .content_length()
+        .is_some_and(|len| len > lindo_core::announcement::MAX_ANNOUNCEMENT_BYTES as u64)
+    {
+        return Err("公告配置超出大小上限".to_string());
+    }
+    let mut buf = Vec::with_capacity(1024);
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("读取公告响应失败: {e}"))?
+    {
+        if buf.len().saturating_add(chunk.len()) > lindo_core::announcement::MAX_ANNOUNCEMENT_BYTES {
+            return Err("公告配置超出大小上限".to_string());
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    let raw_text = String::from_utf8(buf)
+        .map_err(|_| "公告配置不是有效 UTF-8".to_string())?;
+    {
+        *cache.lock().unwrap() = Some((now_ms, raw_text.clone()));
+    }
+    let dismissed = engine.state.lock().unwrap().dismissed_announcement_ids.clone();
+    evaluate_cached_announcement(&raw_text, &dismissed)
+}
+
+#[tauri::command]
+pub async fn dismiss_app_announcement(
+    engine: State<'_, Arc<BridgeEngine>>,
+    id: String,
+) -> Result<bool, String> {
+    let snapshot = {
+        let mut st = engine.state.lock().unwrap();
+        let recorded = lindo_core::announcement::record_dismissed_announcement_id(
+            &mut st.dismissed_announcement_ids,
+            &id,
+        );
+        if !recorded {
+            return Ok(false);
+        }
+        st.clone()
+    };
+    let _ = tauri::async_runtime::spawn_blocking(move || legacy::save_state(&snapshot)).await;
+    Ok(true)
+}

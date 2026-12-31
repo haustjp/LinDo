@@ -1980,6 +1980,27 @@ export function rememberTrustedExternalHost(hostname: string): void {
   }
 }
 
+export function removeTrustedExternalHost(hostname: string): string[] {
+  const clean = hostname.trim().toLowerCase();
+  try {
+    const set = getTrustedExternalHosts();
+    set.delete(clean);
+    const next = Array.from(set).sort();
+    localStorage.setItem(TRUSTED_EXT_HOSTS_STORAGE_KEY, JSON.stringify(next));
+    return next;
+  } catch {
+    return [];
+  }
+}
+
+export function clearTrustedExternalHosts(): void {
+  try {
+    localStorage.removeItem(TRUSTED_EXT_HOSTS_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function classifyExternalUrl(
   rawUrl: string,
   anchorDisplayText?: string | null

@@ -2012,7 +2012,7 @@
         assert_eq!(first.suppress_reason, "cf_verify_primary");
 
         // Real scenario: round 1 passes verification, then post-pass replay hits challenge (`record_ineffective_clearance`)
-        // on proxy mode -> even plain `"需要完成站点验证"` surfaces one-tap `proxy_multi_exit` -> `ech_force_direct`.
+        // on proxy mode -> under Proxy-First policy, `proxy_multi_exit` never recommends `ech_force_direct` and falls back to `system_default`.
         let now = Instant::now();
         {
             let mut coord = engine.verify_coord.lock().unwrap();
@@ -2036,5 +2036,5 @@
         let after_ineffective = check_switch();
         assert!(after_ineffective.show);
         assert_eq!(after_ineffective.reason, "proxy_multi_exit");
-        assert_eq!(after_ineffective.recommended_mode, "ech_force_direct");
+        assert_eq!(after_ineffective.recommended_mode, "system_default");
     }
