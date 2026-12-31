@@ -429,8 +429,16 @@ export const BookmarkReminderModal: React.FC<{
     if (!acct) return;
     let cancelled = false;
     void syncBookmarkTagHistoryFromServer(acct, async (u) => {
-      const res = await fetchUserBookmarksPage(u, 0, { background: true });
-      return res.bookmarks.map((b: any) => b?.name);
+      const names: (string | null | undefined)[] = [];
+      const MAX_SYNC_PAGES = 10;
+      for (let page = 0; page < MAX_SYNC_PAGES; page += 1) {
+        const res = await fetchUserBookmarksPage(u, page, { background: true });
+        for (const b of res.bookmarks) {
+          if (b?.name) names.push(b.name);
+        }
+        if (!res.hasMore || res.bookmarks.length === 0) break;
+      }
+      return names;
     }).then(() => {
       if (!cancelled) {
         setTagSyncVersion((v) => v + 1);
@@ -448,7 +456,7 @@ export const BookmarkReminderModal: React.FC<{
         extractedNames: knownBookmarkNames,
         selectedTags: tags,
         query: tagDraft,
-        limit: 10,
+        limit: 40,
       }),
     [accountUsername, knownBookmarkNames, tags, tagDraft, tagSyncVersion]
   );
@@ -694,7 +702,7 @@ export const BookmarkReminderModal: React.FC<{
               />
             </div>
             {suggestions.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              <div className="flex max-h-[84px] flex-wrap items-center gap-1.5 overflow-y-auto pt-0.5">
                 <span className="text-[11px]" style={{ color: "var(--ink-tertiary)" }}>
                   常用：
                 </span>
