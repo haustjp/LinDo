@@ -1195,6 +1195,20 @@ impl BridgeEngine {
         };
         let mut initial_jar_clearances: std::collections::HashSet<String> =
             std::collections::HashSet::new();
+        let mut requires_tier2_salvage = !changes_account
+            && crate::domains::verify_routing::requires_tier2_clearance_confirmation(
+                effective_force_refresh,
+                self.verify_coord
+                    .lock()
+                    .unwrap()
+                    .has_unresolved_write_challenge()
+                    || self
+                        .bg_challenge_tracker
+                        .lock()
+                        .unwrap()
+                        .has_unresolved_write_challenges(),
+                false,
+            );
         let started = Instant::now();
         self.inner.lock().unwrap().verify_loop_active = true;
         let outcome = self
@@ -1210,6 +1224,7 @@ impl BridgeEngine {
                 escalate_to_challenge,
                 escalate_notify,
                 panel_shown_out,
+                &mut requires_tier2_salvage,
             )
             .await;
         // Seal the joinable `ActiveVerifyFlight` IMMEDIATELY when `run_verify_loop_with_mode`
@@ -1317,10 +1332,13 @@ impl BridgeEngine {
                 let _ = app.emit("lindo://state-updated", ());
             } else {
                 // Fast close-time salvage: if the user manually closed `/challenge` after Cloudflare
-                // had ALREADY minted a fresh `cf_clearance`, confirm via a 100-byte same-origin
-                // `/session/csrf.json` probe (<300ms) before falling back to a 6s full `/about` SPA load.
+                // had ALREADY minted a fresh `cf_clearance`, confirm via a same-origin `/session/csrf.json`
+                // probe (plus Tier-2 `/challenge` non-challenge 404 confirmation whenever `requires_tier2_salvage`
+                // is active so a half-baked Tier-1 cookie NEVER falsely reports write verification complete!).
                 let mut fast_salvage_origin_ready = false;
                 let mut salvaged_live_fresh_cf: Option<String> = None;
+                let mut tier2_salvage_confirmed = !requires_tier2_salvage;
+                let mut tier2_salvage_rejected = false;
                 if outcome_was_closed {
                     let live_fresh_cf = native_call("cookies", json!({ "checkClearance": true }), 3)
                         .await
@@ -1345,50 +1363,38 @@ impl BridgeEngine {
                         });
                     if let Some(fresh_cf) = live_fresh_cf {
                         let csrf_owner = self.current_csrf_owner();
-                        let salvage_probe_js = format!(
-                            r#"(async () => {{
-                                if (location.origin !== 'https://linux.do') return false;
-                                const ctrl = new AbortController();
-                                const t = setTimeout(() => ctrl.abort(), 2500);
-                                try {{
-                                    const r = await fetch('https://linux.do/session/csrf.json', {{
-                                        method: 'GET',
-                                        credentials: 'include',
-                                        cache: 'no-store',
-                                        headers: {{ 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }},
-                                        signal: ctrl.signal
-                                    }});
-                                    const cf = (r.headers.get('cf-mitigated') || '').toLowerCase();
-                                    const txt = await r.text();
-                                    let csrf = '';
-                                    if (txt && txt.trim().startsWith('{{')) {{
-                                        try {{ csrf = String((JSON.parse(txt) || {{}}).csrf || ''); }} catch (_) {{}}
-                                    }}
-                                    const ok = !cf.includes('challenge') && r.status >= 200 && r.status < 300 && csrf.length > 0;
-                                    if (ok) {{
-                                        window.__lindoCsrfOwner = {owner};
-                                        window.__lindoCsrf = csrf;
-                                        window.__lindoIgnoreDomCsrf = false;
-                                        window.__lindoCsrfCooldownUntil = 0;
-                                    }}
-                                    return ok;
-                                }} catch (_) {{
-                                    return false;
-                                }} finally {{
-                                    clearTimeout(t);
-                                }}
-                            }})()"#,
-                            owner = json!(csrf_owner)
+                        let salvage_probe_js = Self::build_clearance_origin_probe_js(
+                            &csrf_owner,
+                            requires_tier2_salvage,
+                            3_200,
                         );
-                        if native_call("evaluate", json!({ "script": salvage_probe_js }), 4)
-                            .await
-                            .ok()
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(false)
+                        if let Ok(probe_val) =
+                            native_call("evaluate", json!({ "script": salvage_probe_js }), 5).await
                         {
-                            fast_salvage_origin_ready = true;
-                            salvaged_live_fresh_cf = Some(fresh_cf);
-                            let _ = self.restore_about_origin_context_after_verify(true).await;
+                            let (on_origin, probe_ok, probe_status, probe_challenged) =
+                                Self::interpret_clearance_origin_probe(
+                                    &probe_val,
+                                    requires_tier2_salvage,
+                                );
+                            if on_origin && probe_ok {
+                                fast_salvage_origin_ready = true;
+                                tier2_salvage_confirmed = true;
+                                salvaged_live_fresh_cf = Some(fresh_cf);
+                                let _ = self.restore_about_origin_context_after_verify(true).await;
+                            } else if on_origin
+                                && (probe_challenged || matches!(probe_status, 403 | 429 | 503))
+                            {
+                                // Cloudflare explicitly rejected this intermediate / Tier-1-only
+                                // `cf_clearance` on Tier-2 `/challenge` (or `/session/csrf.json`).
+                                // Mark it challenged immediately so Tier-1 `/about` recovery NEVER
+                                // whitewashes it as `verifiedClearance: true` and the next verify
+                                // window purges it up front.
+                                self.cf_authority
+                                    .lock()
+                                    .unwrap()
+                                    .note_challenged(Some(&fresh_cf));
+                                tier2_salvage_rejected = true;
+                            }
                         }
                     }
                 }
@@ -1401,6 +1407,93 @@ impl BridgeEngine {
                     self.inner.lock().unwrap().cf_attention_notified = true;
                     let _ = app.emit("lindo://cf-attention-needed", true);
                 } else if outcome_was_closed && recovery == OriginRecovery::Ready {
+                    // When Tier-2 confirmation is required (e.g. unresolved `POST /posts.json` write
+                    // challenge or `/challenge` route) and was NOT yet confirmed before `/about`
+                    // settled, never accept Tier-1 `/about` `OriginRecovery::Ready` alone: probe any
+                    // unchallenged fresh cookie that flushed late during `/about` recovery (even if an
+                    // earlier intermediate cookie was already rejected and blacklisted in `cf_authority`),
+                    // and block salvage if Tier-2 is still not confirmed.
+                    if requires_tier2_salvage && !tier2_salvage_confirmed {
+                        let late_fresh_cf =
+                            native_call("cookies", json!({ "checkClearance": true }), 3)
+                                .await
+                                .ok()
+                                .and_then(|val| {
+                                    val.get("cookies")?.as_array().and_then(|arr| {
+                                        arr.iter()
+                                            .rev()
+                                            .filter(|item| {
+                                                item.get("name").and_then(|n| n.as_str())
+                                                    == Some("cf_clearance")
+                                                    && Self::is_forum_clearance(item)
+                                            })
+                                            .filter_map(|item| {
+                                                item.get("value")?.as_str().map(str::trim)
+                                            })
+                                            .find(|cf| {
+                                                !cf.is_empty()
+                                                    && pre_verify_cf.as_deref() != Some(*cf)
+                                                    && !initial_jar_clearances.contains(*cf)
+                                                    && !self
+                                                        .cf_authority
+                                                        .lock()
+                                                        .unwrap()
+                                                        .is_challenged(cf)
+                                            })
+                                            .map(str::to_string)
+                                    })
+                                });
+                        if let Some(fresh_cf) = late_fresh_cf {
+                            let csrf_owner = self.current_csrf_owner();
+                            let late_probe_js =
+                                Self::build_clearance_origin_probe_js(&csrf_owner, true, 3_200);
+                            if let Ok(probe_val) =
+                                native_call("evaluate", json!({ "script": late_probe_js }), 5).await
+                            {
+                                let (on_origin, probe_ok, probe_status, probe_challenged) =
+                                    Self::interpret_clearance_origin_probe(&probe_val, true);
+                                if on_origin && probe_ok {
+                                    tier2_salvage_confirmed = true;
+                                    tier2_salvage_rejected = false;
+                                    salvaged_live_fresh_cf = Some(fresh_cf);
+                                } else if on_origin
+                                    && (probe_challenged || matches!(probe_status, 403 | 429 | 503))
+                                {
+                                    self.cf_authority
+                                        .lock()
+                                        .unwrap()
+                                        .note_challenged(Some(&fresh_cf));
+                                    tier2_salvage_rejected = true;
+                                }
+                            }
+                        }
+                    }
+                    if tier2_salvage_rejected || (requires_tier2_salvage && !tier2_salvage_confirmed) {
+                        let has_unresolved_write_now = self
+                            .verify_coord
+                            .lock()
+                            .unwrap()
+                            .has_unresolved_write_challenge()
+                            || self
+                                .bg_challenge_tracker
+                                .lock()
+                                .unwrap()
+                                .has_unresolved_write_challenges();
+                        if tier2_salvage_rejected || has_unresolved_write_now {
+                            self.inner.lock().unwrap().cf_attention_notified = true;
+                            let _ = app.emit("lindo://cf-attention-needed", true);
+                        }
+                        if tier2_salvage_rejected {
+                            emit_diag(
+                                app,
+                                "WARN",
+                                "AUTH",
+                                "SiteWindow",
+                                "关窗后检测到新 cf_clearance 未通过二阶验证，已拒绝误标通过并保留待验证状态",
+                                None,
+                            );
+                        }
+                    } else {
                     // Defense-in-depth: if the user manually closed the sheet after Turnstile had already
                     // minted a fresh unchallenged `cf_clearance` in WebKit (and `/session/csrf.json` or `/about`
                     // confirmed clean origin access), commit via `cf_authority.commit_verified_clearance`
@@ -1515,6 +1608,7 @@ impl BridgeEngine {
                             );
                             result = Ok(true);
                         }
+                    }
                     }
                 }
                 if !matches!(result, Ok(true)) {
@@ -1652,6 +1746,108 @@ impl BridgeEngine {
 
     pub(super) fn should_skip_verify_evaluate(status: &Value, needs_user: bool) -> bool {
         status["documentPending"] == true || (!needs_user && Self::main_frame_status_blocks_verification(status))
+    }
+
+    pub(super) fn build_clearance_origin_probe_js(
+        csrf_owner: &str,
+        require_tier2_challenge: bool,
+        timeout_ms: u64,
+    ) -> String {
+        format!(
+            r#"(async () => {{
+                if (location.origin !== 'https://linux.do') {{
+                    return {{ onOrigin: false, ok: false, csrfOk: false, status: 0, challenged: false, tier2Checked: false, tier2Status: null, tier2Challenged: false }};
+                }}
+                const isChallengedResp = (r, txt) => {{
+                    const cf = (r.headers.get('cf-mitigated') || '').toLowerCase();
+                    const ct = (r.headers.get('content-type') || '').toLowerCase();
+                    const bodyChl = /cf-turnstile|challenges\.cloudflare\.com|_cf_chl_opt|Just a moment/i.test(txt || '');
+                    return cf.includes('challenge') || ((r.status === 403 || r.status === 429 || r.status === 503) && (bodyChl || (r.status !== 429 && ct.includes('text/html'))));
+                }};
+                const ctrl = new AbortController();
+                const t = setTimeout(() => ctrl.abort(), {timeout_ms});
+                try {{
+                    const csrfFetch = fetch('https://linux.do/session/csrf.json', {{
+                        method: 'GET',
+                        credentials: 'include',
+                        cache: 'no-store',
+                        headers: {{ 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }},
+                        signal: ctrl.signal
+                    }});
+                    const tier2Fetch = {require_tier2}
+                        ? fetch('https://linux.do/challenge', {{
+                            method: 'GET',
+                            credentials: 'include',
+                            cache: 'no-store',
+                            headers: {{ 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' }},
+                            signal: ctrl.signal
+                        }})
+                        : Promise.resolve(null);
+                    const [r, r2] = await Promise.all([csrfFetch, tier2Fetch]);
+                    const [txt, txt2] = await Promise.all([
+                        r.text(),
+                        r2 ? r2.text() : Promise.resolve('')
+                    ]);
+                    let csrf = '';
+                    if (txt && txt.trim().startsWith('{{')) {{
+                        try {{ csrf = String((JSON.parse(txt) || {{}}).csrf || ''); }} catch (_) {{}}
+                    }}
+                    const csrfChallenged = isChallengedResp(r, txt);
+                    const csrfOk = !csrfChallenged && r.status >= 200 && r.status < 300 && csrf.length > 0;
+                    if (!csrfOk) {{
+                        return {{ onOrigin: true, ok: false, csrfOk: false, status: r.status, challenged: csrfChallenged, tier2Checked: false, tier2Status: null, tier2Challenged: false }};
+                    }}
+                    let tier2Status = null;
+                    if (r2) {{
+                        const chl2 = isChallengedResp(r2, txt2);
+                        tier2Status = r2.status;
+                        const tier2Ok = !chl2 && (r2.status === 404 || (r2.status >= 200 && r2.status < 400));
+                        if (!tier2Ok) {{
+                            return {{ onOrigin: true, ok: false, csrfOk: true, status: r2.status, challenged: chl2, tier2Checked: true, tier2Status: r2.status, tier2Challenged: chl2 }};
+                        }}
+                    }}
+                    window.__lindoCsrfOwner = {owner};
+                    window.__lindoCsrf = csrf;
+                    window.__lindoIgnoreDomCsrf = false;
+                    window.__lindoCsrfCooldownUntil = 0;
+                    return {{ onOrigin: true, ok: true, csrfOk: true, status: r.status, challenged: false, tier2Checked: {require_tier2}, tier2Status, tier2Challenged: false }};
+                }} catch (_) {{
+                    return {{ onOrigin: true, ok: false, csrfOk: false, status: 0, challenged: false, tier2Checked: false, tier2Status: null, tier2Challenged: false }};
+                }} finally {{
+                    clearTimeout(t);
+                }}
+            }})()"#,
+            timeout_ms = timeout_ms.max(1_000),
+            require_tier2 = require_tier2_challenge,
+            owner = json!(csrf_owner),
+        )
+    }
+
+    pub(crate) fn interpret_clearance_origin_probe(
+        probe_val: &Value,
+        requires_tier2: bool,
+    ) -> (bool, bool, u64, bool) {
+        if let Some(flag) = probe_val.as_bool() {
+            let ok = flag && !requires_tier2;
+            return (true, ok, if ok { 200 } else { 0 }, false);
+        }
+        let on_origin = probe_val["onOrigin"] == true;
+        let status = probe_val["status"].as_u64().unwrap_or(0);
+        let challenged =
+            probe_val["challenged"] == true || probe_val["tier2Challenged"] == true;
+        let ok = if !on_origin || challenged || probe_val["ok"] != true {
+            false
+        } else if probe_val.get("tier2Checked").is_some() {
+            crate::domains::verify_routing::is_tier2_challenge_probe_satisfied(
+                requires_tier2,
+                probe_val["csrfOk"] == true,
+                probe_val["tier2Status"].as_u64(),
+                probe_val["tier2Challenged"] == true,
+            )
+        } else {
+            !requires_tier2
+        };
+        (on_origin, ok, status, challenged)
     }
 
     pub(crate) fn should_salvage_closed_verification_clearance(
@@ -1933,6 +2129,7 @@ impl BridgeEngine {
         preferred_url: Option<&str>,
         initial_jar_clearances: &mut std::collections::HashSet<String>,
     ) -> Result<SiteWindowResult, String> {
+        let mut dummy_tier2 = false;
         self.run_verify_loop_with_mode(
             app,
             window,
@@ -1945,6 +2142,7 @@ impl BridgeEngine {
             None,
             None,
             None,
+            &mut dummy_tier2,
         )
         .await
     }
@@ -1963,6 +2161,7 @@ impl BridgeEngine {
         escalate_to_challenge: Option<&std::sync::atomic::AtomicBool>,
         escalate_notify: Option<&tokio::sync::Notify>,
         panel_shown_out: Option<&std::sync::atomic::AtomicBool>,
+        tier2_required_out: &mut bool,
     ) -> Result<SiteWindowResult, String> {
         let started = Instant::now();
         // Pre-warm `challenges.cloudflare.com` asynchronously in EchDirect mode while `/challenge`
@@ -2021,6 +2220,15 @@ impl BridgeEngine {
         } else {
             false
         };
+        if !needs_user
+            && crate::domains::verify_routing::requires_tier2_clearance_confirmation(
+                effective_force_refresh,
+                had_unresolved_write,
+                route_directly_to_challenge,
+            )
+        {
+            *tier2_required_out = true;
+        }
         let mut target = match window {
             SiteWindow::Login | SiteWindow::Otp(_) => {
                 native_call("sweepAuthCookies", json!({"mode":"clear"}), 8).await?;
@@ -2099,6 +2307,17 @@ impl BridgeEngine {
                 }
             }
         };
+        if !needs_user
+            && crate::domains::verify_routing::requires_tier2_clearance_confirmation(
+                effective_force_refresh,
+                had_unresolved_write,
+                route_directly_to_challenge
+                    || crate::domains::verify_routing::is_challenge_route_url(&target),
+            )
+        {
+            *tier2_required_out = true;
+        }
+        let mut tier2_reentry_from_root_attempted = false;
         let mut leaving = self.next_nav_nonce();
         let window_id = self.nav_nonce_seq.load(Ordering::Acquire);
         self.stamp_leaving_nonce(&leaving).await;
@@ -2320,12 +2539,21 @@ impl BridgeEngine {
                         .lock()
                         .unwrap()
                         .has_unresolved_write_challenges();
+                if crate::domains::verify_routing::requires_tier2_clearance_confirmation(
+                    effective_force_refresh,
+                    had_unresolved_write,
+                    verify_sm.challenge_route_attempted
+                        || crate::domains::verify_routing::is_challenge_route_url(&verify_sm.target_url),
+                ) {
+                    *tier2_required_out = true;
+                }
             }
             if !needs_user
                 && escalate_to_challenge
                     .is_some_and(|flag| flag.swap(false, Ordering::AcqRel))
             {
                 effective_force_refresh = true;
+                *tier2_required_out = true;
                 effective_window_mode =
                     crate::domains::verify_routing::AutoVerifyWindowMode::ManualOrInteractive;
                 force_reveal_pending = true;
@@ -2429,6 +2657,17 @@ impl BridgeEngine {
                     // Cloudflare does not loop rejecting an IP-mismatched cookie.
                     self.purge_challenged_clearance_before_challenge_nav(initial_jar_clearances)
                         .await;
+                    if crate::domains::verify_routing::requires_tier2_clearance_confirmation(
+                        effective_force_refresh,
+                        had_unresolved_write,
+                        verify_sm.challenge_route_attempted,
+                    ) {
+                        *tier2_required_out = true;
+                        target = "https://linux.do/challenge".to_string();
+                        verify_sm.target_url = target.clone();
+                        verify_sm.challenge_route_attempted = true;
+                        verify_sm.fallback_to_root_attempted = false;
+                    }
                 } else {
                     login_pivoted_to_challenge = false;
                     target = original_user_target.clone();
@@ -2613,6 +2852,16 @@ impl BridgeEngine {
             verify_sm.target_url = observed_url
                 .map(str::to_string)
                 .unwrap_or_else(|| target.clone());
+            if !needs_user
+                && crate::domains::verify_routing::requires_tier2_clearance_confirmation(
+                    effective_force_refresh,
+                    had_unresolved_write,
+                    verify_sm.challenge_route_attempted
+                        || crate::domains::verify_routing::is_challenge_route_url(&verify_sm.target_url),
+                )
+            {
+                *tier2_required_out = true;
+            }
             if needs_user && !closed {
                 let raw_main_status = status["mainFrameStatus"].as_u64().unwrap_or(0) as u16;
                 let main_challenged = status["mainFrameChallenge"] == true;
@@ -3053,6 +3302,15 @@ impl BridgeEngine {
             // or stalls idle past `LIVE_CLEARANCE_FIRST_PASS_GRACE_MS`.
             let on_challenge_route =
                 crate::domains::verify_routing::is_challenge_route_url(&verify_sm.target_url);
+            if !needs_user
+                && crate::domains::verify_routing::requires_tier2_clearance_confirmation(
+                    effective_force_refresh,
+                    had_unresolved_write,
+                    verify_sm.challenge_route_attempted,
+                )
+            {
+                *tier2_required_out = true;
+            }
             let document_pending = status["documentPending"] == true;
             let main_frame_challenge_now = status["mainFrameChallenge"] == true;
             let can_poll_live_clearance = !loading
@@ -3117,50 +3375,24 @@ impl BridgeEngine {
                         transport.challenge_responses,
                         Some(observed_ms),
                     ) {
+                        let requires_tier2_live_probe =
+                            crate::domains::verify_routing::requires_tier2_clearance_confirmation(
+                                effective_force_refresh,
+                                had_unresolved_write,
+                                verify_sm.challenge_route_attempted || on_challenge_route,
+                            );
                         let csrf_owner = self.current_csrf_owner();
-                        let live_probe_js = format!(
-                        r#"(async () => {{
-                            if (location.origin !== 'https://linux.do') return {{ onOrigin: false, ok: false, status: 0, challenged: false }};
-                            const ctrl = new AbortController();
-                            const t = setTimeout(() => ctrl.abort(), 2500);
-                            try {{
-                                const r = await fetch('https://linux.do/session/csrf.json', {{
-                                    method: 'GET',
-                                    credentials: 'include',
-                                    cache: 'no-store',
-                                    headers: {{ 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }},
-                                    signal: ctrl.signal
-                                }});
-                                const cf = (r.headers.get('cf-mitigated') || '').toLowerCase();
-                                const ct = (r.headers.get('content-type') || '').toLowerCase();
-                                const txt = await r.text();
-                                let csrf = '';
-                                if (txt && txt.trim().startsWith('{{')) {{
-                                    try {{ csrf = String((JSON.parse(txt) || {{}}).csrf || ''); }} catch (_) {{}}
-                                }}
-                                const bodyChl = /cf-turnstile|challenges\.cloudflare\.com|_cf_chl_opt|Just a moment/i.test(txt);
-                                const challenged = cf.includes('challenge') || ((r.status === 403 || r.status === 429 || r.status === 503) && (bodyChl || (r.status !== 429 && ct.includes('text/html'))));
-                                const ok = !challenged && r.status >= 200 && r.status < 300 && csrf.length > 0;
-                                if (ok) {{
-                                    window.__lindoCsrfOwner = {owner};
-                                    window.__lindoCsrf = csrf;
-                                    window.__lindoIgnoreDomCsrf = false;
-                                    window.__lindoCsrfCooldownUntil = 0;
-                                }}
-                                return {{ onOrigin: true, ok, status: r.status, challenged }};
-                            }} catch (_) {{
-                                return {{ onOrigin: true, ok: false, status: 0, challenged: false }};
-                            }} finally {{
-                                clearTimeout(t);
-                            }}
-                        }})()"#,
-                        owner = json!(csrf_owner)
-                    );
-                        if let Ok(probe_val) = native_call("evaluate", json!({ "script": live_probe_js }), 4).await {
-                            let on_origin = probe_val["onOrigin"] == true;
-                            let probe_ok = probe_val["ok"] == true;
-                            let probe_status = probe_val["status"].as_u64().unwrap_or(0);
-                            let probe_challenged = probe_val["challenged"] == true;
+                        let live_probe_js = Self::build_clearance_origin_probe_js(
+                            &csrf_owner,
+                            requires_tier2_live_probe,
+                            3_200,
+                        );
+                        if let Ok(probe_val) = native_call("evaluate", json!({ "script": live_probe_js }), 5).await {
+                            let (on_origin, probe_ok, probe_status, probe_challenged) =
+                                Self::interpret_clearance_origin_probe(
+                                    &probe_val,
+                                    requires_tier2_live_probe,
+                                );
                             if on_origin && probe_ok {
                                 // On non-`/challenge` routes where `/challenge` was NOT yet attempted,
                                 // re-probe the originally blocked URL BEFORE hiding so a still-challenged
@@ -3188,6 +3420,7 @@ impl BridgeEngine {
                                                 status: blocked_status,
                                             } => {
                                                 verify_sm.on_escalate_to_challenge_route(true);
+                                                *tier2_required_out = true;
                                                 transport.challenge_responses = 0;
                                                 transport.first_challenge_at = None;
                                                 fresh_cf_observed_since = None;
@@ -3258,6 +3491,10 @@ impl BridgeEngine {
                                     loading,
                                 ) {
                                     crate::domains::verify_routing::LiveClearanceProbeFailureDisposition::BlacklistImmediately => {
+                                        self.cf_authority
+                                            .lock()
+                                            .unwrap()
+                                            .note_challenged(Some(&fresh_cf));
                                         probed_failed_clearances.insert(fresh_cf);
                                         fresh_cf_observed_since = None;
                                     }
@@ -3492,9 +3729,11 @@ impl BridgeEngine {
                         verify_sm.challenge_route_attempted,
                     ) {
                         UnchallengedVerifyOriginDecision::CompleteAsHealthyApi
-                            if had_unresolved_write && !verify_sm.challenge_route_attempted =>
+                            if (had_unresolved_write || effective_force_refresh)
+                                && !verify_sm.challenge_route_attempted =>
                         {
                             verify_sm.on_escalate_to_challenge_route(false);
+                            *tier2_required_out = true;
                             transport.challenge_responses = 0;
                             transport.first_challenge_at = None;
                             fresh_cf_observed_since = None;
@@ -3540,6 +3779,7 @@ impl BridgeEngine {
                                     }
                                     ReprobeChallengedPathOutcome::EscalateToChallengeRoute { status: blocked_status } => {
                                         verify_sm.on_escalate_to_challenge_route(true);
+                                        *tier2_required_out = true;
                                         transport.challenge_responses = 0;
                                         transport.first_challenge_at = None;
                                         fresh_cf_observed_since = None;
@@ -3578,6 +3818,7 @@ impl BridgeEngine {
                         }
                         UnchallengedVerifyOriginDecision::EscalateToChallengeRoute => {
                             verify_sm.on_escalate_to_challenge_route(false);
+                            *tier2_required_out = true;
                             transport.challenge_responses = 0;
                             transport.first_challenge_at = None;
                             fresh_cf_observed_since = None;
@@ -3635,6 +3876,66 @@ impl BridgeEngine {
                     }
                     emit_diag(app, "INFO", "AUTH", "SiteWindow", "已展开站点确认窗口",
                         Some(&format!("elapsedMs={} challenge={} widget=true", opened_instant().elapsed().as_millis(), verify_sm.saw_challenge)));
+                }
+                if connection_result == Some(true)
+                    && !closed
+                    && !crate::domains::verify_routing::is_challenge_route_url(&verify_sm.target_url)
+                    && crate::domains::verify_routing::requires_tier2_clearance_confirmation(
+                        effective_force_refresh,
+                        had_unresolved_write,
+                        verify_sm.challenge_route_attempted,
+                    )
+                {
+                    // Guard against `/challenge` -> `/` root-fallback or mid-flight write challenges
+                    // completing on a Tier-1 `/` HTML + `/session/csrf.json` cookie while Tier-2
+                    // `/challenge` and `POST /posts.json` are still blocked at HTTP 403.
+                    let csrf_owner = self.current_csrf_owner();
+                    let tier2_check_js =
+                        Self::build_clearance_origin_probe_js(&csrf_owner, true, 3_200);
+                    let probe_val = native_call("evaluate", json!({ "script": tier2_check_js }), 5)
+                        .await
+                        .unwrap_or(Value::Null);
+                    let (on_origin, tier2_ok, tier2_status, tier2_challenged) =
+                        Self::interpret_clearance_origin_probe(&probe_val, true);
+                    if !(on_origin && tier2_ok) {
+                        if tier2_status == 429 {
+                            return Ok(SiteWindowResult::RateLimited(
+                                CHALLENGED_PATH_MIN_COOLDOWN_MS,
+                            ));
+                        }
+                        if !verify_sm.challenge_route_attempted || !tier2_reentry_from_root_attempted
+                        {
+                            tier2_reentry_from_root_attempted = true;
+                            verify_sm.on_escalate_to_challenge_route(false);
+                            verify_sm.fallback_to_root_attempted = true;
+                            *tier2_required_out = true;
+                            transport.challenge_responses = 0;
+                            transport.first_challenge_at = None;
+                            fresh_cf_observed_since = None;
+                            self.purge_challenged_clearance_before_challenge_nav(
+                                initial_jar_clearances,
+                            )
+                            .await;
+                            target = verify_sm.target_url.clone();
+                            leaving = self.next_nav_nonce();
+                            self.stamp_leaving_nonce(&leaving).await;
+                            check = make_login_check(&leaving);
+                            emit_diag(
+                                app,
+                                "INFO",
+                                "AUTH",
+                                "SiteWindow",
+                                "论坛首页已放行但二阶写验证仍受阻，重新切回 /challenge 完成验证",
+                                Some(&format!(
+                                    "status={tier2_status} challenged={tier2_challenged}"
+                                )),
+                            );
+                            native_call("navigate", json!({ "url": target }), 10).await?;
+                            next_poll_delay = Self::verify_poll_interval(true, false, needs_user);
+                            continue;
+                        }
+                        return Ok(SiteWindowResult::OriginReachedWithoutChallenge);
+                    }
                 }
                 if connection_result == Some(true) {
                     // The manual interaction is finished. A separate account check can take seconds.

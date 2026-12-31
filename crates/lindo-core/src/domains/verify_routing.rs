@@ -1085,6 +1085,48 @@ pub fn classify_live_clearance_probe_failure(
     }
 }
 
+/// Pure single-track rule deciding whether a newly observed `cf_clearance` during
+/// live-loop breakout or user-close salvage MUST pass a Tier-2 (`GET https://linux.do/challenge`
+/// reaching non-challenge Discourse origin `404` / `2xx..3xx`) probe in addition to Tier-1
+/// `GET /session/csrf.json`:
+///
+/// Why:
+/// - Under Linux.do's 2-tier Cloudflare WAF, `GET /session/csrf.json` and `GET /about` are
+///   Tier-1 endpoints that return `HTTP 200` on a Tier-1 or intermediate `cf_clearance` even
+///   while `/challenge`, `POST /posts.json`, and `POST /topics/timings` still reject that
+///   cookie with `HTTP 403 cf-mitigated: challenge`.
+/// - Whenever `effective_force_refresh` is requested, an unresolved write challenge is active,
+///   or `SiteWindow` routed/escalated to `/challenge`, accepting Tier-1 `GET /session/csrf.json`
+///   alone falsely reports `"验证已完成"` while the user's immediate `POST /posts.json` reply
+///   retry still fails with `403 challenge`.
+pub fn requires_tier2_clearance_confirmation(
+    effective_force_refresh: bool,
+    has_unresolved_write_challenge: bool,
+    challenge_route_active: bool,
+) -> bool {
+    effective_force_refresh || has_unresolved_write_challenge || challenge_route_active
+}
+
+/// Pure single-track validator for the combined Tier-1 (`/session/csrf.json`) + optional
+/// Tier-2 (`/challenge` non-challenge Discourse origin `404` / `2xx..3xx`) clearance probe.
+pub fn is_tier2_challenge_probe_satisfied(
+    requires_tier2: bool,
+    csrf_ok: bool,
+    tier2_status: Option<u64>,
+    tier2_challenged: bool,
+) -> bool {
+    if !csrf_ok {
+        return false;
+    }
+    if !requires_tier2 {
+        return true;
+    }
+    if tier2_challenged {
+        return false;
+    }
+    matches!(tier2_status, Some(404) | Some(200..=399))
+}
+
 // ============================================================================
 // Single-Track Login / OTP Tier-2 `/challenge` Pivot Rule
 // ============================================================================

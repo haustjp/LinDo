@@ -3465,7 +3465,7 @@
                 "status" => Ok(json!({
                     "cancelled": true,
                     "loading": false,
-                    "url": "https://linux.do/challenge",
+                    "url": "https://linux.do/",
                     "mainFrameStatus": 403,
                     "mainFrameChallenge": true,
                     "observedMainFrameChallenge": true
@@ -3489,8 +3489,10 @@
             "pre-existing browser jar cf_clearance must not be mis-salvaged when pre_verify_cf is None"
         );
 
-        // Case 2: Cloudflare minted brand-new `cf_minted_before_close` right before user closed ->
-        // fast `/session/csrf.json` salvage succeeds, advances `verify_pass_epoch`, and skips `/about` reload!
+        // Case 2: Ordinary non-Tier-2 read close salvage (`https://linux.do/`, `force_refresh = false`,
+        // no unresolved write challenge): Cloudflare minted brand-new `cf_minted_before_close` right
+        // before user closed -> fast `/session/csrf.json` salvage (`tier2Checked: false`) succeeds,
+        // advances `verify_pass_epoch`, and skips `/about` reload!
         let mut init_rot = PersistedState::default();
         init_rot.raw_cookies = "_t=tok_ok; cf_clearance=cf_old_1".into();
         let engine_rot = BridgeEngine::new(init_rot);
@@ -3498,6 +3500,8 @@
         let navigated_ref = Arc::clone(&navigated);
         let nav_urls: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
         let nav_urls_ref = Arc::clone(&nav_urls);
+        let ordinary_skipped_tier2 = Arc::new(AtomicBool::new(false));
+        let ordinary_skipped_ref = Arc::clone(&ordinary_skipped_tier2);
         let hook_rot: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
             Arc::new(move |method, params| match method {
                 "navigate" => {
@@ -3510,7 +3514,7 @@
                 "status" => Ok(json!({
                     "cancelled": true,
                     "loading": false,
-                    "url": "https://linux.do/challenge",
+                    "url": "https://linux.do/",
                     "mainFrameStatus": 403,
                     "mainFrameChallenge": true,
                     "observedMainFrameChallenge": true
@@ -3534,7 +3538,25 @@
                         }))
                     }
                 }
-                "evaluate" => Ok(json!(true)),
+                "evaluate" => {
+                    let script = params.get("script").and_then(Value::as_str).unwrap_or("");
+                    if script.contains("/session/csrf.json") {
+                        if script.contains("const tier2Fetch = false") {
+                            ordinary_skipped_ref.store(true, Ordering::SeqCst);
+                        }
+                        return Ok(json!({
+                            "onOrigin": true,
+                            "ok": true,
+                            "csrfOk": true,
+                            "status": 200,
+                            "challenged": false,
+                            "tier2Checked": false,
+                            "tier2Status": null,
+                            "tier2Challenged": false
+                        }));
+                    }
+                    Ok(json!(true))
+                }
                 _ => Ok(json!(true)),
             });
         let res_rot = rt.block_on(TEST_NATIVE_CALL_HOOK.scope(hook_rot, async {
@@ -3543,6 +3565,10 @@
                 .await
         }));
         assert_eq!(res_rot.unwrap(), true, "freshly minted cf_clearance must be salvaged on close");
+        assert!(
+            ordinary_skipped_tier2.load(Ordering::SeqCst),
+            "ordinary `/` read salvage without write challenge must not force a Tier-2 /challenge fetch"
+        );
         let auth = engine_rot.cf_authority.lock().unwrap();
         assert_eq!(auth.incumbent.as_deref(), Some("cf_minted_before_close"));
         assert!(
@@ -4927,8 +4953,12 @@
                         return Ok(json!({
                             "onOrigin": true,
                             "ok": true,
+                            "csrfOk": true,
                             "status": 200,
-                            "challenged": false
+                            "challenged": false,
+                            "tier2Checked": true,
+                            "tier2Status": 404,
+                            "tier2Challenged": false
                         }));
                     }
                     if script.contains("location.origin === 'https://linux.do'") {
@@ -6025,4 +6055,499 @@
         assert!(snap.timings_sync_diag.contains("netErr=1"), "diag={}", snap.timings_sync_diag);
         assert!(snap.timings_sync_diag.contains("backoffSkip=1"), "diag={}", snap.timings_sync_diag);
         assert!(snap.timings_sync_diag.contains("otherErr=1"), "diag={}", snap.timings_sync_diag);
+    }
+
+    #[test]
+    fn close_salvage_rejects_tier1_only_clearance_under_unresolved_write_challenge_and_accepts_tier2_404() {
+        struct RecordingHost {
+            events: Arc<StdMutex<Vec<(String, Value)>>>,
+        }
+        impl crate::host::CoreHostBackend for RecordingHost {
+            fn emit_json(&self, event: &str, payload: Value) {
+                self.events
+                    .lock()
+                    .unwrap()
+                    .push((event.to_string(), payload));
+            }
+            fn open_external_url(&self, _url: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn bridge_engine(&self) -> Option<Arc<BridgeEngine>> {
+                None
+            }
+        }
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        // Scenario A (exact user log 20:17:42 -> 20:17:58 regression):
+        // `POST /posts.json` reply hit 403 challenge (`note_write_challenge()`), user opened `/challenge`,
+        // an intermediate Tier-1 `cf_tier1_half` landed in CookieManager while `/challenge` was STILL 403,
+        // and the user manually closed the modal (`cancelled: true`).
+        // Even though `/session/csrf.json` returns 200 AND `/about` recovery returns `ready`, Tier-2
+        // `/challenge` probe returns `403 challenge` -> salvage MUST return `Ok(false)`, mark
+        // `cf_tier1_half` challenged, and keep `lindo://cf-attention-needed == true`!
+        let events_a = Arc::new(StdMutex::new(Vec::new()));
+        let host_a = CoreHostHandle::from_arc(Arc::new(RecordingHost {
+            events: Arc::clone(&events_a),
+        }));
+        let mut init_a = PersistedState::default();
+        init_a.current_user = Some(
+            serde_json::from_value(json!({
+                "userId": 7, "username": "jedilus", "displayName": "Jedilus", "avatarTemplate": ""
+            }))
+            .unwrap(),
+        );
+        init_a.raw_cookies = "_t=tok_reply_1; cf_clearance=cf_old_1".into();
+        let engine_a = BridgeEngine::new(init_a);
+        engine_a
+            .cf_authority
+            .lock()
+            .unwrap()
+            .note_challenged(Some("cf_old_1"));
+        engine_a
+            .verify_coord
+            .lock()
+            .unwrap()
+            .note_write_challenge();
+
+        let navigated_a = Arc::new(AtomicBool::new(false));
+        let nav_a_ref = Arc::clone(&navigated_a);
+        let saw_tier2_probe_a = Arc::new(AtomicBool::new(false));
+        let probe_a_ref = Arc::clone(&saw_tier2_probe_a);
+        let hook_a: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
+            Arc::new(move |method, params| match method {
+                "navigate" => {
+                    if params.get("url").and_then(Value::as_str) == Some("https://linux.do/challenge") {
+                        nav_a_ref.store(true, Ordering::SeqCst);
+                    }
+                    Ok(json!({}))
+                }
+                "status" => Ok(json!({
+                    "cancelled": true,
+                    "loading": false,
+                    "url": "https://linux.do/challenge",
+                    "mainFrameStatus": 403,
+                    "mainFrameChallenge": true,
+                    "observedMainFrameChallenge": true
+                })),
+                "cookies" => {
+                    if !nav_a_ref.load(Ordering::SeqCst) {
+                        Ok(json!({
+                            "cookies": [
+                                { "name": "_t", "value": "tok_reply_1", "domain": "linux.do", "hostOnly": true },
+                                { "name": "cf_clearance", "value": "cf_old_1", "domain": ".linux.do", "hostOnly": false }
+                            ]
+                        }))
+                    } else {
+                        Ok(json!({
+                            "cookies": [
+                                { "name": "_t", "value": "tok_reply_1", "domain": "linux.do", "hostOnly": true },
+                                { "name": "cf_clearance", "value": "cf_tier1_half", "domain": ".linux.do", "hostOnly": false }
+                            ]
+                        }))
+                    }
+                }
+                "evaluate" => {
+                    let script = params.get("script").and_then(Value::as_str).unwrap_or("");
+                    if script.contains("/session/csrf.json") {
+                        if script.contains("https://linux.do/challenge") {
+                            probe_a_ref.store(true, Ordering::SeqCst);
+                        }
+                        // Simulate `/session/csrf.json` passing 200 while Tier-2 `/challenge` returns 403 challenge!
+                        return Ok(json!({
+                            "onOrigin": true,
+                            "ok": false,
+                            "csrfOk": true,
+                            "status": 403,
+                            "challenged": true,
+                            "tier2Checked": true,
+                            "tier2Status": 403,
+                            "tier2Challenged": true
+                        }));
+                    }
+                    // `/about` recovery succeeds on Tier-1 HTML, which previously bypassed fast salvage!
+                    Ok(json!({ "state": "ready" }))
+                }
+                _ => Ok(json!({})),
+            });
+
+        let res_a = rt
+            .block_on(TEST_NATIVE_CALL_HOOK.scope(hook_a, async {
+                engine_a
+                    .complete_site_window(&host_a, SiteWindow::Verification, true, false, None)
+                    .await
+            }))
+            .unwrap();
+        assert!(
+            saw_tier2_probe_a.load(Ordering::SeqCst),
+            "close-time salvage under unresolved write challenge must include Tier-2 /challenge probe"
+        );
+        assert!(
+            !res_a,
+            "Tier-1-only cf_clearance rejected by /challenge MUST NOT be falsely salvaged as Ok(true)"
+        );
+        {
+            let auth = engine_a.cf_authority.lock().unwrap();
+            assert!(
+                auth.is_challenged("cf_tier1_half"),
+                "rejected Tier-1-only cf_clearance must be marked challenged so next verify purges it"
+            );
+            assert_ne!(
+                auth.incumbent.as_deref(),
+                Some("cf_tier1_half"),
+                "rejected Tier-1-only cf_clearance must never become verified incumbent"
+            );
+        }
+        assert!(
+            engine_a.inner.lock().unwrap().cf_attention_notified,
+            "cf_attention_notified must remain true when Tier-2 write verification did not pass"
+        );
+        let last_attention = events_a
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|(ev, _)| ev == "lindo://cf-attention-needed")
+            .and_then(|(_, v)| v.as_bool());
+        assert_eq!(last_attention, Some(true));
+
+        // Scenario B: Genuine Tier-2 `cf_tier2_full` passes BOTH `/session/csrf.json` (200) AND
+        // `/challenge` (non-challenge Discourse origin 404) -> fast salvage succeeds (`Ok(true)`)!
+        let mut init_b = PersistedState::default();
+        init_b.raw_cookies = "_t=tok_reply_2; cf_clearance=cf_old_2".into();
+        let engine_b = BridgeEngine::new(init_b);
+        engine_b
+            .cf_authority
+            .lock()
+            .unwrap()
+            .note_challenged(Some("cf_old_2"));
+        engine_b
+            .verify_coord
+            .lock()
+            .unwrap()
+            .note_write_challenge();
+        let navigated_b = Arc::new(AtomicBool::new(false));
+        let nav_b_ref = Arc::clone(&navigated_b);
+        let hook_b: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
+            Arc::new(move |method, params| match method {
+                "navigate" => {
+                    if params.get("url").and_then(Value::as_str) == Some("https://linux.do/challenge") {
+                        nav_b_ref.store(true, Ordering::SeqCst);
+                    }
+                    Ok(json!({}))
+                }
+                "status" => Ok(json!({
+                    "cancelled": true,
+                    "loading": false,
+                    "url": "https://linux.do/challenge",
+                    "mainFrameStatus": 403,
+                    "mainFrameChallenge": true,
+                    "observedMainFrameChallenge": true
+                })),
+                "cookies" => {
+                    if !nav_b_ref.load(Ordering::SeqCst) {
+                        Ok(json!({
+                            "cookies": [
+                                { "name": "_t", "value": "tok_reply_2", "domain": "linux.do", "hostOnly": true },
+                                { "name": "cf_clearance", "value": "cf_old_2", "domain": ".linux.do", "hostOnly": false }
+                            ]
+                        }))
+                    } else {
+                        Ok(json!({
+                            "cookies": [
+                                { "name": "_t", "value": "tok_reply_2", "domain": "linux.do", "hostOnly": true },
+                                { "name": "cf_clearance", "value": "cf_tier2_full", "domain": ".linux.do", "hostOnly": false }
+                            ]
+                        }))
+                    }
+                }
+                "evaluate" => {
+                    let script = params.get("script").and_then(Value::as_str).unwrap_or("");
+                    if script.contains("/session/csrf.json") {
+                        return Ok(json!({
+                            "onOrigin": true,
+                            "ok": true,
+                            "csrfOk": true,
+                            "status": 200,
+                            "challenged": false,
+                            "tier2Checked": true,
+                            "tier2Status": 404,
+                            "tier2Challenged": false
+                        }));
+                    }
+                    Ok(json!(true))
+                }
+                _ => Ok(json!({})),
+            });
+        let events_b = Arc::new(StdMutex::new(Vec::new()));
+        let host_b = CoreHostHandle::from_arc(Arc::new(RecordingHost { events: events_b }));
+        let res_b = rt
+            .block_on(TEST_NATIVE_CALL_HOOK.scope(hook_b, async {
+                engine_b
+                    .complete_site_window(&host_b, SiteWindow::Verification, true, false, None)
+                    .await
+            }))
+            .unwrap();
+        assert!(res_b, "genuine Tier-2 cf_clearance passing /challenge 404 must be salvaged on close");
+        assert_eq!(
+            engine_b.cf_authority.lock().unwrap().incumbent.as_deref(),
+            Some("cf_tier2_full")
+        );
+
+        // Fail-closed unit checks on `interpret_clearance_origin_probe`:
+        // Boolean `true` or object missing `tier2Checked` MUST fail closed whenever `requires_tier2 == true`!
+        assert_eq!(
+            BridgeEngine::interpret_clearance_origin_probe(&json!(true), true),
+            (true, false, 0, false)
+        );
+        assert_eq!(
+            BridgeEngine::interpret_clearance_origin_probe(
+                &json!({ "onOrigin": true, "ok": true, "status": 200, "challenged": false }),
+                true
+            ),
+            (true, false, 200, false)
+        );
+        assert_eq!(
+            BridgeEngine::interpret_clearance_origin_probe(&json!(true), false),
+            (true, true, 200, false)
+        );
+
+        // Scenario C: Initial fast salvage aborts mid-close (`status: 0`), OR rejects an early
+        // `cf_tier1_early` (`403`), and a newer `cf_tier2_late` flushes during `/about` recovery ->
+        // `late_probe_js` confirms Tier-2 `/challenge` 404 and salvages `cf_tier2_late`!
+        let mut init_c = PersistedState::default();
+        init_c.raw_cookies = "_t=tok_reply_3; cf_clearance=cf_old_3".into();
+        let engine_c = BridgeEngine::new(init_c);
+        engine_c
+            .cf_authority
+            .lock()
+            .unwrap()
+            .note_challenged(Some("cf_old_3"));
+        engine_c
+            .verify_coord
+            .lock()
+            .unwrap()
+            .note_write_challenge();
+        let navigated_c = Arc::new(AtomicBool::new(false));
+        let nav_c_ref = Arc::clone(&navigated_c);
+        let about_navigated_c = Arc::new(AtomicBool::new(false));
+        let about_c_ref = Arc::clone(&about_navigated_c);
+        let probe_calls_c = Arc::new(AtomicUsize::new(0));
+        let probe_c_ref = Arc::clone(&probe_calls_c);
+        let hook_c: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
+            Arc::new(move |method, params| match method {
+                "navigate" => {
+                    let u = params.get("url").and_then(Value::as_str).unwrap_or("");
+                    if u == "https://linux.do/challenge" {
+                        nav_c_ref.store(true, Ordering::SeqCst);
+                    } else if u == "https://linux.do/about" {
+                        about_c_ref.store(true, Ordering::SeqCst);
+                    }
+                    Ok(json!({}))
+                }
+                "status" => Ok(json!({
+                    "cancelled": true,
+                    "loading": false,
+                    "url": "https://linux.do/challenge",
+                    "mainFrameStatus": 403,
+                    "mainFrameChallenge": true,
+                    "observedMainFrameChallenge": true
+                })),
+                "cookies" => {
+                    if !nav_c_ref.load(Ordering::SeqCst) {
+                        Ok(json!({
+                            "cookies": [
+                                { "name": "_t", "value": "tok_reply_3", "domain": "linux.do", "hostOnly": true },
+                                { "name": "cf_clearance", "value": "cf_old_3", "domain": ".linux.do", "hostOnly": false }
+                            ]
+                        }))
+                    } else if !about_c_ref.load(Ordering::SeqCst) {
+                        // Before `/about` settles, jar only has early intermediate `cf_tier1_early`
+                        Ok(json!({
+                            "cookies": [
+                                { "name": "_t", "value": "tok_reply_3", "domain": "linux.do", "hostOnly": true },
+                                { "name": "cf_clearance", "value": "cf_tier1_early", "domain": ".linux.do", "hostOnly": false }
+                            ]
+                        }))
+                    } else {
+                        // During `/about` recovery, newer `cf_tier2_late` flushed into CookieStore!
+                        Ok(json!({
+                            "cookies": [
+                                { "name": "_t", "value": "tok_reply_3", "domain": "linux.do", "hostOnly": true },
+                                { "name": "cf_clearance", "value": "cf_tier1_early", "domain": ".linux.do", "hostOnly": false },
+                                { "name": "cf_clearance", "value": "cf_tier2_late", "domain": ".linux.do", "hostOnly": false }
+                            ]
+                        }))
+                    }
+                }
+                "evaluate" => {
+                    let script = params.get("script").and_then(Value::as_str).unwrap_or("");
+                    if script.contains("/session/csrf.json") {
+                        let idx = probe_c_ref.fetch_add(1, Ordering::SeqCst);
+                        if idx == 0 {
+                            // Fast probe rejects `cf_tier1_early` on Tier-2 `/challenge` 403
+                            return Ok(json!({
+                                "onOrigin": true,
+                                "ok": false,
+                                "csrfOk": true,
+                                "status": 403,
+                                "challenged": true,
+                                "tier2Checked": true,
+                                "tier2Status": 403,
+                                "tier2Challenged": true
+                            }));
+                        }
+                        // Late `/about` probe confirms `cf_tier2_late` passes Tier-2 `/challenge` 404!
+                        return Ok(json!({
+                            "onOrigin": true,
+                            "ok": true,
+                            "csrfOk": true,
+                            "status": 200,
+                            "challenged": false,
+                            "tier2Checked": true,
+                            "tier2Status": 404,
+                            "tier2Challenged": false
+                        }));
+                    }
+                    if script.contains("location.pathname.indexOf('/about')") {
+                        return Ok(json!({ "state": "ready" }));
+                    }
+                    Ok(json!(false))
+                }
+                _ => Ok(json!({})),
+            });
+        let events_c = Arc::new(StdMutex::new(Vec::new()));
+        let host_c = CoreHostHandle::from_arc(Arc::new(RecordingHost { events: events_c }));
+        let res_c = rt
+            .block_on(TEST_NATIVE_CALL_HOOK.scope(hook_c, async {
+                engine_c
+                    .complete_site_window(&host_c, SiteWindow::Verification, true, false, None)
+                    .await
+            }))
+            .unwrap();
+        assert!(res_c, "late-flushed Tier-2 clearance must still be salvaged after earlier Tier-1 cookie rejection");
+        {
+            let auth = engine_c.cf_authority.lock().unwrap();
+            assert!(auth.is_challenged("cf_tier1_early"));
+            assert_eq!(auth.incumbent.as_deref(), Some("cf_tier2_late"));
+        }
+
+        // Scenario D: In-loop `live_probe_js` breakout under Tier-2 (`challenge_responses >= 2`):
+        // 1st loop cookie `cf_loop_tier1` fails Tier-2 `/challenge` (403) -> blacklisted in `cf_authority`
+        // without breaking out; 2nd loop cookie `cf_loop_tier2` passes `/challenge` (404) -> breaks out!
+        let mut init_d = PersistedState::default();
+        init_d.raw_cookies = "_t=tok_reply_4; cf_clearance=cf_old_4".into();
+        let engine_d = BridgeEngine::new(init_d);
+        engine_d
+            .cf_authority
+            .lock()
+            .unwrap()
+            .note_challenged(Some("cf_old_4"));
+        engine_d
+            .verify_coord
+            .lock()
+            .unwrap()
+            .note_write_challenge();
+        let nav_d = Arc::new(AtomicBool::new(false));
+        let nav_d_ref = Arc::clone(&nav_d);
+        let live_probes_d = Arc::new(AtomicUsize::new(0));
+        let probes_d_ref = Arc::clone(&live_probes_d);
+        let hook_d: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
+            Arc::new(move |method, params| match method {
+                "navigate" => {
+                    if params.get("url").and_then(Value::as_str) == Some("https://linux.do/challenge") {
+                        nav_d_ref.store(true, Ordering::SeqCst);
+                    }
+                    Ok(json!({}))
+                }
+                "status" => Ok(json!({
+                    "cancelled": false,
+                    "loading": false,
+                    "url": "https://linux.do/challenge",
+                    "mainFrameStatus": 403,
+                    "mainFrameChallenge": true,
+                    "mainFrameChallengeCount": 2,
+                    "observedMainFrameChallenge": true
+                })),
+                "cookies" => {
+                    if !nav_d_ref.load(Ordering::SeqCst) {
+                        Ok(json!({
+                            "cookies": [
+                                { "name": "_t", "value": "tok_reply_4", "domain": "linux.do", "hostOnly": true },
+                                { "name": "cf_clearance", "value": "cf_old_4", "domain": ".linux.do", "hostOnly": false }
+                            ]
+                        }))
+                    } else if probes_d_ref.load(Ordering::SeqCst) == 0 {
+                        Ok(json!({
+                            "cookies": [
+                                { "name": "_t", "value": "tok_reply_4", "domain": "linux.do", "hostOnly": true },
+                                { "name": "cf_clearance", "value": "cf_loop_tier1", "domain": ".linux.do", "hostOnly": false }
+                            ]
+                        }))
+                    } else {
+                        Ok(json!({
+                            "cookies": [
+                                { "name": "_t", "value": "tok_reply_4", "domain": "linux.do", "hostOnly": true },
+                                { "name": "cf_clearance", "value": "cf_loop_tier1", "domain": ".linux.do", "hostOnly": false },
+                                { "name": "cf_clearance", "value": "cf_loop_tier2", "domain": ".linux.do", "hostOnly": false }
+                            ]
+                        }))
+                    }
+                }
+                "evaluate" => {
+                    let script = params.get("script").and_then(Value::as_str).unwrap_or("");
+                    if script.contains("/session/csrf.json") {
+                        let idx = probes_d_ref.fetch_add(1, Ordering::SeqCst);
+                        if idx == 0 {
+                            return Ok(json!({
+                                "onOrigin": true,
+                                "ok": false,
+                                "csrfOk": true,
+                                "status": 403,
+                                "challenged": true,
+                                "tier2Checked": true,
+                                "tier2Status": 403,
+                                "tier2Challenged": true
+                            }));
+                        }
+                        return Ok(json!({
+                            "onOrigin": true,
+                            "ok": true,
+                            "csrfOk": true,
+                            "status": 200,
+                            "challenged": false,
+                            "tier2Checked": true,
+                            "tier2Status": 404,
+                            "tier2Challenged": false
+                        }));
+                    }
+                    if script.contains("location.origin === 'https://linux.do'") {
+                        return Ok(json!(true));
+                    }
+                    Ok(json!({ "state": "ready" }))
+                }
+                _ => Ok(json!({})),
+            });
+        let events_d = Arc::new(StdMutex::new(Vec::new()));
+        let host_d = CoreHostHandle::from_arc(Arc::new(RecordingHost { events: events_d }));
+        let res_d = rt
+            .block_on(TEST_NATIVE_CALL_HOOK.scope(hook_d, async {
+                engine_d
+                    .complete_site_window(&host_d, SiteWindow::Verification, true, false, None)
+                    .await
+            }))
+            .unwrap();
+        assert!(res_d, "live_probe_js must reject cf_loop_tier1 and break out on cf_loop_tier2");
+        assert_eq!(live_probes_d.load(Ordering::SeqCst), 2);
+        {
+            let auth = engine_d.cf_authority.lock().unwrap();
+            assert!(
+                auth.is_challenged("cf_loop_tier1"),
+                "live_probe_js BlacklistImmediately must also mark cf_loop_tier1 challenged in cf_authority"
+            );
+            assert_eq!(auth.incumbent.as_deref(), Some("cf_loop_tier2"));
+        }
     }
