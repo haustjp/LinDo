@@ -173,8 +173,9 @@ class CloudflareAlignmentRegressionTest {
         assertTrue(overriddenHints["sec-ch-ua"].orEmpty().contains("\"Android WebView\";v=\"158\""))
         assertTrue(overriddenHints["sec-ch-ua"].orEmpty().contains("\"Chromium\";v=\"158\""))
 
-        // Host-scoped UA resolution: keep genuine native WebView UA on linux.do & Cloudflare so
-        // User-Agent and Sec-CH-UA ("Android WebView") stay 100% consistent; strip "; wv" ONLY on accounts.google.com.
+        // Per-host Android WebView UA consistency: preserve genuine native "; wv" UA on linux.do
+        // and Cloudflare so User-Agent matches Chromium's native `Sec-CH-UA: "Android WebView"`,
+        // while stripping "; wv" only for third-party Google OAuth (`accounts.google.com`).
         assertEquals(
             standardWebViewUa,
             resolveAndroidWebViewUserAgentForHost(standardWebViewUa, "linux.do")
@@ -187,10 +188,11 @@ class CloudflareAlignmentRegressionTest {
             cleaned,
             resolveAndroidWebViewUserAgentForHost(standardWebViewUa, "accounts.google.com")
         )
-        val nativeHints = ClientHints.fromUserAgent(
-            resolveAndroidWebViewUserAgentForHost(standardWebViewUa, "linux.do")
+        val alignedHints = ClientHints.fromUserAgent(
+            resolveAndroidWebViewUserAgentForHost(standardWebViewUa, "linux.do"),
+            productBrandOverride = null
         )
-        assertTrue(nativeHints["sec-ch-ua"].orEmpty().contains("\"Android WebView\";v=\"158\""))
+        assertTrue(alignedHints["sec-ch-ua"].orEmpty().contains("\"Android WebView\";v=\"158\""))
     }
 
     @Test

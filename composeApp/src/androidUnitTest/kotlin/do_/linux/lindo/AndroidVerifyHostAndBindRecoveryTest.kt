@@ -702,4 +702,120 @@ class AndroidVerifyHostAndBindRecoveryTest {
             )
         )
     }
+
+    @Test
+    fun onPageFinishedNeverPromotesClearanceCookiesDuringActiveChallengeOrAuthDocuments() {
+        // Active 403 challenge loop or /challenge /login /session/otp documents MUST NOT promote
+        // unverified `cf_clearance` values into `CfClearanceAuthority` (`cfHealthy=true`).
+        assertFalse(
+            AndroidLindoWebViewHost.shouldSyncBrowserCookiesOnPageFinished(
+                url = "https://linux.do/challenge",
+                mainFrameChallenge = true,
+                bootstrapChallenged = true
+            )
+        )
+        assertFalse(
+            AndroidLindoWebViewHost.shouldSyncBrowserCookiesOnPageFinished(
+                url = "https://linux.do/challenge",
+                mainFrameChallenge = false,
+                bootstrapChallenged = false
+            )
+        )
+        assertFalse(
+            AndroidLindoWebViewHost.shouldSyncBrowserCookiesOnPageFinished(
+                url = "https://linux.do/t/3458137",
+                mainFrameChallenge = true,
+                bootstrapChallenged = false
+            )
+        )
+        assertFalse(
+            AndroidLindoWebViewHost.shouldSyncBrowserCookiesOnPageFinished(
+                url = "https://linux.do/t/3458137",
+                mainFrameChallenge = false,
+                bootstrapChallenged = true
+            )
+        )
+        assertFalse(
+            AndroidLindoWebViewHost.shouldSyncBrowserCookiesOnPageFinished(
+                url = "https://linux.do/login",
+                mainFrameChallenge = false,
+                bootstrapChallenged = false
+            )
+        )
+        assertFalse(
+            AndroidLindoWebViewHost.shouldSyncBrowserCookiesOnPageFinished(
+                url = "https://linux.do/session/otp/abc123",
+                mainFrameChallenge = false,
+                bootstrapChallenged = false
+            )
+        )
+
+        // Clean settled Discourse forum documents MUST still sync cookies normally.
+        assertTrue(
+            AndroidLindoWebViewHost.shouldSyncBrowserCookiesOnPageFinished(
+                url = "https://linux.do/t/3458137",
+                mainFrameChallenge = false,
+                bootstrapChallenged = false
+            )
+        )
+        assertTrue(
+            AndroidLindoWebViewHost.shouldSyncBrowserCookiesOnPageFinished(
+                url = "https://linux.do/",
+                mainFrameChallenge = false,
+                bootstrapChallenged = false
+            )
+        )
+    }
+
+    @Test
+    fun bridgeManagedDocumentJsProbesStayDisabledOnChallengeAndAuthDocuments() {
+        assertFalse(
+            AndroidLindoWebViewHost.shouldRunBridgeDocumentJsProbes(
+                url = "https://linux.do/challenge",
+                mainFrameChallenge = true
+            )
+        )
+        assertFalse(
+            AndroidLindoWebViewHost.shouldRunBridgeDocumentJsProbes(
+                url = "https://linux.do/challenge",
+                mainFrameChallenge = false
+            )
+        )
+        assertFalse(
+            AndroidLindoWebViewHost.shouldRunBridgeDocumentJsProbes(
+                url = "https://linux.do/",
+                mainFrameChallenge = true
+            )
+        )
+        assertFalse(
+            AndroidLindoWebViewHost.shouldRunBridgeDocumentJsProbes(
+                url = "https://linux.do/login",
+                mainFrameChallenge = false
+            )
+        )
+        assertFalse(
+            AndroidLindoWebViewHost.shouldRunBridgeDocumentJsProbes(
+                url = "https://linux.do/session/otp/abc123",
+                mainFrameChallenge = false
+            )
+        )
+        assertTrue(
+            AndroidLindoWebViewHost.shouldRunBridgeDocumentJsProbes(
+                url = "https://linux.do/",
+                mainFrameChallenge = false
+            )
+        )
+        assertTrue(
+            AndroidLindoWebViewHost.shouldRunBridgeDocumentJsProbes(
+                url = "https://linux.do/t/3458137",
+                mainFrameChallenge = false
+            )
+        )
+        assertTrue(
+            AndroidLindoWebViewHost.shouldRunBridgeDocumentJsProbes(
+                url = "https://linux.do/__lindo_bridge__",
+                mainFrameChallenge = false
+            )
+        )
+    }
 }
